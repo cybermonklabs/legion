@@ -7,7 +7,13 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { watchMoves } from "../../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  type LaidOutColumn,
+  layOutColumn,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -666,83 +672,96 @@ test("a header drawn again while its Approve is out takes the focus when Dispatc
   }
 });
 
-// The chip's focus moves take no scroll of the engine's own, which in the Inbox's reading column
-// would read as a scroll nobody on the page wrote: the focus a refusal owes Approve and the chip's
-// take of a focus its landed approval left on the body go through the page's own record of its
-// scrolls (`landWhole`); a press on the chip or on Request changes, which the reader can see,
-// focuses it where it stands.
-test.each([
-  "a refusal of a header drawn again",
-  "an approval that took Approve away",
-  "a press on the chip",
-  "a press on Request changes",
-] as const)("the chip's focus after %s takes no scroll of the engine's own", async (way) => {
-  const user = userEvent.setup();
-  const written = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = answerArtifactReviews().mockReturnValue(written.promise);
-  const listArtifactReviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const header = (drawing: number, approval: UncarriedApproval) => (
-    <QueryClientProvider client={queryClient}>
-      <NoTooltips>
-        <ApprovalChip artifact={artifact(approval)} key={drawing} variant="header" />
-      </NoTooltips>
-    </QueryClientProvider>
-  );
-  const awaiting: UncarriedApproval = { latest_version: 3, state: "awaiting" };
-  const view = render(header(1, awaiting));
-  const moves = watchMoves();
-  try {
-    let target: Element | null;
-    if (way === "a press on the chip" || way === "a press on Request changes") {
-      target = screen.getByRole("button", {
-        name: way === "a press on Request changes" ? "Request changes" : /Awaiting/,
-      });
-      await user.click(target);
-    } else {
-      const approve = screen.getByRole("button", { name: "Approve" });
-      act(() => approve.focus());
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-      if (way === "a refusal of a header drawn again") {
-        view.rerender(header(2, awaiting));
-        await act(async () => written.reject(specFormRefusal()));
-        target = screen.getByRole("button", { name: "Approve" });
-      } else {
-        view.rerender(header(1, { latest_version: 3, state: "approved", version: 3 }));
-        await act(async () =>
-          written.resolve({
-            actor: { id: "alice", kind: "user" },
-            artifact_id: "artifact-1",
-            ask_id: null,
-            carries_version: null,
-            content_sha256: null,
-            content_sha256_source: null,
-            created_at: "2026-09-11T00:00:00Z",
-            id: "review-1",
-            kind: "person",
-            reason: null,
-            state: "approved",
-            version: 3,
-          })
-        );
-        await waitFor(() => expect(document.activeElement?.localName).toBe("button"));
-        target = document.activeElement;
-      }
-      await waitFor(() => expect(target).toHaveFocus());
-    }
-    expect(moves.focused.filter((move) => move.target === target).at(-1)?.options).toEqual({
-      preventScroll: true,
+// The chip's focus moves go through the page's own record of its scrolls (`landWhole`): the focus
+// a refusal owes Approve, the chip's take of a focus its landed approval left on the body, and a
+// press on the chip or on Request changes each bring the control into view where it stands out of
+// it and scroll nothing where it stands in view. The engine's own focus scroll would read, in the
+// Inbox's reading column, as a scroll nobody on the page wrote.
+test.each(
+  (
+    [
+      "a refusal of a header drawn again",
+      "an approval that took Approve away",
+      "a press on the chip",
+      "a press on Request changes",
+    ] as const
+  ).flatMap((way) => COLUMN_PLACES.map(([place, at]) => [way, place, at] as const))
+)(
+  "the chip's focus after %s, drawn %s, leaves its control in view, scrolling only where it was out of it",
+  async (way, _place, at) => {
+    const user = userEvent.setup();
+    const written = Promise.withResolvers<ArtifactReview>();
+    const createArtifactReview = answerArtifactReviews().mockReturnValue(written.promise);
+    const listArtifactReviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-  } finally {
-    moves.restore();
-    createArtifactReview.mockRestore();
-    listArtifactReviews.mockRestore();
-    view.unmount();
+    const header = (drawing: number, approval: UncarriedApproval) => (
+      <QueryClientProvider client={queryClient}>
+        <NoTooltips>
+          <ApprovalChip artifact={artifact(approval)} key={drawing} variant="header" />
+        </NoTooltips>
+      </QueryClientProvider>
+    );
+    const awaiting: UncarriedApproval = { latest_version: 3, state: "awaiting" };
+    const view = render(header(1, awaiting));
+    const moves = watchMoves();
+    let column: LaidOutColumn | undefined;
+    try {
+      let target: Element | null;
+      if (way === "a press on the chip" || way === "a press on Request changes") {
+        target = screen.getByRole("button", {
+          name: way === "a press on Request changes" ? "Request changes" : /Awaiting/,
+        });
+        column = layOutColumn(view.container, at);
+        await user.click(target);
+      } else {
+        const approve = screen.getByRole("button", { name: "Approve" });
+        act(() => approve.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+        column = layOutColumn(view.container, at);
+        if (way === "a refusal of a header drawn again") {
+          view.rerender(header(2, awaiting));
+          await act(async () => written.reject(specFormRefusal()));
+          target = screen.getByRole("button", { name: "Approve" });
+        } else {
+          view.rerender(header(1, { latest_version: 3, state: "approved", version: 3 }));
+          await act(async () =>
+            written.resolve({
+              actor: { id: "alice", kind: "user" },
+              artifact_id: "artifact-1",
+              ask_id: null,
+              carries_version: null,
+              content_sha256: null,
+              content_sha256_source: null,
+              created_at: "2026-09-11T00:00:00Z",
+              id: "review-1",
+              kind: "person",
+              reason: null,
+              state: "approved",
+              version: 3,
+            })
+          );
+          await waitFor(() => expect(document.activeElement?.localName).toBe("button"));
+          target = document.activeElement;
+        }
+        await waitFor(() => expect(target).toHaveFocus());
+      }
+      if (target === null) throw new Error("No control took the focus.");
+      expect(column.landing(target)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+      expect(moves.focused.filter((move) => move.target === target).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      column?.restore();
+      moves.restore();
+      createArtifactReview.mockRestore();
+      listArtifactReviews.mockRestore();
+      view.unmount();
+    }
   }
-});
+);
 
 // A press whose refusal comes after the reader moved the focus out of the header, to a control a
 // live update then takes away: the focus fell to the body for no act of the press's, and the

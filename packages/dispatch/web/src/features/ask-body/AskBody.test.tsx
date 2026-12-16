@@ -5,7 +5,12 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
-import { watchMoves } from "../../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  layOutColumn,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -429,26 +434,38 @@ test.each(["after the reader acted elsewhere", "with no act of the reader's sinc
 );
 
 // Ask back instead takes the focus for the reader's own submit through the page's own record of
-// its scrolls (`landWhole`): the engine's own focus scroll would move a reading column nobody wrote.
-test("Ask back instead takes the focus for the reader's own submit with no scroll of the engine's own", async () => {
-  const user = userEvent.setup();
-  const view = draw(<Body ask={openAsk({ options: [] })} />);
-  const moves = watchMoves();
-  try {
-    const page = within(view.container);
-    await user.click(await page.findByRole("textbox", { name: "Your answer" }));
-    await user.paste("Can we try the smaller batch first?");
-    await user.click(page.getByRole("button", { name: "Answer" }));
-    const offered = await page.findByRole("button", { name: "Ask back instead" });
-    expect(offered).toHaveFocus();
-    expect(moves.focused.filter(({ target }) => target === offered).at(-1)?.options).toEqual({
-      preventScroll: true,
-    });
-  } finally {
-    moves.restore();
-    view.unmount();
+// its scrolls (`landWhole`): it brings the control into view where the reader scrolled away from
+// the submit and scrolls nothing where it stands in view, and the engine's own focus scroll would
+// move a reading column nobody wrote.
+test.each(COLUMN_PLACES)(
+  "Ask back instead drawn %s takes the focus for the reader's own submit and stands in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const view = draw(<Body ask={openAsk({ options: [] })} />);
+    const moves = watchMoves();
+    try {
+      const page = within(view.container);
+      await user.click(await page.findByRole("textbox", { name: "Your answer" }));
+      await user.paste("Can we try the smaller batch first?");
+      const answer = page.getByRole("button", { name: "Answer" });
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.click(answer);
+        const offered = await page.findByRole("button", { name: "Ask back instead" });
+        expect(offered).toHaveFocus();
+        expect(column.landing(offered)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(moves.focused.filter(({ target }) => target === offered).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
   }
-});
+);
 
 test("an approval request draws its mark, its document, Approve and Request changes, and the approval it follows with Show diff", async () => {
   const view = draw(<Body ask={approvalAsk()} kindWords />);

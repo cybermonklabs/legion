@@ -12,7 +12,12 @@ import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { watchMoves } from "../../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  layOutColumn,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import { textBoxes } from "../../__tests__/list-picks";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
@@ -424,24 +429,36 @@ test("a stale change says the answer changed", async () => {
 });
 
 // The change form takes the press's focus on its first control through the page's own record of
-// its scrolls (`landWhole`): the engine's own focus scroll would move a reading column nobody wrote.
-test("Change answer lands the focus on the form's first control with no scroll of the engine's own", async () => {
-  const user = userEvent.setup();
-  const before = answeredAsk();
-  const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
-  const moves = watchMoves();
-  try {
-    await user.click(await view.findByRole("button", { name: "Change answer" }));
-    const ship = await view.findByRole("radio", { name: "Ship" });
-    expect(ship).toHaveFocus();
-    expect(moves.focused.filter(({ target }) => target === ship).at(-1)?.options).toEqual({
-      preventScroll: true,
-    });
-  } finally {
-    moves.restore();
-    view.unmount();
+// its scrolls (`landWhole`): it brings the control into view where the form opens out of it and
+// scrolls nothing where it opens in view, and the engine's own focus scroll would move a reading
+// column nobody wrote.
+test.each(COLUMN_PLACES)(
+  "Change answer lands the focus on the form's first control drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const before = answeredAsk();
+    const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+    const moves = watchMoves();
+    try {
+      const change = await view.findByRole("button", { name: "Change answer" });
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.click(change);
+        const ship = await view.findByRole("radio", { name: "Ship" });
+        expect(ship).toHaveFocus();
+        expect(column.landing(ship)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(moves.focused.filter(({ target }) => target === ship).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
   }
-});
+);
 
 for (const [code, message] of [
   ["NOT_ANSWERER", "Only the person who answered can change this answer."],
@@ -1472,50 +1489,61 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
   }
 });
 
-// The reader pressed More actions to reach the hand-on list, so it stands in their view: a pick
-// puts them back on it with no scroll of the engine's own.
-test("a hand-on pick puts the reader back on More actions with no scroll of the engine's own", async () => {
-  const user = userEvent.setup();
-  const open = answeredAsk({
-    answer: null,
-    asked_of: "alice",
-    state: "open",
-    waiting_on_person: "alice",
-  });
-  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
-    { login: "alice" },
-    { login: "carol" },
-  ]);
-  const handAskTo = answerAskHandOns().mockResolvedValue({
-    ...open,
-    asked_of: "carol",
-    waiting_on_person: "carol",
-  });
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
-  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
-  const page = within(document.body);
-  const moves = watchMoves();
-  try {
-    const more = await within(view.container).findByRole("button", { name: "More actions" });
-    await user.click(more);
-    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
-    await user.click(await within(picker).findByRole("button", { name: /^carol/ }));
-    await waitFor(() =>
-      expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
-    );
-    expect(more).toHaveFocus();
-    expect(moves.focused.filter(({ target }) => target === more).at(-1)?.options).toEqual({
-      preventScroll: true,
+// The reader pressed More actions to reach the hand-on list and can scroll it away while the list
+// is open: a pick puts them back on it through the page's own record of its scrolls (`landWhole`),
+// which brings it back into view and scrolls nothing where it stands in view.
+test.each(COLUMN_PLACES)(
+  "a hand-on pick puts the reader back on More actions drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const open = answeredAsk({
+      answer: null,
+      asked_of: "alice",
+      state: "open",
+      waiting_on_person: "alice",
     });
-  } finally {
-    moves.restore();
-    view.unmount();
-    getAsk.mockRestore();
-    handAskTo.mockRestore();
-    listUsers.mockRestore();
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+      { login: "alice" },
+      { login: "carol" },
+    ]);
+    const handAskTo = answerAskHandOns().mockResolvedValue({
+      ...open,
+      asked_of: "carol",
+      waiting_on_person: "carol",
+    });
+    const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
+    const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+    const page = within(document.body);
+    const moves = watchMoves();
+    try {
+      const more = await within(view.container).findByRole("button", { name: "More actions" });
+      await user.click(more);
+      await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+      const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+      const carol = await within(picker).findByRole("button", { name: /^carol/ });
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.click(carol);
+        await waitFor(() =>
+          expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
+        );
+        expect(more).toHaveFocus();
+        expect(column.landing(more)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+      } finally {
+        column.restore();
+      }
+      expect(moves.focused.filter(({ target }) => target === more).at(-1)?.options).toEqual({
+        preventScroll: true,
+      });
+    } finally {
+      moves.restore();
+      view.unmount();
+      getAsk.mockRestore();
+      handAskTo.mockRestore();
+      listUsers.mockRestore();
+    }
   }
-});
+);
 
 // INFRA-3135, round 12: the hand-on list passed no failure, so after a failed read of the people
 // it offered what it held as if that were everyone, with nothing to say the people never came. It

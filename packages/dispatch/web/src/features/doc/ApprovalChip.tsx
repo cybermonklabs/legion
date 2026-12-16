@@ -765,7 +765,7 @@ export function ApprovalChip({
           // The dialog gives the focus back to what held it as it opened, and Safari focuses no
           // button a pointer presses: so the chip takes the focus first, as `contents-frame.tsx`'s
           // Outline does.
-          event.currentTarget.focus({ preventScroll: true });
+          landWhole(event.currentTarget);
           setReviewsOpen(true);
         }}
         ref={chipButton}
@@ -840,7 +840,7 @@ export function ApprovalChip({
               // The dialog gives the focus back to what held it as it opened. A pointer's press
               // (`detail` counts its clicks) puts it here first, since Safari's focuses no button;
               // Shift+R on the chip presses with a click of no count and leaves it on the chip.
-              if (event.detail > 0 && !pending) event.currentTarget.focus({ preventScroll: true });
+              if (event.detail > 0 && !pending) landWhole(event.currentTarget);
               requestChangesPress.onClick();
             }}
             ref={requestChangesButton}

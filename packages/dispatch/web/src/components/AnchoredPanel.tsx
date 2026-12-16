@@ -16,7 +16,7 @@ import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
+import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn, landWhole } from "./focus-place";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
 /** The panel's widest, before the 8 px margin it keeps from each viewport edge. */
@@ -499,9 +499,11 @@ export function AnchoredPanel({
       }
       if (open === null) return;
       // From the panel, by Tab past its last control or Shift+Tab past its first, the reader is
-      // leaving it: it closes, and they are back on the focus target.
+      // leaving it: it closes, and they are back on the focus target, shown again where they
+      // scrolled it away by a scroll the page records as its own (`landWhole`).
       if (inside.current) {
-        (returnFocusRef ?? anchorRef).current?.focus({ preventScroll: true });
+        const back = (returnFocusRef ?? anchorRef).current;
+        if (back !== null) landWhole(back);
         dismiss.current("tab");
         return;
       }
@@ -550,7 +552,8 @@ export function AnchoredPanel({
       if (dialogOpenWithin([panelRef.current])) return;
       event.preventDefault();
       event.stopPropagation();
-      (returnFocusRef ?? anchorRef).current?.focus({ preventScroll: true });
+      const back = (returnFocusRef ?? anchorRef).current;
+      if (back !== null) landWhole(back);
       dismiss.current("escape");
     };
     document.addEventListener("focusin", followFocus, true);

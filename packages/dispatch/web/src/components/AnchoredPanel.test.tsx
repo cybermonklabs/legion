@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { watchMoves } from "../__tests__/laid-out-rows";
+import { BELOW_VIEW_AT, COLUMN_PLACES, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
 import { layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
@@ -287,21 +287,32 @@ test("a panel tells its host what dismissed it: Escape, Tab past its end, a pres
   }
 });
 
-// The reader pressed the anchor to open the panel, so it stands in their view: the focus goes back
-// to it with no scroll of the engine's own, which in the Inbox's reading column would read as a
-// scroll nobody on the page wrote.
-test.each(["Escape", "Tab"] as const)(
-  "%s out of a panel puts the reader back on its anchor with no scroll of the engine's own",
-  async (way) => {
+// The reader pressed the anchor to open the panel and can scroll it away while the panel is open:
+// the focus goes back to it through the page's own record of its scrolls (`landWhole`), which
+// brings it back into view and scrolls nothing where it stands in view. The engine's own focus
+// scroll would read, in the Inbox's reading column, as a scroll nobody on the page wrote.
+test.each(
+  (["Escape", "Tab"] as const).flatMap((way) =>
+    COLUMN_PLACES.map(([place, at]) => [way, place, at] as const)
+  )
+)(
+  "%s out of a panel puts the reader back on its anchor drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (way, _place, at) => {
     const user = userEvent.setup();
     const view = render(<DismissedPanel dismissals={[]} />);
     const moves = watchMoves();
     try {
       const open = screen.getByRole("button", { name: "Open" });
       await user.click(open);
-      if (way === "Tab") await user.tab();
-      else await user.keyboard("{Escape}");
-      expect(open).toHaveFocus();
+      const column = layOutColumn(view.container, at);
+      try {
+        if (way === "Tab") await user.tab();
+        else await user.keyboard("{Escape}");
+        expect(open).toHaveFocus();
+        expect(column.landing(open)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+      } finally {
+        column.restore();
+      }
       expect(moves.focused.filter(({ target }) => target === open).at(-1)?.options).toEqual({
         preventScroll: true,
       });

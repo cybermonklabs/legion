@@ -77,7 +77,7 @@ export function usePanelDismiss({
       // The panel is what Escape acts on while it stands open, not the view behind it.
       event.stopPropagation();
       onOpenChange(false);
-      triggerRef.current?.focus({ preventScroll: true });
+      triggerRef.current?.focus();
     };
     const closeOnOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target;

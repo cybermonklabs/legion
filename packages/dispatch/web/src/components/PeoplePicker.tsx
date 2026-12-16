@@ -24,6 +24,7 @@ import {
 } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
+import { landWhole } from "./focus-place";
 import { useTooltips } from "./tooltips";
 
 /**
@@ -92,7 +93,7 @@ export function PeoplePicker({
     document.activeElement instanceof HTMLElement ? document.activeElement : null
   );
   const pick = (login: string) => {
-    opener.current?.focus({ preventScroll: true });
+    if (opener.current !== null) landWhole(opener.current);
     onClose();
     if (login !== waitingOn) onPick(login);
   };

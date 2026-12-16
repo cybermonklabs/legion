@@ -22,7 +22,14 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  type FocusMove,
+  layOutColumn,
+  layRowsOut,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import {
   rows as listRows,
   optionNames,
@@ -10285,50 +10292,60 @@ test("from 1280 px, Enter from the focus stop a Snooze in the column handed the 
 });
 
 // Enter's landing in the column's answer box goes through the page's own record of its scrolls
-// (`landWhole`): the engine's own focus scroll of the column would read as one nobody on the page
-// wrote.
-test("from 1280 px, Enter puts the caret in the column's answer box with no scroll of the engine's own", async () => {
-  const user = userEvent.setup();
-  const narrow = widenToReadingPane();
-  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <main>
-            <Inbox />
-          </main>
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const moves = watchMoves();
-  try {
-    await screen.findByTestId("inbox-pane");
-    const scroller = screen.getByTestId("inbox-pane-scroller");
-    act(() => scroller.focus({ preventScroll: true }));
-    await afterFrameAndTasks();
-    await user.keyboard("{Enter}");
-    const box = within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer");
-    expect(box).toHaveFocus();
-    expect(moves.focused.filter(({ target }) => target === box).at(-1)?.options).toEqual({
-      preventScroll: true,
+// (`landWhole`): it brings the box into view where it stands out of it and scrolls nothing where it
+// stands in view, and the engine's own focus scroll of the column would read as one nobody on the
+// page wrote.
+test.each(COLUMN_PLACES)(
+  "from 1280 px, Enter puts the caret in the column's answer box drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-  } finally {
-    moves.restore();
-    view.unmount();
-    narrow();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <main>
+              <Inbox />
+            </main>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const moves = watchMoves();
+    try {
+      await screen.findByTestId("inbox-pane");
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      act(() => scroller.focus({ preventScroll: true }));
+      await afterFrameAndTasks();
+      const column = layOutColumn(scroller, at);
+      try {
+        await user.keyboard("{Enter}");
+        const box = within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer");
+        expect(box).toHaveFocus();
+        expect(column.landing(box)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(moves.focused.filter(({ target }) => target === box).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      view.unmount();
+      narrow();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
   }
-});
+);
 
 /** Where a question the column holds past its row stood in the list, and where each key goes
  *  from there: the step starts from the place that row held, so `k` never skips the row above

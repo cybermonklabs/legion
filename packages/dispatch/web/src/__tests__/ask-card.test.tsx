@@ -34,7 +34,7 @@ import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
-import { watchMoves } from "./laid-out-rows";
+import { BELOW_VIEW_AT, COLUMN_PLACES, layOutColumn, watchMoves } from "./laid-out-rows";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import {
   answerArtifactComments,
@@ -923,32 +923,42 @@ test("AskCard submits on Ctrl+Enter but not on plain Enter", async () => {
 });
 
 // The card's own Enter lands the caret in its answer box through the page's own record of its
-// scrolls (`landWhole`), so a card in the Inbox's reading column moves the column by no scroll of
-// the engine's own.
-test("the card's own Enter puts the caret in its answer box with no scroll of the engine's own", async () => {
-  const user = userEvent.setup();
-  const input = ask();
-  const { view } = renderCard(
-    <KeymapProvider>
-      <AskCard ask={input} getAskThread={emptyThread(input)} />
-    </KeymapProvider>
-  );
-  const moves = watchMoves();
-  try {
-    const card = view.container.querySelector<HTMLElement>("article");
-    if (card === null) throw new Error("The card drew no article.");
-    act(() => card.focus({ preventScroll: true }));
-    await user.keyboard("{Enter}");
-    const field = view.getByLabelText("Your answer");
-    expect(field).toHaveFocus();
-    expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
-      preventScroll: true,
-    });
-  } finally {
-    moves.restore();
-    view.unmount();
+// scrolls (`landWhole`): it brings the box into view where it stands out of it and scrolls nothing
+// where it stands in view, so a card in the Inbox's reading column moves the column by no scroll
+// of the engine's own.
+test.each(COLUMN_PLACES)(
+  "the card's own Enter puts the caret in its answer box drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const input = ask();
+    const { view } = renderCard(
+      <KeymapProvider>
+        <AskCard ask={input} getAskThread={emptyThread(input)} />
+      </KeymapProvider>
+    );
+    const moves = watchMoves();
+    try {
+      const card = view.container.querySelector<HTMLElement>("article");
+      if (card === null) throw new Error("The card drew no article.");
+      act(() => card.focus({ preventScroll: true }));
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.keyboard("{Enter}");
+        const field = view.getByLabelText("Your answer");
+        expect(field).toHaveFocus();
+        expect(column.landing(field)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
   }
-});
+);
 
 test("AskCard submits a selected Other option with free text", async () => {
   const user = userEvent.setup();
@@ -1453,27 +1463,42 @@ test("an approval-kind ask names the reason Request changes needs, focuses its f
 });
 
 // The reason field Request changes asks for takes the focus through the page's own record of its
-// scrolls (`landWhole`): the engine's own focus scroll would move a reading column nobody wrote.
-test("an approval-kind ask's reason field takes the focus Request changes gives it with no scroll of the engine's own", async () => {
-  const user = userEvent.setup();
-  const input = ask({
-    kind: "approval",
-    options: [{ label: "Approve" }, { label: "Request changes" }],
-  });
-  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
-  const moves = watchMoves();
-  try {
-    await user.click(await view.findByRole("radio", { name: "Request changes" }));
-    const reasonField = view.getByLabelText("Reason (required)");
-    expect(reasonField).toHaveFocus();
-    expect(moves.focused.filter(({ target }) => target === reasonField).at(-1)?.options).toEqual({
-      preventScroll: true,
+// scrolls (`landWhole`): it brings the field into view where it opens out of it and scrolls nothing
+// where it opens in view, and the engine's own focus scroll would move a reading column nobody
+// wrote.
+test.each(COLUMN_PLACES)(
+  "an approval-kind ask's reason field drawn %s takes the focus Request changes gives it and stands in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const input = ask({
+      kind: "approval",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
     });
-  } finally {
-    moves.restore();
-    view.unmount();
+    const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+    const moves = watchMoves();
+    try {
+      const requestChanges = await view.findByRole("radio", { name: "Request changes" });
+      const column = layOutColumn(view.container, at);
+      try {
+        await user.click(requestChanges);
+        const reasonField = view.getByLabelText("Reason (required)");
+        expect(reasonField).toHaveFocus();
+        expect(column.landing(reasonField)).toEqual({
+          scrolled: at === BELOW_VIEW_AT,
+          shown: true,
+        });
+        expect(
+          moves.focused.filter(({ target }) => target === reasonField).at(-1)?.options
+        ).toEqual({ preventScroll: true });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
   }
-});
+);
 
 // Dispatch refuses the approval of a document that breaks the form of The Spec, and the refusal
 // names the person's next step: the card says it, offers no Retry, picks Request changes and fills
@@ -1607,40 +1632,52 @@ for (const variant of ["full", "compact"] as const) {
 
 // A card drawn again for the ask while its answer is out holds no pressed control: Dispatch's
 // refusal of the form lands the focus the press owes on its Answer, through the page's own record
-// of its scrolls (`landWhole`).
-test("a form refusal for a card drawn again after the press lands the focus on its Answer with no scroll of the engine's own", async () => {
-  const user = userEvent.setup();
-  const input = ask({
-    kind: "approval",
-    options: [{ label: "Approve" }, { label: "Request changes" }],
-  });
-  const refusal = Promise.withResolvers<never>();
-  answerAskAnswers().mockImplementation(() => refusal.promise);
-  const held: { redraw?: () => void } = {};
-  function Redrawn(): ReactNode {
-    const [drawn, setDrawn] = useState(0);
-    held.redraw = () => setDrawn((times) => times + 1);
-    return <AskCard ask={input} getAskThread={emptyThread(input)} key={drawn} variant="compact" />;
-  }
-  const { view } = renderCard(<Redrawn />);
-  const moves = watchMoves();
-  try {
-    const card = () => within(view.getByTestId("ask-ask-1"));
-    await user.click(await card().findByRole("radio", { name: "Approve" }));
-    await user.click(card().getByRole("button", { name: "Answer" }));
-    act(() => held.redraw?.());
-    await act(async () => refusal.reject(specFormRefusal()));
-    await card().findByRole("alert");
-    await waitFor(() => expect(card().getByRole("button", { name: "Answer" })).toHaveFocus());
-    const answer = card().getByRole("button", { name: "Answer" });
-    expect(moves.focused.filter(({ target }) => target === answer).at(-1)?.options).toEqual({
-      preventScroll: true,
+// of its scrolls (`landWhole`), which brings it into view where the reader scrolled it away and
+// scrolls nothing where it stands in view.
+test.each(COLUMN_PLACES)(
+  "a form refusal for a card drawn again after the press lands the focus on its Answer drawn %s and leaves it in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup();
+    const input = ask({
+      kind: "approval",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
     });
-  } finally {
-    moves.restore();
-    view.unmount();
+    const refusal = Promise.withResolvers<never>();
+    answerAskAnswers().mockImplementation(() => refusal.promise);
+    const held: { redraw?: () => void } = {};
+    function Redrawn(): ReactNode {
+      const [drawn, setDrawn] = useState(0);
+      held.redraw = () => setDrawn((times) => times + 1);
+      return (
+        <AskCard ask={input} getAskThread={emptyThread(input)} key={drawn} variant="compact" />
+      );
+    }
+    const { view } = renderCard(<Redrawn />);
+    const moves = watchMoves();
+    try {
+      const card = () => within(view.getByTestId("ask-ask-1"));
+      await user.click(await card().findByRole("radio", { name: "Approve" }));
+      await user.click(card().getByRole("button", { name: "Answer" }));
+      const column = layOutColumn(view.container, at);
+      try {
+        act(() => held.redraw?.());
+        await act(async () => refusal.reject(specFormRefusal()));
+        await card().findByRole("alert");
+        await waitFor(() => expect(card().getByRole("button", { name: "Answer" })).toHaveFocus());
+        const answer = card().getByRole("button", { name: "Answer" });
+        expect(column.landing(answer)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(moves.focused.filter(({ target }) => target === answer).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
   }
-});
+);
 
 // A press whose refusal comes after the reader moved the focus out of the card, to a control a
 // live update then takes away: the focus fell to the body for no act of the press's, and the

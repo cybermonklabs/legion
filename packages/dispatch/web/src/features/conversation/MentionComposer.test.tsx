@@ -29,7 +29,12 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
-import { watchMoves } from "../../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  layOutColumn,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
@@ -195,6 +200,8 @@ interface ComposerOptions {
   inMain?: boolean;
   /** Drawn beside the composer, inside its providers: the page's other readers. */
   beside?: ReactNode;
+  /** The element the composer is drawn in, where a row lays it out before the mount. */
+  container?: HTMLElement;
 }
 
 /** The box a host passing these props would be, in the order the composer reads its own write
@@ -257,7 +264,10 @@ function renderComposer(options: ComposerOptions = {}) {
       </MemoryRouter>
     );
   };
-  const view = render(composer(options));
+  const view = render(
+    composer(options),
+    options.container === undefined ? undefined : { container: options.container }
+  );
   return { queryClient, rerender: (next: ComposerOptions) => view.rerender(composer(next)), view };
 }
 
@@ -2123,26 +2133,38 @@ test("the Enter that confirms an input method's word in an option's label adds n
 });
 
 // The composer's own focus moves go through the page's own record of its scrolls (`landWhole`):
-// a composer in the Inbox's reading column moves the column by no scroll of the engine's own.
-test.each([
-  "its mount's autofocus",
-  "a reply it is opened for",
-  "Keep in Discard draft?",
-  "an added option",
-] as const)(
-  "the composer's field takes the focus %s gives it with no scroll of the engine's own",
-  async (way) => {
+// each brings the field into view where it stands out of it and scrolls nothing where it stands in
+// view, so a composer in the Inbox's reading column moves the column by no scroll of the engine's
+// own. A field that takes the focus as it mounts is laid out before the mount.
+test.each(
+  (
+    [
+      "its mount's autofocus",
+      "a reply it is opened for",
+      "Keep in Discard draft?",
+      "an added option",
+    ] as const
+  ).flatMap((way) => COLUMN_PLACES.map(([place, at]) => [way, place, at] as const))
+)(
+  "the composer's field takes the focus %s gives it, drawn %s, and stands in view, scrolling only where it was out of it",
+  async (way, _place, at) => {
     const user = userEvent.setup();
     const moves = watchMoves();
-    const { view } = renderComposer(
-      way === "its mount's autofocus"
+    const container = document.body.appendChild(document.createElement("div"));
+    let column =
+      way === "its mount's autofocus" || way === "a reply it is opened for"
+        ? layOutColumn(container, at)
+        : undefined;
+    const { view } = renderComposer({
+      container,
+      ...(way === "its mount's autofocus"
         ? { autoFocus: true }
         : way === "a reply it is opened for"
           ? { replyTo: { actor: plannerAuthor, excerpt: "", id: "comment-9" } }
           : way === "an added option"
             ? { kind: "ask" }
-            : {}
-    );
+            : {}),
+    });
     try {
       let field: HTMLElement;
       if (way === "Keep in Discard draft?") {
@@ -2150,20 +2172,27 @@ test.each([
         await user.click(field);
         await user.paste("Keep me");
         await user.keyboard("{Escape}");
-        await user.click(screen.getByRole("button", { name: "Keep" }));
+        const keep = screen.getByRole("button", { name: "Keep" });
+        column = layOutColumn(container, at);
+        await user.click(keep);
       } else if (way === "an added option") {
-        await user.type(screen.getByLabelText("Option 1 label"), "Wait for review{Enter}");
+        await user.type(screen.getByLabelText("Option 1 label"), "Wait for review");
+        column = layOutColumn(container, at);
+        await user.keyboard("{Enter}");
         field = screen.getByLabelText("Option 2 label");
       } else {
         field = await screen.findByLabelText("Comment");
       }
       await waitFor(() => expect(field).toHaveFocus());
+      expect(column?.landing(field)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
       expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
         preventScroll: true,
       });
     } finally {
+      column?.restore();
       moves.restore();
       view.unmount();
+      container.remove();
     }
   }
 );

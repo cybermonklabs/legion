@@ -7,7 +7,12 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
-import { watchMoves } from "../../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  layOutColumn,
+  watchMoves,
+} from "../../__tests__/laid-out-rows";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
@@ -108,6 +113,7 @@ function renderField(
     </MemoryRouter>
   );
   return {
+    container: view.container,
     keys,
     restore: () => {
       window.removeEventListener("keydown", windowKeys);
@@ -301,28 +307,38 @@ test("a key typed straight after a pick in the middle of a draft lands right aft
 });
 
 // The caret a pick owes the box takes the focus through the page's own record of its scrolls
-// (`landWhole`): a composer in the Inbox's reading column moves the column by no scroll of the
-// engine's own.
-test("the caret a pick owes the box takes the focus with no scroll of the engine's own", async () => {
-  const user = userEvent.setup({ delay: null });
-  const { restore } = renderField();
-  const moves = watchMoves();
-  try {
-    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    await user.click(field);
-    await user.paste("Hello @");
-    await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{Enter}");
-    expect(field.value).toBe("Hello [@Planner](dispatch://agent/planner-session)");
-    expect(field).toHaveFocus();
-    expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
-      preventScroll: true,
-    });
-  } finally {
-    moves.restore();
-    restore();
+// (`landWhole`): it brings the box into view where the reader scrolled it away and scrolls nothing
+// where it stands in view, so a composer in the Inbox's reading column moves the column by no
+// scroll of the engine's own.
+test.each(COLUMN_PLACES)(
+  "the caret a pick owes the box drawn %s takes the focus and stands in view, scrolling only where it was out of it",
+  async (_place, at) => {
+    const user = userEvent.setup({ delay: null });
+    const { container, restore } = renderField();
+    const moves = watchMoves();
+    try {
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      await user.click(field);
+      await user.paste("Hello @");
+      await screen.findByRole("option", PLANNER_ROW);
+      const column = layOutColumn(container, at);
+      try {
+        await user.keyboard("{Enter}");
+        expect(field.value).toBe("Hello [@Planner](dispatch://agent/planner-session)");
+        expect(field).toHaveFocus();
+        expect(column.landing(field)).toEqual({ scrolled: at === BELOW_VIEW_AT, shown: true });
+        expect(moves.focused.filter(({ target }) => target === field).at(-1)?.options).toEqual({
+          preventScroll: true,
+        });
+      } finally {
+        column.restore();
+      }
+    } finally {
+      moves.restore();
+      restore();
+    }
   }
-});
+);
 
 // A reader who presses elsewhere before a host draws the pick's text in a later commit keeps the
 // focus and the caret where the press put them once the host draws it.
