@@ -629,17 +629,33 @@ class ParseLog(unittest.TestCase):
         self.assertEqual([r["label"] for r in got["results"]], ["//a:b_test"])
         self.assertEqual((got["summaries"], got["problems"]), (1, []))
 
-    def test_a_bazel_test_that_found_tests_owes_a_summary_in_any_job(self):
-        found = ["##[group]Run ./.github/actions/bazel-test", "INFO: Found 2 test targets...",
-                 "//a:one_test                           PASSED in 1.0s",
-                 "//a:two_test                           PASSED in 1.0s",
-                 "Executed 2 out of 2 tests: 2 tests pass."]
-        self.assertEqual(self.parse(found + ["##[group]Run the next step"])["problems"], [])
-        got = self.parse(found[:2] + ["Server terminated abruptly (error code: 14)", "##[group]Run the next step"])
-        self.assertEqual(got["problems"], ["a `bazel test` found its tests and printed no test summary (Bazel "
-                                           "stopped before printing one, or the log is cut)"])
-        self.assertEqual(self.parse(found[:2])["problems"], got["problems"])
-        self.assertEqual(self.parse(["INFO: Found 3 targets...", "INFO: Build completed successfully"])["problems"], [])
+    def test_a_rule_glued_to_a_tests_last_line_ends_its_log(self):
+        region = ["==================== Test output for //a:t:", "FAIL: the last output had no newline" + "=" * 80]
+        summary = ["//a:t                                  FAILED in 1.0s",
+                   "//a:u                                  PASSED in 9.0s",
+                   "Executed 2 out of 2 tests: 1 test passes and 1 fails locally."]
+        got = self.parse(region + summary)
+        self.assertEqual(([r["label"] for r in got["results"]], got["problems"]), (["//a:t", "//a:u"], []))
+        got = self.parse(region[:1] + ["FAIL: and the log stops here"] + summary)
+        self.assertEqual((got["results"], got["problems"]),
+                         ([], ["a failed test's own log has no end in the job's log (Bazel's closing rule never came)"]))
+
+    def test_a_bazel_test_that_ran_tests_owes_a_summary_in_any_job(self):
+        # The order Bazel 8 prints: test progress while the tests run, then what it found, then the summary.
+        run = ["##[group]Run ./.github/actions/bazel-test",
+               "[1,204 / 1,210] 1 / 2 tests; Testing //a:two_test; 5s remote-cache, linux-sandbox",
+               "INFO: Found 2 test targets...",
+               "//a:one_test                           PASSED in 1.0s",
+               "//a:two_test                           PASSED in 6.0s",
+               "Executed 2 out of 2 tests: 2 tests pass."]
+        owed = ["a `bazel test` ran tests and printed no test summary (Bazel stopped before printing one, or the log "
+                "is cut)"]
+        self.assertEqual(self.parse(run + ["##[group]Run the next step"])["problems"], [])
+        crashed = run[:2] + ["Server terminated abruptly (error code: 14)", "##[group]Run the next step"]
+        self.assertEqual(self.parse(crashed)["problems"], owed)
+        self.assertEqual(self.parse(run[:3])["problems"], owed)
+        self.assertEqual(self.parse(["[10 / 12] Compiling a.go; 3s linux-sandbox", "INFO: Found 3 targets...",
+                                     "INFO: Build completed successfully"])["problems"], [])
 
 
 if __name__ == "__main__":

@@ -42,7 +42,8 @@ Each run, in the order given:
   summary (`<label>[ (<configuration>)]  [(cached) ]<STATUS>[ in <seconds>s]`), in every
   `bazel test` the job ran: a leg's ordinary run, the image tests its prepare step runs, and a
   scheduled run's fresh run. Lines inside a failed test's own log (between `==================== Test
-  output for` and Bazel's 80-`=` rule after it) are the test's text and are not read. Executed: a
+  output for` and Bazel's 80-`=` rule, which may end the log's last line) are the test's text and
+  are not read. Executed: a
   result not `(cached)` that has a time. Its test seconds are Bazel's `in Ns`, or for a test Bazel
   ran more than once (shards, attempts) the `Stats over N runs` line's avg times N, the sum of its
   runs. A target is counted once a run, and its test-minutes sum every execution of it in the run.
@@ -53,8 +54,9 @@ Each run, in the order given:
   These are UNKNOWN for a run when the log of a job that got a runner cannot be read (GitHub has
   none, or refuses it); when a summary has no `Executed N out of M tests` line after it (a cut log),
   or its lines disagree with that line (N executed, M in all; after that Skipping line only N is
-  held); when a `bazel test` that found its tests (`INFO: Found N test targets`) printed no summary
-  before its step or the log ended, in any job; when a test leg's step does not hold the summary of
+  held); when a `bazel test` that showed a test running (`[n / m] ... Testing //...`) or said what
+  it found (`INFO: Found N test targets`) printed no summary before its step or the log ended, in
+  any job; when a failed test's own log has no closing rule; when a test leg's step does not hold the summary of
   each `bazel test` it ran (its ordinary run, each image test of its prepare step, its fresh run),
   or has no end in the log (a leg with an empty part owes none); when a leg's part is not empty and
   the log holds no ordinary run of it; and when a test had some of its runs served from the cache
@@ -121,12 +123,16 @@ SUMMARY = re.compile(r"^(?P<label>(?:@@?[^/\s]*)?//\S+)(?: \((?P<config>(?!cache
 TIME = re.compile(r" in (\d+(?:\.\d+)?)s\s*$")
 STATS = re.compile(r"^\s+Stats over (\d+) runs: max = [\d.]+s, min = [\d.]+s, avg = (\d+(?:\.\d+)?)s")
 EXECUTED = re.compile(r"^Executed (\d+) out of (\d+) tests?:")
-FOUND = re.compile(r"^INFO: Found (?:\d+ targets? and )?(\d+) test targets?\b")   # a `bazel test` that owes a summary
+# A `bazel test` owes a summary once it shows a test running (`[12 / 20] 3 / 5 tests; Testing //a:b; ...`, before any
+# result) or says what it found (`INFO: Found N test targets...`, after the tests ran, just before the summary).
+PROGRESS = re.compile(r"^\[[\d,]+ / [\d,]+\] .*(?:\bTesting //|\d+ / \d+ tests?;)")
+FOUND = re.compile(r"^INFO: Found (?:\d+ targets? and )?(\d+) test targets?\b")
 SKIPPING = "(Skipping other failed to build tests)"   # Bazel lists five tests that failed to build, then this
-# A failed test's log, which --test_output=errors prints between these two lines (Bazel's rule is 80 `=`, wider than
-# the rules a test framework prints inside a log): its text is the test's, not Bazel's.
+# A failed test's log, which --test_output=errors prints between these two lines: its text is the test's, not Bazel's.
+# Bazel's closing rule is 80 `=`, wider than the rules a test framework prints, and it follows the log's last output on
+# the same line when that output ends with no newline.
 TEST_OUTPUT = re.compile(r"^={20} Test output for ")
-RULE = re.compile(r"^={80}\s*$")
+RULE = re.compile(r"(?:^|[^=])={80}\s*$")
 # The steps of a test leg (ci.yaml's legs run ci-leg.sh once a step) and ci-leg.sh's own lines: the leg's part, each
 # image its prepare step tests, the end of its ordinary run and of a scheduled run's fresh run, and its reading of
 # the ordinary run's BEP.
@@ -228,8 +234,8 @@ def parse_log(raw):
             out.append(f"{len(summary)} test summary lines with no `Executed N out of M tests` line after them (the "
                        "log is cut)")
         elif found:
-            out.append("a `bazel test` found its tests and printed no test summary (Bazel stopped before printing one, "
-                       "or the log is cut)")
+            out.append("a `bazel test` ran tests and printed no test summary (Bazel stopped before printing one, or "
+                       "the log is cut)")
         if step is None or step["empty"]:
             return out
         name, closed = step["name"], step["closed"]
@@ -249,7 +255,7 @@ def parse_log(raw):
     for line in raw:
         text = STAMP.sub("", ANSI.sub("", line.rstrip("\r\n")))
         if in_output:   # a failed test's own log: none of its lines is Bazel's or ci-leg.sh's
-            in_output = not RULE.match(text)
+            in_output = not RULE.search(text)
             continue
         if TEST_OUTPUT.match(text):
             in_output, after_result = True, False
@@ -280,9 +286,8 @@ def parse_log(raw):
         if text.strip() == SKIPPING:
             skipped_ftb = True
             continue
-        f = FOUND.match(text)
-        if f:
-            found = found or int(f[1]) > 0
+        if PROGRESS.match(text) or ((f := FOUND.match(text)) and int(f[1]) > 0):
+            found = True
             continue
         e = EXECUTED.match(text)
         if e:
@@ -337,6 +342,8 @@ def parse_log(raw):
         if g and open_leg is not None and open_leg["leg"] == f"{g[1]} leg {g[2]}":
             open_leg["reported"] = None if g["work"] == "unknown" or g["partial"] else float(g["work"])
             open_leg = None
+    if in_output:
+        problems.append("a failed test's own log has no end in the job's log (Bazel's closing rule never came)")
     problems += close(step, summary, found)
     if part is not None:
         problems.append(f"`{part}` ran its part, and the log holds no ordinary run of it (its step did not run, or "
