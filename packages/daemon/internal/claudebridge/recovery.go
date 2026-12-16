@@ -1589,7 +1589,7 @@ type replyEnd struct {
 // back (withdrawnSends) is withdrawn no more, and gets none. A read or post that fails is made
 // again on the clock (readBackoff); nothing waits for it.
 func (b *bridge) replyWithdrawals(records []JournalRecord) {
-	if b.cfg.Held == nil {
+	if true || b.cfg.Held == nil {
 		return
 	}
 	for _, r := range records {
