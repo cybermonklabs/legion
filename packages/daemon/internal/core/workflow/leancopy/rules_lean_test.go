@@ -358,6 +358,7 @@ var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.PullRequestRules.covers_not_own",
 	"Workflow.PullRequestRules.covers_unjudged",
 	"Workflow.PullRequestRules.covers_untold",
+	"Workflow.PullRequestRules.own_iff",
 	"Workflow.pull_request_event_rule",
 	"Workflow.rule_determines")
 
@@ -399,6 +400,79 @@ func TestLean_PullRequestRules_pull_request_event_rule(t *testing.T) {
 
 func TestLean_PullRequestRules_rule_determines(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.rule_determines")
+}
+
+func TestLean_PullRequestRules_own_iff(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.own_iff")
+}
+
+var s1WorkflowPullRequestOwn = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestOwn",
+	"Workflow.PullRequestOwn.own_only",
+	"Workflow.PullRequestOwn.changes_only_own",
+	"Workflow.PullRequestOwn.case_own",
+	"Workflow.PullRequestOwn.case_foreign_number",
+	"Workflow.PullRequestOwn.case_foreign_repo",
+	"Workflow.PullRequestOwn.case_stale_head",
+	"Workflow.PullRequestOwn.case_stale_head_untold",
+	"Workflow.PullRequestOwn.case_closed",
+	"Workflow.PullRequestOwn.case_none_recorded")
+
+func TestLean_PullRequestOwn_own_only(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.own_only")
+}
+
+func TestLean_PullRequestOwn_changes_only_own(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.changes_only_own")
+}
+
+func TestLean_PullRequestOwn_case_own(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.case_own")
+}
+
+func TestLean_PullRequestOwn_case_foreign_number(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.case_foreign_number")
+}
+
+func TestLean_PullRequestOwn_case_foreign_repo(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.case_foreign_repo")
+}
+
+func TestLean_PullRequestOwn_case_stale_head(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.case_stale_head")
+}
+
+func TestLean_PullRequestOwn_case_stale_head_untold(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.case_stale_head_untold")
+}
+
+func TestLean_PullRequestOwn_case_closed(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.case_closed")
+}
+
+func TestLean_PullRequestOwn_case_none_recorded(t *testing.T) {
+	s1WorkflowPullRequestOwn.Check(t, "Workflow.PullRequestOwn.case_none_recorded")
+}
+
+var s1WorkflowFaultsPullRequestTrustsOwn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PullRequestTrustsOwn",
+	"Workflow.Faults.PullRequestTrustsOwn.trusting_other",
+	"Workflow.Faults.PullRequestTrustsOwn.control",
+	"Workflow.Faults.PullRequestTrustsOwn.refutes",
+	"Workflow.Faults.PullRequestTrustsOwn.refutes_rule")
+
+func TestLean_Faults_PullRequestTrustsOwn_trusting_other(t *testing.T) {
+	s1WorkflowFaultsPullRequestTrustsOwn.Check(t, "Workflow.Faults.PullRequestTrustsOwn.trusting_other")
+}
+
+func TestLean_Faults_PullRequestTrustsOwn_control(t *testing.T) {
+	s1WorkflowFaultsPullRequestTrustsOwn.Check(t, "Workflow.Faults.PullRequestTrustsOwn.control")
+}
+
+func TestLean_Faults_PullRequestTrustsOwn_refutes(t *testing.T) {
+	s1WorkflowFaultsPullRequestTrustsOwn.Check(t, "Workflow.Faults.PullRequestTrustsOwn.refutes")
+}
+
+func TestLean_Faults_PullRequestTrustsOwn_refutes_rule(t *testing.T) {
+	s1WorkflowFaultsPullRequestTrustsOwn.Check(t, "Workflow.Faults.PullRequestTrustsOwn.refutes_rule")
 }
 
 var r3WorkflowSettlePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",

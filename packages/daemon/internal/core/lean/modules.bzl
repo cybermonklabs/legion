@@ -482,6 +482,7 @@ MODULES = {
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
+        "Cores.Workflow.Faults.DoneInputsWait",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.L15",
@@ -492,6 +493,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
         "Cores.Workflow.Faults.PullRequestIgnored",
+        "Cores.Workflow.Faults.PullRequestTrustsOwn",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
@@ -521,6 +523,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.PullRequestMergeWitness",
+        "Cores.Workflow.PullRequestOwn",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
         "Cores.Workflow.Rows.EnterExact",
@@ -532,6 +535,8 @@ MODULES = {
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.Step",
         "Cores.Workflow.Types",
+        "Cores.Workflow.Witnesses.DoneInputs",
+        "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.StationaryMove",
@@ -638,6 +643,10 @@ MODULES = {
     "Cores.Workflow.Faults.DeliveredDiscards": [
         "Cores.Workflow.C5Answers",
     ],
+    "Cores.Workflow.Faults.DoneInputsWait": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.Witnesses.DoneInputs",
+    ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -668,6 +677,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Workflow.Faults.PullRequestTrustsOwn": [
+        "Cores.Workflow.PullRequestOwn",
     ],
     "Cores.Workflow.Faults.QueueReversed": [
         "Cores.Workflow.C5Points",
@@ -790,6 +802,9 @@ MODULES = {
     "Cores.Workflow.PullRequestMergeWitness": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.PullRequestOwn": [
+        "Cores.Workflow.PullRequestRules",
+    ],
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",
     ],
@@ -883,6 +898,12 @@ MODULES = {
     ],
     "Cores.Workflow.Types": [
         "Cores.Core",
+    ],
+    "Cores.Workflow.Witnesses.DoneInputs": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Witnesses.MergedForwardReview": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Witnesses.Restated": [
         "Cores.Workflow.ProofsBase",
