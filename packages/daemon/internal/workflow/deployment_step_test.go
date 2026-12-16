@@ -65,8 +65,8 @@ func stepVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 
 // seedStepsAt writes the plan of key's run whose task a has the steps words, with the type of
 // each role in types stored for it (the plan's rows as a deployment that defines those roles
-// stores them), and its task running at step at, and writes the copy of where those rows put key
-// (standAsRows).
+// stores them), and its task started and running at step at (startsAt), and writes the copy of
+// where those rows put key (standAsRows).
 func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, at int, types map[string]string, words ...string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, generation, words...)
@@ -75,10 +75,7 @@ func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 			t.Fatalf("store the type of %s: %v", role, err)
 		}
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"), stepPlace(at), record.TaskRunning)
-	})
+	startsAt(t, pool, key, generation, "a", stepPlace(at))
 	standAsRows(t, pool, key)
 }
 
@@ -1447,10 +1444,7 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	engine := closingTreeOn(t, pool, "", func(child record.Issue) {
 		seedIssue(t, pool, child)
 		seedStepsPlan(t, pool, child.Key, child.Generation, "implementer")
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, child.Key, child.Generation, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
-		})
+		startsAt(t, pool, child.Key, child.Generation, "a", record.TaskPlace{Kind: record.PlaceMerge})
 		standAsRows(t, pool, child.Key)
 	})
 

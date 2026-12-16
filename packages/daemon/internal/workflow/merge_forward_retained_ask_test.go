@@ -191,11 +191,14 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 					return err
 				}
 				for _, task := range []string{"a", "b"} {
-					if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
+					joins, err := records.StartTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(1), stepClock)
+					if err != nil {
 						return err
 					}
-					if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(1), record.TaskRunning); err != nil {
-						return err
+					if joins > 0 {
+						if err := records.EndJoin(t.Context(), tx, root.Key, root.Generation, task, nil, false); err != nil {
+							return err
+						}
 					}
 				}
 				return nil

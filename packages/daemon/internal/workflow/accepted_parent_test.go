@@ -464,10 +464,7 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 			if tc.steps != nil {
 				seedIssue(t, pool, root)
 				seedStepsPlan(t, pool, "LEGION-208", 1, tc.steps...)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
-				})
+				startsAt(t, pool, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceMerge})
 			}
 			seedAt(t, pool, root, phase.Merging)
 			seedTreeLifecycle(t, pool, "LEGION-208")

@@ -491,10 +491,7 @@ func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
 				t.Fatalf("parse joined steps: %v", err)
 			}
 			seedPlanSteps(t, pool, root.Key, root.Generation, planSteps(plan.BuiltinRoles(), root.Key, root.Generation, "a", parsed))
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskRunning)
-			})
+			startsAt(t, pool, root.Key, root.Generation, "a", stepPlace(2))
 			standAsRows(t, pool, root.Key)
 			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = role || '-2'
 				where issue = $1 and generation = $2 and position in (2, 3)`, root.Key, int64(root.Generation)); err != nil {

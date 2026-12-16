@@ -153,10 +153,7 @@ func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim"})
 			if len(tc.steps) > 0 {
 				seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, tc.steps...)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-				})
+				startsAt(t, pool, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 			}
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
 
