@@ -23,20 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openKnown opens the known-session store on the package's shared NATS server, with a clock the
-// test moves.
+// openKnown opens the known-session store with a clock the test moves, through openKnownOn on a
+// held bus client of the package's shared NATS server (setupHeldNATS): its bucket lookups, its
+// writes with no deadline of their own and its cache wait run to the test's give-up, and the
+// deadlines the bus arms itself for its bucket calls, a leader read's among them, run on a clock
+// nothing moves before then.
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
-	client := setupNATS(t)
-	known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionClock(now))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
-	return known
+	return openKnownOn(t, setupHeldNATS(t).Conn, now)
 }
 
 // matchedIDs is the session ids MatchEach visits for topic, sorted.
@@ -392,7 +386,7 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
 	for _, id := range ids {
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
+		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
