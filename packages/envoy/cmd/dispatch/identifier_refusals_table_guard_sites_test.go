@@ -795,7 +795,7 @@ func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[s
 // inside the window then leaves the window's effects unexamined (endFronts).
 func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
-	if s.Listener == nil || s.natsDisabled {
+	if !s.runsListener() {
 		return
 	}
 	count, at := latestListenerReadyLog(s.Listener.Output.String())

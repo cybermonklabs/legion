@@ -607,7 +607,9 @@ type identifierEffectConfig struct {
 // the log's other calls carry, which either goroutine can send, at most once each
 // (identifierPairMints). Launched applies the spec only to the calls of a window that launched
 // exactly one process (identifierRequestEffectDelta.Launched); elsewhere the log's calls keep their
-// one order.
+// one order. SameKinds applies the spec only where the two sides' logs hold the same calls by kind
+// and count (identifierSameCallKinds); elsewhere both logs keep their one order, so a call one
+// side lacks is named where it falls rather than the other calls being ordered around the gap.
 type identifierConcurrentCalls struct {
 	Log        string
 	Method     string
@@ -621,6 +623,7 @@ type identifierConcurrentCalls struct {
 	Pass       []identifierCallIdentity
 	Mint       identifierCallIdentity
 	Launched   bool
+	SameKinds  bool
 	Source     string
 }
 
@@ -660,7 +663,7 @@ func (c identifierConcurrentCalls) equal(o identifierConcurrentCalls) bool {
 	return c.Log == o.Log && c.Method == o.Method && c.PathPrefix == o.PathPrefix && c.Query == o.Query &&
 		c.Apart == o.Apart && slices.Equal(c.Beside, o.Beside) && c.BesideRest == o.BesideRest &&
 		slices.Equal(c.Sequence, o.Sequence) && slices.Equal(c.Shared, o.Shared) && slices.Equal(c.Pass, o.Pass) &&
-		c.Mint == o.Mint && c.Launched == o.Launched && c.Source == o.Source
+		c.Mint == o.Mint && c.Launched == o.Launched && c.SameKinds == o.SameKinds && c.Source == o.Source
 }
 
 // identifierRankIn is the index in identities of the first identity call is of, -1 where it is of
@@ -15411,6 +15414,41 @@ type identifierStrayCall struct {
 	Detail string
 }
 
+// identifierSameCallKinds reports whether l and r hold the same calls by their kind under spec
+// (identifierCallKindUnder), each kind as many times.
+func identifierSameCallKinds(spec identifierConcurrentCalls, l, r []map[string]any) bool {
+	counts := map[string]int{}
+	for _, call := range l {
+		counts[identifierCallKindUnder(spec, call)]++
+	}
+	for _, call := range r {
+		counts[identifierCallKindUnder(spec, call)]--
+	}
+	for _, n := range counts {
+		if n != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// identifierCallKindUnder is call's kind under spec: the calls spec names, one of its Beside kinds,
+// or else the call's method and escaped path.
+func identifierCallKindUnder(spec identifierConcurrentCalls, call map[string]any) string {
+	method, _ := call["method"].(string)
+	path, _ := call["escaped_path"].(string)
+	query, _ := call["query"].(map[string]any)
+	if _, queried := query[spec.Query]; method == spec.Method && strings.HasPrefix(path, spec.PathPrefix) && (spec.Query == "" || queried) {
+		return "named"
+	}
+	for _, kind := range spec.Beside {
+		if method == kind.Method && strings.HasPrefix(path, kind.PathPrefix) {
+			return "beside " + kind.Method + " " + kind.PathPrefix
+		}
+	}
+	return "other " + method + " " + path
+}
+
 // identifierOrderConcurrent puts each run of calls spec names, which their producer makes at once,
 // in the order of their escaped path and then their whole value, so the two sides' runs are
 // compared as sets. For an Apart spec it moves the calls spec names after the log's other calls
@@ -15784,6 +15822,9 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		}
 	}
 	for _, spec := range cfg.Effects.ConcurrentCalls {
+		if spec.SameKinds && !identifierSameCallKinds(spec, leftCalls[spec.Log], rightCalls[spec.Log]) {
+			continue
+		}
 		applied := 0
 		for _, side := range []struct {
 			name     string
@@ -16332,10 +16373,32 @@ func identifierCommentSendsApart(method, path string) []identifierConcurrentCall
 	}}
 }
 
+var identifierAskRewriteRoute = regexp.MustCompile(`^/api/v[12]/asks/[^/]+/rewrites$`)
+
+// identifierAskRewriteRunApart names the listener calls a person's Rewrite of an ask makes on two
+// goroutines at once: the handler starts the rewrite's run on a goroutine of its own before it
+// answers, and the run reads the asking session's registry entry, while the answer reads the
+// listener's interests in each subject the rewrite's event was stored on, one after another. Each
+// goroutine's calls keep their order; only how the two interleave is not part of what the request
+// does, and a call of neither goroutine's kinds fails. W reads no interests for a write's answer,
+// so its log and another build's hold different calls, which SameKinds leaves in their one order.
+func identifierAskRewriteRunApart(method, path string) []identifierConcurrentCalls {
+	route, _, _ := strings.Cut(path, "?")
+	if method != http.MethodPost || !identifierAskRewriteRoute.MatchString(route) {
+		return nil
+	}
+	return []identifierConcurrentCalls{{
+		Log: "listener", Method: http.MethodGet, PathPrefix: "/v1/interests/", Query: "subject", Apart: true,
+		Beside:    []identifierCallKind{{http.MethodGet, "/v1/registry/"}},
+		SameKinds: true,
+		Source:    "internal/dispatch/api ask_rewrite.go:204 starts the run whose side question reads the registry (rewrite_define.go:55), beside write_recipients.go:274's interests reads in the answer",
+	}}
+}
+
 // identifierRouteConcurrentCalls is every set of calls a request of method and path makes at once
-// (identifierBroadcastLookups, identifierCommentSendsApart).
+// (identifierBroadcastLookups, identifierCommentSendsApart, identifierAskRewriteRunApart).
 func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentCalls {
-	return append(identifierBroadcastLookups(method, path), identifierCommentSendsApart(method, path)...)
+	return slices.Concat(identifierBroadcastLookups(method, path), identifierCommentSendsApart(method, path), identifierAskRewriteRunApart(method, path))
 }
 
 // identifierStartReadingApart names, among an R4 window's GitHub calls, the start reading of the
@@ -17535,6 +17598,71 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if !equal(reads(lWin, role, a, stray, role, b, publish), reads(rWin, role, a, stray, role, b, publish), message) {
 			t.Error("a message's calls, compared in their one order, take no goroutine kinds")
+		}
+	})
+
+	t.Run("an-ask-rewrite's-answer-reads-and-its-run's-registry-read-compare-each-in-its-order-only-between-like-calls", func(t *testing.T) {
+		interests := func(subject string) map[string]any {
+			query := "subject=" + url.QueryEscape(subject)
+			return identifierProbeCall(http.MethodGet, "/v1/interests/", http.StatusOK, &identifierCapturedRequest{
+				Host: "h", EscapedPath: "/v1/interests/", RawQuery: query, RequestURI: "/v1/interests/?" + query,
+				Query: map[string]any{"subject": []any{subject}}, Header: map[string]any{},
+			})
+		}
+		registry, send := call(http.MethodGet, "h", "/v1/registry/0195d1a0-3242-7000-8000-00000000e2e1", nil), call(http.MethodPost, "h", "/v1/messages/send", nil)
+		a, b := interests("notifications.dispatch.issue.A1-1.ask.rewriting"), interests("notifications.dispatch.issue.A1.A1-1.ask.rewriting")
+		reads := func(win identifierTimeWindow, calls ...map[string]any) *identifierRequestEffectDelta {
+			return delta(win, 0, nil, map[string][]map[string]any{"listener": calls}, nil)
+		}
+		routed := func(path string) identifierComparisonConfig {
+			return identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: identifierRouteConcurrentCalls(http.MethodPost, path)}}
+		}
+		compare := func(l, r *identifierRequestEffectDelta, cfg identifierComparisonConfig) identifierComparisonResult {
+			cfg.Mode = compareWToB
+			answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
+				return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: d.Window, RequestEffects: d}
+			}
+			return compareIdentifierAnswersUnrecorded(answer(l), answer(r), cfg)
+		}
+		differsFirst := func(res identifierComparisonResult) bool {
+			return !res.Equal && slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "effect:listener-calls[0].") })
+		}
+		const ask = "/api/v1/asks/304b2552-f65c-48d5-90d3-b1219981985d"
+		rewrite := routed(ask + "/rewrites")
+		l := reads(lWin, a, registry, b)
+		for _, path := range []string{ask + "/rewrites", "/api/v2/asks/304b2552-f65c-48d5-90d3-b1219981985d/rewrites?session=s"} {
+			for _, r := range []*identifierRequestEffectDelta{reads(rWin, registry, a, b), reads(rWin, a, b, registry)} {
+				if !equal(l, r, routed(path)) {
+					t.Fatalf("%s: the answer's interests reads and the run's registry read in another interleaving must compare equal", path)
+				}
+			}
+		}
+		if res := compare(l, reads(rWin, registry, a, b), routed(ask+"/answer")); !differsFirst(res) {
+			t.Fatalf("a route with no such rule must keep its calls' one order and differ at listener-calls[0], so this controls nothing: %v", res.Differences)
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"an-extra-interests-read":                   reads(rWin, a, registry, b, b),
+			"an-extra-registry-read":                    reads(rWin, a, registry, registry, b),
+			"interests-reads-out-of-the-answer's-order": reads(rWin, b, registry, a),
+			"a-call-of-neither-goroutine's-kinds":       reads(rWin, a, registry, b, send),
+		} {
+			if equal(l, r, rewrite) {
+				t.Errorf("%s: must fail", name)
+			}
+		}
+		if equal(reads(lWin, a, registry, b, send), reads(rWin, registry, a, b, send), rewrite) {
+			t.Error("a call of neither goroutine's kinds must fail, though both sides made it")
+		}
+		// W's log holds no interests read: against another build's, the calls it lacks must fail
+		// where they fall, with no concurrent set ordering the rest around them.
+		for name, w := range map[string]*identifierRequestEffectDelta{
+			"w's-registry-read-alone":         reads(lWin, registry),
+			"a-log-lacking-an-interests-read": reads(lWin, registry, a),
+		} {
+			res := compare(w, reads(rWin, a, registry, b), rewrite)
+			if !differsFirst(res) || slices.ContainsFunc(res.Bindings, func(binding identifierBindingRecord) bool { return binding.Kind == "concurrent-set" }) {
+				t.Errorf("%s: a log of other calls must keep its one order and differ at listener-calls[0]: %v", name, res.Differences)
+			}
 		}
 	})
 

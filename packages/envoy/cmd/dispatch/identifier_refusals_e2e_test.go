@@ -2360,7 +2360,7 @@ func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
 
 func (s *identifierRoleStack) awaitListenerReadyReport(t *testing.T) {
 	t.Helper()
-	if s == nil || s.Listener == nil || s.natsDisabled {
+	if !s.runsListener() {
 		return
 	}
 	deadline := time.Now().Add(15 * time.Second)
@@ -2964,6 +2964,36 @@ func identifierListenerReadyOwed(lastReady, now time.Time, readyLead time.Durati
 	}
 	until := lastReady.Add(idRefListenerReadyInterval).Sub(now)
 	return until, until <= readyLead
+}
+
+// runsListener reports whether s runs a listener of its own. That listener publishes its
+// listener_ready reports and its wakes on the stack's stream whether or not Dispatch has NATS
+// (natsDisabled), so every wait for what it publishes asks this.
+func (s *identifierRoleStack) runsListener() bool {
+	return s != nil && s.Listener != nil
+}
+
+// listenerReadyDue is a settle's reading at now of s's next listener_ready report: how far off it
+// is (identifierListenerReadyOwed), the last report it counts from and how many s's listener has
+// logged, both kept on s, and whether a settle with readyLead waits it out. A stack that runs no
+// listener, or a settle with no lead, owes none.
+func (s *identifierRoleStack) listenerReadyDue(now time.Time, readyLead time.Duration) (until time.Duration, readyAt time.Time, count int, owed bool) {
+	if !s.runsListener() || readyLead <= 0 {
+		return 0, time.Time{}, 0, false
+	}
+	s.listenerReadyMu.Lock()
+	if logged, at := latestListenerReadyLog(s.Listener.Output.String()); logged > s.listenerReadyCount {
+		s.listenerReadyCount = logged
+		if !at.IsZero() {
+			s.listenerReadyAt = at
+		} else {
+			s.listenerReadyAt = now
+		}
+	}
+	readyAt, count = s.listenerReadyAt, s.listenerReadyCount
+	s.listenerReadyMu.Unlock()
+	until, owed = identifierListenerReadyOwed(readyAt, now, readyLead)
+	return until, readyAt, count, owed
 }
 
 // identifierListenerReadyInWindow is the failure of a window across which role's listener logged
@@ -4157,25 +4187,11 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				mark("listener_durable", fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
 			}
 		}
-		if s.Listener != nil && !s.natsDisabled && readyLead > 0 {
-			s.listenerReadyMu.Lock()
-			if count, at := latestListenerReadyLog(s.Listener.Output.String()); count > s.listenerReadyCount {
-				s.listenerReadyCount = count
-				if !at.IsZero() {
-					s.listenerReadyAt = at
-				} else {
-					s.listenerReadyAt = time.Now()
-				}
+		if until, readyAt, readyCount, owed := s.listenerReadyDue(time.Now(), readyLead); owed {
+			if readyDeadline := readyAt.Add(idRefListenerReadyInterval + 15*time.Second); readyDeadline.After(deadline) {
+				deadline = readyDeadline
 			}
-			readyAt := s.listenerReadyAt
-			readyCount := s.listenerReadyCount
-			s.listenerReadyMu.Unlock()
-			if until, owed := identifierListenerReadyOwed(readyAt, time.Now(), readyLead); owed {
-				if readyDeadline := readyAt.Add(idRefListenerReadyInterval + 15*time.Second); readyDeadline.After(deadline) {
-					deadline = readyDeadline
-				}
-				mark("listener_ready", fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
-			}
+			mark("listener_ready", fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
 		}
 		if readyLead > 0 {
 			lapse, owed, err := s.agentRelayConfirmationOwed(ctx, readyLead)
@@ -4740,6 +4756,30 @@ func TestIdentifierSettleUnderAWindowsHoldWaitsOutNoListenerReady(t *testing.T) 
 	}
 	if err := identifierListenerReadyInWindow("H", 3, 4); err == nil || !strings.Contains(err.Error(), "H listener logged 1 listener_ready reports inside the window") {
 		t.Errorf("a report logged inside the window does not fail it by name: %v", err)
+	}
+}
+
+// TestIdentifierHookStackSettleWaitsOutItsListenersReport holds the settle that readies a window on
+// a hook stack, whose Dispatch runs without NATS while its listener publishes on the stack's
+// stream, to the listener_ready report that listener owes (listenerReadyDue): one logged 4 min 56 s
+// before the settle is due in 4 s, within the lead of a window of the default bound, as on any
+// stack. A stack that runs no listener owes none.
+func TestIdentifierHookStackSettleWaitsOutItsListenersReport(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 49, 17, 0, time.UTC)
+	last := now.Add(-(4*time.Minute + 56*time.Second))
+	output := &cmdtest.LockedBuffer{}
+	if _, err := fmt.Fprintf(output, "{\"time\":%q,\"level\":\"INFO\",\"msg\":\"legion wake report published\",\"kind\":\"listener_ready\"}\n", last.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	hook := &identifierRoleStack{Role: "W-hook", natsDisabled: true, Listener: &nativeListenerProcess{Process: &cmdtest.Process{Output: output}}}
+	lead := identifierSettleReadyLead(false, identifierWindowSpanBound)
+	until, readyAt, count, owed := hook.listenerReadyDue(now, lead)
+	if !owed || until != 4*time.Second || !readyAt.Equal(last) || count != 1 {
+		t.Fatalf("a hook stack's settle reads owed=%t until=%s from %s (count=%d), want its listener's report due in 4s from %s", owed, until, readyAt, count, last)
+	}
+	if _, _, _, owed := (&identifierRoleStack{Role: "W-hook", natsDisabled: true}).listenerReadyDue(now, lead); owed {
+		t.Error("a stack that runs no listener owes the settle a listener_ready report")
 	}
 }
 
@@ -8028,7 +8068,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 
 // listenerReadyReports counts the listener_ready reports s's listener has logged.
 func (s *identifierRoleStack) listenerReadyReports() int {
-	if s.Listener == nil {
+	if !s.runsListener() {
 		return 0
 	}
 	count, _ := latestListenerReadyLog(s.Listener.Output.String())
@@ -8041,7 +8081,7 @@ func (s *identifierRoleStack) listenerReadyReports() int {
 // wakes have settled once the notification stream's head and the listener's wake report lines
 // have both stood still for identifierWakeSettle.
 func (s *identifierRoleStack) settleListenerWakes(ctx context.Context) error {
-	if s.Listener == nil || s.natsDisabled || s.Probes == nil || s.Probes.NATSJetStream == nil {
+	if !s.runsListener() || s.Probes == nil || s.Probes.NATSJetStream == nil {
 		return nil
 	}
 	from := len(s.Listener.Output.String())
