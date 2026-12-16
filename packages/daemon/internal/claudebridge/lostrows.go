@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -83,6 +84,29 @@ func repairBlocksIn(message json.RawMessage) []repairBlock {
 	}
 	_ = json.Unmarshal(message, &m)
 	return m.Content
+}
+
+// repairContent is what the repair keeps of a transcript row's message content: the id of each
+// tool call it holds and of each call a tool result in it answers. A content that is a string, or
+// nothing, holds neither; the rest of the content is not kept.
+type repairContent struct {
+	calls, results []string
+}
+
+func (c *repairContent) UnmarshalJSON(data []byte) error {
+	var blocks []repairBlock
+	if json.Unmarshal(data, &blocks) != nil {
+		return nil
+	}
+	for _, block := range blocks {
+		switch {
+		case block.Type == "tool_use" && block.ID != "":
+			c.calls = append(c.calls, block.ID)
+		case block.Type == "tool_result" && block.ToolUseID != "":
+			c.results = append(c.results, block.ToolUseID)
+		}
+	}
+	return nil
 }
 
 // observeRow is the observed_row records l, a whole line of Claude Code's stdout read as data,
@@ -246,6 +270,7 @@ func (b *bridge) repairLostRows(j *Journal) {
 		return
 	}
 	targets = append(targets, lost.cutTurns(b, observed, records, file)...)
+	lost.reportUnanswered(b, targets)
 	path := files[file].path
 	var due []string
 	for _, t := range targets {
@@ -553,6 +578,50 @@ func (l *lostRows) observedOf(written string) string {
 func (l *lostRows) report(b *bridge, o JournalRecord, why string) {
 	l.unplaced[o.RowUUID] = true
 	b.log.Printf("the start writes no lost row %s: %s; producer: Claude Code's %s row; sources inspected: the restored transcript and the journal's observed rows; consequence: the view and a resume lack it, and that row fails until it is reviewed", o.RowUUID, why, o.Reason)
+}
+
+// reportUnanswered logs each row the repair writes on an answer whose tool calls no result in the
+// transcript or among the rows it writes answers. Claude Code writes rows for an interrupted tool
+// call when it resumes a turn a kill cut during the call, and never shows them on its stdout, so
+// where their write failed no source keeps them: the row the repair writes rests on the call, or,
+// where the repair ends that turn, its interrupt row stands in their place.
+func (l *lostRows) reportUnanswered(b *bridge, targets []lostRowTarget) {
+	answered := make(map[string]bool)
+	calls := make(map[string][]string)
+	add := func(uuid string, content repairContent) {
+		for _, id := range content.results {
+			answered[id] = true
+		}
+		calls[uuid] = append(calls[uuid], content.calls...)
+	}
+	for _, f := range l.files {
+		for _, r := range f.rows {
+			add(r.UUID, r.Message.Content)
+		}
+	}
+	for _, t := range targets {
+		var row repairRow
+		if json.Unmarshal(t.line, &row) == nil {
+			add(t.uuid, row.Message.Content)
+		}
+	}
+	for _, t := range targets {
+		var open []string
+		for _, id := range calls[t.parent] {
+			if !answered[id] {
+				open = append(open, id)
+			}
+		}
+		if len(open) == 0 {
+			continue
+		}
+		holds := "nothing in their place: the row " + t.uuid + " that the repair writes rests on the call"
+		if t.uuid == interruptRow(t.parent) {
+			holds = "Legion's labelled interrupt row " + t.uuid + " in their place"
+		}
+		b.log.Printf("the start finds rows missing that no source keeps: Claude Code's interrupted-tool rows for call %s of row %s; producer: Claude Code, which writes them when it resumes a turn that a kill cut during a tool call, and never shows them on its stdout; sources inspected: the restored transcript and the journal's observed rows; consequence: the person's view, its reload and history show the call with no result, the resumed agent has no record that the call was interrupted, and the resumed session holds %s; that row fails until it is reviewed",
+			strings.Join(open, ", "), t.parent, holds)
+	}
 }
 
 // reportOrphans logs each row of Claude Code's own whose parent no file holds and no repair wrote:

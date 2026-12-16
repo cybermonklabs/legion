@@ -151,6 +151,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A fold gets a uuid of Legion's own, and an answer whose line names no message id gets a stable display identity in its label, never a made-up message id, so the live view, its reload and history show it.
   A turn that a kill ended before its result gets the interrupt row a Stop leaves after its last row, so the resumed session holds it as stopped.
   A row whose place no source shows is logged with what wrote it, what was read and what the person loses.
+  Claude Code's rows for an interrupted tool call, which it writes when it resumes a turn that a kill cut during the call and never shows on its stdout, have no source: where their write failed, the start logs them the same way, and the resumed session holds nothing in their place, or Legion's interrupt row where the repair ends that turn.
   A turn that holds no hand-over, such as the agent's own turn, is not recorded, so a reload or history no longer shows a step that a kill cut from it.
   The same rules hold as for the stopped turn: no write while a Claude Code process that a hand-over names may still run, a repair owed before it writes and done only once a read of the synced file holds every row after its parent, and a crash between leaves the next start to finish it, writing each row once.
   The journal keeps each such record until a read finds, and a sync covers, its row, and while a repair that names it is owed.

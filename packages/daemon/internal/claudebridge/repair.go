@@ -198,7 +198,8 @@ type repairRow struct {
 	Timestamp   string       `json:"timestamp"`
 	Legion      *repairLabel `json:"legion"`
 	Message     struct {
-		Role string `json:"role"`
+		Role    string        `json:"role"`
+		Content repairContent `json:"content"`
 	} `json:"message"`
 	Attachment struct {
 		Type       string `json:"type"`

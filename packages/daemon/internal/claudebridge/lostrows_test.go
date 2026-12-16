@@ -366,6 +366,43 @@ func TestTheStartReportsARowNoSourcePlaces(t *testing.T) {
 	}
 }
 
+// Claude Code writes rows for an interrupted tool call when it resumes a turn that a kill cut during
+// the call, and never shows them on its stdout. Where their write failed with the next Send's rows,
+// the start writes the Send's rows back on the call, and reports the call's rows as missing once,
+// with their producer, the sources it read, and what the person and the resumed agent lose: the
+// resumed session holds nothing in their place.
+func TestTheStartReportsTheInterruptedToolRowsNoSourceKeeps(t *testing.T) {
+	const killedCall = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a72"
+	lines := observedSeed(t)
+	for _, line := range lines {
+		if line["kind"] == observedRowKind && line["row_uuid"] == dispatchUUID {
+			line["row"] = killedCall
+		}
+	}
+	call := `{"parentUuid":"` + repairParent + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_killed","name":"Bash","input":{"command":"sleep 20"}}]},"uuid":"` +
+		killedCall + `","timestamp":"2026-12-16T09:30:00.000Z"}` + "\n"
+	r := lostRig(t, nil, lines, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+call)
+	})
+	startedOn(r)
+	want := "the start finds rows missing that no source keeps: Claude Code's interrupted-tool rows for call toolu_killed of row " + killedCall +
+		"; producer: Claude Code, which writes them when it resumes a turn that a kill cut during a tool call, and never shows them on its stdout;" +
+		" sources inspected: the restored transcript and the journal's observed rows; consequence: the person's view, its reload and history show" +
+		" the call with no result, the resumed agent has no record that the call was interrupted, and the resumed session holds nothing in their" +
+		" place: the row " + dispatchUUID + " that the repair writes rests on the call; that row fails until it is reviewed"
+	if got := strings.Count(r.log.String(), want); got != 1 {
+		t.Fatalf("the bridge logged the missing rows %d times, want once as %q:\n%s", got, want, r.log)
+	}
+	if strings.Count(r.log.String(), "interrupted-tool rows") != 1 {
+		t.Fatalf("the bridge reported rows of another call:\n%s", r.log)
+	}
+	rows := lostRowsAt(t, rigTranscript(r))
+	if len(rows) < 3 || rows[2].UUID != dispatchUUID || rows[2].ParentUUID != killedCall || rows[2].Legion == nil {
+		t.Fatalf("the transcript holds %+v, want the Send's echo written back on the call", rows)
+	}
+}
+
 // No repair writes under a live Claude Code: while the Claude Code the Send was handed to runs
 // (the test's own process stands for it), the start writes no lost row and says why.
 func TestAStartWritesNoLostRowWhileTheClaudeCodeThatShowedItLives(t *testing.T) {
