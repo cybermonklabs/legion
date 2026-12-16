@@ -319,3 +319,105 @@ func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
 		})
 	}
 }
+
+// TestAMovedArtifactThatIsNoDocumentQueuesItsCommentsAndAsksRepairs holds the move of an artifact
+// that is no document on either side to queueing the repairs of the comment and the ask it owns
+// (migration 20261216053206), in the transaction that marks the old project's partition dirty, so
+// the repairs take their copies out of LABL. meaning_vectors_artifact_changed follows a document's
+// project alone and queues none for such a move. The control runs the same move with
+// meaning_vectors_artifact_hidden disabled: no repair is queued and LABL keeps both copies.
+func TestAMovedArtifactThatIsNoDocumentQueuesItsCommentsAndAsksRepairs(t *testing.T) {
+	t.Parallel()
+	const (
+		artifact = "61616161-6161-4616-8616-616161616161"
+		comment  = "62626262-6262-4626-8626-626262626262"
+		ask      = "63636363-6363-4636-8636-636363636363"
+	)
+	vector := `('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector`
+	for _, control := range []bool{false, true} {
+		name := "the move"
+		if control {
+			name = "control: meaning_vectors_artifact_hidden disabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := context.Background()
+			exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
+			exec("seed the destination", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
+			exec("seed the artifact", `insert into artifacts (id, project_key, slug, name, kind, created_by)
+				values ($1::uuid, 'LABL', 'file', 'File', 'file', '{"kind":"user","id":"alice"}')`, artifact)
+			exec("seed its comment", `insert into comments (id, artifact_id, author, body) values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Comment')`, comment, artifact)
+			exec("seed its ask", `insert into asks (id, artifact_id, author, question) values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Question?')`, ask, artifact)
+			exec("take away the windows the fixture's triggers owed", `delete from embeddings where kind in ('comment_block', 'ask_part')`)
+			for _, w := range []struct{ kind, id string }{{"comment_block", "comment/" + comment + "#b1"}, {"ask_part", "ask/" + ask + "#q"}} {
+				exec("embed "+w.id, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+					values ($1, $2, 'text', 'h', 'h', `+vector+`, 'model', now())`, w.kind, w.id)
+			}
+			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+				t.Fatal(err)
+			}
+			copies := func(project string) int {
+				t.Helper()
+				var n int
+				if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = $1 and owner_id in ($2, $3)`,
+					project, comment, ask).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			if n := copies("LABL"); n != 2 {
+				t.Fatalf("before the move LABL holds %d of the comment's and the ask's copies, want 2", n)
+			}
+			exec("forget the fixture's dirty rows and repairs", `delete from meaning_vectors_dirty; delete from meaning_vectors_owner_repairs`)
+			if control {
+				exec("disable meaning_vectors_artifact_hidden", `alter table artifacts disable trigger meaning_vectors_artifact_hidden`)
+			}
+			exec("move the artifact to MVTO", `update artifacts set project_key = 'MVTO' where id = $1::uuid`, artifact)
+			var queued int
+			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs q
+				where q.owner_id in ('comment/' || $1, 'ask/' || $2)
+				  and exists (select from meaning_vectors_dirty d where d.project_key = 'LABL' and d.xid = q.queued_xid)`, comment, ask).Scan(&queued); err != nil {
+				t.Fatal(err)
+			}
+			repairAll(t, db)
+			if control {
+				if queued != 0 || copies("LABL") != 2 {
+					t.Errorf("control: with the trigger disabled the move queued %d repairs and LABL holds %d copies, want 0 and 2", queued, copies("LABL"))
+				}
+				return
+			}
+			if queued != 2 {
+				t.Errorf("the move queued %d repairs of the comment and the ask in the transaction that marked LABL dirty, want 2", queued)
+			}
+			if l, m := copies("LABL"), copies("MVTO"); l != 0 || m != 2 {
+				t.Errorf("after the repairs LABL holds %d copies and MVTO %d, want 0 and 2", l, m)
+			}
+		})
+	}
+}
+
+// TestARepairOfNoQueuedXidIsWaitedOnByEveryDirtyPartition holds a repair queued before migration
+// 20261215200438, which carries no queued_xid, to being one every dirty partition waits on until
+// it is swept: no transaction names it, so the pass cannot tell whose copies it still has to take
+// out. The control is the same partition once that repair has run: it waits on none.
+func TestARepairOfNoQueuedXidIsWaitedOnByEveryDirtyPartition(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	if index := labelGraph(t, db, nil); index.RepairsPending {
+		t.Fatalf("before the old repair LABL waits on a repair: %+v", index)
+	}
+	execFixture(t, ctx, db, "queue a repair as the release before did", `insert into meaning_vectors_owner_repairs (kind, owner_id, queued_xid)
+		values ('comment_block', 'comment/64646464-6464-4646-8646-646464646464', null)`)
+	if index := labelIndex(t, db); !index.RepairsPending {
+		t.Errorf("with a repair of no queued_xid unswept, LABL (dirty rows %v) waits on no repair", index.Dirty)
+	}
+	repairAll(t, db)
+	if index := labelIndex(t, db); index.RepairsPending {
+		t.Errorf("control: once the old repair ran, LABL still waits on a repair")
+	}
+}

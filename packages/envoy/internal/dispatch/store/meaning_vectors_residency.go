@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +32,8 @@ type MeaningVectorGraph struct {
 // that hid an owner, or a repair that deleted a copy there, whose copies' dead graph entries the
 // partition may still hold. DirtyThrough is the newest xid of those rows, the transaction a VACUUM
 // must be able to see past (CleanMeaningVectorPartition). RepairsPending is whether a repair that
-// the transaction of one of those rows queued has not yet swept the owner's copies (swept_at).
+// the transaction of one of those rows queued, or one queued before migration 20261215200438 with
+// no queued_xid, has not yet swept the owner's copies (swept_at).
 type MeaningVectorIndex struct {
 	Project        string
 	Table          string
@@ -63,14 +63,16 @@ const meaningVectorResidentSQL = `exists (select from public.meaning_vectors_res
 // meaningVectorIndexesSQL lists, smallest first, each named partition of a project that exists
 // whose `<partition>_hnsw` index is valid, ready and live, with its files, whether a pass recorded
 // it, its project's dirty rows, the newest of their xids, and whether a repair that a dirty row's
-// transaction queued is still unswept. $1 null lists every project; a list names the projects to
-// read.
+// transaction queued is still unswept. A repair queued before migration 20261215200438 has no
+// queued_xid, so no transaction names it: every dirty partition waits on it until it is swept. $1
+// null lists every project; a list names the projects to read.
 const meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
        c.oid::bigint, pg_relation_filenode(c.oid)::bigint, x.oid::bigint, pg_relation_filenode(x.oid)::bigint,
        pg_relation_size(c.oid) + coalesce(pg_total_relation_size(c.reltoastrelid), 0) + pg_relation_size(x.oid),
        ` + meaningVectorResidentSQL + `,
-       coalesce(d.ids, '{}'), coalesce(d.through, '0'), coalesce(exists (
-         select from public.meaning_vectors_owner_repairs q where q.queued_xid = any(d.xids) and q.swept_at is null), false)
+       coalesce(d.ids, '{}'), coalesce(d.through, '0'), coalesce(d.ids is not null and exists (
+         select from public.meaning_vectors_owner_repairs q
+          where (q.queued_xid = any(d.xids) or q.queued_xid is null) and q.swept_at is null), false)
   from pg_inherits h
   join pg_class c on c.oid = h.inhrelid
   join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
@@ -269,29 +271,32 @@ func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVe
 }
 
 var (
-	vacuumFinishedPattern = regexp.MustCompile(`^finished vacuuming "[^"]*\.public\.([^".]+)"`)
-	vacuumCutoffPattern   = regexp.MustCompile(`(?m)^removable cutoff: ([0-9]+), which was`)
-	vacuumMissedPattern   = regexp.MustCompile(`(?m)^tuples missed: ([0-9]+) dead`)
+	vacuumFinishedPattern  = regexp.MustCompile(`^finished vacuuming "[^"]*\.public\.([^".]+)"`)
+	vacuumCutoffPattern    = regexp.MustCompile(`(?m)^removable cutoff: ([0-9]+), which was`)
+	vacuumMissedPattern    = regexp.MustCompile(`(?m)^tuples missed: ([0-9]+) dead`)
+	vacuumIndexPassPattern = regexp.MustCompile(`(?m)^index scan (not )?needed: `)
 )
 
 // vacuumRemovableCutoff is the removable cutoff a VACUUM (VERBOSE) of public.<table> reported in
 // its messages, a 32-bit transaction id, and whether it reported one that shows every dead row it
 // could remove removed: none where the report names no cutoff for the table, says it left dead rows
-// on pages it could not lock ("tuples missed"), or says the wraparound failsafe skipped the index
-// pass. PostgreSQL writes the report's lines in the server's lc_messages; one in another language
-// reads as no cutoff.
+// on pages it could not lock ("tuples missed"), or does not say its index pass ran or was not needed
+// ("index scan needed:" or "index scan not needed:"), as where the wraparound failsafe bypassed it
+// ("index scan bypassed by failsafe:"). Every one of those lines is in the table's own INFO report,
+// which reaches the client whatever client_min_messages is. PostgreSQL writes the report's lines in
+// the server's lc_messages; one in another language reads as no cutoff.
 func vacuumRemovableCutoff(reports []string, table string) (uint32, bool) {
 	var cutoff uint32
 	found := false
 	for _, report := range reports {
-		if strings.Contains(report, "bypassing nonessential maintenance") {
-			return 0, false
-		}
 		name := vacuumFinishedPattern.FindStringSubmatch(report)
 		if name == nil || name[1] != table {
 			continue
 		}
 		if missed := vacuumMissedPattern.FindStringSubmatch(report); missed != nil && missed[1] != "0" {
+			return 0, false
+		}
+		if !vacuumIndexPassPattern.MatchString(report) {
 			return 0, false
 		}
 		match := vacuumCutoffPattern.FindStringSubmatch(report)

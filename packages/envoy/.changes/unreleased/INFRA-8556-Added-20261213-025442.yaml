@@ -14,7 +14,10 @@ body: |-
   id, and no search walks that project's graph until the repairs that write queued have swept the
   owner's copies and a pass's VACUUM of the partition reports a removable cutoff past that
   transaction, whatever login's snapshot was open. The migration marks every existing partition
-  dirty. An owner repair copies at most 100 windows a call and keeps its queue row until it copies
+  dirty, and the embeddings triggers that delete a copy whose owner is not readable in its
+  partition mark that partition too (migration 20261216053206), as the owner repair does; a move
+  of an artifact that is no document queues its comments' and asks' repairs. An owner repair
+  copies at most 100 windows a call and keeps its queue row until it copies
   the rest, so a large owner's move finishes within the repair's statement bound. A project
   without a recorded clean graph keeps the meaning half it had before. The search
   shape gets the suffix +vectors when the arms ran. pg_prewarm is created where the login may
