@@ -468,6 +468,9 @@ type server struct {
 	// grant the replaced registration authorised is never recorded after the mint revoked them.
 	controllerMu sync.Mutex
 	tokens       appauth.Source
+	// installed is the controller route's own record of the owners the review App is installed
+	// on (appauth.Installed), which keeps a bundle's read of them for the hour after it.
+	installed *appauth.Installed
 	// served is Options.Served, never nil here: NewServer serves no repository where the caller
 	// hands none.
 	served func(ghrepo.Repository) bool
@@ -602,6 +605,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
 		tokens:                   opts.Tokens,
+		installed:                appauth.NewInstalled(),
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
 		serving:                  serving,

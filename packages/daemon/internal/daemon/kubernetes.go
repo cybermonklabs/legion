@@ -664,7 +664,8 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // bundle (appauth.GitHubBundles, minted as the App the role acts as on its issue, which roleApps,
 // the boot's one reader of a claim's App, names: the App of each role the deployment defines, or
 // of the type of a role the plan of the claim's issue defines, read from the store; a directory
-// for each owner the role's App is installed on, read from GitHub at every bundle, and one for
+// for each owner the role's App is installed on, read from GitHub by a bundle of that App within
+// the hour (appauth.Installed), and one for
 // each owner a configured rename moved a repository away from while served answers the name it
 // moved to is served), with the
 // controller's own bundle beside it

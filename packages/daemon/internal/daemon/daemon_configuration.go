@@ -394,10 +394,11 @@ type plan struct {
 	// installed is the record of the owner accounts each App was last read installed on, made here
 	// rather than inside a runtime factory because more than one reader shares it: the boot's proof
 	// of each App's key writes its own read first (proveAppKeys, appauth.Installed.RecordProof),
-	// the credentials the factory builds write theirs at every bundle (appauth.GitHubCredential,
-	// with the LeftOut record beside it), every launch's addressing reads its own App's owners out
-	// of it (appOwners, daemon.RepositoriesClause), the boot's read until a bundle of the App is
-	// built, and the drift check reads the bundles' reads alone (appauth.GitHubDirs). Never nil: a
+	// the credentials the factory builds write theirs at each bundle that reads GitHub and build
+	// every bundle of the hour after on it (appauth.GitHubCredential, with the LeftOut record
+	// beside it), every launch's addressing reads its own App's owners out of it (appOwners,
+	// daemon.RepositoriesClause), the boot's read until a bundle of the App is built, and the
+	// drift check reads the bundles' reads alone (appauth.GitHubDirs). Never nil: a
 	// daemon with no GitHub Apps proves no key and builds no bundle, so nothing is ever recorded
 	// in it and its addressing names no owner.
 	installed *appauth.Installed

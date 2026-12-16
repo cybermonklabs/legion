@@ -69,9 +69,8 @@ func (t ownerTokens) ReadToken(_ context.Context, role AppRole, owner string) (L
 	return Lease{Token: string(role) + "-read-for-" + strings.ToLower(owner), ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-// installedOn is the owner accounts an App is installed on, which a bundle reads at every build
-// (OwnerInstallations): the daemon's own reader makes a read for each call (InstalledOwners), so
-// this one counts its reads and may be given an owner between two builds. fail is what every
+// installedOn is the owner accounts an App is installed on, which a bundle reads when its App
+// holds no kept read (OwnerInstallations, Installed), and counts those reads. fail is what every
 // read answers instead, which is the bundle's own failure.
 type installedOn struct {
 	mu     sync.Mutex
@@ -101,6 +100,13 @@ func (i *installedOn) InstalledOwners(context.Context, AppRole) ([]string, error
 		return nil, i.fail
 	}
 	return slices.Clone(i.owners), nil
+}
+
+// readCount is how many reads the App's installations were asked for.
+func (i *installedOn) readCount() int {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.reads
 }
 
 // sourceOf is tokens and installs as the one Source a credential takes, which the Manager is by
@@ -252,68 +258,251 @@ func TestGitHubCredentialBundlesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	}
 }
 
-// A bundle reads its App's installations at every build (OwnerInstallations) and keeps no set of
-// its own, so an account the read names is in that build's bundle and one the read no longer
-// names is out of it, with no clock moved, no timer and no restart. The drift check reads the
-// record the last build wrote (Installed), never GitHub, and is handed what that build saw.
+// A bundle keeps its App's installations for an hour (Installed, installedKeep): the first build
+// reads them from GitHub, and every build inside the hour after that read asks GitHub nothing for
+// them, so the credential walk's minute costs one installation list per App an hour, not sixty.
+// An account that installs the App inside that hour is in no bundle until the hour is out, and
+// the first build after it reads GitHub again and holds it. The drift check reads the record the
+// kept read wrote (Installed), never GitHub, so it is handed what every build of that hour saw. A
+// role's bundle and the controller's keep the read alike, since both open with it
+// (installedLayout).
 //
 // The case: the App is installed on two accounts and the rename rule serves one repository of one
 // of them. The bundle holds a directory for each account, one lease each and no repository
-// directory — the served names decide nothing here — and a second build, after GitHub gains a third
-// installation, holds three.
-func TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild(t *testing.T) {
+// directory — the served names decide nothing here. GitHub gains a third installation after the
+// first build: a build 59 minutes after the read still holds two, and a build 61 minutes after it
+// holds three.
+func TestABundleKeepsEachAppsInstallationsForAnHour(t *testing.T) {
+	issue := ghrepo.MustParse("acme/widgets")
+	// The rule serves one repository of one of the two accounts: the other is an owner of the
+	// bundle because the App is installed on it, which the served names say nothing about.
+	served := servesOneOf("acme/widgets")
+	for _, tc := range []struct {
+		name  string
+		role  AppRole
+		repo  ghrepo.Repository
+		build func(Source, *Installed) func() (ghconfig.Bundle, error)
+	}{
+		{"a role's bundle", Implement, issue, func(source Source, installed *Installed) func() (ghconfig.Bundle, error) {
+			credential := GitHubCredential(source, served, ghrepo.Renames{}, installed, NewLeftOut(), RoleApps{}, quietBundleLog())
+			return func() (ghconfig.Bundle, error) {
+				return credential(context.Background(), "", claim.RoleImplementer, issue)
+			}
+		}},
+		{"the controller's bundle", Review, ghrepo.Repository{}, func(source Source, installed *Installed) func() (ghconfig.Bundle, error) {
+			controller := ControllerCredential(source, served, ghrepo.Renames{}, installed, NewLeftOut(), quietBundleLog())
+			return func() (ghconfig.Bundle, error) { return controller(context.Background(), "") }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
+			var stderr bytes.Buffer
+			github := &keyModeGitHub{owners: []string{"acme", "sjawhar"}, slug: "legion-implementer"}
+			github.answer = func(exchange int, body accessTokensBody) (int, string) {
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
+			}
+			tokens := keyModeManager(t, github, &now, &stderr)
+			installed := NewInstalled()
+			installed.now = func() time.Time { return now }
+			build := tc.build(tokens, installed)
+			start := now
+
+			for n, step := range []struct {
+				after time.Duration
+				lists int
+				dirs  []string
+			}{
+				{0, 1, []string{"acme", "sjawhar"}},
+				{59 * time.Minute, 1, []string{"acme", "sjawhar"}},
+				{61 * time.Minute, 2, []string{"acme", "sjawhar", "thirdlabs"}},
+			} {
+				now = start.Add(step.after)
+				bundle, err := build()
+				if err != nil {
+					t.Fatalf("the build %s after the first read: %v", step.after, err)
+				}
+				if lists := github.listReads(); lists != step.lists {
+					t.Errorf("GitHub listed the App's installations %d times by the build %s after the first read, want %d", lists, step.after, step.lists)
+				}
+				if !slices.Equal(bundle.DirNames(), step.dirs) {
+					t.Errorf("the build %s after the first read holds %q, want %q", step.after, bundle.DirNames(), step.dirs)
+				}
+				if dirs := GitHubDirs(served, ghrepo.Renames{}, installed, nil, []AppRole{tc.role}, tc.repo); !slices.Equal(dirs, bundle.DirNames()) {
+					t.Errorf("GitHubDirs after the build %s after the first read = %q, want what that build held %q", step.after, dirs, bundle.DirNames())
+				}
+				if err := bundle.Validate(); err != nil {
+					t.Errorf("the build %s after the first read does not validate: %v", step.after, err)
+				}
+				if n > 0 {
+					continue
+				}
+				if asked := github.exchanges(); len(asked) != 2 {
+					t.Fatalf("%d exchanges, want one lease each: acme's and sjawhar's", len(asked))
+				}
+				for _, text := range github.exchangeTexts() {
+					if strings.Contains(text, "repositor") {
+						t.Errorf("a token request was sent as %s, want no repository named at all: the installation is the whole of the lease", text)
+					}
+				}
+				// GitHub gains an installation once the first build has read the list.
+				github.installOn("thirdlabs")
+			}
+		})
+	}
+}
+
+// A role whose issue is on an account that installed the App inside the hour the bundles keep
+// their read of its installations (Installed) gets that account's directory at once: the issue's
+// own owner is in every bundle built for it whatever the read names (bundleDirs), and its mint
+// finds the installation GitHub lists now. The kept read holds back the new account's directory
+// from the bundles of every other repository for the hour, and never a role's own issue.
+func TestARoleOnAnAccountThatInstalledTheAppInsideTheHourGetsItsOwnDirectoryAtOnce(t *testing.T) {
 	now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
-	github := &keyModeGitHub{owners: []string{"acme", "sjawhar"}, slug: "legion-implementer"}
+	github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
 		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
-	// The rule serves one repository of one of the two accounts: the other is an owner of the
-	// bundle because the App is installed on it, which the served names say nothing about.
-	served := servesOneOf("acme/widgets")
 	installed := NewInstalled()
-	credential := GitHubCredential(tokens, served, ghrepo.Renames{}, installed, NewLeftOut(), RoleApps{}, quietBundleLog())
-	issue := ghrepo.MustParse("acme/widgets")
+	installed.now = func() time.Time { return now }
+	credential := GitHubCredential(tokens, servesOneOf("acme/widgets", "newlabs/gadgets"), ghrepo.Renames{}, installed, NewLeftOut(), RoleApps{}, quietBundleLog())
+	if _, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("acme/widgets")); err != nil {
+		t.Fatalf("the bundle before newlabs installed the App: %v", err)
+	}
+	github.installOn("newlabs")
+	now = now.Add(time.Minute)
 
-	bundle, err := credential(context.Background(), "", claim.RoleImplementer, issue)
+	own, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("newlabs/gadgets"))
 	if err != nil {
-		t.Fatalf("the implementer's bundle: %v", err)
+		t.Fatalf("the bundle of an issue on newlabs a minute after it installed the App: %v", err)
 	}
-	if want := []string{"acme", "sjawhar"}; !slices.Equal(bundle.DirNames(), want) {
-		t.Fatalf("the bundle holds %q, want %q: one directory per owner the App is installed on", bundle.DirNames(), want)
+	if want := []string{"acme", "newlabs"}; !slices.Equal(own.DirNames(), want) || own.Default != "newlabs" {
+		t.Errorf("the bundle of an issue on newlabs holds %q with default %q, want %q served from newlabs", own.DirNames(), own.Default, want)
 	}
-	if asked := github.exchanges(); len(asked) != 2 {
-		t.Fatalf("%d exchanges, want one lease each: acme's and sjawhar's", len(asked))
+	other, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("acme/widgets"))
+	if err != nil {
+		t.Fatalf("the bundle of an issue on acme a minute after newlabs installed the App: %v", err)
 	}
-	for _, text := range github.exchangeTexts() {
-		if strings.Contains(text, "repositor") {
-			t.Errorf("a token request was sent as %s, want no repository named at all: the installation is the whole of the lease", text)
+	if want := []string{"acme"}; !slices.Equal(other.DirNames(), want) {
+		t.Errorf("the bundle of an issue on acme holds %q, want %q: the read the hour's bundles are built on named acme alone", other.DirNames(), want)
+	}
+}
+
+// failedMints is a Source that counts, by owner, every write lease asked of it that it failed.
+type failedMints struct {
+	Source
+	mu     sync.Mutex
+	failed map[string]int
+}
+
+func (f *failedMints) Token(ctx context.Context, role AppRole, owner string) (Lease, error) {
+	lease, err := f.Source.Token(ctx, role, owner)
+	if err != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.failed == nil {
+			f.failed = map[string]int{}
+		}
+		f.failed[strings.ToLower(owner)]++
+	}
+	return lease, err
+}
+
+func (f *failedMints) failures(owner string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failed[owner]
+}
+
+// A kept read of an App's installations (Installed) is dropped the moment a mint finds an
+// installation it names gone: GitHub answers the installation 404, or reads it suspended, and
+// neither is an installation the list that named it would hold. So a removed installation costs
+// the build that finds it one failed mint, the next build reads the installations again and holds
+// no directory for that owner, and the build after that keeps the new read, where every build of
+// the hour would otherwise mint for an owner the App is no longer installed on.
+//
+// The case: the App is installed on acme and globex, and globex's account removes it, or suspends
+// it, after the first build. The leases the first build minted near their expiry 45 minutes on, so
+// the build then mints globex anew and finds it gone; the builds a minute and five minutes after
+// that are inside the hour of the first read.
+func TestAMintThatFindsAKeptInstallationGoneDropsTheKeptRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		remove func(*keyModeGitHub)
+	}{
+		{"uninstalled", func(github *keyModeGitHub) { github.uninstall("globex") }},
+		{"suspended", func(github *keyModeGitHub) { github.suspend("globex") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
+			var stderr bytes.Buffer
+			github := &keyModeGitHub{owners: []string{"acme", "globex"}, slug: "legion-implementer"}
+			github.answer = func(exchange int, body accessTokensBody) (int, string) {
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
+			}
+			mints := &failedMints{Source: keyModeManager(t, github, &now, &stderr)}
+			installed, left := NewInstalled(), NewLeftOut()
+			installed.now = func() time.Time { return now }
+			served := servesOneOf("acme/widgets")
+			issue := ghrepo.MustParse("acme/widgets")
+			credential := GitHubCredential(mints, served, ghrepo.Renames{}, installed, left, RoleApps{}, quietBundleLog())
+			build := func(when string, dirs []string) {
+				t.Helper()
+				bundle, err := credential(context.Background(), "", claim.RoleImplementer, issue)
+				if err != nil {
+					t.Fatalf("the build %s: %v", when, err)
+				}
+				if !slices.Equal(bundle.DirNames(), dirs) {
+					t.Errorf("the build %s holds %q, want %q", when, bundle.DirNames(), dirs)
+				}
+				if got := GitHubDirs(served, ghrepo.Renames{}, installed, left, []AppRole{Implement}, issue); !slices.Equal(got, bundle.DirNames()) {
+					t.Errorf("GitHubDirs after the build %s = %q, want what that build held %q", when, got, bundle.DirNames())
+				}
+			}
+
+			build("before globex's installation went", []string{"acme", "globex"})
+			tc.remove(github)
+			now = now.Add(45 * time.Minute)
+			build("that mints globex anew", []string{"acme"})
+			for _, step := range []struct {
+				when  string
+				after time.Duration
+				lists int
+			}{
+				{"after the failed mint", time.Minute, 1},
+				{"after the read that followed it", 4 * time.Minute, 0},
+			} {
+				lists := github.listReads()
+				now = now.Add(step.after)
+				build(step.when, []string{"acme"})
+				if read := github.listReads() - lists; read != step.lists {
+					t.Errorf("the build %s listed the App's installations %d times, want %d", step.when, read, step.lists)
+				}
+			}
+			if failed := mints.failures("globex"); failed != 1 {
+				t.Errorf("globex's lease failed %d times over the hour, want once: the failed mint drops the kept read", failed)
+			}
+		})
+	}
+}
+
+// A mint refused for an owner the kept read does not name says nothing of that read, and keeps
+// it: the issue here is on other/thing, an account the App is installed on none of, so the
+// role's bundle fails at every build naming that owner, since its default directory cannot be
+// left out, while the read of the App's installations, which named acme alone, stays the one
+// read of the hour. Were such a failure to drop the read, one issue on an account without the
+// App would cost a read of the installations at every refresh.
+func TestAMintRefusedForAnOwnerTheKeptReadDoesNotNameKeepsTheRead(t *testing.T) {
+	installs := installedOnOwners("acme")
+	credential := GitHubCredential(sourceOf(ownerTokens{refuse: "other"}, installs), servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), RoleApps{}, quietBundleLog())
+	for build := 1; build <= 2; build++ {
+		if _, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("other/thing")); !errors.Is(err, ErrNotInstalled) || !strings.Contains(err.Error(), "other") {
+			t.Fatalf("build %d of a bundle whose issue is on an account the App is installed on none of = %v, want ErrNotInstalled naming other", build, err)
 		}
 	}
-	roles := []AppRole{Implement}
-	if dirs := GitHubDirs(served, ghrepo.Renames{}, installed, nil, roles, issue); !slices.Equal(dirs, bundle.DirNames()) {
-		t.Errorf("GitHubDirs = %q, want what the build read %q", dirs, bundle.DirNames())
-	}
-
-	// GitHub gains an installation. Nothing else changes: the clock stands still, the Manager
-	// keeps the two leases it minted, and the next bundle holds the new owner all the same.
-	github.installOn("thirdlabs")
-	bundle, err = credential(context.Background(), "", claim.RoleImplementer, issue)
-	if err != nil {
-		t.Fatalf("the bundle after the App was installed on a third account: %v", err)
-	}
-	if want := []string{"acme", "sjawhar", "thirdlabs"}; !slices.Equal(bundle.DirNames(), want) {
-		t.Errorf("the bundle holds %q, want %q: the installations are read at every build", bundle.DirNames(), want)
-	}
-	if asked := github.exchanges(); len(asked) != 3 {
-		t.Errorf("%d exchanges over the two bundles, want the new owner's lease alone added: %v", len(asked), asked)
-	}
-	if dirs := GitHubDirs(served, ghrepo.Renames{}, installed, nil, roles, issue); !slices.Equal(dirs, bundle.DirNames()) {
-		t.Errorf("GitHubDirs = %q, want what the second build read %q", dirs, bundle.DirNames())
-	}
-	if err := bundle.Validate(); err != nil {
-		t.Errorf("the bundle does not validate: %v", err)
+	if reads := installs.readCount(); reads != 1 {
+		t.Errorf("the App's installations were read %d times over the two builds, want once", reads)
 	}
 }
 

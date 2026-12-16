@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -76,17 +77,21 @@ type RoleCredential func(ctx context.Context, issue string, role claim.Role, rep
 // description (ControllerCredential, Tokens.ReadToken): the two callers differ in the lease they
 // ask for and not at all in the directories they hold.
 //
-// The owners the App is installed on are read at every bundle (source's InstalledOwners, through
-// installedLayout): under the App's JWT GitHub is asked each time, and in token mode the read is
-// the App's token_command's release of every installation, which may be that of a run that
-// finished, with no caller waiting for it, up to finishedRunKeep before the bundle. The daemon
-// keeps no owner set of its own, so an account that installs the App is reachable at the first
-// bundle whose read began after the change, under the App's JWT the next one, and one that
-// removes it stops minting there. A read that fails fails the bundle, naming the App: a bundle
-// built from a set the daemon could not read would narrow or widen a role's reach silently, and
-// failing closed is this rule's whole point (dispatch://INFRA-3136). What it read is recorded in
-// installed for the drift check to compare a pod against (Installed, GitHubDirs), which may call
-// no GitHub of its own.
+// The owners the App is installed on are the ones a bundle build of that App last read, which
+// installed keeps for installedKeep (Installed, installedLayout): a bundle of an App with no kept
+// read reads them (source's InstalledOwners) — under the App's JWT GitHub is asked, and in token
+// mode the read is the App's token_command's release of every installation, which may be that of
+// a run that finished, with no caller waiting for it, up to finishedRunKeep before the bundle —
+// and every bundle of the App built in the hour after is built on that read. So an account that
+// installs the App is reachable at the first bundle whose read began after the change, at most
+// installedKeep later, and one that removes the App, or suspends it, stops minting at the first
+// mint that finds it so, which ends the keep (mintBundle). The issue's own owner is minted
+// whatever the read names (bundleDirs), so a role on a repository of an account that installed
+// the App inside the hour holds that owner's directory all the same. A read that fails fails the
+// bundle, naming the App: a bundle built from a set the daemon could not read would narrow or
+// widen a role's reach silently, and failing closed is this rule's whole point. What was read is
+// recorded in installed for the drift check to compare a pod against (Installed, GitHubDirs),
+// which may call no GitHub of its own.
 //
 // Default is the directory the issue's own repository routes to, which GH_CONFIG_DIR names: the
 // one `legion gh` and `legion git-credential` answer that repository from (ghconfig.RouteDir,
@@ -153,7 +158,7 @@ func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.R
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		return mintBundle(ctx, source, app, role, false, layout.dflt, layout, left, log)
+		return mintBundle(ctx, source, app, role, false, layout.dflt, layout, installed, left, log)
 	}
 }
 
@@ -200,13 +205,11 @@ func memosOver(mint appMint, apps RoleApps) func() *Bundles {
 // It is worth having because a bundle is a function of two things and no more: the App role the
 // claim role runs as on its issue (RoleApps.Of, AppRoleFor) and the repository it is built for.
 // The six roles of an issue pod are therefore two bundles, and a role of the deployment or of the
-// issue's plan shares the bundle of its App's roles, where each build opens with a live read of
-// every page of its App's installations under a fresh JWT (mintAs) — the walk of a
-// twenty-pod project made 120 of those reads a minute where 40 answer every bundle it needs, and a
-// pod's launch made six serial round trips to GitHub before its first role could start.
+// issue's plan shares the bundle of its App's roles, so a pod's launch and a walk build each one
+// once rather than once per role.
 //
-// It is a memo of one walk and no cache: every walk reads GitHub for what its bundles hold, as
-// INFRA-2543 R2 asks, and what stops is one walk asking the same question four times. A build
+// It is a memo of one walk and no cache: every walk builds its bundles again, over the App's
+// installations as the record keeps them (Installed) and the leases its source holds. A build
 // that fails is not kept either, so the walk's next role of that App asks again and fails
 // naming its own role, exactly as it did when every role built its own.
 //
@@ -295,22 +298,27 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if owner != "" && slices.Contains(layout.refused, owner) {
 			return ghconfig.Bundle{}, noDirectoryName(owner)
 		}
-		return mintBundle(ctx, source, appRole, claim.RoleController, true, owner, layout, left, log)
+		return mintBundle(ctx, source, appRole, claim.RoleController, true, owner, layout, installed, left, log)
 	}
 }
 
-// installedLayout is how both credentials open: it reads the owners appRole's App is installed
-// on (InstalledOwners: GitHub asked under the App's JWT, the token_command's release of every
-// installation in token mode), records them in installed for the drift check (Installed), and
-// describes the bundle those owners make for repo (bundleDirs). A read that fails fails the
-// bundle, naming the App and role, the role the bundle is for.
+// installedLayout is how both credentials open: the owners appRole's App is installed on, as
+// installed keeps them (Installed.kept), or, where it keeps none, read now (InstalledOwners:
+// GitHub asked under the App's JWT, the token_command's release of every installation in token
+// mode) and recorded there, and the bundle those owners make for repo (bundleDirs). A read that
+// fails fails the bundle, naming the App and role, the role the bundle is for: a bundle built
+// from a set the daemon could not read would narrow or widen a role's reach without saying so.
 func installedLayout(ctx context.Context, installations OwnerInstallations, appRole AppRole, role claim.Role,
 	served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, repo ghrepo.Repository) (bundleLayout, error) {
-	owners, err := installations.InstalledOwners(ctx, appRole)
-	if err != nil {
-		return bundleLayout{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, role, err)
+	owners, kept := installed.kept(appRole)
+	if !kept {
+		read, err := installations.InstalledOwners(ctx, appRole)
+		if err != nil {
+			return bundleLayout{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, role, err)
+		}
+		installed.record(appRole, read)
+		owners = read
 	}
-	installed.record(appRole, owners)
 	return bundleDirs(owners, served, renames, repo)
 }
 
@@ -388,50 +396,86 @@ func (l *LeftOut) left(dir string, roles []AppRole) bool {
 	return false
 }
 
+// installedKeep is how long a bundle build's read of an App's installations answers every later
+// build of that App (Installed.kept). The credential walks build every live role's bundle each
+// minute, and nothing the daemon hears tells it of an installation the App gains, so this is
+// what bounds how late an account that installs the App reaches a bundle. A removed or suspended
+// installation ends the keep sooner, at the first mint that finds it so (mintBundle).
+const installedKeep = time.Hour
+
 // Installed is the daemon's record of the owner accounts each App was last read installed on
-// (OwnerInstallations), kept as two reads apart: the read of that App's last bundle build
+// (OwnerInstallations), kept as two reads apart: the read a bundle build of that App made
 // (record), and the read the boot's proof of that App's key made (RecordProof). One record per
 // project, made by internal/daemon beside the LeftOut record and handed to the same three, so
-// the drift check has an owner set to compare a pod against without asking GitHub for one, and
-// a launch's addressing has its App's owners from the first launch on.
+// every bundle of an App built within installedKeep of a bundle build's read is built on that read
+// without asking GitHub (kept), the drift check has an owner set to compare a pod against without
+// asking GitHub for one, and a launch's addressing has its App's owners from the first launch on.
 //
-// It is what it says and no more: the installations as the last bundle build of that App read
-// them, which may be a minute old and may have been read for another role of the same App.
-// That is what an honest comparison a pod is replaced on may use, while every bundle makes its
-// own read (InstalledOwners): a pod is a thing of the last launch, so comparing it against the
-// last read is the question the drift check asks, and the bundle a replacement pod is handed is
-// built on the read made for it. The boot's read is no such comparison: no mint has run at boot,
-// so nothing says which of its owners a bundle leaves out (LeftOut, which only a bundle's mint
-// fills), and a set built from it would name an owner whose mint GitHub refuses and read every
-// pod as lacking that owner's directory. So the drift check reads the bundles' reads alone: a
-// role whose App no bundle has built for yet is recorded nothing there, and GitHubDirs then
-// names no directory at all and leaves every pod where it is, as it does for a bundle it cannot
-// describe. The boot's read stands in for a bundle's only where a launch's addressing asks
-// (Owners, AddressingDirs) and no bundle of the App has been built yet.
+// It is what it says and no more: the installations as a bundle build of that App last read
+// them, which may be up to installedKeep old and may have been read for another role of the same
+// App. Every bundle of the App built since is built on that same read, so it is what an honest
+// comparison a pod is replaced on may use: a pod is a thing of the last launch, so comparing it
+// against the read the bundles are built on is the question the drift check asks. The boot's
+// read is no such comparison: no mint has run at boot, so nothing says which of its owners a
+// bundle leaves out (LeftOut, which only a bundle's mint fills), and a set built from it would
+// name an owner whose mint GitHub refuses and read every pod as lacking that owner's directory.
+// So the drift check and the bundles read the bundles' reads alone: a role whose App no bundle
+// has built for yet is recorded nothing there, its first bundle reads GitHub, and GitHubDirs
+// until then names no directory at all and leaves every pod where it is, as it does for a bundle
+// it cannot describe. The boot's read stands in for a bundle's only where a launch's addressing
+// asks (Owners, AddressingDirs) and no bundle of the App has been built yet.
 //
-// A nil record records nothing and answers for nothing, as a nil LeftOut does: the API's
-// controller route builds a bundle of its own per request (internal/api's
-// controllerGitHubCredential), and no pod's projection is ever compared against that one.
+// A nil record records nothing and answers for nothing, as a nil LeftOut does, so every bundle
+// built over it reads GitHub.
 type Installed struct {
 	mu sync.Mutex
 	// owners holds, per App role, the owner accounts that App's last bundle build read,
 	// lowercased and sorted (record).
 	owners map[AppRole][]string
+	// read holds, per App role, when the read in owners was made, while the bundles may still be
+	// built on it (kept, expire).
+	read map[AppRole]time.Time
 	// proved holds, per App role, the owner accounts the boot's proof of that App's key read, in
 	// the same form (RecordProof).
 	proved map[AppRole][]string
+	// now is the clock a read is aged by: time.Now where nil.
+	now func() time.Time
 }
 
 // NewInstalled is a record of nothing: no App has been read yet, so no pod is compared against
 // anything until the first bundle of its Apps is built, whatever the boot's proof records in it.
 func NewInstalled() *Installed {
-	return &Installed{owners: map[AppRole][]string{}, proved: map[AppRole][]string{}}
+	return &Installed{owners: map[AppRole][]string{}, read: map[AppRole]time.Time{}, proved: map[AppRole][]string{}}
+}
+
+func (i *Installed) clock() time.Time {
+	if i.now == nil {
+		return time.Now()
+	}
+	return i.now()
+}
+
+// kept is the owners role's App was read installed on by the bundle build that last read them,
+// and true, while that read is younger than installedKeep and no mint has found it stale since
+// (expire): every bundle of the App built then is built on it, asking GitHub nothing.
+func (i *Installed) kept(role AppRole) ([]string, bool) {
+	if i == nil {
+		return nil, false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	at, held := i.read[role]
+	if !held || !i.clock().Before(at.Add(installedKeep)) {
+		return nil, false
+	}
+	return slices.Clone(i.owners[role]), true
 }
 
 // record holds the owners role's App was read installed on by a bundle's build
-// (installedLayout), replacing what an earlier build's read held: an account that removed the
-// App is gone from the answer at once, as it is from the bundle that read it. It is the one read
-// a pod is compared against (GitHubDirs); the boot's read is RecordProof's.
+// (installedLayout), and when, replacing what an earlier build's read held: an account that
+// removed the App is gone from the answer at once, as it is from the bundle that read it. It is
+// the one read a pod is compared against (GitHubDirs) and the bundles are built on (kept); the
+// boot's read is RecordProof's.
 func (i *Installed) record(role AppRole, owners []string) {
 	if i == nil {
 		return
@@ -441,14 +485,30 @@ func (i *Installed) record(role AppRole, owners []string) {
 	if i.owners == nil {
 		i.owners = map[AppRole][]string{}
 	}
+	if i.read == nil {
+		i.read = map[AppRole]time.Time{}
+	}
 	i.owners[role] = slices.Clone(owners)
+	i.read[role] = i.clock()
+}
+
+// expire ends the keep of role's read, so the next bundle of its App reads GitHub. The read
+// stays what the drift check compares a pod against until that bundle records its own.
+func (i *Installed) expire(role AppRole) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	delete(i.read, role)
 }
 
 // RecordProof holds the owners role's App was read installed on by the boot's proof of its key
 // (internal/daemon's proveAppKeys), which reads the same installations a bundle does, so a
 // launch's addressing has its App's owners from the first launch on (Owners, AddressingDirs). It
-// is kept apart from a bundle's read and is never what a pod is compared against (GitHubDirs):
-// no mint has run yet, so nothing says which of those owners a bundle leaves out.
+// is kept apart from a bundle's read and is never what a pod is compared against (GitHubDirs) nor
+// what a bundle is built on (kept): no mint has run yet, so nothing says which of those owners a
+// bundle leaves out.
 func (i *Installed) RecordProof(role AppRole, owners []string) {
 	if i == nil {
 		return
@@ -461,13 +521,12 @@ func (i *Installed) RecordProof(role AppRole, owners []string) {
 	i.proved[role] = slices.Clone(owners)
 }
 
-// Owners is the owner accounts role's App was installed on when its last bundle was built, or,
-// while no bundle of it has been built, when the boot proved its key (RecordProof), and whether
-// either has read it at all: what internal/daemon tells a launch its own App reaches
-// (daemon.RepositoriesClause), which may be a minute old and may have been read for another role
-// of the same App, as this record's own doc says. It is no set to mint from — a bundle makes its
-// own read at every build (GitHubCredential, InstalledOwners) — and the answer is the record's
-// own slice copied, so a caller that sorts or appends to it moves nothing here.
+// Owners is the owner accounts role's App was installed on when a bundle build of it last read
+// them, or, while no bundle of it has been built, when the boot proved its key (RecordProof), and
+// whether either has read it at all: what internal/daemon tells a launch its own App reaches
+// (daemon.RepositoriesClause), which may be up to installedKeep old and may have been read for
+// another role of the same App, as this record's own doc says. The answer is the record's own
+// slice copied, so a caller that sorts or appends to it moves nothing here.
 func (i *Installed) Owners(role AppRole) ([]string, bool) {
 	if i == nil {
 		return nil, false
@@ -619,17 +678,20 @@ func (d dirLease) mint(ctx context.Context, tokens Tokens, role AppRole) (Lease,
 
 // bundleLayout is a gh bundle as bundleDirs describes it: dirs, every directory it holds with
 // the owner each one's lease is minted on; owners, every owner name the bundle answers for as a
-// set, which a controller's asked-for owner is read against; pairs, the configured renames the
-// bundle routes a request by (ghconfig.Bundle.Pairs); dflt, the directory the issue's own
-// repository routes to by those pairs, which is the bundle's default, or "" for a call naming
-// no repository; and refused, the names among owners that are no directory's
-// (ghconfig.IsOwner), sorted, which dirs leaves out.
+// set, which a controller's asked-for owner is read against; installed, the owners among them the
+// read of the App's installations named, lowercased, which a mint that finds one of them gone
+// says that read is stale by (mintBundle); pairs, the configured renames the bundle routes a
+// request by (ghconfig.Bundle.Pairs); dflt, the directory the issue's own repository routes to by
+// those pairs, which is the bundle's default, or "" for a call naming no repository; and refused,
+// the names among owners that are no directory's (ghconfig.IsOwner), sorted, which dirs leaves
+// out.
 type bundleLayout struct {
-	dirs    []bundleDir
-	owners  map[string]bool
-	pairs   []ghrepo.Rename
-	dflt    string
-	refused []string
+	dirs      []bundleDir
+	owners    map[string]bool
+	installed map[string]bool
+	pairs     []ghrepo.Rename
+	dflt      string
+	refused   []string
 }
 
 // mintOwner is the owner whose installation mints the lease of the directory name: the
@@ -719,7 +781,7 @@ func bundleDirs(installed []string, served func(ghrepo.Repository) bool, renames
 	for _, owner := range installed {
 		owners[strings.ToLower(owner)] = true
 	}
-	layout := bundleLayout{owners: maps.Clone(owners), pairs: moving}
+	layout := bundleLayout{owners: maps.Clone(owners), installed: owners, pairs: moving}
 	for from := range aliases {
 		layout.owners[from] = true
 	}
@@ -842,6 +904,14 @@ func leaveOutReason(err error) string {
 	return ""
 }
 
+// installationGone reports a mint's failure that says the owner's installation serves nothing
+// now: the App is installed on no such account, or the account suspended it. A read of the App's
+// installations names neither (standing), so a read that named the owner is stale.
+func installationGone(err error) bool {
+	var trouble *TransientError
+	return !errors.As(err, &trouble) && (errors.Is(err, ErrNotInstalled) || errors.Is(err, errInstallationSuspended))
+}
+
 // mintBundle is the bundle layout describes: one mint per scope, shared by every directory that
 // holds it, each rendered as gh's two files, with dflt its default directory — the one the
 // caller named, or, for a caller that named none, the first owner the mint answered for, sorted
@@ -874,9 +944,14 @@ func leaveOutReason(err error) string {
 // (LeftOut), so the drift check's own answer (GitHubDirs) names what a bundle built now holds and
 // nothing more.
 //
+// A mint that finds gone an installation the App's read of its installations named
+// (installationGone) ends the keep of that read (Installed.expire), whether the bundle then
+// stands or fails: the next bundle reads the installations again, so a removed installation costs
+// one failed mint rather than one at every bundle of the hour the read is kept for.
+//
 // A layout with no owner at all is an App installed on no account, and no configured rename's
 // owner beside it: runtime.ErrNoGitHubOwner, for both credentials.
-func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.Role, read bool, dflt string, layout bundleLayout, left *LeftOut, log *slog.Logger) (ghconfig.Bundle, error) {
+func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.Role, read bool, dflt string, layout bundleLayout, installed *Installed, left *LeftOut, log *slog.Logger) (ghconfig.Bundle, error) {
 	if len(layout.owners) == 0 {
 		return ghconfig.Bundle{}, fmt.Errorf("the %s App for %s: %w", appRole, role, runtime.ErrNoGitHubOwner)
 	}
@@ -908,6 +983,9 @@ func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.
 		if _, done := minted[key]; !done && failed[key] == nil {
 			rendered, err := dirEntry(ctx, tokens, appRole, hold)
 			if err != nil {
+				if layout.installed[hold.owner] && installationGone(err) {
+					installed.expire(appRole)
+				}
 				named := fmt.Errorf("mint the %s%s App lease for %s on %s: %w", how, appRole, role, hold.owner, err)
 				if (dflt != "" && key == own) || ctx.Err() != nil || leaveOutReason(err) == "" {
 					return ghconfig.Bundle{}, named

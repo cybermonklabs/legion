@@ -137,13 +137,13 @@ type ControllerCredentialResponse struct {
 	ExpiresAt string                               `json:"expiresAt"`
 	Renames   []ControllerRename                   `json:"renames,omitempty"`
 	// Installed is the owner accounts the review App is installed on, lowercased and sorted,
-	// as the one read of GitHub that opened this bundle's build answered them
-	// (appauth.ControllerCredential), so the directories and the installations of one answer
-	// are one moment's. `legion controller start` tells its controller which owners its App
-	// is installed on from it, which Owners cannot say: a bundle also holds a directory for
-	// an owner a configured rename moved a repository away from, where the App may not be
-	// installed, and holds none for an installed owner whose lease GitHub refused. Never
-	// null.
+	// as the read of GitHub this bundle was built on answered them, which the route keeps for
+	// the hour after it (appauth.ControllerCredential, appauth.Installed), so the directories
+	// and the installations of one answer are one read's. `legion controller start` tells its
+	// controller which owners its App is installed on from it, which Owners cannot say: a
+	// bundle also holds a directory for an owner a configured rename moved a repository away
+	// from, where the App may not be installed, and holds none for an installed owner whose
+	// lease GitHub refused. Never null.
 	Installed []string `json:"installed"`
 }
 
@@ -327,14 +327,14 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return
 	}
-	// The owners this build reads the review App installed on are kept for the answer
-	// (ControllerCredentialResponse.Installed) in a record of this request's own, so what the
-	// answer names is the read this bundle was built from and no other caller's. What a mint
-	// found refused is recorded nowhere (appauth.LeftOut): this bundle is built per request
-	// and reaches a `legion controller start` that rewrites its own gh directory every minute,
-	// so no pod's fixed projection is ever compared against it.
-	read := appauth.NewInstalled()
-	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, read, nil, s.log)(r.Context(), req.Default)
+	// The bundle is built on the review App's installations as the route's own record keeps them
+	// (appauth.Installed): read at a request that finds none kept and kept for the hour after,
+	// so a `legion controller start` that rewrites its own gh directory every minute costs one
+	// read of them an hour, and the answer (ControllerCredentialResponse.Installed) names the
+	// read the bundle was built on. The record is the route's and not the daemon's, and what a
+	// mint found refused is recorded nowhere (appauth.LeftOut): no pod's fixed projection is
+	// ever compared against a bundle this route builds.
+	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, s.installed, nil, s.log)(r.Context(), req.Default)
 	switch {
 	case errors.Is(err, runtime.ErrNoGitHubOwner):
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "the review App is installed on no account, so the controller has no GitHub owner")
@@ -358,7 +358,7 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", err.Error())
 		return
 	}
-	installed, _ := read.Owners(app)
+	installed, _ := s.installed.Owners(app)
 	if installed == nil {
 		installed = []string{}
 	}

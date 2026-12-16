@@ -1,6 +1,7 @@
 package appauth
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
@@ -187,6 +190,46 @@ func TestListInstallationsNamesTheSlugTheListCarriesAndReadsGETAppOnlyWhenItCarr
 				t.Errorf("ListInstallations named slug %q after %d reads of GET /app, want %q after %d", listed.Slug, appReads, tc.slug, tc.appReads)
 			}
 		})
+	}
+}
+
+// ListInstallations, the list the daemon's rate reading writes its lines from, asks GitHub at
+// every call while the bundles built over the same Manager keep their read of the App's
+// installations for the hour (Installed): a pass names each installation GitHub lists at that
+// pass, one the account added inside the hour among them, never the bundles' kept read.
+func TestListInstallationsReadsGitHubWhileTheBundlesKeepTheirRead(t *testing.T) {
+	now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
+	var stderr bytes.Buffer
+	github := &keyModeGitHub{owners: []string{"acme", "sjawhar"}, slug: "legion-implementer"}
+	github.answer = func(exchange int, body accessTokensBody) (int, string) {
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
+	}
+	tokens := keyModeManager(t, github, &now, &stderr)
+	installed := NewInstalled()
+	installed.now = func() time.Time { return now }
+	credential := GitHubCredential(tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, installed, NewLeftOut(), RoleApps{}, quietBundleLog())
+	if _, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("acme/widgets")); err != nil {
+		t.Fatalf("the implementer's bundle: %v", err)
+	}
+	github.installOn("thirdlabs")
+
+	for pass := 1; pass <= 2; pass++ {
+		now = now.Add(time.Minute)
+		lists := github.listReads()
+		listed, err := tokens.ListInstallations(context.Background(), Implement)
+		if err != nil {
+			t.Fatalf("ListInstallations of pass %d: %v", pass, err)
+		}
+		owners := make([]string, 0, len(listed.Installations))
+		for _, installation := range listed.Installations {
+			owners = append(owners, installation.Owner)
+		}
+		if want := []string{"acme", "sjawhar", "thirdlabs"}; !slices.Equal(owners, want) {
+			t.Errorf("pass %d listed %q, want %q: GitHub's list at that pass", pass, owners, want)
+		}
+		if read := github.listReads() - lists; read != 1 {
+			t.Errorf("pass %d listed the App's installations %d times, want once", pass, read)
+		}
 	}
 }
 

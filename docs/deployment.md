@@ -188,14 +188,15 @@ the release names every installation.
 Both Apps are public GitHub Apps, so any GitHub account can install them.
 What such an install gives depends on where the daemon gets its tokens.
 A daemon that gets its tokens from the secrets broker through `token_command`, as this runbook configures it, is bounded by the broker: the broker releases a token only for the accounts the profile names, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing.
-A daemon that mints with its own App key counts every installation and keeps no list of owners.
+A daemon that mints with its own App key counts every installation, and keeps the owners a read of an App's installations named for the hour after that read.
 There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that acts as that App (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation), and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
 A plan cannot define a name the deployment already defines; where the deployment defines that name later, the issue keeps its plan's role, and that role's App, until a version of its plan changes it.
-The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
+The daemon builds every bundle of an App on the read of that App's installations it keeps for an hour, so a running pane holds the new directory within an hour of the install, and a launch whose own issue repository is on that account gets that directory at once, since it is in every bundle built for the launch.
+An uninstall costs a pane its directory at the first mint of that owner's lease after the uninstall, at most 40 minutes on, which finds the installation gone and drops the kept read, so the next bundle reads the installations again; until then the directory holds that owner's cached lease, a token GitHub would no longer mint.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for the pane fails, no refresh writes any of its directories, and the pane keeps its last tokens until they expire.
-The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
+The controller's default owner is refused instead, because `ControllerCredential` reads the installations before it mints anything: from the first bundle after the failed mint of that owner's lease, or after the kept read is an hour old, whichever comes first.
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 What an install changes for a running pod is in `docs/kubernetes.md`.
 

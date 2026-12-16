@@ -440,18 +440,20 @@ Pass `--public` only when Legion works repositories under more than one owner: t
 account can install them.
 An install of the Envoy App sends that account's repository events to your listener and adds an
 installation that Dispatch searches.
-An install of a role App counts as every other installation of it does, because the daemon
-keeps no list of owners.
+An install of a role App counts as every other installation of it does: the daemon keeps the
+owners a read of an App's installations named for the hour after that read, and builds every
+bundle of that App in the hour on it.
 An account that installs the implement App gets a directory with that App's write token in the
-gh bundle of every role that acts as that App, from the next bundle the daemon builds: the
-implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the
-issue's plan does not define, and each role of an issue's plan of the type implementation.
+gh bundle of every role that acts as that App, from the first bundle built on a read made after
+the install, within the hour: the implementer, the merger, each role of `roles` whose
+`github_app` is `implement` and that the issue's plan does not define, and each role of an
+issue's plan of the type implementation.
 An install of the review App gives every other role that App's token the same way, and the
 controller its read-only one.
 The account's name joins the owners that each later launch of that App's roles is told in the
 `Legion addressing` line of its prompt.
-Under the tmux runtime a running pane holds the new directory within a minute, at the daemon's
-next refresh.
+Under the tmux runtime a running pane holds the new directory within an hour, at the first
+refresh on such a read.
 Under `runtime: kubernetes` the bundle is each role's Secret, and a pod projects the directories
 of its creation, an issue pod only those that both role Apps' bundles hold.
 So once both role Apps are installed on the account, each live issue pod keeps running without
@@ -459,9 +461,10 @@ that directory: an owner the pod lacks is drift that drains, which opens no upda
 issue's next pod, made after the pod's idle release, projects the new directory.
 The controller's pod runs the review App alone and no round covers it: after the review App's
 install it is replaced at its next launch.
-An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
-account, a pane loses its directory at the next refresh, and a running pod keeps one that the
-daemon refreshes no more.
+An uninstall opens no round and replaces no pod: the first mint of the account's lease after the
+uninstall, at most 40 minutes on, finds the installation gone and drops the kept read, the next
+bundle holds no directory for the account, a pane loses its directory at the refresh after that,
+and a running pod keeps one that the daemon refreshes no more.
 The one exception is the account that holds the role's own issue repository: that directory cannot
 be left out, and its token is that owner's cached lease, which stays in use until its expiry is no
 more than `refreshWindow` (20 minutes) away.
@@ -470,8 +473,9 @@ directories, that one holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner; from then every bundle built
 for that role fails, no refresh writes any of its directories, and the pane or pod keeps its last
 tokens until they expire.
-The controller's default owner is refused at once instead, because `ControllerCredential` reads the
-installations before it mints anything.
+The controller's default owner is refused instead, because `ControllerCredential` reads the
+installations before it mints anything: from the first bundle after the failed mint of that
+owner's lease, or after the kept read is an hour old, whichever comes first.
 All of that is true of a daemon that mints with its own App key (`private_key`,
 `private_key_command` or `private_key_secret`).
 A daemon that takes its tokens from the secrets broker through `token_command` gets a token only

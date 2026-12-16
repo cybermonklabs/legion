@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The daemon keeps each GitHub App's list of installations (`GET /app/installations`) for an
+  hour after a gh bundle reads it, and builds every bundle of that App in the hour on it: the
+  minute's credential refresh of every pod and pane, each launch's gh bundle, the controller's
+  credential and the API's controller route ask GitHub for the list once an hour per App, where
+  each refresh asked every minute. An account that installs a role App reaches the gh bundles
+  within an hour, and a launch whose issue repository is on that account gets that owner's
+  directory at once. A mint that finds an installation the kept list names removed (GitHub's 404)
+  or suspended drops the list, so the next bundle reads it again. The rate reading still lists
+  each App's installations at every pass, and the boot's proof of each App's key still reads them
+  fresh.
+time: 2026-12-16T09:38:44Z
+custom:
+    Issue: INFRA-4192

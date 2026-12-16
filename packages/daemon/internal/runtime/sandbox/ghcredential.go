@@ -89,8 +89,10 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // tick, and a missing cache Secret is skipped in silence.
 // Each available token is written independently of the other. The gh bundles are built once per
 // App role and repository of the tick, through one memo the walk takes from the daemon's source
-// (Options.GitHubBundles), so a tick over an issue pod reads its two Apps' installations and not
-// each of its roles'.
+// (Options.GitHubBundles), so a tick over an issue pod builds its two Apps' bundles and not each
+// of its roles'. Each build takes its App's installations as the daemon's record keeps a bundle's
+// read of them for the hour after it (appauth.Installed), so most ticks ask GitHub nothing for
+// them.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	// mints memoizes this tick's provisioning leases by lower-cased repository — nothing here
 	// knows of a configured repository rename, which the daemon's adapter maps, so Acme/legion

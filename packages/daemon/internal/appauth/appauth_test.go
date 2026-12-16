@@ -1632,6 +1632,10 @@ func TestEveryGitHubCallOfTheStartsMintKeepsGitHubsAnswer(t *testing.T) {
 // every token of a suspended installation.
 // answers, when it is set, answers an owner's exchange itself where it reports that it did:
 // GitHub's trouble and its rate limits, which a test sends one owner alone.
+//
+// gone is the owners whose installation was removed (uninstall): no list names it, and its read
+// and its exchange answer 404, as GitHub answers an installation that is no longer there. lists
+// counts every GET /app/installations GitHub answered.
 type keyModeGitHub struct {
 	mu        sync.Mutex
 	owners    []string
@@ -1646,6 +1650,8 @@ type keyModeGitHub struct {
 	suspended map[string]bool
 	forbids   func(owner string) bool
 	answers   func(w http.ResponseWriter, owner string) bool
+	gone      map[string]bool
+	lists     int
 }
 
 // forbiddenAnswer is the stand-in's 403 to a token request on a suspended installation. Its
@@ -1672,10 +1678,14 @@ func (g *keyModeGitHub) serve(t *testing.T) *httptest.Server {
 		switch {
 		case r.URL.Path == "/app/installations":
 			g.mu.Lock()
-			owners, suspended := slices.Clone(g.owners), g.suspended
+			g.lists++
+			owners, suspended, gone := slices.Clone(g.owners), g.suspended, g.gone
 			g.mu.Unlock()
 			listed := make([]string, 0, len(owners))
 			for i, owner := range owners {
+				if gone[strings.ToLower(owner)] {
+					continue
+				}
 				since := "null"
 				if suspended[strings.ToLower(owner)] {
 					since = `"` + suspendedSince + `"`
@@ -1688,9 +1698,14 @@ func (g *keyModeGitHub) serve(t *testing.T) *httptest.Server {
 			g.mu.Lock()
 			g.bodies = append(g.bodies, body)
 			g.raw = append(g.raw, text)
-			exchange, refuses, suspended, forbids, answers := len(g.bodies), g.refuses, g.suspended, g.forbids, g.answers
+			exchange, refuses, suspended, forbids, answers, gone := len(g.bodies), g.refuses, g.suspended, g.forbids, g.answers, g.gone
 			g.mu.Unlock()
 			owner := g.ownerOf(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"))
+			if gone[owner] {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+				return
+			}
 			if answers != nil && answers(w, owner) {
 				return
 			}
@@ -1711,8 +1726,13 @@ func (g *keyModeGitHub) serve(t *testing.T) *httptest.Server {
 			installation := strings.TrimPrefix(r.URL.Path, "/app/installations/")
 			g.mu.Lock()
 			g.reads = append(g.reads, installation)
-			read, grants, granted, suspended, forbids := len(g.reads), g.grants, g.granted, g.suspended, g.forbids
+			read, grants, granted, suspended, forbids, gone := len(g.reads), g.grants, g.granted, g.suspended, g.forbids, g.gone
 			g.mu.Unlock()
+			if gone[g.ownerOf(installation)] {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+				return
+			}
 			if grants == nil {
 				grants = grantedEverythingAsked
 			}
@@ -1743,6 +1763,39 @@ func (g *keyModeGitHub) installOn(owner string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.owners = append(g.owners, owner)
+}
+
+// uninstall removes the App's installation on owner, as an account uninstalling it does: the
+// next list names it no more, and its read and its exchange answer 404.
+func (g *keyModeGitHub) uninstall(owner string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	gone := maps.Clone(g.gone)
+	if gone == nil {
+		gone = map[string]bool{}
+	}
+	gone[strings.ToLower(owner)] = true
+	g.gone = gone
+}
+
+// suspend has owner's account suspend the App's installation: the next list names it suspended,
+// and its read answers the time it was suspended at.
+func (g *keyModeGitHub) suspend(owner string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	suspended := maps.Clone(g.suspended)
+	if suspended == nil {
+		suspended = map[string]bool{}
+	}
+	suspended[strings.ToLower(owner)] = true
+	g.suspended = suspended
+}
+
+// listReads is how many GET /app/installations GitHub answered.
+func (g *keyModeGitHub) listReads() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.lists
 }
 
 // exchanges is every access_tokens body GitHub was sent, in the order it got them.

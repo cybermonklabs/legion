@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -600,6 +601,67 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 	}
 	if _, array := body["installed"].([]any); !array {
 		t.Errorf("the body's installed = %v, want an array", body["installed"])
+	}
+}
+
+// countedInstalls is refusingTokens over a review App whose installations a test changes between
+// two requests, and which counts how often they are read.
+type countedInstalls struct {
+	refusingTokens
+	mu        sync.Mutex
+	installed []string
+	reads     int
+}
+
+func (c *countedInstalls) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reads++
+	return slices.Clone(c.installed), nil
+}
+
+func (c *countedInstalls) installOn(owner string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.installed = append(c.installed, owner)
+}
+
+func (c *countedInstalls) readCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reads
+}
+
+// The route builds every controller bundle of the hour after a read of the review App's
+// installations on that read (appauth.Installed): `legion controller start` asks it every minute,
+// so GitHub is asked for the installations once, and an account that installs the App inside the
+// hour is in neither the answer's directories nor its `installed`. Control: with the route back on
+// a record of each request's own, the second request reads the installations again and answers
+// globex.
+func TestControllerGitHubCredentialKeepsTheReviewAppsInstallationsForTheHour(t *testing.T) {
+	h := newHarness(t)
+	installs := &countedInstalls{installed: []string{"acme"}}
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Tokens: installs, Served: servesOneOf(),
+	}).Handler
+	secret := h.mintedSecret()
+	for request := 1; request <= 2; request++ {
+		served := h.controllerGitHubCredential(secret)
+		if served.Code != http.StatusOK {
+			t.Fatalf("request %d = %d, want 200; body %s", request, served.Code, served.Body)
+		}
+		var answer ControllerCredentialResponse
+		decodeInto(t, served, &answer)
+		if want := []string{"acme"}; !slices.Equal(slices.Sorted(maps.Keys(answer.Owners)), want) || !slices.Equal(answer.Installed, want) {
+			t.Errorf("request %d answers owners %q and installed %q, want %q in both: the read the hour's bundles are built on",
+				request, slices.Sorted(maps.Keys(answer.Owners)), answer.Installed, want)
+		}
+		installs.installOn("globex")
+	}
+	if reads := installs.readCount(); reads != 1 {
+		t.Errorf("the review App's installations were read %d times over the two requests, want once", reads)
 	}
 }
 

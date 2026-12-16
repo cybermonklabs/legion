@@ -274,11 +274,12 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 // roleApps: a role the plan in force of the issue defines as the App of its type, and any other
 // role the deployment defines as the App its github_app names, plan.deploymentApps) and the
 // controller pane's own (appauth.ControllerCredential), which its refresh asks by the default
-// owner its launch recorded, both built over the owner accounts each App is installed on, which
-// the bundle reads at every build (appauth.Manager.InstalledOwners: from GitHub each time under
-// the App's JWT; in token mode the App's token_command's release of every installation, which may
-// be that of a run that finished up to appauth's finishedRunKeep before) and no repository list
-// bounds, and over the rename rule's answer of whether a repository is served
+// owner its launch recorded, both built over the owner accounts each App is installed on, as a
+// bundle's read of them answered within the hour (appauth.Installed; the read is
+// appauth.Manager.InstalledOwners: from GitHub under the App's JWT; in token mode the App's
+// token_command's release of every installation, which may be that of a run that finished up to
+// appauth's finishedRunKeep before) and no repository list bounds, and over the rename rule's
+// answer of whether a repository is served
 // (p.repositories.servesRepository), with gh, the real gh boot resolved
 // (daemonTools, reads.tools), the one each pane's `legion gh` runs, and the repository each
 // claim's issue works (claimRepository over the workflow's repository), which an adopted pane's
