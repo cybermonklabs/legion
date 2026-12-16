@@ -406,6 +406,8 @@ def tree_checks_targets():
             "//packages/envoy/cmd/dispatch:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",
+            # The module the script builds golangci-lint from.
+            "//tools:pinned_golangci_lint",
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],

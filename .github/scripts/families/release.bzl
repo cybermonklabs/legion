@@ -268,6 +268,8 @@ def release_targets():
             # package.
             "//packages/envoy/infra/internal/natschart:all_files",
             "//scripts:go-third-party-notices.sh",
+            # go-third-party-notices.sh builds go-licenses from it.
+            "//tools:pinned_go_licenses",
         ] + [
             ":release-binaries/%s_%s" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES

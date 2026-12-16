@@ -154,8 +154,10 @@ go_test(
     # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//.github/scripts:fetch_ci_tool",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "//tools:pinned_nats_server_config_reloader",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":gcp"],
@@ -181,6 +183,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -210,7 +213,9 @@ go_test(
     ],
 )
 
-# The tests of gcp_test's //go:build natslive files, in its build with that tag.
+# The tests of gcp_test's //go:build natslive files, in its build with that tag. helm is the
+# declared tool (bazel/tools/defs.bzl), first on PATH, which the tests run where it answers their
+# pinned version.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
@@ -222,6 +227,7 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["helm"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
