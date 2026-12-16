@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -263,4 +264,66 @@ func backendWALBytes(t *testing.T, conn *pgxpool.Conn) int64 {
 		t.Fatalf("read the backend's write-ahead log: %v", err)
 	}
 	return written
+}
+
+// Open hands out a store whose pool hands out wakes that work (store.Pool.Wake), as a serving
+// process's does: one listener hub of the test's own carries every channel the test's wakes name
+// on one connection, named ListenerHubApplication, and signals each wake after its LISTEN and on
+// each NOTIFY on its channel.
+func TestOpenHandsAPoolWhoseWakesWork(t *testing.T) {
+	t.Parallel()
+	database := Open(t)
+	if pids := hubBackends(t, database); len(pids) != 0 {
+		t.Fatalf("a store no wake was taken from holds hub backends %v, want none", pids)
+	}
+	first := database.Pool.Wake("storetest_wake_a")
+	second := database.Pool.Wake("storetest_wake_b")
+	testwait.Receive(t, "the first wake once its LISTEN stands", first)
+	testwait.Receive(t, "the second wake once its LISTEN stands", second)
+	ctx := testwait.Context(t)
+	if pids := hubBackends(t, database); len(pids) != 1 {
+		t.Fatalf("the test's database holds hub backends %v, want the hub's one for both channels", pids)
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify('storetest_wake_a', '')`); err != nil {
+		t.Fatalf("notify: %v", err)
+	}
+	testwait.Receive(t, "the first wake after a NOTIFY on its channel", first)
+}
+
+// DropListenerHub ends the hub's connection and holds its redial until the release: a notification
+// sent meanwhile reaches no wake, and once released the hub listens again on a new backend and
+// signals the wake, the catch-up a loop's missed notification rests on.
+func TestDropListenerHubHoldsTheRedialUntilItsRelease(t *testing.T) {
+	t.Parallel()
+	database := Open(t)
+	wake := database.Pool.Wake("storetest_drop")
+	testwait.Receive(t, "the wake once its LISTEN stands", wake)
+	before := hubBackends(t, database)
+	release := DropListenerHub(t, database)
+	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify('storetest_drop', '')`); err != nil {
+		t.Fatalf("notify: %v", err)
+	}
+	select {
+	case <-wake:
+		t.Fatalf("the wake was signalled while the hub's dial was held")
+	default:
+	}
+	release()
+	testwait.Receive(t, "the wake once the hub has listened again", wake)
+	after := hubBackends(t, database)
+	if len(after) != 1 || len(before) != 1 || after[0] == before[0] {
+		t.Fatalf("hub backends before the drop %v and after the release %v, want one each and a new one after", before, after)
+	}
+}
+
+// hubBackends is the backend pid of each connection of database's listener hub.
+func hubBackends(t *testing.T, database *store.Store) []int32 {
+	t.Helper()
+	var pids []int32
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select coalesce(array_agg(pid order by pid), '{}') from pg_stat_activity
+		where datname = current_database() and application_name = $1`, ListenerHubApplication).Scan(&pids); err != nil {
+		t.Fatalf("read the hub's backends: %v", err)
+	}
+	return pids
 }

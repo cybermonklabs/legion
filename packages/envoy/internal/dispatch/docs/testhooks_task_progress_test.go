@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A pause asked while either the boot round or a later maintenance round holds its publish
+// A pause asked while either the boot round or a later round a wake started holds its publish
 // transaction and the issue's owner lock is asked and not held. Once that round ends and comes
 // to rest, the pause answers; by then the worker holds no transaction and no advisory lock.
 func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
@@ -26,7 +26,7 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 		name, asking, held string
 	}{
 		{"boot", "boot_done=false pause=pausing rounds=0 last=none", "boot_done=true pause=paused rounds=1 last=1:boot:no drift"},
-		{"maintenance", "boot_done=true pause=pausing rounds=1 last=1:boot:no drift", "boot_done=true pause=paused rounds=2 last=2:maintenance:no drift"},
+		{"owed", "boot_done=true pause=pausing rounds=1 last=1:boot:no drift", "boot_done=true pause=paused rounds=2 last=2:owed:no drift"},
 	} {
 		t.Run(round.name, func(t *testing.T) {
 			t.Parallel()
@@ -47,10 +47,10 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 			}
 			loop := runTaskProgressLoop(t, service)
 			testcleanup.Add(t, publish.free)
-			if round.name == "maintenance" {
+			if round.name == "owed" {
 				loop.awaitRounds(t, 1, "the empty boot round to end")
 				key = seedUncountedIssue(t, database, 1, oneOfTwo)
-				loop.tickOnce(t)
+				loop.wake()
 			}
 			testwait.Receive(t, "the round's publish to park", publish.parked)
 
@@ -92,7 +92,7 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 // A resume ends the pause and returns the worker to its wait, and nothing more: it runs no round.
 // An issue left uncounted while the worker was held stays uncounted through the resume, as a
 // second pause shows, held at once because the worker is back at its wait; the round the next
-// maintenance tick starts is the one that counts it.
+// wake starts is the one that counts it.
 func TestATaskProgressResumeRunsNoRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -113,36 +113,21 @@ func TestATaskProgressResumeRunsNoRound(t *testing.T) {
 	requireUncounted(t, database, key)
 
 	resumeWorker(t, service)
-	loop.tickOnce(t)
-	loop.awaitRounds(t, 2, "the loop to end the round its tick ran")
-	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=2 last=2:maintenance:no drift"; got != want {
-		t.Fatalf("after the tick the worker reads %s, want %s", got, want)
+	loop.wake()
+	loop.awaitRounds(t, 2, "the loop to end the round its wake ran")
+	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=2 last=2:owed:no drift"; got != want {
+		t.Fatalf("after the wake the worker reads %s, want %s", got, want)
 	}
 	requireCounted(t, database, key, 1, 2, 1)
 }
 
-// The worker names the maintenance period Deps.TaskProgressMaintenance gave it, the period
-// RunTaskProgressReconciliation ticks at.
-func TestTheTaskProgressWorkerNamesItsMaintenancePeriod(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service, _ := hookedTaskProgressService(t, database, Deps{TaskProgressMaintenance: 3 * time.Second})
-	if got := readWorker(t, service).Maintenance; got != "3s" {
-		t.Fatalf("the worker reads maintenance %s, want 3s", got)
-	}
-}
-
 // A service built without Deps.TestHooks refuses each of the worker's hooks, ErrTestHooksOff, and
-// holds none of their options: whatever Deps.TaskProgressMaintenance names, its loop ticks every
-// taskProgressMaintenance, and it runs its rounds with no worker to record them.
+// runs its rounds with no worker to record them.
 func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{
-		Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger,
-		TaskProgressMaintenance: time.Millisecond,
-	})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	if _, err := service.ReadTaskProgressWorker(); !errors.Is(err, ErrTestHooksOff) {
 		t.Errorf("the read answered %v, want ErrTestHooksOff", err)
@@ -153,18 +138,15 @@ func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	if _, err := service.ResumeTaskProgressWorker(); !errors.Is(err, ErrTestHooksOff) {
 		t.Errorf("the resume answered %v, want ErrTestHooksOff", err)
 	}
-	if got := service.hooks.taskProgressWorker().interval(); got != taskProgressMaintenance {
-		t.Errorf("the loop ticks every %v, want taskProgressMaintenance's %v", got, taskProgressMaintenance)
-	}
 
 	boot := seedUncountedIssue(t, database, 1, oneOfTwo)
 	loop := runTaskProgressLoop(t, service)
 	awaitCounted(t, database, boot, 1, 2, 1)
-	// The boot publish read no remaining drift before committing its count, so only the round
-	// the test's tick starts can count this issue.
-	ticked := seedUncountedIssue(t, database, 2, oneOfTwo)
-	loop.tickOnce(t)
-	awaitCounted(t, database, ticked, 1, 2, 1)
+	// The boot publish found nothing owed left before committing its count, so only the round
+	// the test's wake starts can count this issue.
+	woken := seedUncountedIssue(t, database, 2, oneOfTwo)
+	loop.wake()
+	awaitCounted(t, database, woken, 1, 2, 1)
 }
 
 // One pause at a time: a second is refused while the first is asked, and a resume is refused with

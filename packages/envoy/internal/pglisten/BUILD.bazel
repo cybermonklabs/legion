@@ -21,6 +21,7 @@ go_library(
 go_test(
     name = "pglisten_test",
     srcs = [
+        "export_test.go",
         "hub_test.go",
         "listener_test.go",
         "parallel_rule_test.go",

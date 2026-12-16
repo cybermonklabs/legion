@@ -107,13 +107,6 @@ type Deps struct {
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
-	// TaskProgressMaintenance is how often the task progress reconciliation runs a round after its
-	// boot round (RunTaskProgressReconciliation), in place of taskProgressMaintenance's minute;
-	// zero is that minute. The service reads it only with TestHooks, as the task progress worker's
-	// test hook state (testhooks_task_progress.go), and ignores it without it; cmd/dispatch sets it
-	// only from DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE, which it refuses without
-	// DISPATCH_TEST_HOOKS=1, and a deployment leaves it unset.
-	TaskProgressMaintenance time.Duration
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes (recordEditNotice, RunEditNotices); zero means 30 s.
 	EditNoticeQuiet time.Duration
@@ -1242,7 +1235,6 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
-		service.hooks.taskProgress.maintenance = deps.TaskProgressMaintenance
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker

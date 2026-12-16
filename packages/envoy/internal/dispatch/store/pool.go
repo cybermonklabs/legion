@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // ErrNestedAcquire is the shared pool refusing a second connection to a caller that already
@@ -248,6 +249,9 @@ type Pool struct {
 	horizon      *pgxpool.Pool
 	// sizes is what Sizes answers.
 	sizes PoolSizes
+	// hub is the process's listener hub, which Wake hands each loop's wake out of
+	// (SetListenerHub).
+	hub atomic.Pointer[pglisten.Hub]
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
 	// (healthPool).
@@ -258,6 +262,29 @@ type Pool struct {
 // NewPool wraps an open pgx pool, whose separate pools open at production's sizes.
 func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{pool: pool, sizes: productionPoolSizes}
+}
+
+// SetListenerHub sets the process's one listener hub, from which Wake hands out each loop's wake.
+// A process sets it once, before any loop starts: cmd/dispatch right after it builds the hub, and
+// storetest on every pool it hands out. A second hub panics, since the wakes the first one handed
+// out would never be signalled by the hub the process runs.
+func (p *Pool) SetListenerHub(hub *pglisten.Hub) {
+	if !p.hub.CompareAndSwap(nil, hub) {
+		panic("store: Pool.SetListenerHub called twice; a process has one listener hub")
+	}
+}
+
+// Wake is a wake on channel from the process's listener hub (pglisten.Hub.Wake): signalled once the
+// hub's LISTEN on channel stands, after each notification on it and after each later connection's
+// LISTEN, before or after the hub's Run has started. A loop takes its wake here, in its own package,
+// whenever it starts. It panics where no hub was set (SetListenerHub), a process wired out of
+// order, rather than answer a wake that never fires.
+func (p *Pool) Wake(channel string) <-chan struct{} {
+	hub := p.hub.Load()
+	if hub == nil {
+		panic("store: Pool.Wake(" + channel + ") before Pool.SetListenerHub: the process sets its listener hub before it starts a loop")
+	}
+	return hub.Wake(channel)
 }
 
 // Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
@@ -594,8 +621,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // issue rather than one name: each settle of an issue holds that issue's lease
 // (check-states:<issue>) on a connection of this pool while its computation reads through the
 // shared pool, which a connection of the shared pool held that long could not do
-// (ErrNestedAcquire). Its passes run one at a time on its one goroutine, the background pass that
-// settles a mark whose notification no process received among them, so one connection serves it.
+// (ErrNestedAcquire). Its passes run one at a time on its one goroutine, so one connection serves
+// it.
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:
@@ -829,16 +856,15 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // listenerConnections is how many connections the listener pool dials and hands off at once in
 // production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
 // (outbox/lease.go) and the document rooms' two (Dedicated) - the shared listener hub that room
-// sync and cmd/dispatch's woken background loops are registered on, and the NOTIFY sender, which
-// opens at the first send and then stays open - each held for the life of the process, and the
-// delivery hub's and the event stream relay's, each held only while something subscribes to them.
-// A process nobody streams from and no Delivery page is open on holds three of the five; the
-// count is what it may hold at once, which is why it is no longer named for permanence. The
-// outbox's LISTEN is its own rather than a registration on the hub, as the delivery hub's and the
-// relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
-// inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
-// fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
+// sync and the woken background loops are registered on (SetListenerHub, Wake), and the NOTIFY
+// sender, which opens at the first send and then stays open - each held for the life of the
+// process, and the delivery hub's and the event stream relay's, each held only while something
+// subscribes to them. A process nobody streams from and no Delivery page is open on holds three of
+// the five; the count is what it may hold at once. The outbox's LISTEN is its own rather than a
+// registration on the hub, as the delivery hub's and the relay's are: cmd/dispatch builds the
+// outbox only with NATS, and the LISTEN starts and stops inside outbox.Outbox.Run, where a hub's
+// registration lasts as long as the hub. The test hooks' fan-out (api/test_hooks_fanout.go) holds
+// a sixth under DISPATCH_TEST_HOOKS alone, which production never sets, so it is not counted here.
 const listenerConnections = 5
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at

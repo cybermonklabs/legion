@@ -1,4 +1,4 @@
-package pglisten
+package pglisten_test
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -73,8 +74,8 @@ func newListenerProbe() *listenerProbe {
 // there, so no row waits out an idle period or a backoff on the wall clock. What the backoff is for
 // every caller that sets none is RedialBackoff's own test, and the test of a listener returning
 // while it backs off sets a wait of its own.
-func (p *listenerProbe) listener(dial func(context.Context) (*pgx.Conn, error)) *Listener {
-	return &Listener{
+func (p *listenerProbe) listener(dial func(context.Context) (*pgx.Conn, error)) *pglisten.Listener {
+	return &pglisten.Listener{
 		Dial:     p.dialing(dial),
 		Channels: testChannels,
 		OnConnected: func() {
@@ -142,7 +143,7 @@ func (p *listenerProbe) waitNote(t *testing.T, when string) listenerNote {
 
 // runListener runs listener until the returned cancel is called or the test ends; done closes
 // once Run has returned. The test's cleanup waits for Run to return once its context has ended.
-func runListener(t *testing.T, probe *listenerProbe, listener *Listener) (context.CancelFunc, <-chan struct{}) {
+func runListener(t *testing.T, probe *listenerProbe, listener *pglisten.Listener) (context.CancelFunc, <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -252,7 +253,7 @@ func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listener
 		before := databaseNow(t, database)
 		probe.clock.Set(idleDue)
 		waitForPings(t, database, pid, before, 1)
-		idleDue = idleDue.Add(DefaultListenIdle)
+		idleDue = idleDue.Add(pglisten.DefaultListenIdle)
 	}
 	return idleDue
 }
@@ -412,7 +413,7 @@ func TestTheListenerKeepsAHealthyIdleConnection(t *testing.T) {
 
 	// The LISTEN proved the connection where the fake stands, so the first idle wait ends one
 	// ListenIdle on.
-	idleDue := pingThroughIdlePeriods(t, database, probe, pid, probe.clock.Now().Add(DefaultListenIdle), 3)
+	idleDue := pingThroughIdlePeriods(t, database, probe, pid, probe.clock.Now().Add(pglisten.DefaultListenIdle), 3)
 	probe.clock.AwaitArmedAt(t, "the idle wait after the third ping, on the first connection", idleDue)
 	if dials := probe.dials.Load(); dials != 1 {
 		t.Fatalf("dials after three idle periods = %d, want 1", dials)
@@ -474,20 +475,20 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 	// The LISTEN and the notification proved the connection at start, where the fake stands, so
 	// the idle wait ends one ListenIdle on. Seen armed, it is the read that the listener still
 	// waits on its first connection, the only one it has dialed.
-	idleDue := start.Add(DefaultListenIdle)
+	idleDue := start.Add(pglisten.DefaultListenIdle)
 	fake.AwaitArmedAt(t, "the idle wait on the first connection", idleDue)
 	if dials := probe.dials.Load(); dials != 1 {
 		t.Fatalf("dials before the connection went half-open = %d, want 1: the listener replaced a healthy connection", dials)
 	}
 	proxy.blind()
 	fake.Set(idleDue)
-	pingDue := idleDue.Add(DefaultPingTimeout)
+	pingDue := idleDue.Add(pglisten.DefaultPingTimeout)
 	fake.AwaitArmedAt(t, "the deadline of the ping on the half-open connection", pingDue)
 	fake.Set(pingDue)
 
 	// The backoff, seen armed, is the read that the listener gave the half-open connection up: it
 	// closed that connection before it backed off, and it dials again only once the backoff ends.
-	redialDue := pingDue.Add(listener.backoffFor(1))
+	redialDue := pingDue.Add(pglisten.ListenerBackoffFor(listener, 1))
 	fake.AwaitArmedAt(t, "the backoff before the redial", redialDue)
 	if !first.IsClosed() {
 		t.Fatal("the listener backs off with the half-open connection still open")
@@ -551,7 +552,7 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 	t.Parallel()
 	database := emptyStore(t)
 	probe := newListenerProbe()
-	listener := &Listener{
+	listener := &pglisten.Listener{
 		Dial:     probe.dialing(database.Pool.Listener),
 		Channels: []string{"dispatch_doc_changed"},
 		OnNotify: probe.notify,
@@ -579,7 +580,7 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 			`select coalesce(state, ''), coalesce(query, '') from pg_stat_activity where pid = $1 and datname = current_database()`, int(pid)).Scan(&state, &query); err != nil {
 			t.Fatalf("read the listener's backend %d: %v", pid, err)
 		}
-		return fmt.Sprintf("backend %d %s, last statement %q", pid, state, query), state == "idle" && query == listener.statement()
+		return fmt.Sprintf("backend %d %s, last statement %q", pid, state, query), state == "idle" && query == pglisten.ListenerStatement(listener)
 	})
 	notifyChannel(t, database, "dispatch_doc_changed", "artifact-1")
 	if note := probe.waitNote(t, "a notification on the one channel"); note != (listenerNote{channel: "dispatch_doc_changed", payload: "artifact-1"}) {
@@ -699,14 +700,14 @@ func TestTheListenerBacksOffFromOneSecondToThirtyWithJitter(t *testing.T) {
 		6: 30 * time.Second, 7: 30 * time.Second, 50: 30 * time.Second,
 	} {
 		for range 200 {
-			if wait := RedialBackoff(attempt); wait < base || wait > base+base/2 {
+			if wait := pglisten.RedialBackoff(attempt); wait < base || wait > base+base/2 {
 				t.Fatalf("RedialBackoff(%d) = %v, want within [%v, %v]", attempt, wait, base, base+base/2)
 			}
 		}
 	}
 	waits := map[time.Duration]bool{}
 	for range 50 {
-		waits[RedialBackoff(1)] = true
+		waits[pglisten.RedialBackoff(1)] = true
 	}
 	if len(waits) < 2 {
 		t.Fatalf("RedialBackoff(1) returned %v every time, want jitter", waits)
@@ -740,7 +741,7 @@ func TestAListenerWithNoOnNotifyDropsItsNotificationsAndDoesNotPanic(t *testing.
 
 	probe.clock.Advance(time.Second)
 	notifyChannel(t, database, "dispatch_events", "dropped")
-	idleDue := probe.clock.Now().Add(DefaultListenIdle)
+	idleDue := probe.clock.Now().Add(pglisten.DefaultListenIdle)
 	probe.clock.AwaitArmedAt(t, "the idle wait after the dropped notification, on the first connection", idleDue)
 	idleDue = pingThroughIdlePeriods(t, database, probe, pid, idleDue, 3)
 	probe.clock.AwaitArmedAt(t, "the idle wait after the third ping, on the first connection", idleDue)

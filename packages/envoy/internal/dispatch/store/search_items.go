@@ -363,15 +363,22 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
+// SearchItemsQueueChannel is the Postgres channel a statement that queued at least one row of
+// search_items_queue notifies at its commit, whichever build wrote it (migration
+// 20261216063738_search_items_queue_notify), and that Postgres never delivers for a rollback: the
+// wake of the worker that drains the queue (api.RunSearchItemsWorker).
+const SearchItemsQueueChannel = "dispatch_search_items_owed"
+
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
 //
-// The worker drains every second and drains again at once while a batch comes back full, so the
-// size bounds one batch and not the rate: a burst of writes drains in batches of this size within
-// the same tick. Each item of a batch is one probe of its table's primary key and of the joins
-// its arm makes, and the batch two statements more, the upsert and the delete of what is gone,
-// so 500 keeps one batch's transaction short, and with it the time a fill batch waits behind it
-// on the shared lock. It is a bound and not a measured optimum. It also bounds what a batch holds
-// in memory: each item's text and vector, which for a document is its whole markdown.
+// The worker drains on each notification of the queue, at most once a second, and drains again at
+// once while a batch comes back full, so the size bounds one batch and not the rate: a burst of
+// writes drains in batches of this size within the same pass. Each item of a batch is one probe of
+// its table's primary key and of the joins its arm makes, and the batch two statements more, the
+// upsert and the delete of what is gone, so 500 keeps one batch's transaction short, and with it
+// the time a fill batch waits behind it on the shared lock. It is a bound and not a measured
+// optimum. It also bounds what a batch holds in memory: each item's text and vector, which for a
+// document is its whole markdown.
 const SearchItemsQueueBatch = 500
 
 // drainSearchItemsQueueQuery takes the oldest $1 queue rows and answers the item each names.

@@ -5,11 +5,13 @@
 // The tests are in check_states_publish_test.go (what is published), check_states_settle_test.go
 // (how a settle starts and runs), check_states_subjects_test.go (which heads are subjects, across
 // repositories, links and letter cases), check_states_former_heads_test.go (the former heads of an
-// open pull request) and check_states_ci_test.go (CI from the listener's record).
+// open pull request) and check_states_ci_test.go (CI from the listener's record); the test of when
+// the loop passes is here.
 //
 // Each test drives the settler itself: settleOwed runs its pass until no mark is due, so a test
 // reads the events one write caused before it makes the next. The tests of the loop run it as
-// the server does, through Background.RunCheckStates.
+// the server does, through Background.RunCheckStates, or as run does (loop) where a test reads
+// each of its waits.
 //
 // The settler of every rig is built of the deps of a server of its own on the rig's database
 // (newSettlerServer), whose GitHub client is a stand-in that serves every path, the token's and
@@ -37,8 +39,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -68,7 +72,7 @@ var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 // a test runs is quick to answer; the retry and its ceiling are production's, which the test of a
 // failed read reads back.
 var checkStatesTestSchedule = checkStatesSchedule{
-	minGap: 50 * time.Millisecond, sweep: time.Minute, retry: 30 * time.Second, retryMax: 10 * time.Minute,
+	minGap: 50 * time.Millisecond, retry: 30 * time.Second, retryMax: 10 * time.Minute,
 	fenceWait: 30 * time.Second, fencePoll: 20 * time.Millisecond, batch: 20, rounds: 5,
 }
 
@@ -327,7 +331,7 @@ func dueCheckStateMarks(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// marksOf is how many marks issue holds, due or not.
+// marksOf is how many rows of check_states_owed issue holds, due or not: one at most.
 func marksOf(t *testing.T, database *store.Store, issue string) int {
 	t.Helper()
 	var count int
@@ -340,17 +344,19 @@ func marksOf(t *testing.T, database *store.Store, issue string) int {
 
 // checkStateMark is one row of check_states_owed.
 type checkStateMark struct {
-	id       int64
-	failures int64
-	dueIn    time.Duration
-	dueAt    time.Time
+	id        int64
+	failures  int64
+	dueIn     time.Duration
+	dueAt     time.Time
+	owedSince time.Time
 }
 
-// marksHeld is every mark issue holds, in id order, each with when it falls due from now.
+// marksHeld is every row of check_states_owed issue holds, in id order, each with when it falls
+// due from now.
 func marksHeld(t *testing.T, database *store.Store, issue string) []checkStateMark {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, failures, extract(epoch from due_at - now())::float8, due_at from check_states_owed
+		select id, failures, extract(epoch from due_at - now())::float8, due_at, owed_since from check_states_owed
 		where issue_key = $1 order by id`, issue)
 	if err != nil {
 		t.Fatalf("read the marks of %s: %v", issue, err)
@@ -360,7 +366,7 @@ func marksHeld(t *testing.T, database *store.Store, issue string) []checkStateMa
 	for rows.Next() {
 		var mark checkStateMark
 		var seconds float64
-		if err := rows.Scan(&mark.id, &mark.failures, &seconds, &mark.dueAt); err != nil {
+		if err := rows.Scan(&mark.id, &mark.failures, &seconds, &mark.dueAt, &mark.owedSince); err != nil {
 			t.Fatalf("read a mark of %s: %v", issue, err)
 		}
 		mark.dueIn = time.Duration(seconds * float64(time.Second))
@@ -687,14 +693,14 @@ func (h *holdOnce) await(t *testing.T, what string) {
 	testwait.Receive(t, what+" to reach its hook", h.reached)
 }
 
-// runCheckStatesLoop runs run, a settler's loop, on wake until the test ends or stop is called.
-func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan struct{}), wake <-chan struct{}) (stop func()) {
+// runCheckStatesLoop runs run, a settler's loop, until the test ends or stop is called.
+func runCheckStatesLoop(t *testing.T, run func(ctx context.Context)) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		run(ctx, wake)
+		run(ctx)
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()
@@ -750,4 +756,126 @@ func (r *ciRecordRig) settlerReader() *cistore.Reader {
 		r.t.Fatalf("open the settler's CI reader: %v", err)
 	}
 	return reader
+}
+
+// A settler whose loop holds no mark rests, holding no timer, so it reads check_states_owed again
+// only at a wake or at a due time a mark it read gives. The loop runs as run runs it (loop) on a
+// wake the test signals as the listener hub does, and on a fake clock. After its boot pass, with
+// no mark held, it rests; an hour on its clock then runs no pass, and the wake that follows runs
+// one and rests again. A mark due 2 s on by the database's clock, as a retry or an expiry leaves
+// one, then arms the loop's one timer for that due time at the next wake's pass; once the
+// database's clock has passed the due time and the loop's clock reaches it, the pass that runs
+// settles the mark and the loop rests. Every pass reads owedIssues once, so the passes the run
+// counts are its reads.
+func TestAnIdleSettlerReadsNothingUntilAWakeOrADueTime(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	settleOwed(t, rig)
+	rig.exec(t, `delete from check_states_owed`)
+	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	rig.settler.clock = fake
+	wake := make(chan struct{}, 1)
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return rig.settler.loop(wake) })
+	run.next(t, "the settler's wait before its boot pass")
+	if rest := run.next(t, "the settler's wait after its boot pass"); rest.ok || rest.passes != 1 {
+		t.Fatalf("after a boot pass that found no mark the settler waits %+v, want a rest after one pass", rest)
+	}
+	run.release(t)
+	fake.Advance(time.Hour)
+	wake <- struct{}{}
+	run.next(t, "the settler's wait for the pass the wake owes")
+	if rest := run.next(t, "the settler's wait after the woken pass"); rest.ok || rest.passes != 2 {
+		t.Fatalf("after an hour on its clock and one wake the settler waits %+v, want a rest after two passes: "+
+			"its boot pass and the wake's, and none for the hour", rest)
+	}
+
+	due := leaveMarkDueIn(t, rig, 2*time.Second)
+	wake <- struct{}{}
+	owed := run.next(t, "the settler's wait for the pass the second wake owes")
+	run.release(t)
+	fake.Set(owed.at)
+	armed := run.next(t, "the settler's wait after the pass that read the later mark")
+	if !armed.ok || armed.passes != 3 || !armed.at.After(owed.at) || armed.at.After(owed.at.Add(2*time.Second)) {
+		t.Fatalf("after the pass that read a mark due 2 s on the settler waits %+v, want its timer armed for that due time, "+
+			"2 s after %v at most, after three passes", armed, owed.at)
+	}
+	awaitDatabasePast(t, rig, due)
+	run.release(t)
+	fake.Set(armed.at)
+	if settled := run.next(t, "the settler's wait after the pass at the mark's due time"); settled.ok || settled.passes != 4 {
+		t.Fatalf("both clocks reached the mark's due time and the settler waits %+v, want a rest after four passes", settled)
+	}
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("the pass at the mark's due time left %d marks of %s, want none", left, rig.issue)
+	}
+}
+
+// A mark that falls due by the database's clock after a pass has read the issues that hold a due
+// mark, and before it reads when the next mark falls due, is settled with no write to wake the
+// loop. The loop runs as run runs it (loop), on no wake and on the real clock. Its boot pass reads
+// the issues while the mark is due 2 s on, and is held there (afterOwedIssues) until the
+// database's clock has passed the mark's due time; its read of the next due time then finds the
+// mark already due, so the loop arms its timer for a pass at its gap's end, and that pass settles
+// the mark and rests.
+func TestACheckStatesMarkThatFallsDueDuringAPassIsSettledWithNoWrite(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+	due := leaveMarkDueIn(t, rig, 2*time.Second)
+	read := make(chan []string, 1)
+	proceed := make(chan struct{})
+	var first sync.Once
+	rig.settler.hooks.afterOwedIssues = func(issues []string) {
+		held := false
+		first.Do(func() { held = true })
+		if !held {
+			return
+		}
+		read <- issues
+		select {
+		case <-proceed:
+		case <-t.Context().Done():
+		}
+	}
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return rig.settler.loop(nil) })
+	run.next(t, "the settler's wait before its boot pass")
+	run.release(t)
+	if issues := testwait.Receive(t, "the boot pass to read the issues that hold a due mark", read); len(issues) != 0 {
+		t.Fatalf("the boot pass read %v as holding a due mark, want none: the mark falls due 2 s after it was left", issues)
+	}
+	awaitDatabasePast(t, rig, due)
+	close(proceed)
+	if armed := run.next(t, "the settler's wait after its boot pass"); !armed.ok || armed.passes != 1 {
+		t.Fatalf("after a boot pass whose read of the next due time came once the mark was due the settler waits %+v, "+
+			"want its timer armed for the pass that settles it, after one pass", armed)
+	}
+	if rest := run.next(t, "the settler's wait after the pass the due mark asked for"); rest.ok || rest.passes != 2 {
+		t.Fatalf("after the pass the due mark asked for the settler waits %+v, want a rest after two passes", rest)
+	}
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("the pass the due mark asked for left %d marks of %s, want none", left, rig.issue)
+	}
+}
+
+// leaveMarkDueIn leaves a mark of the rig's issue, which holds none, due in from now on the
+// database's clock, as a retry or an expiry leaves one, and answers its due time.
+func leaveMarkDueIn(t *testing.T, rig *checkStatesRig, in time.Duration) time.Time {
+	t.Helper()
+	var due time.Time
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`insert into check_states_owed (issue_key, due_at) values ($1, clock_timestamp() + make_interval(secs => $2)) returning due_at`,
+		rig.issue, in.Seconds()).Scan(&due); err != nil {
+		t.Fatalf("leave a mark of %s due %s on: %v", rig.issue, in, err)
+	}
+	return due
+}
+
+// awaitDatabasePast waits until the database's clock reads past at.
+func awaitDatabasePast(t *testing.T, rig *checkStatesRig, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "the database's clock to pass "+at.String(), func() (time.Time, bool) {
+		now := databaseNow(t, rig.database.Pool)
+		return now, now.After(at)
+	})
 }

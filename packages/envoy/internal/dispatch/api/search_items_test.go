@@ -9,12 +9,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -307,6 +309,190 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 	})
 }
 
+// wokenLoopWait is one report of a woken loop's Waiting (duty.WokenLoop.Waiting): the moment its
+// one timer is armed for, with ok true, or ok false for a rest, in which it holds no timer and
+// waits for a wake alone; and how many passes the loop had run before it.
+type wokenLoopWait struct {
+	at     time.Time
+	ok     bool
+	passes int64
+}
+
+// wokenLoopRun is a run of a woken loop that counts its passes and reports each wait it is about
+// to make on waits, where the loop stays until the test lets it go on (release, next): so the test
+// reads what the loop did after each pass, and the loop does nothing while the test reads.
+type wokenLoopRun struct {
+	waits  chan wokenLoopWait
+	resume chan struct{}
+	held   bool
+	passes atomic.Int64
+}
+
+// runWokenLoop runs the loop build makes, of the run's own context, as duty.RunWoken runs every
+// loop, with its passes counted and each wait reported (wokenLoopRun), until the test ends, and
+// waits for it to return before the test's own cleanups go on.
+func runWokenLoop(t *testing.T, build func(ctx context.Context) duty.WokenLoop) *wokenLoopRun {
+	t.Helper()
+	run := &wokenLoopRun{waits: make(chan wokenLoopWait), resume: make(chan struct{})}
+	ctx, stop := context.WithCancel(context.Background())
+	loop := build(ctx)
+	pass := loop.Pass
+	loop.Pass = func(ctx context.Context) time.Time {
+		run.passes.Add(1)
+		return pass(ctx)
+	}
+	loop.Waiting = func(at time.Time, ok bool) {
+		select {
+		case run.waits <- wokenLoopWait{at: at, ok: ok, passes: run.passes.Load()}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-run.resume:
+		case <-ctx.Done():
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		duty.RunWoken(store.WithTransactionTracking(ctx), loop)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.Receive(t, "the loop to return", done)
+	})
+	return run
+}
+
+// release lets the loop go on from the wait the test took last, if the loop is held there.
+func (r *wokenLoopRun) release(t *testing.T) {
+	t.Helper()
+	if r.held {
+		testwait.Returns(t, "the loop to go on from its last wait", func() { r.resume <- struct{}{} })
+		r.held = false
+	}
+}
+
+// next lets the loop go on from the wait the test took last, and is its next report: the loop
+// stays at that wait until the test's next call, or the test's end.
+func (r *wokenLoopRun) next(t *testing.T, what string) wokenLoopWait {
+	t.Helper()
+	r.release(t)
+	r.held = true
+	return testwait.Receive(t, what, r.waits)
+}
+
+// A write of a searched item reaches search_items through the notification its queue row's
+// statement sends (store.SearchItemsQueueChannel), and through no timer of the worker's. The
+// worker's loop runs as RunSearchItemsWorker runs it, on its wake of the database's listener hub,
+// with its gap and its retries on the real clock. Its boot pass, and the one pass the hub's LISTEN
+// gives its wake (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer.
+// A comment written on SRCH-1 then wakes it: the pass after it ends in a rest, and the comment's
+// row is in search_items as the live tables give it, which only that pass can have written.
+//
+// Negative controls: with no trigger on search_items_queue (no migration
+// 20261216063738_search_items_queue_notify) no pass comes after the comment, and a worker that
+// drains every second arms a timer after its second pass.
+func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+		return searchItemsWorker(database, database.Pool.Wake(store.SearchItemsQueueChannel), clock.Real())
+	})
+	for {
+		wait := run.next(t, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
+		if wait.passes < 2 {
+			continue
+		}
+		if wait.ok {
+			t.Fatalf("after its boot pass and the pass the hub's LISTEN owed it the worker arms a timer for %v, want a rest: "+
+				"no pass it makes later may come of anything but a notification", wait.at)
+		}
+		break
+	}
+
+	comment := searchItemKey{"comment", uuid.NewString()}
+	searchItemsCommit(t, database, "write a comment on SRCH-1", []searchItemsStatement{insertSearchComment(comment.id, "A comment about the quokka.")})
+	for {
+		wait := run.next(t, "the worker's wait after the comment's notification")
+		if wait.passes < 3 {
+			continue
+		}
+		if wait.ok {
+			t.Fatalf("after the pass the comment's notification woke the worker arms a timer for %v, want a rest", wait.at)
+		}
+		break
+	}
+	const where = `where kind = $1 and id = $2`
+	live, wanted := expectedSearchItems(t, database, where, comment.kind, comment.id)[comment]
+	stored, held := storedSearchItems(t, database, where, comment.kind, comment.id)[comment]
+	if !wanted || !held || stored != live {
+		t.Fatalf("search_items holds %+v (a row: %v) for the comment after the pass its notification woke, want %+v (a row: %v)", stored, held, live, wanted)
+	}
+}
+
+// An idle worker sends no statement: its loop runs as RunSearchItemsWorker runs it, on a wake the
+// test signals as the listener hub does and on a fake clock, and after its boot pass drains an
+// empty queue it rests, holding no timer. An hour on its clock then runs no pass, and the wake
+// that follows runs one, after which it rests again. Every pass begins with a drain transaction,
+// so the passes the run counts are the transactions it opened.
+//
+// Negative control: a worker that drains every second (its pass asking for the next a second on)
+// arms a timer after its boot pass and fails the first rest.
+func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	wake := make(chan struct{}, 1)
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return searchItemsWorker(database, wake, fake) })
+	run.next(t, "the worker's wait before its boot pass")
+	if rest := run.next(t, "the worker's wait after its boot pass"); rest.ok || rest.passes != 1 {
+		t.Fatalf("after its boot pass drained an empty queue the worker waits %+v, want a rest after one pass", rest)
+	}
+	run.release(t)
+	fake.Advance(time.Hour)
+	wake <- struct{}{}
+	run.next(t, "the worker's wait for the pass the wake owes")
+	if rest := run.next(t, "the worker's wait after the woken pass"); rest.ok || rest.passes != 2 {
+		t.Fatalf("after an hour on its clock and one wake the worker waits %+v, want a rest after two passes: "+
+			"its boot pass and the wake's, and none for the hour", rest)
+	}
+}
+
+// A statement that queues a row of search_items_queue notifies store.SearchItemsQueueChannel, and
+// one that queues no row notifies nothing. The wakes are the database's listener hub's; a
+// notification on a marker channel sent after the insert of no row, which the hub's one
+// connection delivers in commit order, says that the insert's commit sent nothing.
+//
+// Negative controls: a statement trigger that notifies without reading its transition table fails
+// the insert of no row, and no trigger fails the insert of one.
+func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	queued := database.Pool.Wake(store.SearchItemsQueueChannel)
+	marker := database.Pool.Wake("search_items_queue_test_marker")
+	testwait.Receive(t, "the queue's wake once its LISTEN stands", queued)
+	testwait.Receive(t, "the marker's wake once its LISTEN stands", marker)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id) select 'issue', 'SRCH-404' where false`); err != nil {
+		t.Fatalf("insert no row into search_items_queue: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify('search_items_queue_test_marker', '')`); err != nil {
+		t.Fatalf("notify the marker: %v", err)
+	}
+	testwait.Receive(t, "the marker after the insert of no row", marker)
+	select {
+	case <-queued:
+		t.Fatal("an insert that queued no row signalled the worker's wake, want no notification")
+	default:
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id) values ('issue', 'SRCH-404')`); err != nil {
+		t.Fatalf("queue a row: %v", err)
+	}
+	testwait.Receive(t, "the worker's wake after an insert that queued a row", queued)
+}
+
 // Every write of a searched item stays off search_items, and the worker brings the table to it:
 // for each of the five kinds, an insert, a change of its text or name, a deletion, and a change of
 // who may see it.
@@ -328,8 +514,8 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 // Negative controls: a kind's trigger dropped (comments_search_items_queue) fails that kind's
 // rows, with no queue row and a row that never comes; a trigger function that also inserts into
 // search_items fails its kind's first write on the lock; a node the row does not name (a document
-// row naming its uuid) fails the visibility row; and a worker that drained every 5 s
-// (searchItemsWorkerInterval) fails the latency, its p95 near 5 s. Each seen failing so.
+// row naming its uuid) fails the visibility row; and a worker whose passes are 5 s apart at least
+// (searchItemsWorkerGap) fails the latency, its p95 near 5 s. Each seen failing so.
 func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	// Not parallel: the latency below is the two seconds at p95 the worker is held to, and a parallel test's load would be in it.
 	database := storetest.Open(t)
@@ -584,8 +770,8 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 	slices.Sort(latencies)
 	rank := func(p float64) time.Duration { return latencies[int(math.Ceil(p*float64(len(latencies))))-1] }
 	p50, p95, worst := rank(0.50), rank(0.95), latencies[len(latencies)-1]
-	t.Logf("%d writes from commit to search_items, with the worker draining every %v: p50 %v, p95 %v, max %v",
-		len(latencies), searchItemsWorkerInterval, p50, p95, worst)
+	t.Logf("%d writes from commit to search_items, the worker's passes %v apart at least: p50 %v, p95 %v, max %v",
+		len(latencies), searchItemsWorkerGap, p50, p95, worst)
 	if p95 > 2*time.Second {
 		t.Errorf("the 95th percentile of a write's way to search_items is %v, past the bound of 2 s", p95)
 	}

@@ -165,10 +165,9 @@ func (s *Service) ProcessID() string {
 }
 
 // RegisterRoomSync registers every room-sync channel on hub, the process's one shared listener,
-// and returns run, which runs the handlers off it. hub must not be running yet (pglisten.Hub
-// takes no registration once Run starts). run does the handlers' work until ctx ends and returns
-// once every one of them has stopped; the caller runs it beside hub.Run. Notifications the hub
-// hears before run starts wait on their lanes for it. It is per-process by design: it serves the
+// and returns run, which runs the handlers off it. run does the handlers' work until ctx ends and
+// returns once every one of them has stopped; the caller runs it beside hub.Run. Notifications the
+// hub hears before run starts wait on their lanes for it. It is per-process by design: it serves the
 // rooms resident in this process, and the hub's connection is this process's membership
 // (roomSyncMembers).
 func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Context)) {

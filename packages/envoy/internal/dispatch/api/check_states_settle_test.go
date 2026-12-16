@@ -1,7 +1,7 @@
 // check_states_settle_test.go holds how a settle starts and runs (check_states.go): two writers
 // and two settlers end with the state Dispatch computes; the background pass settles a mark no
-// wake started, on the production schedule; and a pass with no mark reads no CI record. The rig
-// is check_states_test.go's.
+// write's notification woke, on the production schedule; and a pass with no mark reads no CI
+// record. The rig is check_states_test.go's.
 package api
 
 import (
@@ -9,13 +9,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,11 +27,12 @@ import (
 // mark of ACME-1 is left, and the events of k1 at H1 are yes, no, yes, no and no for fail. The
 // hooks also count A's computes and read the marks each of A's rounds read (dueMarksOf, the read
 // the round has just made, with nothing between): in step 2 A computes twice and publishes nothing
-// while it is held; in step 4 one compute settles the marks of both writes; in step 5 writer 3's
-// mark has the lower id, A's first round reads the mark of k2 alone and its second the mark of
-// writer 3, which the first round left. Each of these is asserted after the step's stored-state
-// comparison, so a fault that changes the step's events still fails at its events first. It fails
-// at main, which has no settler.
+// while it is held; in step 4 writer 2's mark merges into the issue's one row under a new id, and
+// one compute settles both writes; in step 5 writer 3's mark merges into the row A's first round
+// read, after that read, so the row takes a new id that A's delete misses, and A's second round
+// reads the merged row and publishes writer 3's fail. Each of these is asserted after the step's
+// stored-state comparison, so a fault that changes the step's events still fails at its events
+// first.
 func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -116,17 +117,17 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	k1 = append(k1, step...)
 	wantPublishedIsComputed(t, "step 3", rig, "k1", eachHeadH1)
 
-	// 4. Writers 1 and 2 record and retract before any settle: each write leaves its marks, and
-	// one compute reads them all and publishes no event.
+	// 4. Writers 1 and 2 record and retract before any settle: writer 2's mark merges into the row
+	// writer 1's left, under a new id, and one compute reads that row and publishes no event.
 	pass = eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
 	recorded := marksHeld(t, rig.database, rig.issue)
 	if retracted := retractAsPerson(t, rig.handler, pass, "Writer 2 retracts before a settle."); retracted.Code != http.StatusCreated {
 		t.Fatalf("writer 2's third retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
 	both := marksHeld(t, rig.database, rig.issue)
-	if len(recorded) == 0 || len(both) <= len(recorded) {
-		t.Fatalf("step 4: writer 1's record left %d marks of %s and writer 2's retraction %d more, want marks of each before a settle",
-			len(recorded), rig.issue, len(both)-len(recorded))
+	if len(recorded) != 1 || len(both) != 1 || both[0].id == recorded[0].id || !both[0].owedSince.Equal(recorded[0].owedSince) {
+		t.Fatalf("step 4: writer 1's record left the marks %+v of %s and writer 2's retraction %+v, want one row each time, "+
+			"under a new id and owed since the record once the retraction merged into it", recorded, rig.issue, both)
 	}
 	computes.Store(0)
 	read = nil
@@ -141,13 +142,14 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		t.Fatalf("step 4: read the marks A read: %v", readErr)
 	}
 	if n := computes.Load(); n != 1 || len(read) != 1 || !slices.Equal(read[0], markIDs(both)) {
-		t.Fatalf("step 4: A computed %d times over rounds that read the marks %v, want one compute over the marks of both writes, %v", n, read, markIDs(both))
+		t.Fatalf("step 4: A computed %d times over rounds that read the marks %v, want one compute over the merged row, %v", n, read, markIDs(both))
 	}
 
-	// 5. Writer 3's fail of k1, inserted in a transaction held open, draws the lower mark id; the
-	// implementer's pass of k2 commits. A reads the mark of k2 alone, computes and is held while
-	// writer 3 commits, publishes k2, and its next round reads the mark of writer 3, which the
-	// first round left, and publishes k1, no for fail.
+	// 5. Writer 3's fail of k1 is inserted in a transaction held open; the implementer's pass of k2
+	// commits. A reads the issue's row, computes and is held while writer 3 commits, whose mark
+	// merges into that row under a new id; A publishes k2 and deletes the row it read by its id,
+	// which leaves the merged row, and its next round reads the merged row and publishes k1, no for
+	// fail.
 	writer3, err := rig.database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin writer 3: %v", err)
@@ -157,16 +159,10 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		_, err := writer3.Exec(ctx, sql, args...)
 		return err
 	}, "k1", eachHeadH1)
-	// Step 4 left no mark of ACME-1, so the marks writer 3's own transaction sees are its own.
-	var writer3Marks []int64
-	if err := writer3.QueryRow(context.Background(),
-		`select coalesce(array_agg(id order by id), '{}') from check_states_owed where issue_key = $1`, rig.issue).Scan(&writer3Marks); err != nil {
-		t.Fatalf("read writer 3's marks: %v", err)
-	}
 	eachHeadResult(t, rig.handler, rig.issue, "k2", "implementer", "pass", eachHeadH1)
 	k2Marks := markIDs(marksHeld(t, rig.database, rig.issue))
-	if len(writer3Marks) == 0 || len(k2Marks) == 0 || writer3Marks[len(writer3Marks)-1] >= k2Marks[0] {
-		t.Fatalf("step 5: writer 3's marks are %v and the marks of k2's pass %v, want marks of each, writer 3's of the lower ids", writer3Marks, k2Marks)
+	if len(k2Marks) != 1 {
+		t.Fatalf("step 5: the marks of k2's pass are %v, want one row: writer 3's mark merges only at its commit", k2Marks)
 	}
 	computes.Store(0)
 	read = nil
@@ -188,6 +184,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if err := writer3.Commit(context.Background()); err != nil {
 		t.Fatalf("commit writer 3: %v", err)
 	}
+	merged := markIDs(marksHeld(t, rig.database, rig.issue))
 	hold.release()
 	if outcome := <-settled; outcome != [3]bool{true, false, false} {
 		t.Fatalf("A's settle in step 5 answered ran, failed, owed = %v, want a settle that ran and left nothing", outcome)
@@ -200,8 +197,11 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if readErr != nil {
 		t.Fatalf("step 5: read the marks A read: %v", readErr)
 	}
-	if len(read) != 2 || !slices.Equal(read[0], k2Marks) || !slices.Equal(read[1], writer3Marks) {
-		t.Fatalf("step 5: A's rounds read the marks %v, want the marks of k2 alone, %v, then writer 3's, %v, which the first round left", read, k2Marks, writer3Marks)
+	if len(merged) != 1 || merged[0] == k2Marks[0] {
+		t.Fatalf("step 5: once writer 3 committed the marks of %s are %v, want one row under a new id, not %v", rig.issue, merged, k2Marks)
+	}
+	if len(read) != 2 || !slices.Equal(read[0], k2Marks) || !slices.Equal(read[1], merged) {
+		t.Fatalf("step 5: A's rounds read the marks %v, want the row of k2's pass, %v, then the row writer 3's mark merged into, %v", read, k2Marks, merged)
 	}
 	if n := computes.Load(); n != 2 {
 		t.Fatalf("step 5: A computed %d times, want twice: k2's change, then writer 3's", n)
@@ -214,16 +214,16 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 }
 
 // TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass: the loop runs as the server runs it
-// (Background.RunCheckStates) with a wake that nothing signals, as in a process whose listener lost
-// the notification of a write. In the first case it runs on the production schedule as it is
-// (checkStatesProduction, whose sweep is a second): once its first pass has ended with nothing due
-// and the loop waits (duty.WokenLoop.Waiting), the tester records a fail, and the pass at the
-// sweep's due time publishes it within 2 s and leaves no mark. In the second a loop with a sweep
-// of ten minutes starts after the write, as a process starts after a crash, and its first pass
-// publishes it. It fails at main, which has no settler.
+// (Background.RunCheckStates), with its wake from the store's listener hub (store.Pool.Wake). In
+// the first case it runs on the production schedule (checkStatesProduction): once it has run its
+// boot pass and the pass the hub's LISTEN owes it, and rests, the hub's connection is ended and its
+// redial held (storetest.DropListenerHub); the tester's fail, recorded then, notifies no listener
+// and is not settled; once the redial is released the pass the hub's next LISTEN owes the loop
+// publishes it and leaves no mark. In the second the loop starts after the write, as a process
+// starts after a crash, and its first pass publishes it.
 func TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass(t *testing.T) {
 	t.Parallel()
-	t.Run("a write after the loop's first pass, on the production schedule", func(t *testing.T) {
+	t.Run("a write whose notification no listener heard, on the production schedule", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
@@ -231,29 +231,36 @@ func TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass(t *testing.T) {
 		if rig.served.checkStatesSchedule != checkStatesProduction {
 			t.Fatalf("the server runs the schedule %+v, want production's %+v", rig.served.checkStatesSchedule, checkStatesProduction)
 		}
-		// The loop reports a wait before its first pass and one after it, so the second report
-		// says the first pass has ended.
-		var waits atomic.Int32
-		passed := make(chan struct{})
-		var once sync.Once
-		rig.served.checkStatesHooks.waiting = func(time.Time, bool) {
-			if waits.Add(1) == 2 {
-				once.Do(func() { close(passed) })
-			}
-		}
+		// Each wait the loop reports: true for one armed for a pass, false for a rest.
+		waits := make(chan bool, 64)
+		rig.served.checkStatesHooks.waiting = func(_ time.Time, ok bool) { waits <- ok }
 		leases, err := rig.callers.For("check states loop")
 		if err != nil {
 			t.Fatalf("reserve the loop's lease connection: %v", err)
 		}
 		background := rig.served.background()
-		runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) { background.RunCheckStates(ctx, leases, wake) }, make(chan struct{}))
-		testwait.Receive(t, "the loop's first pass to end", passed)
+		runCheckStatesLoop(t, func(ctx context.Context) { background.RunCheckStates(ctx, leases) })
+		// The boot pass and the pass the hub's LISTEN owes the loop each follow a wait armed for
+		// it, so a rest after two of those comes once the loop has taken the LISTEN's wake.
+		for armed := 0; ; {
+			if testwait.Receive(t, "the loop's waits up to its rest after the pass its wake's LISTEN owes", waits) {
+				armed++
+			} else if armed >= 2 {
+				break
+			}
+		}
+		release := storetest.DropListenerHub(t, rig.database)
 		after := lastEventID(t, rig.database)
 		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
-		events := awaitEvents(t, rig.database, after, 2*time.Second, func(events []checkStatesEvent) bool { return len(events) > 0 })
-		wantEvents(t, "the background pass", events, stateWant{"k1", eachHeadH1, "no", "fail"})
+		if events, left := checkStateEventsAfter(t, rig.database, after), marksOf(t, rig.database, rig.issue); len(events) != 0 || left != 1 {
+			t.Fatalf("while the hub's redial is held the fail published %v and left %d marks of %s, want nothing published and its mark held",
+				eventLines(events), left, rig.issue)
+		}
+		release()
+		events := awaitEvents(t, rig.database, after, 10*time.Second, func(events []checkStatesEvent) bool { return len(events) > 0 })
+		wantEvents(t, "the pass the hub's reconnect owes", events, stateWant{"k1", eachHeadH1, "no", "fail"})
 		if left := marksOf(t, rig.database, rig.issue); left != 0 {
-			t.Fatalf("the background pass left %d marks of %s", left, rig.issue)
+			t.Fatalf("the pass the hub's reconnect owes left %d marks of %s", left, rig.issue)
 		}
 	})
 	t.Run("a write before the loop's start", func(t *testing.T) {
@@ -263,14 +270,12 @@ func TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass(t *testing.T) {
 		settleOwed(t, rig)
 		after := lastEventID(t, rig.database)
 		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
-		// A sweep far past the wait, so only the loop's first pass can publish within it.
-		rig.served.checkStatesSchedule.sweep = 10 * time.Minute
 		leases, err := rig.callers.For("check states loop")
 		if err != nil {
 			t.Fatalf("reserve the loop's lease connection: %v", err)
 		}
 		background := rig.served.background()
-		runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) { background.RunCheckStates(ctx, leases, wake) }, make(chan struct{}))
+		runCheckStatesLoop(t, func(ctx context.Context) { background.RunCheckStates(ctx, leases) })
 		events := awaitEvents(t, rig.database, after, 2*time.Second, func(events []checkStatesEvent) bool { return len(events) > 0 })
 		wantEvents(t, "the first pass", events, stateWant{"k1", eachHeadH1, "no", "fail"})
 		if left := marksOf(t, rig.database, rig.issue); left != 0 {
