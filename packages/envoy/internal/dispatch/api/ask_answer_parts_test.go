@@ -26,7 +26,11 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 	show := func(runs []answerPartRun) []string {
 		shown := make([]string, len(runs))
 		for index, run := range runs {
-			shown[index] = fmt.Sprintf("%q %q %t %t %t", run.join, run.text.Markdown(), run.join == "" && run.text.Grammar() == pmdoc.DisplayRenderingGrammar(true), run.cut, run.continues)
+			if run.join != "" {
+				shown[index] = fmt.Sprintf("join %q", run.join)
+				continue
+			}
+			shown[index] = fmt.Sprintf("%q %+v %t %t", run.text.Markdown(), run.text.RenderingRead(), run.cut, run.continues)
 		}
 		return shown
 	}
@@ -36,21 +40,21 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 		labels []chosenLabelSource
 		want   []answerPartRun
 	}{
-		{"no stored rendering", "Pick x^2 now, No - Use $y$", nil, []answerPartRun{{text: pmdoc.InputText("Pick x^2 now, No - Use $y$")}}},
+		{"no stored rendering", "Pick x^2 now, No - Use $y$", nil, []answerPartRun{{text: pmdoc.FlatText("Pick x^2 now, No - Use $y$")}}},
 		{"a stored formula", "Pick x^2 now, No - Use $y$", stored, []answerPartRun{
-			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.InputText("No - Use $y$"), continues: true},
+			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.RenderedText("No - Use $y$", false), continues: true},
 		}},
 		{"a head inside the words", "Pick x^2 now, No - Us", stored, []answerPartRun{
-			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.InputText("No - Us"), cut: true, continues: true},
+			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.RenderedText("No - Us", false), cut: true, continues: true},
 		}},
 		{"a head inside a join after a formula", "Pick x^2 now,", stored, []answerPartRun{
 			{text: pmdoc.RenderedText("Pick $x^2$ now,", true), cut: true},
 		}},
-		{"a head inside a join", "Pick x^2 now,", nil, []answerPartRun{{text: pmdoc.InputText("Pick x^2 now,"), cut: true}}},
-		{"a head just after a join", "Pick x^2 now, ", nil, []answerPartRun{{text: pmdoc.InputText("Pick x^2 now, "), cut: true}}},
-		{"a head just after the words' join", "Pick x^2 now, No - ", nil, []answerPartRun{{text: pmdoc.InputText("Pick x^2 now, No - "), cut: true}}},
+		{"a head inside a join", "Pick x^2 now,", nil, []answerPartRun{{text: pmdoc.FlatText("Pick x^2 now,"), cut: true}}},
+		{"a head just after a join", "Pick x^2 now, ", nil, []answerPartRun{{text: pmdoc.FlatText("Pick x^2 now, "), cut: true}}},
+		{"a head just after the words' join", "Pick x^2 now, No - ", nil, []answerPartRun{{text: pmdoc.FlatText("Pick x^2 now, No - "), cut: true}}},
 		{"a head after a formula's join", "Pick x^2 now, No - ", stored, []answerPartRun{
-			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.InputText("No - "), cut: true, continues: true},
+			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.RenderedText("No - ", false), cut: true, continues: true},
 		}},
 	} {
 		pieces, split := refs.AskAnswerPieces(read.text, answer)

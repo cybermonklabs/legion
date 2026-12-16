@@ -112,7 +112,7 @@
     "@milkdown/theme-nord": "catalog:",
     "@milkdown/transformer": "catalog:",
     "devlop": "^1.1.0",
-    "katex": "^0.16.22",
+    "katex": "0.16.47",
     "lib0": "^0.2.119",
     "mdast-util-directive": "^3.1.0",
     "mdast-util-from-markdown": "2.0.3",

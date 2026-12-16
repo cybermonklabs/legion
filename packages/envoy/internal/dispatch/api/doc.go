@@ -170,19 +170,24 @@
 //
 // # Chosen answer label trees
 //
-// Answer reads with Dispatch-Trees: 1 carry selected_trees aligned with selected. New answers
-// capture each label's renderer-written source and semantic grammar in the answer transaction.
+// Answer reads with Dispatch-Trees: 1 carry selected_trees aligned with selected. An answer whose
+// chosen labels may read math stores, in the answer's transaction, each label's renderer-written
+// source and grammar: a block ask's label takes its document option's source where that option
+// holds a formula, and any other ask's label holding a `$` or the word math takes its own render.
+// An answer whose every label is plain stores nothing, and each label then reads as its own text.
 // The source key is the ask, the exact answer time and the canonical answerer, not the current
-// option list or the event actor. Native duplicate labels capture the first document-order match.
+// option list or the event actor. Duplicate labels take the first matching option in document
+// order.
 //
 // Activity keeps its existing envelope tree paths: current chosen labels use
 // payload.options.<index>.label, and previous choices use payload.previous_answer.selected.<index>.
 // The REST log and live encoder read the same snapshots after their transaction commits. Neither
 // changes the event payload or adds a tree field inside it.
 //
-// A failed source query, invalid snapshot or failed native-label extraction fails the read.
-// It is not a display-tree cache miss. The derivable tree cache can still rebuild from a source.
-// Missing snapshots on older answers retain their existing behavior; no recovery policy is implied.
+// A failed read of the stored sources draws each label as its own text, logs it and marks the
+// answer degraded, unless the request has ended, which fails the read. A stored snapshot that does
+// not match the answer's labels draws each label as its flat text, with one warning. Older answers
+// with no snapshot read their labels' own text.
 //
 // Selected-only Decisions remain literal selected strings and carry no selected_trees field.
 // This presentation does not change the Markdown trees served to other answer consumers.
