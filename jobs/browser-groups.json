@@ -448,5 +448,14 @@
       "the menu offers the same list at the start of a message and inside a sentence",
       "a description longer than its row is shown whole, on more than one line @phone"
     ]
+  },
+  {
+    "label": "link-preview-keys",
+    "entry": "e2e/list-keys-link-preview.e2e.ts",
+    "titles": [
+      "a GitHub line link's preview between an item and its sublist changes no list key: Tab",
+      "a GitHub line link's preview between an item and its sublist changes no list key: Shift+Tab",
+      "a GitHub line link's preview between an item and its sublist changes no list key: Enter"
+    ]
   }
 ]

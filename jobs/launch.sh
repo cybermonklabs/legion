@@ -44,11 +44,13 @@ options:
   --shard I/N       browser, census and old-new only: run shard I of N of the browser rows or of
                     the set's texts, 1 <= I <= N (default 1/1, every row or text); README.md
                     says which rows or texts each shard runs
+  --rows REGEX      browser only: of the shard's rows, run only those whose label the Python
+                    regex finds; a narrowed run proves only those rows
   --cpus N --mem NGi --work-disk NGi --expect-secs S --deadline S
                     the Job's size; README.md's table gives each kind's defaults, and the
                     requests below the limits that it takes where --cpus or --mem is not given
   --title T         the Job's title (default: <kind> <head's first 12>); a census or old-new Job
-                    adds " set S", and a shard of N > 1 adds " shard I/N"
+                    adds " set S", a shard of N > 1 " shard I/N", and a run with --rows " narrowed"
   --owner LOGIN     the Job's owner label, where the runner cannot read it from the environment
   --dry-run         the runner renders and checks the Job and makes none
 EOF
@@ -59,7 +61,7 @@ refuse() {
   exit 64
 }
 
-kind="" head="" base="" tools="" runner="" namespace="" project="" out="" merge_with="" texts="" shards="" shard="" census_set=""
+kind="" head="" base="" tools="" runner="" namespace="" project="" out="" merge_with="" texts="" shards="" shard="" census_set="" rows=""
 cpus="" mem="" work_disk="" expect_secs="" deadline="" title="" owner="" dry_run=0
 while [ $# -gt 0 ]; do
   case $1 in
@@ -73,7 +75,7 @@ while [ $# -gt 0 ]; do
     continue
     ;;
   --kind | --head | --base | --tools | --runner | --namespace | --project | --out | --merge-with | --texts | --shards | \
-    --shard | --set | --cpus | --mem | --work-disk | --expect-secs | --deadline | --title | --owner)
+    --shard | --set | --rows | --cpus | --mem | --work-disk | --expect-secs | --deadline | --title | --owner)
     [ $# -ge 2 ] || refuse "$1 needs a value"
     ;;
   *)
@@ -95,6 +97,7 @@ while [ $# -gt 0 ]; do
   --shards) shards=$2 ;;
   --shard) shard=$2 ;;
   --set) census_set=$2 ;;
+  --rows) rows=$2 ;;
   --cpus) cpus=$2 ;;
   --mem) mem=$2 ;;
   --work-disk) work_disk=$2 ;;
@@ -167,6 +170,11 @@ if [ "$kind" = browser ] || [ "$kind" = census ] || [ "$kind" = old-new ]; then
 else
   [ -z "$shard" ] || refuse "--shard is for --kind browser, census or old-new"
 fi
+if [ "$kind" = browser ]; then
+  [ -z "$rows" ] || label+=" narrowed"
+else
+  [ -z "$rows" ] || refuse "--rows is for --kind browser"
+fi
 # A given --cpus or --mem sets that request to its limit, as the runner does.
 [ -z "$cpus" ] || default_cpu_request=$cpus
 [ -z "$mem" ] || default_mem_request=$mem
@@ -183,8 +191,8 @@ done
 title=${title:-"$kind ${head:0:12}"}$label
 
 # The Job's command. The inputs are exported first, each quoted for bash; the rest is fixed text.
-inputs=$(printf 'export JOB_KIND=%q JOB_HEAD=%q JOB_BASE=%q JOB_TOOLS=%q JOB_MERGE_WITH=%q JOB_SHARDS=%q JOB_TEXTS=%q JOB_SHARD=%q JOB_SET=%q' \
-  "$kind" "$head" "$base" "$tools" "$merge_with" "$shards" "$texts" "$shard" "$census_set")
+inputs=$(printf 'export JOB_KIND=%q JOB_HEAD=%q JOB_BASE=%q JOB_TOOLS=%q JOB_MERGE_WITH=%q JOB_SHARDS=%q JOB_TEXTS=%q JOB_SHARD=%q JOB_SET=%q JOB_ROWS=%q' \
+  "$kind" "$head" "$base" "$tools" "$merge_with" "$shards" "$texts" "$shard" "$census_set" "$rows")
 read -r -d '' bootstrap <<'EOF'
 echo "JOB_INPUTS kind=$JOB_KIND head=$JOB_HEAD base=$JOB_BASE tools=$JOB_TOOLS merge_with=${JOB_MERGE_WITH:-none}"
 [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] || { echo 'JOB_STAGE_FAILED tools-fetch: RUNNER_TEMP, the test user directory, is unset or no directory'; exit 90; }

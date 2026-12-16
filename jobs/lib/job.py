@@ -21,6 +21,8 @@ Inputs, from the environment that launch.sh's command sets:
                   runs, with 1 <= I <= N; empty is 1/1, every row or text
   JOB_SET         census.py: the census set that runs, 1 or 2; old-new.py: the set of texts,
                   generated, census1 or census2
+  JOB_ROWS        browser.py: a Python regex; of the shard's rows, only those whose label it finds
+                  run; empty runs them all
   RUNNER_TEMP     the runner's directory of the test user (/work/runner-temp), set for every step
 
 Each step prints `RUN <name>: <command>` and `EXIT <name>: <code>` and writes its output to
@@ -122,7 +124,7 @@ class Job:
     def read_inputs(kind):
         env = os.environ
         inputs = {name: env.get('JOB_' + name.upper(), '')
-                  for name in ['kind', 'head', 'base', 'tools', 'merge_with', 'shards', 'texts', 'shard', 'set']}
+                  for name in ['kind', 'head', 'base', 'tools', 'merge_with', 'shards', 'texts', 'shard', 'set', 'rows']}
         if inputs['kind'] != kind:
             raise Failure('JOB_KIND is ' + repr(inputs['kind']) + ', but this script runs ' + kind, BAD_INPUT)
         for name in ['head', 'base', 'tools']:
@@ -141,6 +143,13 @@ class Job:
             raise Failure('JOB_SET ' + repr(inputs['set']) + ' is not 1 or 2', BAD_INPUT)
         if kind == 'old-new' and inputs['set'] not in ('generated', 'census1', 'census2'):
             raise Failure('JOB_SET ' + repr(inputs['set']) + ' is not generated, census1 or census2', BAD_INPUT)
+        if inputs['rows'] and kind != 'browser':
+            raise Failure('JOB_ROWS is for browser.py', BAD_INPUT)
+        if inputs['rows']:
+            try:
+                re.compile(inputs['rows'])
+            except re.error as error:
+                raise Failure('JOB_ROWS ' + repr(inputs['rows']) + ' is no Python regex: ' + str(error), BAD_INPUT)
         inputs['runner_temp'] = env.get('RUNNER_TEMP', '')
         if not inputs['runner_temp'] or not Path(inputs['runner_temp']).is_dir():
             raise Failure('RUNNER_TEMP, the test user directory the runner sets, is unset or no directory', BAD_INPUT)

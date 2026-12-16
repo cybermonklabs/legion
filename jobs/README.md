@@ -25,11 +25,12 @@ It tests an exact pushed commit of the application (`--head`) with the scripts o
 | `--shards <n>` | no, `compare` only | collect processes of the head comparison (default 4) |
 | `--set 1\|2`, `--set generated\|census1\|census2` | `census` and `old-new` only, and required there | the census set; old-new's set of texts |
 | `--shard <i>/<n>` | no, `browser`, `census` and `old-new` only | run shard i of n of the browser rows or of the set's texts, 1 ≤ i ≤ n (default `1/1`, every row or text); [browser](#browser), [census](#census) and [old-new](#old-new) say which rows or texts |
+| `--rows <regex>` | no, `browser` only | of the shard's rows, run only those whose label the Python regex finds; such a run proves those rows alone, so the shard rule below refuses it |
 | `--cpus`, `--mem`, `--work-disk`, `--expect-secs`, `--deadline` | no | the Job's size (below) |
-| `--title <text>`, `--owner <login>` | no | passed to the runner; a census or old-new Job adds ` set <set>` and a shard of n > 1 adds ` shard i/n` to the title, its default `<kind> <head's first 12>` or the one given |
+| `--title <text>`, `--owner <login>` | no | passed to the runner; a census or old-new Job adds ` set <set>`, a shard of n > 1 ` shard i/n` and a run with `--rows` ` narrowed` to the title, its default `<kind> <head's first 12>` or the one given |
 | `--dry-run` | no | the runner renders and checks the Job and makes none |
 
-`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, `--set` outside `census` and `old-new`, a `census` without `--set 1` or `--set 2`, an `old-new` without `--set generated`, `census1` or `census2`, `--shard` outside `browser`, `census` and `old-new` or not `i/n` with 1 ≤ i ≤ n, and an `--expect-secs` above `--deadline`.
+`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, `--set` outside `census` and `old-new`, a `census` without `--set 1` or `--set 2`, an `old-new` without `--set generated`, `census1` or `census2`, `--shard` outside `browser`, `census` and `old-new` or not `i/n` with 1 ≤ i ≤ n, `--rows` outside `browser`, and an `--expect-secs` above `--deadline`.
 
 Default sizes, for `browser`, `census` and `old-new` those of each shard's Job; each is a choice for one run, not a limit on what a check covers.
 A request is the test container's; PostgreSQL's memory request follows it, its CPU request stays 1, and the runner's NATS asks 0.25 CPU and 512Mi.
@@ -124,7 +125,7 @@ Choose n so that one shard's run takes less than half of `--deadline`, so that t
 Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of the shard; step 7 judges the key-response readings once the rows have run.
 
 1. `install-head`, `contracts`.
-2. Of nineteen control clients, each that a row of the shard runs against, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Of twenty control clients, each that a row of the shard runs against, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
@@ -144,6 +145,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    - `overbroad-indented-code`: all non-test `textarea-list-*.ts` helper modules from `807dc7b5de8a8a2c993a08cbf612975b9200be82`, with its indented-code read-back replaced by a refusal of every emptied first marker after parser-identified indented code, so Dispatch's reading is never asked.
    - `prior-absorption`: the checkout's current helper modules, with only the validated prior-absorption acceptance of the newline key's reader check disabled.
    - `slow-key`: the checkout's current helper modules, with 250 ms of busy work, a loop until `performance.now()` has moved 250 ms, at the start of `textareaListKey` and of `textareaListNewline` in `textarea-list-keys.ts`: each `export function <name>(` becomes an exported `<name>` that spins and then calls the original, renamed `<name>AfterSpin`.
+   - `no-link-preview`: the checkout's own client, with the document editor given no link-preview drawer (its `drawLinkPreview: gitHubSnippetPreviews,` line in `web/src/features/doc/editor.ts` taken out), so a GitHub line link alone in its paragraph draws no snippet.
 
    Full-helper controls enumerate the helper filenames at their pinned commit, remove current-only modules for the build, and restore both original bytes and original absence afterward, including when staging or building fails.
    Historical-only modules do not remain in the current client, and a missing historical dependency never falls back to a current implementation.
@@ -200,7 +202,8 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    It puts the editor's selection at the headless run's positions, as a `TextSelection` through the page's editor handle (`window.__dispatchEditorHandles`), asserts that selection and the focus, presses the case's key (Enter, Tab or Shift+Tab), waits for the stored text to change where the real document changed and then to stay the same for 750 ms, and asserts that the Markdown the server stores (`GET /api/v1/artifacts/{id}/text`) equals the headless Go rendering.
    Each test attaches the case, the headless readings, the real editor's `getMarkdown()` before and after the key and the stored Markdown before and after it.
    `PROBES` also names the sample's sha256 as `browser-sample.json`.
-5. Rows that must pass: the 31 groups of `browser-groups.json` and the 18 of `browser-probe-groups.json`, each against the tested tree's client but the four `main-*` rows, which name `dist-main`: `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`), `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`, excluding the timing titles), `outline-key-response-observation` (that spec's four 20/80-topic observation titles), `outline-key-response-40-enter`, `main-outline-key-response-40-enter`, `outline-key-response-40-tab`, `main-outline-key-response-40-tab`, `alternating-key-response-enter`, `main-alternating-key-response-enter`, `alternating-key-response-tab` and `main-alternating-key-response-tab` (one timing title each, in that order), `quoted-key-response` (its sixteen quoted-chain observation titles) and `editor-sample-1` to `editor-sample-4` (`e2e/editor-sample.e2e.ts`, each the sample's titles of its part, which `zz-compare/browser-sample.ts` writes into the manifest).
+5. Rows that must pass: the 32 groups of `browser-groups.json` and the 18 of `browser-probe-groups.json`, each against the tested tree's client but the four `main-*` rows, which name `dist-main`: `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`), `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`, excluding the timing titles), `outline-key-response-observation` (that spec's four 20/80-topic observation titles), `outline-key-response-40-enter`, `main-outline-key-response-40-enter`, `outline-key-response-40-tab`, `main-outline-key-response-40-tab`, `alternating-key-response-enter`, `main-alternating-key-response-enter`, `alternating-key-response-tab` and `main-alternating-key-response-tab` (one timing title each, in that order), `quoted-key-response` (its sixteen quoted-chain observation titles) and `editor-sample-1` to `editor-sample-4` (`e2e/editor-sample.e2e.ts`, each the sample's titles of its part, which `zz-compare/browser-sample.ts` writes into the manifest).
+   The `link-preview-keys` group holds the three tests of `e2e/list-keys-link-preview.e2e.ts`: Tab, Shift+Tab and Enter at a list item whose words are only a GitHub line link, with its snippet drawn between the item's paragraph and its sublist.
    The `r16-*` groups hold every test of the application's spec files they name, each test in one group: a file's tests in file order, split into four consecutive groups (`r16-ta-*`, `r16-tc-*`, `r16-doc-*`, `r16-rich-*`) or held in one (`r16-tm-1`, `r16-tt-1`, `r16-tx-1`, `r16-help`).
    In `new-item-marker-cases`, the eight padded bullet/numbered indented-code rows require the original value, focus and caret: a word at the proposed empty marker would change the code's reading under R7.
    The other 43 rows retain their move, block and native-undo assertions.
@@ -217,6 +220,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    The tested client's earlier-line code and paragraph controls must still move.
    The pre-reader-operation client must fail each of the ten `D-def-*` and `Q-nospace-*` rows (`control-reader-operation-*`), where it leaves an empty item that reads as words or outside its quote; the tested client must pass them and keep the exact `D-def-blank` and `Q-space-start` moves.
    The pre-raw-baseline client must fail each of those five `H-chain-*` rows on an assertion (`control-raw-baseline-h-chain-*`), not on an error or timeout.
+   The no-link-preview client must fail the Tab test of `e2e/list-keys-link-preview.e2e.ts` (`control-no-link-preview`) at its assertion that the preview is drawn.
    Their entries select each exact title with an end-anchored grep and use `dist-pre-raw-baseline`.
    The separate `pre-chain-lift` client must fail each of the eight `H-lift-*` rows on an assertion (`control-chain-lift-h-lift-*`), not on an error or timeout.
    Each entry selects one exact title with an end-anchored grep and uses `dist-pre-chain-lift`; the immediate actual-text assertion rejects its unchanged value.
@@ -404,6 +408,15 @@ bash jobs/launch.sh --kind compare --head <head> --base <base> --tools <tools> \
 ```
 
 The fixtures and the six negative controls run in this run too; only the head comparison is narrowed.
+
+To run only some browser rows, such as a new group and its control, name their labels:
+
+```sh
+bash jobs/launch.sh --kind browser --rows '^(link-preview-keys|control-no-link-preview)$' --head <head> --base <base> \
+  --merge-with <base> --tools <tools> --runner <runner> --namespace <namespace> --project <project> --out <log>
+```
+
+It builds only the control clients those rows name.
 
 Before the work is complete, run each check once over everything, the browser check on the head merged with the base branch's tip, and the census at the compare run's `--head`, `--tools` and `--merge-with`.
 The browser check runs in n shards, here three, set 1 of the census in six and set 2 in two ([Slices](#slices) says why); all these Jobs may run at the same time:

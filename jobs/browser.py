@@ -2,20 +2,22 @@
 --browser image, with its Node, Playwright browsers and PostgreSQL binaries).
 
 JOB_SHARD, I/N (default 1/1, every row), names the rows the run takes: shard I of N of the groups,
-probe groups and control rows (`shard`), with each SAME_RUNNER group whole in one shard. Before
-step 1 the run prints `BROWSER_SHARD {"shard": "I/N", "manifest_rows": <rows of the three
+probe groups and control rows (`shard`), with each SAME_RUNNER group whole in one shard; JOB_ROWS,
+where set, keeps of those only the rows whose label its regex finds. Before step 1 the run prints
+`BROWSER_SHARD {"shard": "I/N", "rows": <JOB_ROWS or null>, "manifest_rows": <rows of the three
 manifests>, "labels": [...]}`, the label of each row it selected. At the checkout under test
 (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. of nineteen control clients, each that a row of the shard runs against: nopaste and
+2. of twenty control clients, each that a row of the shard runs against: nopaste and
    nodrop omit their respective input paths; blank and r14 use an earlier helper;
    marker-padding, new-item-marker, reader-boundaries, kept-task-state,
    pre-v90, v87-rule, pre-indented-code, pre-same-line-quote, pre-reader-operation,
    pre-raw-baseline, pre-chain-lift and pre-intent-contract use complete historical helper sets;
    overbroad-indented-code refuses an empty marker after code without reading it;
    prior-absorption disables the current reader check's validated absorption predicate;
-   slow-key spins 250 ms at the start of the list key handlers. Restore helper bytes and file
+   slow-key spins 250 ms at the start of the list key handlers; no-link-preview draws no GitHub
+   line link's preview in the document editor. Restore helper bytes and file
    presence after each build. Where a row runs against dist-main, build main's whole client from
    a checkout of JOB_BASE. Then build the checkout's own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
@@ -147,6 +149,10 @@ CONTROL_CLIENTS = [
         ),),
     )),
     ('slow-key', 'replace', (HELPER, (slow_key_passage('textareaListKey'), slow_key_passage('textareaListNewline')))),
+    ('no-link-preview', 'replace', (
+        'packages/dispatch/web/src/features/doc/editor.ts',
+        (('    drawLinkPreview: gitHubSnippetPreviews,\n', ''),),
+    )),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')
 PG_URL = 'postgres://legion_test@127.0.0.1:5433/'
@@ -469,11 +475,18 @@ def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None, ti
 
 def body(job):
     groups, controls = shard(job.inputs['shard'])
+    if job.inputs['rows']:
+        chosen = re.compile(job.inputs['rows'])
+        groups = [row for row in groups if chosen.search(row['label'])]
+        controls = [row for row in controls if chosen.search(row['label'])]
+        if not groups and not controls:
+            raise jobs.Failure('JOB_ROWS ' + repr(job.inputs['rows']) + ' finds no row of shard ' + job.inputs['shard'])
     clients = control_clients(groups + controls)
     main_client = any(row.get('dist') == 'dist-main' for row in groups + controls)
     if main_client:
         key_response_references(KEY_RESPONSE_REFERENCE)
-    job.state['shard'] = {'shard': job.inputs['shard'], 'manifest_rows': len(GROUPS) + len(PROBE_GROUPS) + len(CONTROL_ROWS),
+    job.state['shard'] = {'shard': job.inputs['shard'], 'rows': job.inputs['rows'] or None,
+                          'manifest_rows': len(GROUPS) + len(PROBE_GROUPS) + len(CONTROL_ROWS),
                           'labels': [row['label'] for row in groups + controls]}
     print('BROWSER_SHARD ' + json.dumps(job.state['shard']), flush=True)
     job.persist()

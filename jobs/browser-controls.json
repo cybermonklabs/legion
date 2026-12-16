@@ -848,5 +848,11 @@
     "entry": "e2e/container-boundaries.e2e.ts::outline key response within 200 ms: 40 topics, Tab$",
     "dist": "dist-slow-key",
     "expect": 1
+  },
+  {
+    "label": "control-no-link-preview",
+    "entry": "e2e/list-keys-link-preview.e2e.ts::changes no list key: Tab$",
+    "dist": "dist-no-link-preview",
+    "expect": 1
   }
 ]
