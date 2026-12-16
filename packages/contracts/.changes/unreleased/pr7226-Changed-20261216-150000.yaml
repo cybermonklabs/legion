@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The held-report documentation describes `awaiting_take` as the hold of a Send that waits behind no undecided input and no unsaved record, only for its own take or the save of its row, such as one queued behind its session's running turn: a Claude Code bridge now also reports it for a line of a plugin that takes no receipts.
+time: 2026-12-16T15:00:00Z
+custom:
+  Issue: pr7226

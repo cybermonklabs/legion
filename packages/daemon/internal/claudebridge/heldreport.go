@@ -33,9 +33,12 @@ const (
 	// HeldUndecidedInput is the hold of the input Claude Code has not decided itself, apart from
 	// the Sends that wait behind it.
 	HeldUndecidedInput HeldReason = "undecided_input"
-	// HeldAwaitingTake is the hold of a Send that waited behind an input whose take is now
-	// durable, or that went past an input still undecided at its pass bound: it waits in the
-	// bridge's own queue, behind a running turn at most. It replaces the attempt's stale
+	// HeldAwaitingTake is the hold of a Send that waits behind no undecided input and no unsaved
+	// record: one that waited behind an input whose take is now durable, or that went past an input
+	// undecided at its pass bound, and so waits in the bridge's own queue, behind a running turn
+	// at most; a line of a client that takes no receipts, from the queue or its handover until
+	// its take is durable and a sync covers its row (holdUnmarked, awaitRow); and a marked Send
+	// whose durable take waits for its row's sync (awaitTake). It replaces the attempt's stale
 	// HeldBehindUndecided, and no session count counts it.
 	HeldAwaitingTake HeldReason = "awaiting_take"
 	// HeldOutputUnsaved and HeldOutputAndMessages are valid only for the session's count: output

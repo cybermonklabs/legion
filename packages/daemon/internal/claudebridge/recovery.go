@@ -514,7 +514,7 @@ func (b *bridge) decideOwed() {
 		b.startRecoveryRead()
 	}
 	if b.reading == nil && (b.lateOwedWaits() || b.syncedTakeWaits()) {
-		b.log.Printf("the native transcript is read again for a Send an owed mark keeps, or a settled line whose row waits for its sync")
+		b.log.Printf("the native transcript is read again for a Send an owed mark keeps, or a take whose row waits for its sync")
 		b.readNative()
 	}
 	b.rereadOwed()
