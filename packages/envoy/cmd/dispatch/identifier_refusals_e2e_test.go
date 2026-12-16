@@ -3543,8 +3543,9 @@ func (r *identifierSweepHoldRegistry) held(key string) bool {
 }
 
 // release releases hold, and answers an error naming each table the sweep wrote while it was held
-// (identifierSweepMark.writes) or the release's own failure. A nil hold, or one released already,
-// releases nothing.
+// (identifierSweepMark.writes), or naming the window where its hold was lost before it closed (its
+// connection or transaction ended, as idle_in_transaction_session_timeout would end it) or did not
+// release. A nil hold, or one released already, releases nothing.
 func (r *identifierSweepHoldRegistry) release(hold *identifierSweepHold) error {
 	if hold == nil {
 		return nil
@@ -3561,7 +3562,14 @@ func (r *identifierSweepHoldRegistry) release(hold *identifierSweepHold) error {
 	if tables := hold.at.writes(after); err == nil && len(tables) > 0 {
 		wrote = fmt.Errorf("the suggestion outcome sweep wrote %s inside the window %q, which held it", strings.Join(tables, " and "), hold.label)
 	}
-	return errors.Join(wrote, err, hold.lock.release())
+	if err != nil {
+		err = fmt.Errorf("the hold of the suggestion outcome sweep for the window %q was lost before the window closed: %w", hold.label, err)
+	}
+	released := hold.lock.release()
+	if released != nil {
+		released = fmt.Errorf("release the hold of the suggestion outcome sweep for the window %q: %w", hold.label, released)
+	}
+	return errors.Join(wrote, err, released)
 }
 
 // identifierSweepHeld reports whether a hold is taken on the database at databaseURL.
@@ -3620,6 +3628,11 @@ func identifierOpenSweepLock(databaseURL string) (identifierSweepLock, error) {
 	return lock, nil
 }
 
+// mark sends its reads by the simple protocol: an extended-protocol read leaves its unnamed portal
+// open with a registered snapshot until the transaction's next statement, so the idle hold would
+// keep an xmin, and every CREATE INDEX CONCURRENTLY on the database (B's and H's meaning vector and
+// search index builds) would wait on the hold in its wait for older snapshots, under its 5-minute
+// lock_timeout.
 func (l *identifierPGSweepLock) mark() (identifierSweepMark, error) {
 	if l.tx == nil {
 		return identifierSweepMark{}, nil
@@ -3627,10 +3640,10 @@ func (l *identifierPGSweepLock) mark() (identifierSweepMark, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), identifierSweepHoldBound)
 	defer cancel()
 	m := identifierSweepMark{present: true, suggestions: map[string]identifierSuggestionJudgment{}}
-	if err := l.tx.QueryRow(ctx, `SELECT (SELECT event_id FROM suggestion_outcome_cursor)`).Scan(&m.cursor); err != nil {
+	if err := l.tx.QueryRow(ctx, `SELECT (SELECT event_id FROM suggestion_outcome_cursor)`, pgx.QueryExecModeSimpleProtocol).Scan(&m.cursor); err != nil {
 		return identifierSweepMark{}, fmt.Errorf("read the suggestion outcome cursor: %w", err)
 	}
-	rows, err := l.tx.Query(ctx, `SELECT id::text, swept, outcome FROM write_suggestions`)
+	rows, err := l.tx.Query(ctx, `SELECT id::text, swept, outcome FROM write_suggestions`, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return identifierSweepMark{}, fmt.Errorf("read the suggestions the sweep judges: %w", err)
 	}
@@ -4435,14 +4448,20 @@ func TestIdentifierClosingSettleWaitsOutNoListenerReady(t *testing.T) {
 }
 
 // identifierFakeSweepLock is a lock of the suggestion outcome sweep a test takes without a
-// database: it answers its marks in turn, the last again once they run out, and counts its
-// releases.
+// database: it answers its marks in turn, the last again once they run out, answers lost instead
+// for every mark after the first where lost is set, and counts its releases.
 type identifierFakeSweepLock struct {
 	marks    []identifierSweepMark
+	lost     error
+	marked   int
 	released int
 }
 
 func (l *identifierFakeSweepLock) mark() (identifierSweepMark, error) {
+	l.marked++
+	if l.lost != nil && l.marked > 1 {
+		return identifierSweepMark{}, l.lost
+	}
 	m := l.marks[0]
 	if len(l.marks) > 1 {
 		l.marks = l.marks[1:]
@@ -4464,8 +4483,9 @@ func (l *identifierFakeSweepLock) release() error {
 // the cursor or judging a suggestion inside a held window fails it naming the table, while a
 // request's insert of a suggestion and a delete's cascade do not. Readying a window settles, takes
 // the hold, reads the clock and then what the sweep has yet to do, which it logs and never fails
-// on; a window's span past its bound is answered for the log and fails nothing. A hold names its
-// database by server and name alone.
+// on; a window's span past its bound is answered for the log and fails nothing. A hold whose
+// connection or transaction was lost before its window closed fails the window naming it, and is
+// still released. A hold names its database by server and name alone.
 func TestIdentifierWindowsOpenUnderTheSweepHold(t *testing.T) {
 	t.Parallel()
 	began := time.Date(2026, 12, 15, 20, 0, 0, 0, time.UTC)
@@ -4643,6 +4663,26 @@ func TestIdentifierWindowsOpenUnderTheSweepHold(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a-hold-lost-before-its-window-closed-fails-naming-the-window", func(t *testing.T) {
+		const key, label = "127.0.0.1:5432/lost", "H-reply before probe"
+		holds := &identifierSweepHoldRegistry{byKey: map[string]*identifierSweepHold{}}
+		lock := &identifierFakeSweepLock{marks: []identifierSweepMark{mark(41, nil)}, lost: errors.New("read the suggestion outcome cursor: conn closed")}
+		var opened int
+		hold, err := holds.take(key, label, opener(lock, &opened))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = holds.release(hold)
+		if err == nil || !strings.Contains(err.Error(), `"`+label+`"`) || !strings.Contains(err.Error(), "lost") {
+			t.Fatalf("a hold lost before its window closed did not fail naming the window: %v", err)
+		}
+		if lock.released != 1 {
+			t.Errorf("the lost hold's lock was released %d times, want once", lock.released)
+		}
+		if holds.held(key) {
+			t.Error("the lost hold is still registered on its database")
+		}
+	})
 	t.Run("readying-a-window", func(t *testing.T) {
 		const label = "H-r4p POST"
 		readAt := began.Add(time.Minute)
@@ -4765,7 +4805,8 @@ const identifierSweepHoldProject = "SWHOLD"
 // update` of the cursor waits on a lock the hold's connection blocks (pg_locks, pg_blocking_pids),
 // reads the closing snapshot, which releases the hold, and then waits until that backend's lock
 // wait ends and the cursor passes the window's newest event. Both snapshots read the cursor's row,
-// which must not change between them.
+// which must not change between them. While the pass waits, the hold's backend holds no snapshot
+// (backend_xmin null), so no CREATE INDEX CONCURRENTLY waits on it.
 func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 	stack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-sweep-hold", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: storetest.Empty(t)})
 	t.Cleanup(func() { stack.stop(t) })
@@ -4811,6 +4852,13 @@ func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 			}
 			return "", true
 		})
+		var xminHeld bool
+		if err := stack.Pool.QueryRow(ctx, `SELECT backend_xmin IS NOT NULL FROM pg_stat_activity WHERE pid = $1`, holdPID).Scan(&xminHeld); err != nil {
+			t.Fatalf("%s read the hold's backend_xmin: %v", stack.Role, err)
+		}
+		if xminHeld {
+			t.Errorf("%s: the hold's connection %d holds a snapshot (backend_xmin set) while the window %q is open, so a concurrent index build waits on it", stack.Role, holdPID, label)
+		}
 		after := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, tables)
 		cursorAt := func(snap identifierEffectSnapshot) string {
 			for _, row := range identifierSnapshotRowsOf(snap, "suggestion_outcome_cursor") {
