@@ -503,3 +503,38 @@ test("the newline contract refuses a removal that moves the line out of its quot
     text: "",
   });
 });
+
+// A footnote's definition that an item holds on a later line stands at that item's content column,
+// and so does it in the item a split moves it into, where it stays a definition.
+for (const [text, caret, written] of [
+  [
+    "- P[^m]\n  - [ ] X\n    [^m]: note\n",
+    17,
+    { caret: 26, text: "- P[^m]\n  - [ ] X\n  - [ ] \n    [^m]: note\n" },
+  ],
+  [
+    "- P[^m]\n  - X\n    [^m]: note\n",
+    13,
+    { caret: 18, text: "- P[^m]\n  - X\n  - \n    [^m]: note\n" },
+  ],
+  [
+    "* P\n\n  *\n    [^a]: note\n* Q[^a]\n",
+    5,
+    { caret: 13, text: "* P\n\n  *\n  * \n    [^a]: note\n* Q[^a]\n" },
+  ],
+] as const) {
+  test(`the newline key keeps a footnote's definition an item holds: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
+// At the start of a later line of marked words, Unicode whitespace that ends the line above, which
+// CommonMark keeps, stays after the closing delimiters of the marks.
+for (const blank of ["\u3000", "\u00a0", "\u2003"]) {
+  test(`the newline key keeps a ${JSON.stringify(blank)} that ends the line above a split`, () => {
+    expect(pressedNewline(`- **Bold${blank}\n  text**`, 10)).toEqual({
+      caret: 16,
+      text: `- **Bold**${blank}\n- **text**`,
+    });
+  });
+}

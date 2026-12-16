@@ -464,7 +464,8 @@ export function lineView(line: SourceLine, quotes: number) {
   let afterMarker = false;
   for (let index = 0; index < line.pieces.length; index++) {
     const piece = line.pieces[index];
-    if (piece.kind === "list") afterMarker = true;
+    // An item's marker, or its indent on a later line, holds every definition after it.
+    if (piece.kind === "list" || piece.role === "itemIndent") afterMarker = true;
     if (!afterMarker && footnotePrefix(piece)) {
       prefixEnd = piece.end - line.start;
       baseColumn = piece.column + piece.columns;

@@ -264,8 +264,9 @@ function keptBlanks(
  *  cuts a literal run of delimiters (`literal`), the part the item keeps, escaped, before all the
  *  closing delimiters; or the run of hard breaks the item keeps and what closes after it
  *  (`carried`). At the start of a later line the split takes the place of its line break at
- *  `breakAt`, and of the spaces and tabs CommonMark drops around it; a link keeps any other blanks
- *  before it. */
+ *  `breakAt`, and of the spaces and tabs CommonMark drops around it. Any other blanks before it
+ *  stay: a link holds them, and a flanking mark, which closes before Unicode whitespace, leaves
+ *  them after its closing delimiters. */
 function leftLineEnd(
   text: string,
   context: SplitContext,
@@ -274,15 +275,13 @@ function leftLineEnd(
   breakAt: number | undefined,
   literal: readonly [number, number] | undefined
 ): string {
-  const { closers, innerClosers, linkAt, linkClosers, place } = context;
+  const { closers, innerClosers, linkClosers, place } = context;
   const { backslash, carried, codeBreak } = words;
   if (carried !== undefined) return carried;
   const before =
     breakAt === undefined
       ? text.slice(cut, place)
-      : linkAt === -1
-        ? ""
-        : text.slice(cut, breakAt).replace(/[ \t]+$/, "");
+      : text.slice(cut, breakAt).replace(/[ \t]+$/, "");
   return literal === undefined
     ? `${backslash}${codeBreak}${innerClosers}${before}${linkClosers}`
     : `${backslash}${codeBreak}${before.replace(/[*_~]/g, "\\$&")}${closers}`;
