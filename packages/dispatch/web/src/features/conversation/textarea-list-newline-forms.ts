@@ -91,20 +91,19 @@ function itemsOn(text: string, box: readonly ReadBlock[], line: number): ReadBlo
   return box.filter((block) => block.kind === "listItem" && lineStart(text, block.at) === line);
 }
 
-/** The item that holds `block`, past any quote between them. */
+/** The item that holds `block`, past any quote or footnote definition between them. */
 function itemHolder(block: ReadBlock): ReadBlock | undefined {
   let holder = block.holder;
-  while (holder?.kind === "blockquote") holder = holder.holder;
+  while (holder !== undefined && holder.kind !== "listItem") holder = holder.holder;
   return holder;
 }
 
-/** Whether `block` holds nothing but items in the box's reading `box`, inside quotes too. */
+/** Whether `block` holds nothing but items in the box's reading `box`, inside quotes and footnote
+ *  definitions too. */
 function holdsOnlyItems(box: readonly ReadBlock[], block: ReadBlock): boolean {
   return box.every(
     (each) =>
-      each.holder !== block ||
-      each.kind === "listItem" ||
-      (each.kind === "blockquote" && holdsOnlyItems(box, each))
+      each.holder !== block || each.kind === "listItem" || (each.holds && holdsOnlyItems(box, each))
   );
 }
 

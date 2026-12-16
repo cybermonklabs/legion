@@ -142,8 +142,10 @@ export interface ListMarker {
   readonly wordsStart: number;
 }
 
-/** The first marker of the line that starts at `start`, where only its first `quotes` quotes and
- *  blanks come before it. */
+/** The first marker of the line that starts at `start`, where no more than its first `quotes`
+ *  quotes come before it, with any blanks. A footnote definition's prefix before it passes
+ *  whatever `quotes` is: each such definition holds the marker's item, and the marker counts it
+ *  (`definitions`, `readMarker`). */
 export function markerLine(
   text: string,
   start: number,
@@ -293,7 +295,10 @@ export function innerLead(text: string, start: number, head: ListMarker): string
 /** A blank line inside the quotes of the line that starts at `start` that end by `prefixEnd`, as a
  *  marker (`ListMarker`) or `lineView` reads them: those quotes, with no blank after the last, and
  *  a line break. A list marker before a quote is written as spaces of its columns (`sourceLead`),
- *  since on the blank line it would open another item. */
+ *  since on the blank line it would open another item, and a footnote definition's prefix before
+ *  a quote as the four columns of the definition's later lines, as the quote stands in it. A
+ *  definition's prefix past those quotes is left out: a blank line goes on with a definition with
+ *  no indent, as with an item. */
 export function quotedBlankLine(
   text: string,
   start: number,

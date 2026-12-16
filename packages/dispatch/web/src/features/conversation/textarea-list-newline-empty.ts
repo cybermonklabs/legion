@@ -48,7 +48,7 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
       block = item.children.at(-1);
     } else if (holdsBlocks(block)) {
       if (block.type === "blockquote") quotes++;
-      else definitions++;
+      if (block.type === "footnoteDefinition") definitions++;
       block = block.children.at(-1);
     } else {
       break;

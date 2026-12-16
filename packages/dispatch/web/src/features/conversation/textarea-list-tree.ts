@@ -39,10 +39,26 @@ export interface Located {
   readonly lineQuotes: number;
 }
 
-type ItemContext = Pick<Located, "depth" | "parent" | "quotes"> & {
+/** Where `itemContexts` stands: the item whose blocks it walks, undefined in a quote or a
+ *  definition, the quotes and footnote definitions that hold those blocks, their depth, and, past a
+ *  quote that opens on the line a lookup asks for with no item since, the quotes outside it
+ *  (`Located.lineQuotes`). */
+interface Walk extends Pick<Located, "depth" | "parent" | "quotes"> {
   /** How many footnote definitions hold the node. */
   readonly definitions: number;
-} & (
+  readonly lineQuotes: number | undefined;
+}
+
+const OUTSIDE: Walk = {
+  definitions: 0,
+  depth: 0,
+  lineQuotes: undefined,
+  parent: undefined,
+  quotes: 0,
+};
+
+type ItemContext = Omit<Walk, "lineQuotes"> &
+  (
     | {
         readonly kind: "item";
         readonly node: Item;
@@ -78,6 +94,15 @@ function holdsOffset(node: Block, offset: number): boolean {
   return start !== undefined && end !== undefined && start <= offset && offset < end;
 }
 
+/** Whether `at` stands in a paragraph among `nodes`, through each block that holds blocks. */
+export function inParagraph(nodes: readonly Block[], at: number): boolean {
+  return nodes.some((node) =>
+    holdsBlocks(node)
+      ? inParagraph(node.children, at)
+      : node.type === "paragraph" && holdsOffset(node, at)
+  );
+}
+
 /** Quotes need contexts even where they hold no list item: a marker the raw reader treats as
  *  words can still stand inside them. A footnote's definition holds its blocks as a quote does,
  *  with no `>` of its own, so it counts no quote. A line lookup stops at its first item without
@@ -85,12 +110,9 @@ function holdsOffset(node: Block, offset: number): boolean {
 function* itemContexts(
   nodes: readonly Block[],
   query: { readonly line?: number; readonly offset?: number },
-  parent?: Item,
-  quotes = 0,
-  depth = 0,
-  lineQuotes?: number,
-  definitions = 0
+  walk: Walk = OUTSIDE
 ): Generator<ItemContext> {
+  const { definitions, depth, lineQuotes, parent, quotes } = walk;
   for (const node of nodes) {
     if (query.offset !== undefined && !holdsOffset(node, query.offset)) continue;
     if (node.type === "list") {
@@ -109,7 +131,13 @@ function* itemContexts(
           previous: node.children[index - 1],
           quotes,
         };
-        yield* itemContexts(item.children, query, item, quotes, depth + 2, undefined, definitions);
+        yield* itemContexts(item.children, query, {
+          definitions,
+          depth: depth + 2,
+          lineQuotes: undefined,
+          parent: item,
+          quotes,
+        });
         if (query.offset !== undefined) break;
       }
     } else if (node.type === "blockquote") {
@@ -123,25 +151,21 @@ function* itemContexts(
         parent: undefined,
         quotes: quotes + 1,
       };
-      yield* itemContexts(
-        node.children,
-        query,
-        undefined,
-        quotes + 1,
-        depth + 1,
-        outside,
-        definitions
-      );
+      yield* itemContexts(node.children, query, {
+        definitions,
+        depth: depth + 1,
+        lineQuotes: outside,
+        parent: undefined,
+        quotes: quotes + 1,
+      });
     } else if (holdsBlocks(node)) {
-      yield* itemContexts(
-        node.children,
-        query,
-        undefined,
-        quotes,
-        depth + 1,
+      yield* itemContexts(node.children, query, {
+        definitions: node.type === "footnoteDefinition" ? definitions + 1 : definitions,
+        depth: depth + 1,
         lineQuotes,
-        definitions + 1
-      );
+        parent: undefined,
+        quotes,
+      });
     }
     if (query.offset !== undefined) break;
   }

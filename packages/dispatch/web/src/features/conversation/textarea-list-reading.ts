@@ -467,6 +467,12 @@ export function footnotePrefix(piece: PrefixPiece): boolean {
   return piece.kind === "label" || piece.role === "footnote";
 }
 
+/** Whether `piece` is a blank that a holder owns, never an item's indent: the blank a quote takes
+ *  after its `>`, or a footnote definition's indent on a later line. */
+export function holderBlank(piece: PrefixPiece): boolean {
+  return piece.role === "quoteSpace" || piece.role === "footnote";
+}
+
 /** The first `quotes` quotes of `line`, each with the blank it takes, and the prefixes of the
  *  first `definitions` footnote definitions (`footnotePrefix`), which hold their blocks past them as
  *  a quote does: those that hold the item the caller reads the line for, as a definition later on

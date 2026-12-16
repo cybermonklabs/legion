@@ -14,7 +14,7 @@ import {
   lineStart,
   markdownBlocks,
 } from "./textarea-list-reading";
-import { holdsBlocks } from "./textarea-list-tree";
+import { holdsBlocks, inParagraph } from "./textarea-list-tree";
 
 /**
  * Where the newline key puts a backslash, or another escape, at the start of a line of the item it
@@ -48,22 +48,6 @@ function blockKinds(blocks: readonly Block[]): string {
   };
   walk(blocks);
   return kinds.join(" ");
-}
-
-/** Whether `at` stands in a paragraph among `blocks`, through each block that holds blocks. */
-function inParagraph(blocks: readonly Block[], at: number): boolean {
-  return blocks.some((block) => {
-    if (holdsBlocks(block)) return inParagraph(block.children, at);
-    const start = block.position?.start.offset;
-    const end = block.position?.end.offset;
-    return (
-      block.type === "paragraph" &&
-      start !== undefined &&
-      end !== undefined &&
-      start <= at &&
-      at < end
-    );
-  });
 }
 
 /** Where a backslash goes in `words`, the words the newline key puts first in a new item's

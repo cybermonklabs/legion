@@ -27,6 +27,7 @@ import {
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
+  holderBlank,
   type Item,
   type List,
   lineEndAt,
@@ -42,6 +43,7 @@ import {
   endingParagraph,
   fits,
   holdsBlocks,
+  inParagraph,
   type Located,
 } from "./textarea-list-tree";
 
@@ -54,7 +56,9 @@ import {
  */
 
 /** Whether `piece` is a quote's `>` or a list item's own: its marker, or its indent on a later
- *  line. */
+ *  line. A footnote definition's prefix, its label or its indent on a later line, is neither: a
+ *  key keeps its columns (`lineTarget`, `writeLine`), and the marker line and each later line pass
+ *  it over alike, so an ordinal names the same container on each. */
 function quoteOrItem(piece: PrefixPiece): boolean {
   return piece.kind === "quote" || piece.kind === "list" || piece.role === "itemIndent";
 }
@@ -75,8 +79,7 @@ export function itemDepth(text: string, head: ListMarker): number {
  *  are never the item's indent. */
 function lineTarget(line: SourceLine, depth: number): PrefixPiece | number {
   const containers = line.pieces.filter(quoteOrItem);
-  const indent = (piece: PrefixPiece | undefined) =>
-    piece?.kind === "space" && piece.role !== "quoteSpace" && piece.role !== "footnote";
+  const indent = (piece: PrefixPiece | undefined) => piece?.kind === "space" && !holderBlank(piece);
   const own = containers[depth];
   if (own?.role === "itemIndent") return own;
   if (own !== undefined) {
@@ -117,7 +120,7 @@ export function writeLine(
   if (remaining < 0) {
     for (let index = targetIndex - 1; index >= 0 && remaining < 0; index--) {
       const piece = line.pieces[index];
-      if (piece.kind !== "space" || piece.role === "quoteSpace" || piece.role === "footnote") break;
+      if (piece.kind !== "space" || holderBlank(piece)) break;
       if (piece.start < from) break;
       const width = Math.max(0, piece.columns + remaining);
       widths.set(piece, width);
@@ -521,21 +524,10 @@ function dispatchHoldsList(text: string, parent: ListMarker, head: ListMarker): 
   const blocks = micromarkBlocks(text);
   const read = containingItems(blocks);
   const above = lineStart(text, parent.at) - 1;
-  const emptied = head.split !== undefined && above > 0 && paragraphAt(blocks, above);
+  const emptied = head.split !== undefined && above > 0 && inParagraph(blocks, above - 1);
   return earlier.some((item) => {
     const at = item.position?.start.offset;
     return at !== undefined && read.has(at) && !(emptied && at === parent.at);
-  });
-}
-
-/** Whether a paragraph of `nodes` goes on up to `end`, the line break that ends its line. */
-function paragraphAt(nodes: readonly Block[], end: number): boolean {
-  return nodes.some((node) => {
-    const start = node.position?.start.offset;
-    const stop = node.position?.end.offset;
-    if (start === undefined || stop === undefined || start >= end || stop < end) return false;
-    if (node.type === "paragraph") return true;
-    return "children" in node && paragraphAt(node.children as readonly Block[], end);
   });
 }
 
@@ -829,22 +821,21 @@ function apartEdits(
   quotes: number
 ): SourceEdit[] {
   if (last === undefined) return [];
-  const markOf = (block: Block | undefined) =>
-    block?.type !== "list" || block.children[0] === undefined
-      ? undefined
-      : selectionMarker(text, block.children[0], quotes)?.token.at(-1);
+  const marked = (block: Block | undefined) => {
+    if (block?.type !== "list" || block.children[0] === undefined) return undefined;
+    const mark = selectionMarker(text, block.children[0], quotes)?.token.at(-1);
+    return mark === undefined ? undefined : { list: block, mark };
+  };
   const marks = numberedMarker(last) ? [".", ")"] : ["-", "*", "+"];
   const apart: SourceEdit[] = [];
   let before = last.at(-1);
   for (let index = 0; index < after.length; index++) {
-    const list = after[index];
-    const mark = markOf(list);
-    if (list.type !== "list" || mark === undefined || mark !== before) break;
-    const next = markOf(after[index + 1]);
-    const other =
-      marks.find((each) => each !== mark && each !== next) ?? marks.find((each) => each !== mark);
-    if (other === undefined) break;
-    for (const item of list.children) {
+    const own = marked(after[index]);
+    if (own === undefined || own.mark !== before) break;
+    const next = marked(after[index + 1])?.mark;
+    const others = marks.filter((each) => each !== own.mark);
+    const other = others.find((each) => each !== next) ?? others[0];
+    for (const item of own.list.children) {
       const head = selectionMarker(text, item, quotes);
       if (head === undefined) return [];
       apart.push({ end: head.tokenEnd, start: head.tokenEnd - 1, text: other });
