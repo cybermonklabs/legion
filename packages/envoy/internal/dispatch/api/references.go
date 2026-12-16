@@ -530,11 +530,15 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		return ref, false
 	}
 	viewer.Projects = &projects
-	// A prefix nothing carries is "" and no error, which this route leaves as written.
+	// A prefix nothing carries is "" and no error, which this route leaves as written; so is one
+	// only an item of a project caller does not read carries, which is then answered alike.
 	whole, err := s.wholeID(r.Context(), kind, scope, written, caller.Recorded(), viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return ref, false
+	}
+	if whole == "" {
+		return ref, true
 	}
 	if block {
 		ref.Block = whole
