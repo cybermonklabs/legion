@@ -333,6 +333,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts`'s `setMarkdown` and `setDocumentJSON` put their document in place through `loadDocument` from `./document-load`, legion's own, which empties both undo histories and keeps the load out of them, in place of dispatching the load themselves.
     `setMarkdown` takes `options` (`DocumentLoadOptions`, imported from the same module), whose `undoable` makes the load an undo step for a text the person chose, and the handle's doc comments on both say so.
 
+88. `src/lib.ts` imports `saveInputBeforeTeardown` from `./flush-input`, legion's own, and the construction's new member of that name, declared on `ProofEditorConstruction` with its doc comment, calls it with the construction's view, so a host has the editor take the input its page holds that the editor has not read before it tears the editor down.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

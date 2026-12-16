@@ -14,6 +14,7 @@ import {
   readKeptRows,
 } from "../src/pending-edits";
 import { withFakeIndexedDB } from "./fake-indexeddb";
+import { holdWrite } from "./held-write";
 import { deleteAsV36, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";
 
 withFakeIndexedDB();
@@ -525,6 +526,39 @@ test("a store reads the document's rows for its first tally and for none after i
   }
 });
 
+// A row whose write is still in flight is held by no store, so the tally counts it only once its
+// write commits. A write the store refuses - the browser's quota, say - leaves the count as it was,
+// kept in memory with no read of the rows.
+test("the tally counts a row once its write commits, and a refused write leaves the count as it was", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 102);
+  const [first, refused] = edits(102, ["a", "b"]);
+  if (first === undefined || refused === undefined) throw new Error("two edits");
+  const held = holdWrite((row) => row.update === refused);
+  const getAll = spyOn(IDBObjectStore.prototype, "getAll");
+  try {
+    await store.record(first).written;
+    expect(await store.tally()).toMatchObject({ count: 1, kept: 0 });
+    const reads = getAll.mock.calls.length;
+
+    const written = store.record(refused).written.then(
+      () => "stored",
+      () => "refused"
+    );
+    await held.running;
+    expect(await store.tally(), "while the write is in flight").toMatchObject({ count: 1 });
+    held.refuse();
+
+    expect(await written).toBe("refused");
+    expect(await store.tally(), "after the refusal").toMatchObject({ count: 1, kept: 0 });
+    expect(getAll.mock.calls.length, "the refusal read no row").toBe(reads);
+    expect(await storedRowsOf(artifact)).toHaveLength(1);
+  } finally {
+    getAll.mockRestore();
+    held.restore();
+  }
+});
+
 // What the store keeps in memory must stay what a read of the store would count. Each step is
 // checked against a store opened afresh, whose first tally reads every row.
 test("a store's count after records, clears and another store's rows equals a fresh read at every step", async () => {
@@ -626,9 +660,9 @@ test("a clearThrough after one whose delete failed drops every row it deletes fr
 });
 
 // A tally whose read is in flight answers for the rows that read sees and for every change asked
-// for after its transaction was created: this store's own record and clear are made on its answer,
-// and another store's write makes it read again.
-test("a record asked for while a tally reads is counted in its answer", async () => {
+// for after its transaction was created: this store's own clear is made on its answer, its own
+// record once the record's write commits, and another store's write makes it read again.
+test("a record asked for while a tally reads is counted once its write commits, and once only", async () => {
   const artifact = artifactId();
   const store = await open(artifact, 151);
   const [first, second] = edits(151, ["a", "b"]);
@@ -636,10 +670,11 @@ test("a record asked for while a tally reads is counted in its answer", async ()
   store.refresh();
   const reading = store.tally();
   const recorded = store.record(second ?? new Uint8Array());
-  const answered = await reading;
+  expect((await reading).count, "the row is not counted before its write commits").toBe(1);
   await recorded.written;
-  expect(answered).toEqual(await (await open(artifact, 152)).tally());
-  expect(answered.count).toBe(2);
+  const counted = await store.tally();
+  expect(counted).toEqual(await (await open(artifact, 152)).tally());
+  expect(counted.count).toBe(2);
 });
 
 test("a clear asked for while a tally reads is made in its answer", async () => {

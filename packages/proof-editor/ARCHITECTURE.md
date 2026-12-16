@@ -15,6 +15,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The live transport (`./transport`): the Yjs document, the Hocuspocus connection and the unsent edits, a chunk that loads with the first document that connects.
 
+- The editing session (`./editing-session`), with no library: it holds a document's connection, the editor view over it and the input no store holds, so a host imports it with its first screen.
+
 - The store of unsent edits alone (`./pending-store`), with no Yjs, which the web app's Inbox line reads.
 
 - The promises over IndexedDB's requests and transactions (`./indexed-db`), which the store of unsent edits and the web app's kept upload files share.
@@ -49,8 +51,16 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   Rows are keyed by the document's id behind `"\u0001"`, out of the reach of an older build's tab, which deletes rows in `[id] .. [id, []]`; this build reads both forms.
   A row records the count of the document's deletes and the signed-in login, and a row of another login is neither restored nor counted.
   A store keeps the count it reports after every stored and acknowledged row in memory (`src/pending-count.ts`), from one read of the document's rows, and changes it with its own records and clears, so a keystroke reads no row.
-  It reads the rows again where it cannot follow a change: its drop or park, a write it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
+  It counts a record only once its write commits, and a page gives no report while any of its writes is out, so no report shows an edit as saved before the store holds it or after the store refused it.
+  It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
+
+- The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`): a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
+  Before a view goes, the session has it take that input, an open composition and a DOM change ProseMirror's observer has not read among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
+  A host that can wait, as after a socket close, tears down once the session's save settles.
+  A host that cannot, as on an unmount, only starts the save: its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).
+  The transport's `saved` answers what the store holds: an edit whose write the store refused, or that a browser with no store holds, and that no acknowledgement has cleared, is the document's unsaved input, which the session keeps, with its text, for the life of the page, after the view and the connection.
+  A host shows it as not saved, with its text to copy, never as saved: a reload loses it.
 
 ## Build and deploy
 

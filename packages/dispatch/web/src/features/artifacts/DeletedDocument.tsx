@@ -7,6 +7,7 @@ import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { UnsavedInput } from "../doc/UnsavedInput";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { AgentName } from "../refs/AgentName";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
@@ -31,7 +32,8 @@ const RESTORE_HELD = "This Dispatch does not restore documents yet.";
  * effect's cleanup, which React runs after the commit that removes it and may run after this page
  * first paints; it closes the editor's live Yjs document, its socket and its pending sync. What
  * the browser still holds of the document is the rows of edits no room took: the page deletes none
- * of them and shows them (`KeptEditsPanel`), and only the person's Discard removes one.
+ * of them and shows them (`KeptEditsPanel`), and only the person's Discard removes one. Edits the
+ * browser could not keep in a row are shown as not saved, with their text (`UnsavedInput`).
  */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);
@@ -55,6 +57,7 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
         )}
         <p className={`text-sm ${textSecondaryOnSurface}`}>{RESTORE_HELD}</p>
       </header>
+      <UnsavedInput artifactId={artifact.id} />
       <KeptEditsPanel answer={{ kind: "deleted" }} artifactId={artifact.id} />
     </section>
   );

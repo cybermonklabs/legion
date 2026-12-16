@@ -109,7 +109,7 @@ export interface PendingTally {
 
 export interface PendingEdits {
   /** Appends `update` as this client's next row. The sequence number is assigned at once;
-   * `written` settles when the row is stored. */
+   * `written` settles when the row is stored, and the tally counts the row from then on. */
   record(update: Uint8Array): { seq: number; written: Promise<void> };
   /** Deletes this client's row at exactly `seq`. */
   clear(seq: number): Promise<void>;
@@ -126,9 +126,10 @@ export interface PendingEdits {
    * moves each such row of the old form to the new form in it. */
   park(keys: readonly PendingKey[]): Promise<void>;
   /** The rows this document holds for this store's reader, from every client (`PendingTally`).
-   * The first tally reads them; the store then keeps the count, changed by its own records and
-   * clears, until something it does not follow changes the rows - its drop or park, a write it
-   * refused, a write of another store of this tab or of another tab, or `refresh`. */
+   * The first tally reads them; the store then keeps the count, changed by each of its records as
+   * its write commits and by its clears, until something it does not follow changes the rows -
+   * its drop or park, a clear it refused, a write of another store of this tab or of another tab,
+   * or `refresh`. A record whose write is still out, or was refused, is not counted. */
   tally(): Promise<PendingTally>;
   /** Reads the document's rows again at the next tally: an admission's, where another tab, or a
    * build that announces nothing, may have changed them. */
@@ -284,11 +285,13 @@ export async function openPendingEdits(
     (await readDocumentRows(database, artifactId)).filter((row) => visibleTo(row, writer.login));
 
   // The tally's count, kept in memory from one read of the document's rows (`PendingCount`) and
-  // changed by this store's own records and clears as each is asked for, the order IndexedDB runs
-  // their transactions in. Undefined where the next tally reads the document again: before the
-  // first, and once something this store does not follow changed the rows - a drop or a park, a
-  // write the store refused, another store's write (`announce`), or an admission (`refresh`) -
-  // and for as long as the last read held a row of v36.7.0's form, whose tabs announce nothing.
+  // changed by this store's own records as each commits, and by its clears as each is asked for,
+  // the order IndexedDB runs their transactions in. A row is counted only once its write commits:
+  // until then, and after a refusal, no store holds it, and the count must not say one does.
+  // Undefined where the next tally reads the document again: before the first, and once something
+  // this store does not follow changed the rows - a drop or a park, a clear the store refused,
+  // another store's write (`announce`), or an admission (`refresh`) - and for as long as the last
+  // read held a row of v36.7.0's form, whose tabs announce nothing.
   let count: PendingCount | undefined;
   let reading: Promise<PendingCount> | undefined;
   // A change met while a read is in flight: the read's answer is stale, and it reads again.
@@ -320,11 +323,12 @@ export async function openPendingEdits(
   };
   const stopListening = listen(artifactId, follower);
   // Tells the document's other stores of this write, and reads the document again where the
-  // write fails, since the count may hold a change the store never made.
-  const written = (done: Promise<void>): Promise<void> => {
+  // write fails, since the count may hold a change the store never made. A record's write changes
+  // the count only once it commits, so its refusal leaves the count as it was (`record`).
+  const written = (done: Promise<void>, { forgetsOnRefusal = true } = {}): Promise<void> => {
     announce(artifactId, follower, done);
     return done.catch((error: unknown) => {
-      forget();
+      if (forgetsOnRefusal) forget();
       throw error;
     });
   };
@@ -375,8 +379,10 @@ export async function openPendingEdits(
         ...(writer.document === undefined ? {} : { document: writer.document }),
       };
       const key = keyText([storedId, clientId, seq]);
-      change((counted) => counted.add(key, { at: row.at, kept: keptUnsent(row, deleteCount) }));
-      return { seq, written: written(write((store) => store.add(row))) };
+      const stored = write((store) => store.add(row)).then(() =>
+        change((counted) => counted.add(key, { at: row.at, kept: keptUnsent(row, deleteCount) }))
+      );
+      return { seq, written: written(stored, { forgetsOnRefusal: false }) };
     },
     clear(at) {
       change((counted) => counted.remove(keyText([storedId, clientId, at])));

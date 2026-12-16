@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A document page no longer loses typing when its socket closes with 4409 or 4410 or when it
+  switches to the deleted-document page. Before the editor closes, it takes the input it has not
+  read yet, an open input-method composition among it, and after a socket close the page waits
+  until that input is a saved row. An edit that the browser refused to save (its quota, say), or
+  that a browser with no store holds, and that Dispatch has not confirmed, now shows as not saved,
+  with its text and Copy text, beside the document and on its deleted page, until the page is
+  left or reloaded.
+time: 2026-12-16T08:41:15.000000000Z
+custom:
+    Issue: INFRA-9179
