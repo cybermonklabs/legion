@@ -1097,12 +1097,14 @@ It resolves the reasons for the change through independent results, not through 
    A comment alone never counts.
    Where the changed record is a version of the issue's Verification document that removes a carried check, there is no check to run for that reason.
    Removing a check is a weaker check, so a person approves that version; a parent cannot authorize it, on a child either.
-   Until a person approves it, the version changes nothing: the change stays open and its tasks run, whether or not a person approved an earlier version.
+   Until a person approves it, the version changes nothing where the newest version a person approved holds the removed check, or where no person approved any version: the change stays open and its tasks run.
    At the read of the checks after that approval, the removed check holds the change no longer, with no result recorded.
    A version or an approval asks for that read only where the issue's newest read holds an answer; after a failed read, that read's own retry reads it.
    A reworded carried check is still a check to run.
    Where a person approved a version that holds it, the rewording also waits for a person's approval.
    Where no person approved any version, the reworded check holds the change only until it passes, because Legion keeps no approved wording to compare it with.
+   A carried check added after the newest version a person approved is not in that approved version, and Legion compares only with the checks the approved version holds.
+   So a later version that removes such a check holds the change no longer at the next read, and one that rewords it holds the change only until it passes.
 4. The checker inspects conflicting results at that counting commit.
    If the run disproves an earlier result for the changed record, it sends evidence to an authorized retractor.
    This is the original recording session, the current Dispatch claimant of the issue where that result was recorded, or a person.
