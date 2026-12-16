@@ -17,7 +17,9 @@ package claudebridge
 // (answeredFromJournal, cardGivenUp, recoverAttempt). Each count is journaled with its drop and
 // the Send's message. At the third the Send is given up: nothing of it goes to Claude Code again,
 // and once that count is durable the bridge posts the drop's error reply to Dispatch
-// (replyGivenUp).
+// (replyGivenUp). A Send whose frame went past its pass bound undecided (untold) goes again no
+// more (goesAgain), so its first drop after that bound gives it up the same way, counted as the
+// third, so a restart reads it given up too.
 func (b *bridge) countDrop(found []delivery, drop string) {
 	for _, d := range found {
 		message, ok := legacySend(d)
@@ -27,6 +29,9 @@ func (b *bridge) countDrop(found []delivery, drop string) {
 		own := JournalAttempt{ID: message, UUID: heldTag(message)}
 		s := b.stateOf(own)
 		s.refused++
+		if _, untold := b.untold[d.uuid]; untold && s.refused < 3 {
+			s.refused = 3
+		}
 		records := []JournalRecord{{Kind: JournalRefused, ID: own.ID, UUID: own.UUID, DispatchMessageID: message, Count: s.refused, Drop: drop}}
 		if a := (JournalAttempt{ID: d.id, UUID: d.uuid}); a != own {
 			b.stateOf(a).refused = s.refused
@@ -34,7 +39,7 @@ func (b *bridge) countDrop(found []delivery, drop string) {
 		}
 		op := &journalOp{records: records, durable: func() {}, unwritable: keepTrying}
 		if s.refused == 3 {
-			b.log.Printf("Envoy delivery %s, a frame of Dispatch message %s, is not taken a third time: that Send is given up", d.id, message)
+			b.log.Printf("Envoy delivery %s, a frame of Dispatch message %s, is not taken a third time, or once past its pass bound: that Send is given up", d.id, message)
 			op.durable = func() { b.replyGivenUp(message, drop) }
 		}
 		b.record(op)

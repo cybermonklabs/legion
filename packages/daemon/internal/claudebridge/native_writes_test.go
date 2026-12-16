@@ -1319,11 +1319,12 @@ func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *tes
 // read that never ends, whose open alone can wait, holds the person's Send no longer than
 // unreadBound. At the bound the Send is refused transcript_unread, and the person's next Send,
 // which claude-envoy writes once it has that answer, reaches Claude Code and is taken while that
-// read is still held. Claude Code is written each Send once. The clock runs the bound the first
-// Send's wait for the first read took first, and then the bound of its hand-over, which its step's
-// end ended, so the step's bound passes at 3*unreadBound. Claude Code predates lifecycle rows
-// (preLifecycleVersion), as one that writes none does, so the next Send's echo alone takes it
-// (echoTakes).
+// read is still held. Claude Code is written each Send once. The bounds of the first Send's wait
+// for the first read, of its hand-over and of its step's end all end unreadBound after it came, and
+// the clock lets them run that far and no further: a ceiling past them would end the next Send's
+// own hand-over bound, and then its pass bound, as soon as each starts, before Claude Code answers
+// it. Claude Code predates lifecycle rows (preLifecycleVersion), as one that writes none does, so
+// the next Send's echo alone takes it (echoTakes).
 func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	const laterUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
@@ -1335,7 +1336,7 @@ func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	r.stepEnds()
 	r.transcriptRead(held)
 	inbox.noAnswer()
-	clock.raise(3 * unreadBound)
+	clock.raise(unreadBound)
 	inbox.refusedAs("pasted", codeTranscriptUnread)
 	inbox.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Message: "dispatch-later", Content: "say the person's next Send"})
 	r.stepEnds()

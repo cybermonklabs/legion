@@ -217,11 +217,13 @@ const (
 	// that starts below Size, and where DirectoryFailed no row of it, settles a take in this bridge
 	// or a later one, also where another file comes to have that device and inode.
 	JournalSyncFailed JournalKind = "sync_failed"
-	// JournalUnsynced is a take that owes its client a settled line whose row no sync covered:
-	// ID, UUID and Reason, why, either that no sync can cover it any more or that none did within
-	// unreadBound of the take. It owes a transcript_unread line, which goes out only on a receipts
-	// connection that reads it (publishReceipts). The settled line stays owed, and goes out once a
-	// sync covers the row, which for a row no sync can cover never happens.
+	// JournalUnsynced is an attempt whose client is owed a transcript_unread line: ID, UUID and
+	// Reason, why. It is a take that owes its client a settled line whose row no sync covered,
+	// either because no sync can cover it any more or because none did within unreadBound of the
+	// take; or a marked person's Send that stayed undecided past its pass bound (recordUntold),
+	// which is no take. The line goes out only on a receipts connection that reads it
+	// (publishReceipts). A take's settled line stays owed, and goes out once a sync covers the
+	// row, which for a row no sync can cover never happens.
 	JournalUnsynced JournalKind = "unsynced"
 	// JournalOutnumbered is a card or a person's Send the first-start rule refused, which was
 	// never written (decideRestored): ID, UUID, LegacyUUID, Row, a restored row of its words it was
