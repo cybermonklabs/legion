@@ -14,7 +14,15 @@ body: |-
   outside their transactions; a snippet cache hit beside a publication answers the file without
   marking it read. The mark of every issue holding an open pull request, at each take-over of the
   GitHub intake's durable and each attach of the CI record watch, walks the open heads 50 to a
-  statement, with the links that name them, and marks the same issues once each.
+  statement, with the links that name them, and marks the same issues once each. The delivery
+  reconcile's stamp of a head it could not read, the merge window's stamp of a refused head, and
+  the marks that leave a head unread for an issue's link, an overtaken refresh or a push that may
+  have closed its pull request are tries too: a held head row or owed link read is left for the next
+  pass or event, with an INFO line naming the write and the server's SQLSTATE. A head write that
+  finds its pull request's row held waits for it outside its transaction and writes again. An
+  issue write that changes its links owes the merge window its reads under a try as well: a read
+  the window's transaction holds rolls the write back, which waits for it outside any transaction
+  and runs again.
 time: 2026-12-16T16:00:00Z
 custom:
     Issue: LINUX-2878

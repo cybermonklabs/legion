@@ -1012,14 +1012,22 @@ func (p *Pool) TryQueryRow(ctx context.Context, scan func(pgx.Row) error, statem
 	return p.SendBatch(ctx, batch).Close()
 }
 
+// rowTrySet and rowTryRestore are a try's bound within a transaction: rowTrySet keeps the
+// transaction's own lock_timeout and sets 1 ms, and rowTryRestore sets the kept one back, both
+// local to the transaction (tryStatement, WriteBatch.QueueTry).
+const (
+	rowTrySet     = `select set_config('dispatch.row_lock_timeout', current_setting('lock_timeout'), true), set_config('lock_timeout', '1ms', true)`
+	rowTryRestore = `select set_config('lock_timeout', current_setting('dispatch.row_lock_timeout'), true)`
+)
+
 // tryStatement sends statement with args in tx under a lock_timeout of 1 ms, restoring the
 // transaction's own after it, and answers a lock it was refused as a *busyInsert (ErrRowsBusy).
 // answer sets what reads the statement's answer.
 func tryStatement(ctx context.Context, tx pgx.Tx, answer func(*pgx.QueuedQuery), statement string, args ...any) error {
 	batch := &pgx.Batch{}
-	batch.Queue(`select set_config('dispatch.row_lock_timeout', current_setting('lock_timeout'), true), set_config('lock_timeout', '1ms', true)`)
+	batch.Queue(rowTrySet)
 	answer(batch.Queue(statement, args...))
-	batch.Queue(`select set_config('lock_timeout', current_setting('dispatch.row_lock_timeout'), true)`)
+	batch.Queue(rowTryRestore)
 	err := tx.SendBatch(ctx, batch).Close()
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -1028,6 +1036,27 @@ func tryStatement(ctx context.Context, tx pgx.Tx, answer func(*pgx.QueuedQuery),
 		return &busyInsert{statement: statement, args: args, cause: err}
 	}
 	return err
+}
+
+// WaitForRefusedTry waits, where err carries a try another transaction's lock refused (TryWrite,
+// WriteBatch.QueueTry), for that lock: it sends the try's statement on a connection of p, outside
+// any transaction of ctx's, in tries of SessionLockTry that roll back (probeHeldInsert), until one
+// ends neither at its bound nor in a deadlock. It answers whether err carried one; it waits for
+// nothing where it did not.
+func (p *Pool) WaitForRefusedTry(ctx context.Context, err error) (bool, error) {
+	var busy *busyInsert
+	if !errors.As(err, &busy) {
+		return false, nil
+	}
+	if err := p.guard(ctx); err != nil {
+		return true, err
+	}
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return true, err
+	}
+	defer conn.Release()
+	return true, probeHeldInsert(ctx, conn, "", busy)
 }
 
 // probeHeldInsert waits for busy's insert in tries, each a transaction of its own that it rolls

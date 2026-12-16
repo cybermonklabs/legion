@@ -1378,6 +1378,7 @@ go_test(
         "issue_due_date_test.go",
         "issue_link_heads_test.go",
         "issue_link_intent_test.go",
+        "issue_link_reads_hold_test.go",
         "issue_link_window_test.go",
         "issue_list_equality_test.go",
         "issue_list_plan_test.go",

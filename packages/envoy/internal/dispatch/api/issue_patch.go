@@ -287,7 +287,10 @@ type issueWriteResult struct {
 // title that found the issue's embeddings row held (issueVectorRowTake, store.ErrRowsBusy) rolled
 // back too, and it writes again with no attempt counted, its hold waiting for the row outside any
 // transaction first (issueVectorHold); each such rewrite logs rowsHeldRewrite, with writer
-// issue-title-patch and the issue key as owner.
+// issue-title-patch and the issue key as owner. A write of the links whose owed merge window read
+// found its row held (delivery.Attributor.QueueLinkedReads, a try) rolled back too: it logs
+// rowsHeldRewrite with writer issue-link-reads, waits for that row outside any transaction
+// (store.Pool.WaitForRefusedTry), and writes again with no attempt counted.
 //
 // A reopen's follow of the versions a settlement wrote while the issue was closed can carry an
 // approval (docs.FollowClosedIssueVersions), which takes the lock of a root's list of terms: each
@@ -302,6 +305,13 @@ func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall
 	return store.RetryHeld(ctx, pool, func() (issueWriteResult, error) {
 		for attempt := 1; ; {
 			written, err := s.writeIssuePrepared(ctx, call)
+			if refused, waitErr := pool.WaitForRefusedTry(ctx, err); refused {
+				s.log().Info(rowsHeldRewrite, "writer", "issue-link-reads", "owner", call.key, "error", err)
+				if waitErr != nil {
+					return written, waitErr
+				}
+				continue
+			}
 			if errors.Is(err, store.ErrRowsBusy) {
 				s.log().Info(rowsHeldRewrite, "writer", "issue-title-patch", "owner", call.key, "error", err)
 				continue

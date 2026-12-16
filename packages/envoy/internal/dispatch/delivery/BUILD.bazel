@@ -173,6 +173,7 @@ go_test(
         "head_claim_test.go",
         "head_link_read_wait_test.go",
         "head_row_moves_test.go",
+        "head_row_tries_test.go",
         "head_write_mixed_fleet_test.go",
         "held_durable_backoff_test.go",
         "held_owner_protocol_test.go",
