@@ -2674,19 +2674,23 @@ func installRoomHook(t *testing.T, service *Service, name string, hook func(room
 	testcleanup.Add(t, func() { method.Call([]reflect.Value{reflect.Zero(method.Type().In(0))}) })
 }
 
-// commitAsWaitingWriter applies update to live as a browser's commit and sends its result on done.
-// TestAForkPairsItsStateWithItsCommitPosition runs it on a goroutine of its own and finds that
-// goroutine among every goroutine's stack by this function's name (waitingWriterParked).
-func commitAsWaitingWriter(live *crdt.Doc, update []byte, done chan<- error) {
+// commitAsWaitingWriter applies update to live as a browser's commit, publishing its own goroutine
+// id on writer first (parkedInDocumentWrite finds it by that id) and its result on done.
+func commitAsWaitingWriter(live *crdt.Doc, update []byte, writer chan<- uint64, done chan<- error) {
+	writer <- goroutinetest.ID()
 	done <- crdt.ApplyUpdateV1(live, update, "peer")
 }
 
-// waitingWriterParked reports whether the goroutine running commitAsWaitingWriter waits for a
-// document's write lock: its stack shows sync.(*RWMutex).Lock called under ygo's transactInternal,
-// which takes the document's lock for every transaction.
-func waitingWriterParked() bool {
+// parkedInDocumentWrite reports whether the goroutine with this id waits for a document's write
+// lock: its stack shows sync.(*RWMutex).Lock called under ygo's transactInternal, which takes the
+// document's lock for every transaction. It picks that one goroutine's stack out of the dump of
+// every goroutine (goroutinetest.Traces) by its id, rather than any goroutine running a named
+// function, so a test that drives this interleave says nothing about a test beside it doing the
+// same.
+func parkedInDocumentWrite(id uint64) bool {
+	header := fmt.Sprintf("goroutine %d ", id)
 	for _, stack := range goroutinetest.Traces() {
-		if !strings.Contains(stack, "docs.commitAsWaitingWriter(") {
+		if !strings.HasPrefix(stack, header) {
 			continue
 		}
 		lock := strings.Index(stack, "sync.(*RWMutex).Lock(")
@@ -2759,9 +2763,11 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 		// since the read holds the document's lock until the hook returns.
 		wait := func() {
 			started = true
-			go commitAsWaitingWriter(live, update, written)
+			writer := make(chan uint64, 1)
+			go commitAsWaitingWriter(live, update, writer, written)
+			id := <-writer
 			ctx := testwait.Context(t)
-			for !waitingWriterParked() {
+			for !parkedInDocumentWrite(id) {
 				if ctx.Err() != nil {
 					parkErr = errors.New("the writer's goroutine never parked in the document's write lock")
 					return
