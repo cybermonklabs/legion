@@ -17,8 +17,10 @@ import (
 // counter counts it, under the caller kind leak_check, and its token's mint is asked under that
 // kind too. Here the counter knows the read's token as installation 77's, and GitHub's answer
 // names the core counter.
+//
+// Not parallel: githubrest.SetTransport replaces the REST transport of every client in the
+// process, so another test's read would go through this test's counter and add to its count.
 func TestALeakCheckReadCountsUnderTheLeakCheckCallerKind(t *testing.T) {
-	t.Parallel()
 	counter := githubrate.NewCounter()
 	counter.Register(sourceToken, "77")
 	githubrest.SetTransport(counter.Transport(nil))
