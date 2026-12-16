@@ -1657,8 +1657,7 @@ type Deps struct {
 	// names none and is never put to it, which the machine decides rather than this answer. d's
 	// generation is 0 for a task of no run, which the answer reads at the issue's run, and its entry
 	// 0 for a task of no entry. nil holds every delivery.
-	StepStands     func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	OwnerStopHolds func(context.Context, Claim, string) (bool, error)
+	StepStands func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// WaitHolds suppresses a repeated task during a declared wait, or ends the wait for new work.
 	WaitHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// WaitTaskCurrent fences a wait-time delivery by its declaration, run and session.

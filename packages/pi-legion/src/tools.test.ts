@@ -335,8 +335,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
     reason: { type: "string" },
     decision: { type: "string", enum: ["retry", "escalate"] },
     summary: { type: "string" },
-    owner_run_id: { type: "string" },
-    owner_join_attempt: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     verdict: { type: "string", enum: ["pass", "pending", "fail"] },
     wake_at: { type: "string" },
     waiting_on: { type: "string" },
@@ -474,7 +472,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
     content: [
       {
         type: "text",
-        text: `handoff_complete does not accept field "phase"; it takes summary, issue, owner_run_id, owner_join_attempt, head, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks; ${refusal}`,
+        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks; ${refusal}`,
       },
     ],
   });
@@ -911,7 +909,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
-      'register_plan does not accept field "step"; it takes issue, artifactId, version, owner_run_id',
+      'register_plan does not accept field "step"; it takes issue, artifactId, version',
     ],
     [
       { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
@@ -1887,49 +1885,6 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
   });
   expect(settled.isError).toBe(false);
   expect(registrations(settled.calls)).toHaveLength(1);
-});
-
-test("a sub-owner registers its parts with the owner run from its task", async () => {
-  const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
-  const real = goldenDaemon({
-    "/legion/v1/grants": "grant.json",
-    "/legion/v1/plans/register": "plan-register.json",
-  });
-  const subOwner: LegionToolSession = {
-    kind: "phase-worker",
-    role: "sub-owner",
-    sessionID: "ses_subowner",
-    tree: "LEGION-208",
-    issue: "LEGION-208",
-    secret: CLAIM_SECRET,
-    claimToken: "legion-omp-legion-208-sub-owner-2",
-    generation: 1,
-  };
-  const tool = createLegionTool({
-    pi,
-    daemon: real.daemon,
-    controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
-    handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
-    dispatch: noDispatch,
-    session: () => subOwner,
-  });
-  const result = await tool.execute("", {
-    op: "register_plan",
-    issue: "LEGION-208",
-    artifactId: plan,
-    version: 2,
-    owner_run_id: "owner-run-id",
-  }, undefined, undefined, context());
-  expect(result.isError).toBeUndefined();
-  expect(real.posted).toContainEqual(["/legion/v1/plans/register", {
-    grantId: "grant-for-one-command",
-    issue: "LEGION-208",
-    artifactId: plan,
-    version: 2,
-    ownerRunId: "owner-run-id",
-  }]);
 });
 
 // The owner's plan (contract 219): register_plan names its document as register_gate does, for any

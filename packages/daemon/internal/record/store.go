@@ -6849,7 +6849,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 // laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindCloseTree, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindOwnerJoin, OutboxKindOwnerMergePrepare, OutboxKindOwnerPullRequestOpen, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
+	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the

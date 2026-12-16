@@ -18,7 +18,6 @@ go_library(
         "linked_pull_requests.go",
         "own_write_ahead.go",
         "own_write_order.go",
-        "owner_run_facts.go",
         "position.go",
         "rank.go",
         "reads.go",

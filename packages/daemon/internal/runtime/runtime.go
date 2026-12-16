@@ -633,13 +633,10 @@ type IssuePodMergedHeads interface {
 // JudgedRole is the role a pod is judged by (PodLacks) for a launch in slot on a step of role.
 // A plan role uses only its effective slot, including its own name or a numbered own-role name:
 // it takes no deployment overlays keyed by the role. A legacy or injected alias also judges
-// only the slot it actually names. A sub-owner agent judges only its own slot too: its step role
-// is claim.RoleSubOwner, which no issue pod builds a launcher of, so a pod holds the slot of the
-// agent's own name (`sub-owner`, `sub-owner-2`) and never one named for the role.
-// Other roles additionally need their role's pod resources.
+// only the slot it actually names. Other roles additionally need their role's pod resources.
 // The outbox, pod-update walk and Sandbox launch share this rule.
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
-	if (planned || claim.IsSubOwnerAgent(slot)) && OtherSlot(slot, role) {
+	if planned && OtherSlot(slot, role) {
 		return claim.Role(slot)
 	}
 	return role
@@ -1308,9 +1305,6 @@ func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
 // Older launch specifications and stored rows can still name legacy.
 const RoleProfileVariable = "LEGION_ROLE_PROFILE"
 
-// OwnerRoleVariable names the task role of a sub-owner's current run.
-const OwnerRoleVariable = "LEGION_OWNER_ROLE"
-
 // LegacyRoleProfile is the profile of a launch told none: every launch of a release before
 // `role_profile` ran today's roles, so a record of such a launch that names no profile reads as
 // this one (the controller's address record, a claim_launches row), and a launch whose spec
@@ -1789,7 +1783,7 @@ func ReadRoleIdentities(value string) (map[claim.Role]GitIdentity, string) {
 	for _, name := range slices.Sorted(maps.Keys(read)) {
 		role, identity := claim.Role(name), read[name]
 		switch {
-		case role != claim.RoleSubOwner && !claim.IsRole(role):
+		case !claim.IsRole(role):
 			return nil, fmt.Sprintf("a table with %q, which is no role", name)
 		case identity == nil || identity.Name == "":
 			return nil, "a table with an empty name for " + name

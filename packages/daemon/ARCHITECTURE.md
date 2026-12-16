@@ -72,7 +72,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - When a tree root leaves the workflow, `treerule.RootLeave` decides whether the leave suspends the tree and queues its close (`internal/treerule/leave.go`).
 
-- Only an architect grant may `set_child_todo`, `rerun_child`, `sign_off` or `close_root`, so a sub-owner cannot take them; the first two reach only issues below that architect's own.
+- Only an architect grant may `set_child_todo`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
   `internal/childstep` decides the todo rules and the closed-parent rule; `internal/api/architect.go` decides the remaining rerun checks.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
@@ -88,8 +88,6 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A task with no implementer that needs no task has no pull request, so it takes no tester or reviewer step: a root whose code all lands in its children gives the owner's acceptance alone, and the workflow moves such a task into verifying in place of its merge.
   Each top-level task that no task needs merges by itself on its own pull request, based on the default branch: the merge of one ends that task alone, and only the last merges the issue into `verifying` (`plan.MergeStep`).
   A merge waits for the attestation of the tasks it needs only, and the merges of one issue run one at a time on its one merger.
-  A task with `owner` starts a sub-owner in that role, which writes and registers the task's parts, each registration authorized against the current issue, generation, task, claim and owner-run, and reports through `handoff_complete`.
-  The parts join on an owner-join fenced by the owner-run id, the clean joined head and the required attestation heads, and the owner task merges on its own pull request.
 
 - A reviewer's review decides its round only when its Legion footer names the current head, since GitHub rewrites a review's `commit_id`.
 

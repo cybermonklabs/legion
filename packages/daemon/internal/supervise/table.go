@@ -668,15 +668,13 @@ type RequestReady struct {
 // waits on a probe interval. False, the default, is the safe side: a caller that never set it is
 // paced as every decision of the daemon's own is.
 type RequestSuspend struct {
-	Claim         claim.Token
-	Reason        string
-	By            SuspendSource
-	Deadline      time.Time
-	NeverHold     bool
-	Pause         int64
-	OwnerRunID    string
-	StartFenceRow int64
-	Asked         bool
+	Claim     claim.Token
+	Reason    string
+	By        SuspendSource
+	Deadline  time.Time
+	NeverHold bool
+	Pause     int64
+	Asked     bool
 	// StepSuspend leaves the previous session behind for the agent of the step or retro that
 	// this start serves. Claim.StepSuspended records that ownership.
 	StepSuspend bool
@@ -977,8 +975,7 @@ type RequestDeliver struct {
 	// merge it is, from the start row that queued it (record.SuperviseRequest.PlanTask), carried
 	// onto the delivery (Delivery.PlanTask). A start of a run with no plan rows, a retro after a
 	// close, an operator's own task and every other task name none.
-	PlanTask   string
-	OwnerRunID string
+	PlanTask string
 	// WaitID identifies a wait-time task and survives queueing and relaunch.
 	WaitID string
 	// Row is the outbox row the task comes from (a workflow start), 0 for a task of no row (an

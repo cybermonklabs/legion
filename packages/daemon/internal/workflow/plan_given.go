@@ -37,11 +37,7 @@ import (
 // longer is refused ISSUE_OUTSIDE_TREE there, and a plan of a run the issue has left
 // PLAN_STALE_GENERATION.
 func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (intake.Result, error) {
-	giver, refusal, err := e.planGiver(ctx, tx, fact)
-	if err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
-	}
-	given, refusal, err := e.versionRefusal(ctx, tx, fact, giver)
+	given, refusal, err := e.versionRefusal(ctx, tx, fact)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
@@ -194,7 +190,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // keeps its own refusal (intake.HeldPlanChanged), and given again it is judged as any give of the
 // group is. An issue the daemon has not recorded has no draw yet; its plan waits at generation 0,
 // and its first step passes it over where the issue's group takes none (planFirstStep).
-func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, giver plan.Giver) (givenVersion, *intake.Refusal, error) {
+func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (givenVersion, *intake.Refusal, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -226,15 +222,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	if refusal != nil {
 		return givenVersion{}, refusal, nil
-	}
-	if !given.taken {
-		held := plan.Plan{}
-		if given.stored != nil {
-			held = heldPlan(given.stored, fact.Held)
-		}
-		if reasons := plan.OwnershipRefusals(held, fact.Plan, plan.ChangedTasks(held, fact.Plan), giver); len(reasons) != 0 {
-			return givenVersion{}, intake.PlanRefused(reasons), nil
-		}
 	}
 	if issue != nil {
 		treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree)
@@ -683,13 +670,9 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return err
 		}
 		reason := fmt.Sprintf("the owner gave version %d of the plan while task %s was stopped", fact.Plan.Version, strings.Join(end.stopped, ", "))
-		task, _ := s.plan.TaskOf(end.task)
-		switch {
-		case !written.started || !needsDone(s.plan, task):
+		if !written.started {
 			err = e.waitForFirstStep(ctx, tx, s, reason)
-		case task.Owner != "":
-			_, err = e.startSubOwner(ctx, tx, s)
-		default:
+		} else {
 			err = e.startAtFirstStep(ctx, tx, s, reason)
 		}
 		if err != nil {
@@ -708,10 +691,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return err
 		}
 	}
-	if err := e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version)); err != nil {
-		return err
-	}
-	return e.queueOwnerJoins(ctx, tx, *now)
+	return e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
 }
 
 // SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
@@ -844,8 +824,6 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 		block := task.Block()
 		if readBlock, ok := read.TaskOf(task.Task); ok {
 			block.PartOf, block.ParentRef, block.Owner = readBlock.PartOf, readBlock.ParentRef, readBlock.Owner
-			block.Attests, block.AttestsSpecified = readBlock.Attests, readBlock.AttestsSpecified
-			block.AttestsUnresolved, block.AttestsOutsideIssue = readBlock.AttestsUnresolved, readBlock.AttestsOutsideIssue
 		}
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])
@@ -868,23 +846,12 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
 		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given.stored, fact.Plan)}
-	if fact.OwnerRunID != "" && given.stored != nil {
-		for _, earlier := range given.stored.Version.Givers() {
-			if earlier != fact.GivenBy {
-				version.EarlierGivers = append(version.EarlierGivers, earlier)
-			}
-		}
-	}
 	roles := plan.RolesOf(fact.Plan, d)
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
-		var attests []string
-		if task.AttestsSpecified {
-			attests = append([]string{}, task.Attests...)
-		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges, PartOf: task.PartOf, Owner: task.Owner, Attests: attests,
+			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

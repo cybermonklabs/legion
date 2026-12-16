@@ -116,7 +116,9 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	mustExec("a parent that waits on its open children", waitingParent("LEGION-207", "testing", ""))
 
 	refusedBy("the claim of checker before the migration", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"), "claims_role_check")
-	migrateThrough(t, store, 20261215011211-1)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the deployment's roles: %v", err)
+	}
 
 	mustExec("the claim of checker", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"))
 	mustExec("the phases row of checker", phasesRowOf("LEGION-208", "checker"))

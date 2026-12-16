@@ -1820,11 +1820,8 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindTaskPullRequestsClose: false,
 		record.OutboxKindTaskCopyRemove:        false,
 		// Branch rows create or move branches on GitHub, publishing to no role.
-		record.OutboxKindIssueBranch:          false,
-		record.OutboxKindTaskBranch:           false,
-		record.OutboxKindOwnerJoin:            false,
-		record.OutboxKindOwnerMergePrepare:    false,
-		record.OutboxKindOwnerPullRequestOpen: false,
+		record.OutboxKindIssueBranch: false,
+		record.OutboxKindTaskBranch:  false,
 		// Check rows and a retro's bound apply facts; any role's work is queued in its own row.
 		record.OutboxKindCheckWake:  false,
 		record.OutboxKindCheckLook:  false,

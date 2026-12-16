@@ -111,7 +111,9 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // is the one taken (intake.ApplyFact applies every PlanGiven), so each registration reaches this
 // handler, which stores nothing, under the one id the route names it by, and is answered the same.
 //
-// The fault it catches is a validator that refuses several tasks that merge by themselves.
+// The fault it catches is a plan of several tasks refused for the count of its tasks that merge
+// (its control: the Supported of the release before, under which version 1 is refused as two
+// tasks that no task needs and two merges, and version 3 gets those reasons beside its own).
 // The refusals and the taken versions run as two subtests, each on a harness of its own, so under
 // that control each reaches its own assertion: version 3's refusal holds two reasons too many, and
 // version 1 is not taken.
@@ -773,8 +775,8 @@ func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 // Three rows put 1 MiB of words in one plan_task attribute: 262,144 needs words that name no task,
 // 209,712 roles nobody defines, and 80,659 steps acceptance:k whose key acceptance does not take.
 // Four more exercise bounded lists, cycle chains and quotes: a ring of 40,000 tasks, 40,000 tasks
-// that each name the implementer at two steps, a task whose id is 900 KB, and a task whose one need
-// is a word of 1 MiB.
+// that say merges and that one task needs, a task whose id is 900 KB, and a task whose one need is
+// a word of 1 MiB.
 // The faults are an answer with a reason for every cause, or one quoting or listing values whole.
 // The controls remove the per-kind reason limit, or the cuts in quoted, listed and chainOf:
 // the corresponding rows must then fail their byte bounds.
@@ -814,16 +816,18 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	steps := mib / len("acceptance:k ")
 	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
 	// The ring: t00000 to t39999, each needing the next and the last the first; and the same 40,000
-	// tasks needing none, each naming the implementer at two steps, one reason of one kind for each.
+	// tasks needing none and saying merges, which task z needs.
 	const ringSize = 40_000
 	ring := make([]dispatch.DocumentBlock, ringSize)
-	twice := make([]dispatch.DocumentBlock, ringSize)
+	needed := make([]dispatch.DocumentBlock, ringSize, ringSize+1)
 	ids := make([]string, ringSize)
 	for i := range ring {
 		ids[i] = fmt.Sprintf("t%05d", i)
 		ring[i] = needing(taskBlock(ids[i], "implementer reviewer"), fmt.Sprintf("t%05d", (i+1)%ringSize))
-		twice[i] = taskBlock(ids[i], "implementer implementer")
+		needed[i] = taskBlock(ids[i], "implementer reviewer")
+		needed[i].Attributes["merges"] = "true"
 	}
+	needed = append(needed, needing(taskBlock("z", "implementer reviewer"), strings.Join(ids, " ")))
 	longID := strings.Repeat("a", 900<<10)
 	longNeed := strings.Repeat("x", mib)
 	for _, tc := range []struct {
@@ -842,8 +846,8 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			4 * perKind, []int{steps - plan.MostReasons}, ""},
 		// The cycle's chain is bounded.
 		{"a ring of 40,000 tasks", ring, perLongKind, nil, ""},
-		// Each task that names a role at two steps is a reason of one kind, bounded.
-		{"40,000 tasks that each name the implementer twice", twice, perKind, []int{ringSize - plan.MostReasons}, ""},
+		// Each task another task needs that says merges is a reason of one kind, bounded.
+		{"40,000 tasks that say merges, which one task needs", needed, perKind, []int{ringSize - plan.MostReasons}, ""},
 		// A long id must be quoted in part, even beside steps that would name it in their reasons.
 		{"a task whose id is 900 KB", []dispatch.DocumentBlock{taskBlock(longID, "tester:k tester:k")},
 			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longID))},
@@ -1321,95 +1325,5 @@ func TestRegisterPlanWithholdsTokenShapedConfiguredModels(t *testing.T) {
 	statuses.givePlan(planDoc, 5, role, taskBlock("a", "implementer prober"))
 	if accepted := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); accepted.Code != http.StatusOK {
 		t.Fatalf("the raw configured model lost membership: %d %s", accepted.Code, accepted.Body)
-	}
-}
-
-func TestRegisterPlanRefusesArchitectWritingSubOwnersPart(t *testing.T) {
-	w := newPlanWorld(t, true)
-	w.givesWithSlug()
-	owner := taskBlock("f", "")
-	owner.Attributes["owner"] = "architect"
-	part := taskBlock("f1", "implementer reviewer")
-	part.Attributes["parent"] = childRef("f")
-	w.h.handoffs.givePlan(childDoc, 1, owner, part)
-
-	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-	if answer.Code != http.StatusConflict {
-		t.Fatalf("architect registers the sub-owner's part = %d %s, want 409", answer.Code, answer.Body)
-	}
-	var refusal PlanRefusal
-	decodeInto(t, answer, &refusal)
-	if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool { return reason.Task == "f1" }) {
-		t.Fatalf("refusal = %+v, want PLAN_REFUSED naming f1", refusal)
-	}
-	var count int
-	if err := w.h.store.Pool().QueryRow(t.Context(), `select count(*) from issue_plans where issue = 'LEGION-209' and generation = 1`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 0 {
-		t.Fatalf("refused registration stored %d plans", count)
-	}
-}
-
-func TestRegisterPlanRefusesOwnerWithSteps(t *testing.T) {
-	h, facts, statuses := planHarness(t)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	owner := taskBlock("f", "implementer reviewer")
-	owner.Attributes["owner"] = "architect"
-	statuses.givePlan(planDoc, 1, owner)
-	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
-	if answer.Code != http.StatusConflict {
-		t.Fatalf("register owner with steps = %d %s, want 409", answer.Code, answer.Body)
-	}
-	var refusal PlanRefusal
-	decodeInto(t, answer, &refusal)
-	if refusal.Code != "PLAN_REFUSED" || !strings.Contains(strings.ToLower(refusal.Error), "owner") ||
-		!strings.Contains(strings.ToLower(refusal.Error), "steps") {
-		t.Fatalf("refusal = %+v, want PLAN_REFUSED naming both owner and steps", refusal)
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused registration recorded %#v", got)
-	}
-}
-
-func TestRegisterPlanRefusesCycleOfNestedMergeWaits(t *testing.T) {
-	h, facts, statuses := planHarness(t)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "plan-md"}
-	ref := "dispatch://LEGION-208/artifact/plan-md#b-"
-	owner := taskBlock("f", "")
-	owner.Attributes["owner"] = "architect"
-	part := func(id, steps string) dispatch.DocumentBlock {
-		block := taskBlock(id, steps)
-		block.Attributes["parent"] = ref + "f"
-		return block
-	}
-	f4 := part("f4", "implementer")
-	f4.Attributes["merges"] = "true"
-	f5 := part("f5", "implementer")
-	f5.Attributes["merges"] = "true"
-	ft4 := needing(part("ft4", "tester"), ref+"f4 "+ref+"f5")
-	ft4.Attributes["attests"] = ref + "f4"
-	ft5 := needing(part("ft5", "tester"), ref+"f4 "+ref+"f5")
-	ft5.Attributes["attests"] = ref + "f5"
-	statuses.givePlan(planDoc, 1, owner, f4, f5, ft4, ft5)
-
-	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
-	if answer.Code != http.StatusConflict {
-		t.Fatalf("register nested cycle = %d %s, want 409", answer.Code, answer.Body)
-	}
-	var refusal PlanRefusal
-	decodeInto(t, answer, &refusal)
-	text := strings.ToLower(refusal.Error)
-	if refusal.Code != "PLAN_REFUSED" || (!strings.Contains(text, "cycle") && !strings.Contains(text, "wait")) {
-		t.Fatalf("refusal = %+v, want a cycle of waits", refusal)
-	}
-	for _, id := range []string{"f4", "f5", "ft4", "ft5"} {
-		if !strings.Contains(text, id) {
-			t.Fatalf("cycle refusal = %+v, want it to name %s", refusal, id)
-		}
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused cycle recorded %#v", got)
 	}
 }

@@ -47,7 +47,6 @@ type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
 	PlanTask   string
-	OwnerRunID string
 	Agent      plan.AgentID
 }
 
@@ -69,7 +68,7 @@ var ErrStartLeft = errors.New("this start's step no longer stands: its run ended
 // (stepStands), nil where it is or names none, and the read's error where the record could not be
 // read. It runs under the machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask, OwnerRunID: start.OwnerRunID})
+	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err
 	}
