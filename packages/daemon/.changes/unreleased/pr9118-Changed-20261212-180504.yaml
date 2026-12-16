@@ -26,7 +26,10 @@ body: |-
   sends the work back, no round starts again: the planner, the tester and the reviewer write one
   new plan at the root cause, and the implementer, the tester and the reviewer work through it in
   one pass. The reviewer sends the architect one message of comment links, only in a round that
-  needs its decision or act. A tester's or reviewer's cleanup keeps out each hunk whose
+  needs its decision or act. Every role takes a merge queue entry out only by pushing a new head
+  or closing the pull request: a change in Dispatch takes no entry out, and no role takes out and
+  enters again the same head, except an entry GitHub keeps `UNMERGEABLE` with no merge group.
+  A tester's or reviewer's cleanup keeps out each hunk whose
   neutrality is uncertain, and that uncertainty returns no work: a reviewer's deletion the
   procedure is unsure of or finds not neutral stays in and goes to the implementer as a smaller
   finding, unless the line shows a correctness, security or structural defect. The implementer's
