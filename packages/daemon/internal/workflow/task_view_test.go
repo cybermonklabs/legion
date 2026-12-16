@@ -79,14 +79,6 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	standAsRows(t, pool, key)
 }
 
-// asGiven is task as a version gives it (record.Store.PutPlan): its text, needs and steps' source,
-// waiting at no act, with none of where it stands, which a version given again over a stored task
-// leaves as the task's moves wrote it.
-func asGiven(task record.PlanTask) record.PlanTask {
-	return record.PlanTask{Issue: task.Issue, Generation: task.Generation, Task: task.Task, PlanVersion: task.PlanVersion,
-		BlockText: task.BlockText, Needs: task.Needs, Merges: task.Merges, StepsByDefault: task.StepsByDefault, State: record.TaskWaiting}
-}
-
 // stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),
 // and whether a leading plan.JoinMark runs it together with the step before it.
 func stepWord(word string) (role, key string, together bool) {

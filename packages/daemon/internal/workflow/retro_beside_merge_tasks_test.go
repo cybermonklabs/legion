@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // heldParentOfTwoTasks seeds LEGION-208, a parent whose plan holds two tasks, on the line of the
@@ -70,7 +71,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 
 // laterTaskText writes version 2 of the plan of key at generation, which gives task the text text
 // and gives every other task and its steps again, each task standing where the store holds it
-// (PutPlan keeps a stored task's standing).
+// (recordtest.PutPlan leaves a task that stands where it says).
 func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task, text string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -81,17 +82,15 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 		}
 		v := stored.Version
 		v.Version = 2
-		var given []record.PlanTask
 		var steps []record.PlanStep
-		for _, row := range stored.Tasks {
-			row.PlanVersion = v.Version
+		for i, row := range stored.Tasks {
+			stored.Tasks[i].PlanVersion = v.Version
 			if row.Task == task {
-				row.BlockText = text
+				stored.Tasks[i].BlockText = text
 			}
-			given = append(given, asGiven(row))
 			steps = append(steps, stored.Steps[row.Task]...)
 		}
-		return st.PutPlan(t.Context(), tx, v, given, steps)
+		return recordtest.PutPlan(t.Context(), tx, st, v, stored.Tasks, steps)
 	})
 }
 
