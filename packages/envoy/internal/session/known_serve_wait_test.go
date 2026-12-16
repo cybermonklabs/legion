@@ -94,14 +94,18 @@ func openForLateAnswer(t *testing.T) (*testnats.Server, *natsgo.Conn, *KnownSess
 
 // lateAnswerClient is the connection of a bus client to uri that keeps the wall clock and sets no
 // request wait, so a watcher's create takes the store's serve wait and not a client's, and whose
-// bucket reads wait until the test's give-up (bus.WithBucketReadTimeout): the store's open sends
-// the serving handle's STREAM.INFO under that bound, which no option of the store's reaches and
-// which is bus.RequestTimeout's 10 s, on the client's clock, for a client that sets none: on the
-// wall clock, for this one. A held client (bustest.HeldClient) would also set a request wait. The
-// connection is a fixture's (bustest.Fixture), so the store creates its bucket.
+// bucket reads and start steps wait until the test's give-up. The store's open sends the serving
+// handle's STREAM.INFO under the client's bucket-read timeout (bus.WithBucketReadTimeout), which no
+// option of the store's reaches and which is bus.RequestTimeout's 10 s, on the client's clock, for
+// a client that sets none: on the wall clock, for this one. The connection is a fixture's
+// (bustest.Fixture), so the store creates its bucket (bus.EnsureKeyValue), and that create's
+// handle open is sent again until it is answered, under the client's start hang guard
+// (bus.WithStartHangGuard), 36 s on the wall clock for a client that sets none. A held client
+// (bustest.HeldClient) would also set a request wait.
 func lateAnswerClient(t *testing.T, uri string) *natsgo.Conn {
 	t.Helper()
-	return bustest.Fixture(bustest.Client(t, uri, bus.WithBucketReadTimeout(testwait.UntilGiveUp(t))).Connection())
+	return bustest.Fixture(bustest.Client(t, uri, bus.WithBucketReadTimeout(testwait.UntilGiveUp(t)),
+		bus.WithStartHangGuard(testwait.UntilGiveUp(t))).Connection())
 }
 
 // A store opened with no serve wait of its own, as every deployment's is, takes
