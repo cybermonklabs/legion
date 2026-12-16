@@ -2168,8 +2168,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	// A hold that puts the issue in held records the moment it began (record.Hold.Since), as at
-	// each of the four moves into held (holdBegan): this failed claim's hold, the stop of a task, a
-	// parent's hold before its retro and the move of a task that leaves the issue held for another
+	// each of the three moves into held (holdBegan): this failed claim's hold, a parent's hold
+	// before its retro and the move of a task that leaves the issue held for another
 	// task's hold, unless the issue stood held already (left). A hold left on one task while
 	// another runs holds no issue and dates none.
 	if heldAsWritten(written) {
@@ -4741,7 +4741,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// left is the phase the issue's record stood in before this write, which holdBegan reads where
 	// the tasks put the issue in held: s's task stood where that task stood, not where the issue
 	// did, and an issue already held for another task stays held, its hold keeping the moment it
-	// began. So it is read from the record, as stopTask reads it, and only where it is read.
+	// began. So it is read from the record, and only where it is read.
 	var left phase.Phase
 	if at == phase.Held {
 		stood, err := e.store.Issue(ctx, tx, issue.Key)
@@ -4917,7 +4917,7 @@ func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 // the reconcile has recorded it.
 //
 // Each release out of held calls it after the start of the phase it releases into, as a move does
-// (restartTask, retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
+// (retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.

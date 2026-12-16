@@ -498,7 +498,7 @@ func retroStep(w Walk, issue record.Issue) (standing, bool) {
 // retro's place too, so the phase its task names is the retro's (Walk.workPhase). The close moved
 // the task done (or left), which record.PhaseAt reads as done whatever its place, so the retro's
 // walk stands its task running at the retro: the retro is the work its worker does there. A held
-// or stopped task keeps its state, which PhaseAt reads at its place. The walk names the place its
+// task keeps its state, which PhaseAt reads at its place. The walk names the place its
 // task stands at, the retro, so no unknown origin of a hold at no act (Walk.HoldOriginUnknown)
 // stands beside it: a hold there is from the retro.
 func retroWalk(w Walk) Walk {

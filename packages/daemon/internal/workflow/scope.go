@@ -241,8 +241,8 @@ func scopeOrNoPlan(issue record.Issue, stored *record.StoredPlan, task string) (
 }
 
 // scopeOf is the scope of task of issue's run, read in tx (scopeOrNoPlan), for a task the caller
-// holds from the plan (a task of a fact, a stopped task): noPlanScope for a run with no plan rows,
-// whatever task is named; a task the plan does not hold is an error.
+// holds from the plan (a task of a fact): noPlanScope for a run with no plan rows, whatever task is
+// named; a task the plan does not hold is an error.
 func (e *Engine) scopeOf(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -602,8 +602,8 @@ func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
 // route named (fact.Task); for a fact that names none, the task of the run the claim runs
 // (claimRunTask: its open run at the issue's generation, else its latest run there, a completion of
-// a run that ended), else the held or stopped task whose step at its place is the role's
-// (heldOrStoppedOf: the report of the run a stop ended), the claim read as factClaim reads it. A
+// a run that ended), else the held task whose step at its place is the role's (heldOf), the claim
+// read as factClaim reads it. A
 // completion of the role's own claim (claim.NewToken) that none of them reaches is of the plan's
 // merging task: the claim of a row raised before the plan, or of a step a later version took off
 // the task's line. A keyed agent's claim that none of them reaches runs no step of the plan, and ok
@@ -647,8 +647,8 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
 // architect's move back, at accepting): the task the call names, or, where it names none, the one
 // task that stands at at (TaskScope.at). A named task that does not stand at at is refused
-// (intake.TaskNotAtPhase), and so is a call that names none while two or more tasks that are not
-// stopped stand there (intake.TaskRequired). A stopped task answers no call (actScopeWith). With
+// (intake.TaskNotAtPhase), and so is a call that names none while two or more tasks stand there
+// (intake.TaskRequired). With
 // no task there ok is false: the issue stands at another act, and each call refuses it with the
 // issue's own phase. A run with no plan rows is its issue, which holds no task: a call that names
 // one is refused (intake.TaskOfNoPlan), and one that names none stands at at only where the
@@ -753,7 +753,7 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
 // the task it names; else the one held task of the plan. A task stands held where its own row
-// holds it (TaskScope.standing, standsHeld); a stopped task stands at its place, held by nothing.
+// holds it (TaskScope.standing, standsHeld).
 // A named task that does not stand held is refused (intake.TaskNotAtPhase), and so is a decision
 // that names no task while two or more tasks are held (intake.TaskRequired). With no task held the
 // scope is the zero one, which stands in no hold, and the decision changes nothing. A run with no
@@ -814,7 +814,7 @@ func standsHeld(s TaskScope) bool {
 
 // scopeAgain is s read again from the record in tx: the issue as it stands now and the scope of s's
 // task on it (scopeOf), for a writer that acts on several tasks of one issue in one transaction
-// (releaseHeldRoot, stopLostRoles, ReturnFromChildren), whose write for one task moved the issue
+// (releaseHeldRoot, ReturnFromChildren), whose write for one task moved the issue
 // the copy of the next was read from, and for one whose own write moved the issue s was read from
 // (taskJoined, whose end of the step's wait puts that step among the issue's running steps).
 func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {

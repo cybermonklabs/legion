@@ -344,8 +344,7 @@ func (w Walk) MovesBack(row Row) bool {
 // (TaskScope.standing, record.StandingOfTask, which keeps the issue's own states over it); and the
 // one reading of each task that issuePhaseOfTasks ranks. A held task is read by its own state
 // (record.TaskHeld), its own hold reason (Walk.HoldReason) and whether its hold's origin is unknown
-// (Walk.HoldOriginUnknown), not from the issue's hold. A stopped task stands at its place, with no
-// hold.
+// (Walk.HoldOriginUnknown), not from the issue's hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
 	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason, w.HoldOriginUnknown)
 }
@@ -931,4 +930,3 @@ func planDeployment(roles []plan.PlanRole, d plan.Deployment) plan.Deployment {
 	d.Roles = plan.RolesOf(plan.Plan{Roles: roles}, d)
 	return d
 }
-

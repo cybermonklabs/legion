@@ -103,14 +103,13 @@ type standing struct {
 // (standingIn the phase of the place it stands at, TaskScope.placedAt, so a held task's is the step
 // of the phase its hold is from, and a task whose start the issue's wait on its children holds, or
 // that waits on a person, stands in none). Every writer of a step's record takes the step it found,
-// or, for a phase the issue has left, stepAt's (reportEndedStep). A stopped task stands in no step,
-// since its run ended with its stop, and nor does a task its plan holds (planHold), a parent held
-// for its children that has not started its retro: the end rule ends the run each stood in
-// (runOver) and no start is made for either. Nor does a task whose step waits for its agent
-// (Walk.Wait): nothing of that step has started, so no run of it is opened, at the boot either
-// (OpenUncountedRuns), and its start opens one when it is delivered.
+// or, for a phase the issue has left, stepAt's (reportEndedStep). A task its plan holds
+// (planHold), a parent held for its children that has not started its retro, stands in no step:
+// the end rule ends the run it stood in (runOver) and no start is made for it. Nor does a task
+// whose step waits for its agent (Walk.Wait): nothing of that step has started, so no run of it is
+// opened, at the boot either (OpenUncountedRuns), and its start opens one when it is delivered.
 func standingStep(s TaskScope) (standing, bool) {
-	if s.walk.State == record.TaskStopped || planHold(s) || s.walk.Wait != record.StepWaitNone {
+	if planHold(s) || s.walk.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
 	return stepAt(s.walk, s.issue, standingIn(s.placedAt()))
@@ -797,13 +796,13 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // endOfTransition is how a transition on trigger ends the step from, where the issue stood, moving
 // it into to with handoff as the completion's row: endOf's result, the place of the step at to on
 // w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the move's
-// row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
-// stops), and the handoff record handoff names when its role is the role whose step the move of
+// row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step that returns
+// nowhere), and the handoff record handoff names when its role is the role whose step the move of
 // w's task out of from ends (Walk.endingRole): at step the role the step at the task's place names,
 // a role the deployment or the plan defines, and elsewhere the role of from's phase. Its callers
 // name it for the step they found the issue in, on the walk as it stood before the move wrote it:
-// nameMoveEnd, and transition for the stop it hands stopUnreturned and stopLostRole. So from runs
-// a step, and a completion of no role names no report.
+// nameMoveEnd, and failAttestingNothing for the fail it names. So from runs a step, and a
+// completion of no role names no report.
 //
 // The step's end commit is the commit its end read. A review decision (an approval or a request
 // for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
@@ -889,8 +888,7 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // handed over at the linger's close stands at the generation its readmit raised, while the settle
 // that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
 // (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
-// step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. Each task is
+// step (standingStep): a parent held for its children has started no retro. Each task is
 // read on its own scope (scopes).
 func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	scopes, err := e.scopes(ctx, tx, issue)

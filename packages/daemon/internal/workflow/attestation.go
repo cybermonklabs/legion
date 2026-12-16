@@ -746,8 +746,7 @@ func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	for _, id := range tasksWaitingOn(stored, input) {
 		task, _ := stored.TaskOf(id)
-		if !stored.Implements(id) || !task.Place.Started() ||
-			!(task.State.RunningOrHeld() || task.State == record.TaskPassed || task.State == record.TaskStopped) {
+		if !stored.Implements(id) || !task.Place.Started() || !(task.State.RunningOrHeld() || task.State == record.TaskPassed) {
 			continue
 		}
 		place := task.Place

@@ -673,7 +673,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
 // a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
 // awaiting_children (ReturnFromChildren), the start of each ready task at its first step
-// (startReady), the start again of a stopped task at its place (restartTask) and the hand-on of a
+// (startReady) and the hand-on of a
 // freed agent (handOn), so a move into a phase starts the same things whichever makes it: a held
 // accepting whose pull request merged during the wait goes back on today's path into accepting.
 //
@@ -1457,7 +1457,7 @@ type readmissionKey struct{}
 // fact keeps r on the wait that holds it, which the start the wait later writes names: the held
 // start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
 // start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first
-// step of a stopped task left waiting at no act (waitAtNoAct, startReady). The re-admission the
+// step of a held task left waiting at no act (waitAtNoAct, startReady). The re-admission the
 // record keeps for a generation one opened (record.Issue.Readmitted) is read where that generation's
 // first phase starts instead, since those starts come in later facts.
 func withReadmission(ctx context.Context, r record.Readmission) context.Context {
@@ -1762,7 +1762,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // phase, which the caller reads of the move it made — a transition's move (phase.MovesBack), the
 // return out of awaiting_children (ReturnFromChildren), which asks for the phase's work to be done
 // again now that the children's work is in, so a completion from before the wait is refused at
-// the same head, and the restart of a stopped task at its place (restartTask). Its one
+// the same head. Its one
 // reader is the entry fence (intake.EntryFence), which the completion route judges and the
 // workflow's handoff judges again under the fact's lock: it takes a completion of an earlier entry
 // at the head the record holds and refuses it whatever head it names when the entry standing now
@@ -1771,8 +1771,8 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // every move back and a phase is never re-entered without one, so no count tells it.
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
-// move raises it (StartPromotedWorker, EnterArchitect), which is no move back, the phase the
-// stopped task stood at for its restart (restartTask), and held for the release of a hold that
+// move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
+// release of a hold that
 // raises one (StartHeldRetro). The admission pass reads it
 // to leave a parent whose entry a role's move back raised out of retro or merging where it stands
 // (record.RunEntry.From, StopForChildren).
