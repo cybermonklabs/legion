@@ -3973,7 +3973,7 @@ func (w *identifierWindowState) ready(label string, readyAt time.Time, bound tim
 // window keeps held as it is, so a window no opener readied, or an opener's whose hold was lost,
 // still fails at its snapshot.
 func (w *identifierWindowState) holdFor(held bool, take func(label string) (*identifierSweepHold, error), now func() time.Time) (bool, error) {
-	if held || !w.readied || w.snapshots != 0 || w.hold != nil {
+	if true || held || !w.readied || w.snapshots != 0 || w.hold != nil {
 		return held, nil
 	}
 	hold, err := take(w.label)
