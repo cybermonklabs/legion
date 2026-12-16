@@ -699,7 +699,10 @@ installation one REST core call, and one more when the server lists the installa
 repositories again: at its first reading, and after GitHub no longer has the repository it read
 before. It holds:
 
-- `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
+- `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
+  server's process started, in RFC 3339 with nanoseconds) and `project` (empty). A restarted
+  server keeps its host name and counts its own calls from zero again, so `process` and
+  `process_started_at` together name one run; a `github_rate_conflict` line carries both too.
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
   `installations`, how many installations the list held. The App's id and slug come from the
   fresh installation list, which names both for each installation, so a renamed App does not keep
@@ -727,7 +730,9 @@ before. It holds:
   (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
   route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
   names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
-  installation's token; today it calls with the App's own credential alone.
+  installation's token; today it calls with the App's own credential alone. The first call of
+  each code path that counts under `other` logs one `github_call_untagged` line at WARN, naming
+  the request's method and path, the installation and the code that made the call.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names

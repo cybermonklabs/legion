@@ -1,0 +1,157 @@
+package githubrate
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+// untaggedLines makes counter log its untagged-path lines (SetUntaggedLog) as JSON into a buffer,
+// and answers a reader of the records written since its last read.
+func untaggedLines(t *testing.T, counter *Counter) func() []map[string]any {
+	t.Helper()
+	var out bytes.Buffer
+	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(&out, nil)))
+	return func() []map[string]any {
+		t.Helper()
+		var records []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var record map[string]any
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatalf("an untagged-path line is not JSON: %q: %v", line, err)
+			}
+			records = append(records, record)
+		}
+		out.Reset()
+		return records
+	}
+}
+
+// readPullUntagged and listIssuesUntagged are two code paths that call GitHub with no caller
+// kind, each a frame the line for its path names.
+func readPullUntagged(t *testing.T, client *http.Client, base string) {
+	t.Helper()
+	call(t, client, base+"/repos/acme/widgets/pulls/1", "Bearer ghs_first", "")
+}
+
+func listIssuesUntagged(t *testing.T, client *http.Client, base string) {
+	t.Helper()
+	call(t, client, base+"/repos/acme/widgets/issues", "Bearer ghs_first", "")
+}
+
+// wantUntaggedLine fails t unless record is the line of one untagged path: its message, WARN, the
+// request's method and path, the installation it counted under, and a stack naming frame.
+func wantUntaggedLine(t *testing.T, record map[string]any, path, installation, frame string) {
+	t.Helper()
+	if record["msg"] != UntaggedMsg || record["level"] != "WARN" || record["method"] != http.MethodGet ||
+		record["path"] != path || record["installation"] != installation {
+		t.Fatalf("untagged-path line %v: want msg %q, level WARN, method GET, path %q, installation %q", record, UntaggedMsg, path, installation)
+	}
+	stack, _ := record["stack"].([]any)
+	var frames []string
+	for _, entry := range stack {
+		text, _ := entry.(string)
+		frames = append(frames, text)
+	}
+	if len(frames) == 0 || !strings.Contains(strings.Join(frames, "\n"), frame) {
+		t.Fatalf("untagged-path line names the stack %q; want a frame of %s", frames, frame)
+	}
+	for _, text := range frames {
+		for _, hidden := range []string{"net/http.", "runtime.", "(*Counter).", "countingTransport."} {
+			if strings.Contains(text, hidden) {
+				t.Fatalf("untagged-path line's stack holds %q, a frame of the transport and not of the caller: %q", text, frames)
+			}
+		}
+	}
+}
+
+// A call that carries no caller kind still counts under Other, and the Counter logs one WARN line
+// for its code path, naming the request and the frames that made it: the first call of each path
+// alone, so a path that calls often logs once, and a tagged call logs nothing. A call the App's
+// JWT signs with no caller kind is a path like any other.
+func TestAnUntaggedCallLogsItsPathOnce(t *testing.T) {
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	_, server := newLimitServer(t, byPath(reset))
+	counter := NewCounter()
+	counter.Register("ghs_first", "101")
+	lines := untaggedLines(t, counter)
+	client := &http.Client{Transport: counter.Transport(nil)}
+
+	// Each round calls from the same lines, so a path the first round logged is the same path in
+	// the second, which logs only the two paths the first round did not take.
+	for round := range 2 {
+		readPullUntagged(t, client, server.URL)
+		call(t, client, server.URL+"/repos/acme/widgets/pulls/2", "Bearer ghs_first", "api")
+		if round == 1 {
+			listIssuesUntagged(t, client, server.URL)
+			callIn(t, client, WithApp(context.Background(), "4242"), server.URL+"/app/installations/101/access_tokens", "Bearer app-jwt")
+		}
+		got := lines()
+		if round == 0 {
+			if len(got) != 1 {
+				t.Fatalf("an untagged call and a tagged call logged %d lines, want 1: %v", len(got), got)
+			}
+			wantUntaggedLine(t, got[0], "/repos/acme/widgets/pulls/1", "101", "readPullUntagged")
+			continue
+		}
+		if len(got) != 2 {
+			t.Fatalf("the first path again, a second untagged path and an untagged App call logged %d lines, want 2: %v", len(got), got)
+		}
+		wantUntaggedLine(t, got[0], "/repos/acme/widgets/issues", "101", "listIssuesUntagged")
+		wantUntaggedLine(t, got[1], "/app/installations/101/access_tokens", "app-4242", "TestAnUntaggedCallLogsItsPathOnce")
+	}
+	core, _ := counter.Own("101")
+	wantCounts(t, "installation 101's own core calls", core, map[string]int{Other: 3, "api": 2})
+	wantCounts(t, "the App's calls", counter.AppJWT(), map[string]int{Other: 1})
+}
+
+// nestedUntagged calls GitHub with no caller kind through bits frames below itself, each frame
+// calling the next from one of two lines as the next bit of path says, so each path below
+// 1<<bits is a code path of its own.
+func nestedUntagged(t *testing.T, client *http.Client, url string, path, bits int) {
+	t.Helper()
+	switch {
+	case bits == 0:
+		call(t, client, url, "Bearer ghs_first", "")
+	case path&1 == 0:
+		nestedUntagged(t, client, url, path>>1, bits-1)
+	default:
+		nestedUntagged(t, client, url, path>>1, bits-1)
+	}
+}
+
+// A Counter holds at most UntaggedPathLimit untagged paths: the call that finds the limit reached
+// logs one line that says so, and no later path logs anything, so a caller that makes a new path
+// on every call cannot grow the Counter or the log without bound.
+func TestUntaggedPathsStopAtTheirLimit(t *testing.T) {
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	_, server := newLimitServer(t, byPath(reset))
+	counter := NewCounter()
+	counter.Register("ghs_first", "101")
+	lines := untaggedLines(t, counter)
+	client := &http.Client{Transport: counter.Transport(nil)}
+	const bits = 7 // 128 paths, past the limit
+
+	for path := range UntaggedPathLimit {
+		nestedUntagged(t, client, server.URL+"/repos/acme/widgets", path, bits)
+	}
+	if got := lines(); len(got) != UntaggedPathLimit {
+		t.Fatalf("%d untagged paths logged %d lines, want one each", UntaggedPathLimit, len(got))
+	}
+	nestedUntagged(t, client, server.URL+"/repos/acme/widgets", UntaggedPathLimit, bits)
+	nestedUntagged(t, client, server.URL+"/repos/acme/widgets", UntaggedPathLimit+1, bits)
+	got := lines()
+	if len(got) != 1 || got[0]["msg"] != UntaggedLimitMsg || got[0]["level"] != "WARN" {
+		t.Fatalf("two paths past the limit logged %v; want one %q line at WARN", got, UntaggedLimitMsg)
+	}
+	core, _ := counter.Own("101")
+	wantCounts(t, "installation 101's own core calls", core, map[string]int{Other: UntaggedPathLimit + 2})
+}
