@@ -97,6 +97,7 @@ var checkKinds = map[string]checkClass{
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
+	"merge_bot_queue_actions.merge_bot_queue_actions_action_check":             words("mergebotstore.IntendQueueAction's enqueue and dequeue, and the removed row its removal records write", mergeBotQueueActions, false),
 	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
 	"merge_group_cancel_events.merge_group_cancel_events_action_check":         words("cancel.Actions", goWords(&cancel.Actions), false),
@@ -421,6 +422,10 @@ func visibilityWords() []string {
 
 func mergeBotOutcomeKinds() []string {
 	return []string{mergebot.OutcomeLanded, mergebot.OutcomeLeftOwnFailure, mergebot.OutcomeLeftOther}
+}
+
+func mergeBotQueueActions() []string {
+	return []string{"enqueue", "dequeue", "removed"}
 }
 
 func mergeBotRunCauseVerdicts() []string {

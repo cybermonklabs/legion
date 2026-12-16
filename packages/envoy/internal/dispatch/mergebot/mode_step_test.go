@@ -30,6 +30,9 @@ func (s *modeStepStore) RecordGroup(_ context.Context, g mergebot.Group) (bool, 
 func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return s.excluded, s.exclusionError
 }
+func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, error) {
+	return new(true), true, true, nil
+}
 func (s *modeStepStore) ClaimOutcomeStep(context.Context, string, time.Duration) (bool, error) {
 	return false, nil
 }
@@ -58,7 +61,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s := &modeStepStore{excluded: map[int][]string{1: {botHead(1)}}}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
-				Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{},
+				Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{}, Builder: &modeWritePaths{}, Tokens: &modeWritePaths{},
 				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}

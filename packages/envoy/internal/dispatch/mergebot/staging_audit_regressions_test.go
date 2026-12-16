@@ -126,7 +126,7 @@ func TestStagingUnknownUnitHoldsTheBaseThenStopsAfterThree(t *testing.T) {
 	r := newStagingRig(t)
 	r.group.Members = r.group.Members[:1]
 	r.recordGroup(t)
-	r.g.jobs[100] = redStagingJobs()
+	r.g.everyRun(redStagingJobs())
 	for n := range 3 {
 		r.group.BaseSHA = string(rune('a' + n))
 		r.recordGroup(t)
@@ -154,16 +154,16 @@ func TestStagingUnknownUnitHoldSurvivesAnotherUnit(t *testing.T) {
 	r := newStagingRig(t)
 	r.group.Members = r.group.Members[:1]
 	r.recordGroup(t)
-	r.g.jobs[100] = redStagingJobs()
+	r.g.everyRun(redStagingJobs())
 	r.step(t)
 	requireUnknownStaging(t, r, 1)
 	r.group.Members = []mergebot.Member{{Number: 9, Head: "head-9"}}
 	r.recordGroup(t)
-	r.g.jobs[100] = greenStagingJobs()
+	r.g.everyRun(greenStagingJobs())
 	r.step(t)
 	r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}}
 	r.recordGroup(t)
-	r.g.jobs[100] = redStagingJobs()
+	r.g.everyRun(redStagingJobs())
 	for range 4 {
 		r.step(t)
 	}

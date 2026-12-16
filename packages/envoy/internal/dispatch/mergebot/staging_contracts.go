@@ -14,11 +14,13 @@ type CauseReads interface {
 	Changes(context.Context, string, int, string) (MemberChange, error)
 }
 
-// StagingReads reads the members, attempt-one work and retry evidence of a staging.
+// StagingReads reads the members, CI run, attempt-one work and retry evidence of a staging. Its
+// run is the one ci.yaml's push trigger started on the staging's branch (EventRuns with
+// StagingRunEvent).
 type StagingReads interface {
 	CauseReads
 	PullRequest(context.Context, string, int) (PullRequestState, error)
-	StagingRuns(context.Context, string, string) ([]StagingRun, error)
+	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 	ExecutedTargets(context.Context, string, int64) ([]ExecutedTarget, error)
 	AttemptStarted(context.Context, string, int64, int) (time.Time, error)
@@ -29,15 +31,12 @@ type StagingStore interface {
 	StagingSelectionReader
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
+	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
 	StartStaging(ctx context.Context, s Staging) (bool, error)
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
 	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
 	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
 	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
-	ClaimStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, proposed uuid.UUID) (claimed bool, startedAt time.Time, intent uuid.UUID, err error)
-	// RefuseStagingDispatch releases push n's dispatch claim after GitHub definitely refused it,
-	// counting the refusal; it answers the push's refusals, or 0 when the claim was not held.
-	RefuseStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, refusal string) (refusals int, err error)
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
@@ -57,13 +56,13 @@ type StagingStore interface {
 	RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (FailureContext, error)
 }
 
-// TreeCheckReads reads a check's subject, root tree, posted checks and dispatched CI.
+// TreeCheckReads reads a check's subject, root tree, posted checks, and the CI run GitHub's merge
+// queue started on the merge group.
 type TreeCheckReads interface {
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 	CommitTree(context.Context, string, string) (string, error)
-	MergeBase(context.Context, string, string) (string, error)
-	IntentRuns(context.Context, string, string, string) ([]StagingRun, error)
+	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
 	CheckRunsByExternalID(context.Context, string, string, string) ([]int64, error)
 	TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error)
 }
@@ -73,10 +72,13 @@ type TreeCheckStore interface {
 	ClaimTreeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
 	NewMergeGroups(ctx context.Context, repo string, limit int) ([]MergeGroup, error)
 	StartTreeCheck(ctx context.Context, c TreeCheck) (bool, error)
+	TreeCheck(ctx context.Context, repo string, id uuid.UUID) (TreeCheck, bool, error)
 	UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from TreeCheckState, to TreeCheck) (bool, error)
 	QueueReadHolding(ctx context.Context, repo, groupSHA string) (QueueRead, bool, error)
 	PassedStagingFor(ctx context.Context, repo string, members []Member, at time.Time) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
 	TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	RecordTreeReconciled(ctx context.Context, repo string, id uuid.UUID, checks []int64, active bool) error
+	// RevokeTreeCheck finishes a revoked check; settled also ends its reconciliation.
+	RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID, settled bool) error
 }

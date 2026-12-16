@@ -64,10 +64,12 @@ type Group struct {
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.
 type Member struct {
-	Number int
-	Head   string
-	Rank   mergewindow.DeliveryRank
-	Lower  int // the member this pull request is stacked on, 0 for none
+	Number       int
+	Head         string
+	Rank         mergewindow.DeliveryRank
+	Lower        int // the member this pull request is stacked on, 0 for none
+	OrderLink    string
+	OrderHolders []int
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
@@ -111,11 +113,17 @@ const (
 	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
 	// at that head or an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
+	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate is
+	// not read as open under DISPATCH_MERGE_BOT_GATE_ABSENT: closed, unknown, unread, or not
+	// published under block.
+	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"
 	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
 	// does not hold.
 	LeftOutWaitsForLayer LeftOutReason = "waits_for_layer"
+	// LeftOutStackedWaitsForRetarget is a land-mode layer whose base is not the default branch.
+	LeftOutStackedWaitsForRetarget LeftOutReason = "stacked_waits_for_retarget"
 	// LeftOutWaitsForCap is a pull request the window's queue cap leaves out of the queue.
 	LeftOutWaitsForCap LeftOutReason = "waits_for_cap"
 	// LeftOutNotJudged is a pull request the window's pass did not judge.
@@ -277,6 +285,7 @@ type Staging struct {
 	FirstFailure   FailureContext // written once, unchanged across retries
 	StartedAt      time.Time      // database time
 	EndedAt        time.Time      // database time; zero while in flight
+	TestedAt       time.Time      // database time the run passed; zero for none
 	RefsDeletedAt  time.Time
 }
 

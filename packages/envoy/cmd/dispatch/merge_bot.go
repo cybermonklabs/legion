@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -32,7 +33,9 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		QueueCaps: boot.MergeWindowQueueCaps,
 		Log:       slog.Default(),
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			return attributor.LoadWindowSnapshot(ctx, pool, repo, now)
+			snapshot, err := attributor.LoadWindowSnapshot(ctx, pool, repo, now)
+			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
+			return snapshot, err
 		},
 		OnEvaluation:   bot.OnEvaluation,
 		OnPass:         bot.OnPass,
@@ -50,12 +53,11 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	stagingReads := reads.ForStaging(slog.Default())
 	bot := &mergebot.Bot{
 		Modes:           boot.MergeBotModes,
-		CIMode:          boot.MergeBotCI,
 		GroupSizes:      boot.MergeBotGroupSizes,
-		Store:           records,
+		GateAbsentAllow: boot.MergeBotGateAbsentAllow,
+		Store:           mergeBotRecords{Store: records, pool: pool},
 		GitHub:          &reads,
 		Stagings:        records,
-		StagingDispatch: mergebotgithub.NewLandWrites(gitHub, pool),
 		StagingGitHub:   &stagingReads,
 		TreeChecks:      records,
 		TreeGitHub:      &reads,
@@ -90,13 +92,29 @@ func (t mergeBotTokens) ContentsWriteToken(ctx context.Context, repo string) (st
 	return token, err
 }
 
-func (t mergeBotTokens) ActionsWriteToken(ctx context.Context, repo string) (string, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+// mergeBotRecords is the merge bot's store with the answered order asks it reads beside the
+// journal: the asks package reads them and judges who answered (asks.OrderAnswers), since the bot
+// may not import Dispatch's model.
+type mergeBotRecords struct {
+	*mergebotstore.Store
+	pool *store.Pool
+}
+
+func (r mergeBotRecords) PersonOrderCandidates(ctx context.Context) ([]mergebot.PersonOrderCandidate, error) {
+	answers, err := asks.OrderAnswers(ctx, r.pool, mergebot.PersonOrderQuestionPrefix)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	token, _, err := t.client.RepositoryActionsWriteToken(githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name)
-	return token, err
+	candidates := make([]mergebot.PersonOrderCandidate, len(answers))
+	for i, a := range answers {
+		candidates[i] = mergebot.PersonOrderCandidate{
+			AskID: a.AskID, IssueKey: a.IssueKey, Question: a.Question, Options: a.Options,
+			Answered: a.Answered, Selected: a.Selected, Text: a.Text, AnsweredAt: a.AnsweredAt,
+			AnswerEventID: a.AnswerEventID, ProvenPerson: a.ProvenPerson, ApproveScope: a.ApproveScope,
+			ReadError: a.ReadError,
+		}
+	}
+	return candidates, nil
 }
 
 // startMergeBotLoop launches the existing loop only for an enabled repository.

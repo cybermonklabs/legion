@@ -1,12 +1,10 @@
 package mergebotgithub_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,14 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
+func landClient(t *testing.T, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
+	t.Helper()
+	return landClientForApp(t, "merge-bot-tests", handle, options...)
+}
+
+// landClientForApp is landClient with the App's slug under test, as /app answers it.
+func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app":
-			_, _ = fmt.Fprint(w, `{"id":42,"slug":"merge-bot-tests"}`)
+			_, _ = fmt.Fprintf(w, `{"id":42,"slug":%q}`, slug)
 		case "/repos/acme/widgets/installation":
-			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"read","metadata":"read"}}`)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","pull_requests":"write","metadata":"read"}}`)
 		case "/repos/acme/widgets":
 			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/widgets"}`)
 		case "/app/installations/7/access_tokens":
@@ -37,15 +41,15 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 			}
 			token := "read-token"
 			if len(body.RepositoryIDs) > 0 {
-				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) || len(body.Permissions) != 1 {
+				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) {
 					t.Errorf("repository-scoped grant = %+v", body)
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
 				switch {
-				case body.Permissions["actions"] == "write":
-					token = "actions-write-token"
-				case body.Permissions["checks"] == "write":
+				case len(body.Permissions) == 2 && body.Permissions["contents"] == "write" && body.Permissions["pull_requests"] == "write":
+					token = "queue-write-token"
+				case len(body.Permissions) == 1 && body.Permissions["checks"] == "write":
 					token = "checks-write-token"
 				default:
 					t.Errorf("unexpected scoped permission grant: %+v", body.Permissions)
@@ -56,95 +60,37 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour), "permissions": body.Permissions, "repositories": []map[string]any{{"id": 11, "full_name": "acme/widgets"}}})
 		default:
-			if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/") &&
-				(strings.HasSuffix(r.URL.Path, "/dispatches") || strings.HasSuffix(r.URL.Path, "/cancel")) &&
-				r.Header.Get("Authorization") != "Bearer actions-write-token" {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
 			handle(w, r)
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base)
+	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
-func TestLandWritesDispatchesWithTheScopedTokenAndIntent(t *testing.T) {
-	var got map[string]any
+// EventRuns lists ci.yaml's runs of one event at the exact commit: a staging's push runs, with the
+// branch each ran on, and never a run of another event or another commit.
+func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/dispatches" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer actions-write-token" {
-			t.Errorf("dispatch %s %s auth=%s", r.Method, r.URL, r.Header.Get("Authorization"))
-		}
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
-			t.Error(err)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-	if err := mergebotgithub.NewLandWrites(client, nil).StartCI(t.Context(), repo, "refs/heads/gh-readonly-queue/main/pr-7-parent", "base", "intent"); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("body=%v want=%v", got, want)
-	}
-}
-func TestStagingDispatchUsesScopedTokenAndListsExactHead(t *testing.T) {
-	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost:
-			if r.Header.Get("Authorization") != "Bearer actions-write-token" {
-				t.Errorf("wrong dispatch authorization")
-			}
-			_, _ = fmt.Fprint(w, `{"workflow_run_id":701}`)
-		case r.URL.Path == "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			if r.URL.Query().Get("event") != "workflow_dispatch" || r.URL.Query().Get("head_sha") != head {
-				t.Errorf("unexpected query: %s", r.URL)
-			}
-			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"workflow_dispatch","status":"completed","conclusion":"success","run_attempt":1}]}`, head)
-		default:
-			t.Errorf("unexpected request %s", r.URL)
-		}
-	})
-	var candidate any = mergebotgithub.NewLandWrites(client, nil)
-	dispatch, ok := candidate.(interface {
-		Start(context.Context, string, string, string, string) (int64, error)
-		Runs(context.Context, string, string) ([]mergebot.StagingRun, error)
-	})
-	if !ok {
-		t.Fatal("staging dispatch adapter is missing")
-	}
-	run, err := dispatch.Start(t.Context(), repo, "automation/merge-bot/x/1", "base", "019404f0-0000-7000-8000-000000000001")
-	if err != nil || run != 701 {
-		t.Fatalf("dispatch run=%d err=%v", run, err)
-	}
-	runs, err := dispatch.Runs(t.Context(), repo, head)
-	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed {
-		t.Fatalf("runs=%+v err=%v", runs, err)
-	}
-}
-
-func TestIntentRunsBindsTheRunNameAndExactCommit(t *testing.T) {
-	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" || r.URL.Query().Get("event") != "workflow_dispatch" || r.URL.Query().Get("head_sha") != head {
+		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" || r.URL.Query().Get("event") != mergebot.StagingRunEvent || r.URL.Query().Get("head_sha") != head {
 			t.Errorf("read %s", r.URL)
 		}
-		_, _ = fmt.Fprintf(w, `{"total_count":3,"workflow_runs":[{"id":701,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"completed","run_attempt":1},{"id":702,"head_sha":%q,"display_title":"merge-bot check another","event":"workflow_dispatch","status":"completed","run_attempt":1},{"id":703,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"completed","run_attempt":1}]}`, head, head, other)
+		_, _ = fmt.Fprintf(w, `{"total_count":3,"workflow_runs":[{"id":701,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1},{"id":702,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"workflow_dispatch","status":"completed","run_attempt":1},{"id":703,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","run_attempt":1}]}`, head, head, other)
 	})
-	runs, err := mergebotgithub.New(client).IntentRuns(t.Context(), repo, head, "intent")
-	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed {
+	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Branch != "automation/merge-bot/x/1" || runs[0].Conclusion != "success" {
 		t.Fatalf("runs=%+v err=%v", runs, err)
 	}
 }
 
-func TestIntentRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
+func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"display_title":"merge-bot check intent","event":"workflow_dispatch","status":"in_progress","run_attempt":2}]}`, head)
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"event":"push","status":"in_progress","run_attempt":2}]}`, head)
 		case "/repos/acme/widgets/actions/runs/701/attempts/1":
 			_, _ = fmt.Fprintf(w, `{"id":701,"head_sha":%q,"status":"completed","conclusion":"failure","run_attempt":1}`, head)
 		default:
@@ -152,7 +98,7 @@ func TestIntentRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	})
-	runs, err := mergebotgithub.New(client).IntentRuns(t.Context(), repo, head, "intent")
+	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
 	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Attempt != 1 || runs[0].Conclusion != "failure" {
 		t.Fatalf("runs=%+v err=%v", runs, err)
 	}
@@ -182,18 +128,6 @@ func TestLandReadsTheTreeAndFiltersTheCheckExternalID(t *testing.T) {
 	}
 }
 
-func TestLandWritesCancelsTheExtraIntentRunWithActionsWrite(t *testing.T) {
-	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/actions/runs/800/cancel" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer actions-write-token" || r.ContentLength != 0 {
-			t.Errorf("cancel %s %s length=%d", r.Method, r.URL, r.ContentLength)
-		}
-		w.WriteHeader(http.StatusAccepted)
-	})
-	if err := mergebotgithub.NewLandWrites(client, nil).CancelCI(t.Context(), repo, 800); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
 	for _, foreign := range []bool{false, true} {
 		t.Run(fmt.Sprintf("foreign_same_name_and_external_id_%t", foreign), func(t *testing.T) {
@@ -219,29 +153,6 @@ func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
 			ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent")
 			if err != nil || !reflect.DeepEqual(ids, []int64{501}) {
 				t.Fatalf("owned check ids=%v error=%v; want [501]", ids, err)
-			}
-		})
-	}
-}
-
-func TestActionsWriteFixtureRefusesChecksOnlyTokens(t *testing.T) {
-	for _, action := range []string{"dispatch", "cancel"} {
-		t.Run(action, func(t *testing.T) {
-			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-				t.Errorf("a Checks-only token reached the Actions handler: %s", r.URL.Path)
-				w.WriteHeader(http.StatusNoContent)
-			})
-			token, _, err := client.RepositoryChecksToken(t.Context(), "acme", "widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if action == "dispatch" {
-				err = client.DispatchWorkflow(t.Context(), token, "acme", "widgets", "main", "base", "intent")
-			} else {
-				err = client.CancelWorkflowRun(t.Context(), token, "acme", "widgets", 800)
-			}
-			if err == nil || !strings.Contains(err.Error(), "403") {
-				t.Fatalf("Checks-only %s answered %v, want HTTP 403", action, err)
 			}
 		})
 	}

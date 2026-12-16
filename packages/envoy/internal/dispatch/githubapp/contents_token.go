@@ -36,11 +36,6 @@ func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo s
 	return c.repositoryScopedToken(ctx, owner, repo, "contents", "write", func(int64) error { return ErrNoContentsWrite })
 }
 
-// RepositoryActionsWriteToken is the repository-scoped CI starter's token.
-func (c *Client) RepositoryActionsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	return c.repositoryScopedToken(ctx, owner, repo, "actions", "write", func(int64) error { return ErrNoActionsWrite })
-}
-
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.
 func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "contents", "read", nil)
@@ -50,6 +45,24 @@ func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string
 // repository. It never enters the ordinary installation token cache.
 func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "checks", "write", func(int64) error { return ErrNoChecksWrite })
+}
+
+// RepositoryQueueToken mints the repository-scoped token used for queue writes.
+func (c *Client) RepositoryQueueToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	id, err := c.RepositoryInstallation(ctx, owner, repo)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, map[string]string{"contents": "write", "pull_requests": "write"}, func(permission string) error {
+		if permission == "contents" {
+			return ErrNoContentsWrite
+		}
+		return &PullRequestsGrantError{InstallationID: id}
+	})
+	if err != nil {
+		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
+	}
+	return token, expires, nil
 }
 
 // ScopedMintError is a repository-scoped token mint that failed once GitHub had named the
@@ -91,17 +104,26 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 
 // installationScopedToken is repositoryScopedToken's mint on installation id.
 func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
+	return c.installationScopedPermissionsToken(ctx, id, owner, repo, map[string]string{permission: access}, func(string) error {
+		return missingGrant(id)
+	})
+}
+
+func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int64, owner, repo string, permissions map[string]string, missingGrant func(string) error) (string, time.Time, error) {
 	jwt, err := c.appJWT()
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if access == "write" {
+	for _, permission := range slices.Sorted(maps.Keys(permissions)) {
+		if permissions[permission] != "write" {
+			continue
+		}
 		granted, err := c.installationGrant(ctx, id, jwt)
 		if err != nil {
 			return "", time.Time{}, err
 		}
 		if granted[permission] != "write" {
-			return "", time.Time{}, missingGrant(id)
+			return "", time.Time{}, missingGrant(permission)
 		}
 	}
 	reader, err := c.Token(ctx, id)
@@ -120,7 +142,7 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
 		return "", time.Time{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
-	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}}, map[string]string{permission: access}, intended)
+	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}}, permissions, intended)
 	if err != nil {
 		return "", time.Time{}, err
 	}

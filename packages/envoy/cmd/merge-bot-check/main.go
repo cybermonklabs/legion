@@ -70,9 +70,9 @@ const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
-	newSubcommand("required-set", "Checks ruleset 12331919 for pr-title and merge-bot, allowing later legion-verdict and private-names checks only.\nEvidence: the GitHub ruleset, live or recorded JSON.",
+	newSubcommand("required-set", "Checks ruleset 12331919 for pr-title and merge-bot, each pinned to the App that posts it, allowing later legion-verdict and private-names checks only.\nEvidence: the GitHub ruleset, live or recorded JSON.",
 		collectRequiredSet, checkRequiredSet),
-	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the selection, each leg's attempt identity, job logs and ordinary Bazel invocation options for native cache writes.",
+	newSubcommand("staging", "Checks the merge bot's staging push run of ci.yaml: its SHA, bot ref, push event, ci-ok verdict and shared cache.\nEvidence: the attempt-1 run and jobs, the run's latest attempt, and each test leg's bazel-bep artifact: its listed run and head, and the Bazel invocation options of its ordinary/bep.json for native cache writes.",
 		collectStaging, checkStaging),
 	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
 		collectGithubGroups, checkGithubGroups),

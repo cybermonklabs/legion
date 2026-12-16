@@ -9,7 +9,8 @@
         "parameters": {
           "required_status_checks": [
             {
-              "context": "pr-title"
+              "context": "pr-title",
+              "integration_id": 15368
             },
             {
               "context": "legion-verdict"

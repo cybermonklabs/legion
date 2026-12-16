@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "enum": [
+        "enqueue",
+        "dequeue",
+        "removed"
+      ],
+      "type": "string"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "confirmed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "action",
+    "reason",
+    "at",
+    "confirmed_at"
+  ],
+  "type": "object"
+}

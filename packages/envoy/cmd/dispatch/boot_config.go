@@ -77,9 +77,10 @@ type bootConfig struct {
 	MergeBotModes mergebot.Modes
 	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
 	MergeBotGroupSizes mergebot.GroupSizes
-	MergeBotCI         string
 	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
 	MergeBotRetryRecord string
+	// MergeBotGateAbsentAllow permits an absent or legacy gate publication.
+	MergeBotGateAbsentAllow bool
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
 	// in a repository whose rules require it, as the window's evaluator judges

@@ -124,9 +124,10 @@ check "and says what rules 12 to 14, 18 and 19 held" \
   "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
 
 # router <root>: the fixture's ci.yaml with the router job `targets` and the private-names job a
-# merge group, the scheduled run and the merge bot's dispatch get the check from, as the real
-# ci.yaml holds them.
+# merge group, the merge bot's staging push and the scheduled run get the check from, as the real
+# ci.yaml holds them, and the push trigger of the bot's branches that the job's if: tests.
 router() {
+  replace "$1/.github/workflows/ci.yaml" "on: [pull_request]" $'on:\n  pull_request:\n  push:\n    branches: [\'automation/merge-bot/**\']'
   cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
   targets:
     runs-on: ubuntu-24.04
@@ -134,8 +135,8 @@ router() {
       - name: Select the tests
         run: echo select
   private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) && 'private-names (dispatch)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
+    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - name: Check the public rules
@@ -155,10 +156,8 @@ echo "case: a router ci.yaml without a private-names job"
 root=$(fixture router-no-private-names)
 router "$root"
 replace "$root/.github/workflows/ci.yaml" "  private-names:" "  public-names:"
-replace "$root/.github/workflows/ci.yaml" "'private-names' || github.event_name == 'schedule' && 'private-names (schedule)'" \
-  "'public-names' || github.event_name == 'schedule' && 'public-names (schedule)'"
-replace "$root/.github/workflows/ci.yaml" "'private-names (dispatch)' || 'private-names (not run)'" \
-  "'public-names (dispatch)' || 'public-names (not run)'"
+replace "$root/.github/workflows/ci.yaml" "'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)'" \
+  "'public-names' || github.event_name == 'schedule' && 'public-names (schedule)' || 'public-names (not run)'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the missing job" \
@@ -171,49 +170,32 @@ check "exits 0" "$(is "$status" 0)"
 check "and names no private-names job" "$(is "$(has "$out" "no private-names job")" false)"
 
 echo "case: a private-names job that drifted from its shape"
-bot_if="(github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))"
-for drift in name if bot-arm needs secret verdict; do
+group_if="(github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1'"
+for drift in name if push-arm needs secret verdict; do
   root=$(fixture "router-drift-$drift")
   router "$root"
   case $drift in
     name) replace "$root/.github/workflows/ci.yaml" "'private-names (not run)'" "'private-names (skipped)'"
-          want="job private-names carries \`name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || $bot_if && 'private-names (dispatch)' || 'private-names (skipped)' }}\`: give it" ;;
-    if) replace "$root/.github/workflows/ci.yaml" "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || $bot_if" \
-          "    if: \${{ (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
-        want="job private-names carries \`if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\`: give it" ;;
-    # The shape before the merge bot's route: no run of the bot's dispatch would post the check.
-    bot-arm) replace "$root/.github/workflows/ci.yaml" " || $bot_if"$'\n' $'\n'
-             want="job private-names carries \`if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
+          want="job private-names carries \`name: \${{ $group_if && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (skipped)' }}\`: give it" ;;
+    if) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+          "    if: \${{ ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
+        want="job private-names carries \`if: ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\`: give it" ;;
+    # The shape before the merge bot's staging push: no run of the bot's push would post the check.
+    push-arm) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+                "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'"
+              want="job private-names carries \`if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
     needs) replace "$root/.github/workflows/ci.yaml" "  private-names:" $'  private-names:\n    needs: targets'
            want="job private-names needs targets: it needs no job" ;;
     secret) replace "$root/.github/workflows/ci.yaml" "          PRIVATE_NAME_PUBLIC_ONLY: 'yes'" \
               "          PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}"
             want="job private-names reads a secret: a merge group runs a pull request's own copy of this file" ;;
     verdict) replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint]" "    needs: [app, image, lint, private-names]"
-             want="job ci-ok needs private-names, whose own check run is the required check private-names" ;;
+             want="job ci-ok needs private-names, whose own check run is the check private-names: the verdict waits for nothing of it" ;;
   esac
   run_check "$root"
   check "$drift: fails" "$(is "$status" 1)"
   check "$drift: names the drift" "$(has "$out" "::error file=.github/workflows/ci.yaml::$want")"
 done
-
-echo "case: a ci.yaml whose dispatch declares merge-bot-staging: ci-ok must need private-names"
-# The merge bot reads ci-ok alone, so on its staging dispatch the verdict needs the public scan.
-staging_on=$'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      merge-bot-staging:\n        type: string\n        default: \'false\''
-root=$(fixture router-staging-no-need)
-router "$root"
-replace "$root/.github/workflows/ci.yaml" "on: [pull_request]" "$staging_on"
-run_check "$root"
-check "without the need: fails" "$(is "$status" 1)"
-check "  and names it" \
-  "$(has "$out" "::error file=.github/workflows/ci.yaml::job ci-ok does not need private-names: the merge bot reads ci-ok alone")"
-root=$(fixture router-staging-need)
-router "$root"
-replace "$root/.github/workflows/ci.yaml" "on: [pull_request]" "$staging_on"
-replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint]" "    needs: [app, image, lint, private-names]"
-run_check "$root"
-check "with the need: names no rule 13 fault of ci-ok" \
-  "$(is "$(has "$out" "job ci-ok does not need private-names")$(has "$out" "job ci-ok needs private-names")" falsefalse)"
 
 echo "case: a step of ci.yaml gated on a push, an event the workflow does not run on"
 root=$(fixture push-gated-step)
@@ -1227,7 +1209,7 @@ cat > "$caller" <<'YAML'
 name: CI results on a push
 on:
   push:
-    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
+    branches-ignore: [main, 'gh-readonly-queue/**', 'automation/merge-bot/**', 'dependabot/**']
 permissions:
   contents: read
 jobs:
@@ -1465,7 +1447,7 @@ results_refused "a schedule entry with a key beside cron" \
   "$refused_at's on.schedule is \[{\"cron\": \"23 3 \* \* \*\", \"timezone\": \"UTC\"}\], where it is exactly .*: rule 19 (k)" \
   "    - cron: '23 3 * * *'" $'    - cron: \'23 3 * * *\'\n      timezone: UTC'
 caller_refused "a branches-ignore without main" \
-  "$caller_refused_at's on.push.branches-ignore is \[\"gh-readonly-queue/\*\*\", \"dependabot/\*\*\"\], where it is exactly .*: rule 19 (k)" \
+  "$caller_refused_at's on.push.branches-ignore is \[\"gh-readonly-queue/\*\*\", \"automation/merge-bot/\*\*\", \"dependabot/\*\*\"\], where it is exactly .*: rule 19 (k)" \
   "branches-ignore: [main, " "branches-ignore: ["
 caller_refused "a branches key beside branches-ignore" \
   "$caller_refused_at's on.push holds \[\"branches\", \"branches-ignore\"\], where it holds the one key branches-ignore: rule 19 (k)" \
@@ -1479,7 +1461,7 @@ results_refused "no workflow_call" "$refused_at's on has no workflow_call: rule 
 results_refused "no schedule" "$refused_at's on has no schedule: rule 19 (k)" \
   $'  schedule:\n    - cron: \'23 3 * * *\'\n' ""
 caller_refused "a caller with no push" "$caller_refused_at's on has no push: rule 19 (k)" \
-  $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'dependabot/**\']\n' ""
+  $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'automation/merge-bot/**\', \'dependabot/**\']\n' ""
 # (l)
 results_refused "a reporting job with a name" "$refused_at job go-checks has \`name: Go checks\`: rule 19 (l)" \
   $'  go-checks:\n' $'  go-checks:\n    name: Go checks\n'

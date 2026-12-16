@@ -12,14 +12,15 @@ name: CI results push
 # `with: {depth: ci | deep}`, which rule 19 (p) of .github/scripts/check-workflow-files.sh keeps
 # out of this file on main.
 #
-# A push of any branch but main, the merge queue's and Dependabot's: Dispatch takes a push run of
-# this file of any branch, and main's results are those of ci-results.yaml's schedule, so
-# branches-ignore is what keeps a push of main out, and a branch of a fork never reaches this
-# repository's push. Rule 19 (k) of .github/scripts/check-workflow-files.sh holds this trigger, and
-# rule 19 (p) holds the one job below, key by key.
+# A push of any branch but main, the merge queue's, the merge bot's and Dependabot's: Dispatch takes
+# a push run of this file of any branch, and main's results are those of ci-results.yaml's
+# schedule, so branches-ignore is what keeps a push of main out, and a branch of a fork never
+# reaches this repository's push. The merge bot's staging branches are tested by ci.yaml's own push
+# run. Rule 19 (k) of .github/scripts/check-workflow-files.sh holds this trigger, and rule 19 (p)
+# holds the one job below, key by key.
 on:
   push:
-    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
+    branches-ignore: [main, 'gh-readonly-queue/**', 'automation/merge-bot/**', 'dependabot/**']
 
 # A newer push of a branch replaces the older push run of that branch, whose results the newer
 # commit's own results stand in for.

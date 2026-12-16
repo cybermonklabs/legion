@@ -14,7 +14,7 @@ import (
 func TestMergeBotTreeStepUsesTheSharedDatabaseClaim(t *testing.T) {
 	s := &modeStepStore{}
 	for range 2 {
-		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, Store: s, Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{}, Now: func() time.Time { return botPassAt }}
+		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, Store: s, Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{}, Builder: &modeWritePaths{}, Tokens: &modeWritePaths{}, Now: func() time.Time { return botPassAt }}
 		bot.OnPass(t.Context(), botRepo)
 		bot.Step(t.Context())
 	}
@@ -36,9 +36,9 @@ func (g *countingTreeReads) TreeCheckRuns(ctx context.Context, repo, head, name,
 	g.reads++
 	return g.TreeCheckReads.TreeCheckRuns(ctx, repo, head, name, external)
 }
-func (g *countingTreeReads) IntentRuns(ctx context.Context, repo, head, intent string) ([]mergebot.StagingRun, error) {
+func (g *countingTreeReads) EventRuns(ctx context.Context, repo, head, event string) ([]mergebot.StagingRun, error) {
 	g.reads++
-	return g.TreeCheckReads.IntentRuns(ctx, repo, head, intent)
+	return g.TreeCheckReads.EventRuns(ctx, repo, head, event)
 }
 
 func (g *countingTreeReads) CheckRunsByExternalID(ctx context.Context, repo, head, external string) ([]int64, error) {
@@ -49,10 +49,6 @@ func (g *countingTreeReads) CommitTree(ctx context.Context, repo, sha string) (s
 	g.reads++
 	return g.TreeCheckReads.CommitTree(ctx, repo, sha)
 }
-func (g *countingTreeReads) MergeBase(ctx context.Context, repo, head string) (string, error) {
-	g.reads++
-	return g.TreeCheckReads.MergeBase(ctx, repo, head)
-}
 func (g *countingTreeReads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	g.reads++
 	return g.TreeCheckReads.RunJobs(ctx, repo, run)
@@ -60,12 +56,17 @@ func (g *countingTreeReads) RunJobs(ctx context.Context, repo string, run int64)
 
 func TestMergeBotGroupCheckReconciliationReadBudgetRotates(t *testing.T) {
 	h := newTreeHarness(t)
+	members := make([]mergebot.Member, 6)
+	for n := range members {
+		members[n] = mergebot.Member{Number: n + 1, Head: fmt.Sprintf("current-head-%d", n)}
+	}
+	staging := h.authority(members)
 	for n := range 6 {
 		id := uuid.Must(uuid.NewV7())
 		head := fmt.Sprintf("current-head-%d", n)
 		run := int64(1000 + n)
 		h.gh.heads[n+1] = head
-		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: n + 1, HeadSHA: head, State: mergebot.TreeDone, Verdict: "head_tested", Conclusion: "success", CheckRun: run}); err != nil {
+		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: n + 1, HeadSHA: head, Staging: staging, State: mergebot.TreeDone, Verdict: "head_tested", Conclusion: "success", CheckRun: run}); err != nil {
 			t.Fatal(err)
 		}
 		h.gh.checkRuns[run] = githubapp.CheckRun{ID: run, Name: "merge-bot", HeadSHA: head, ExternalID: treeExternalID(id), Status: "in_progress"}
@@ -123,7 +124,7 @@ func TestMergeBotGroupCheckRefusedWriteBudgetStaysPending(t *testing.T) {
 			if h.row().State != expected || len(h.w.completions) != 0 {
 				t.Fatalf("refused %s row=%+v completions=%v", operation, h.row(), h.w.completions)
 			}
-			if operation == "post" && (len(h.w.posts) != 0 || len(h.w.dispatches) != 0) {
+			if operation == "post" && (len(h.w.posts) != 0 || len(h.w.pushes) != 0) {
 				t.Fatal("refused post sent a request")
 			}
 			writes.post, writes.complete = false, false
@@ -170,13 +171,19 @@ func TestMergeBotGroupCheckClosedStageBacklogPostsNothing(t *testing.T) {
 
 func TestMergeBotGroupCheckResumeSharesTheWholePassReadBudget(t *testing.T) {
 	h := newTreeHarness(t)
+	members := make([]mergebot.Member, 20)
+	for n := range members {
+		number := 1000 + n
+		members[n] = mergebot.Member{Number: number, Head: fmt.Sprintf("pending-%d", number)}
+	}
+	staging := h.authority(members)
 	counted := &countingTreeReads{TreeCheckReads: h.gh}
 	h.bot.TreeGitHub = counted
 	for n := range 20 {
 		number := 1000 + n
 		head := fmt.Sprintf("pending-%d", number)
 		h.gh.heads[number] = head
-		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: uuid.Must(uuid.NewV7()), Kind: "head", Number: number, HeadSHA: head, State: mergebot.TreePostIntended, Verdict: "head_tested", Conclusion: "success"}); err != nil {
+		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: uuid.Must(uuid.NewV7()), Kind: "head", Number: number, HeadSHA: head, Staging: staging, State: mergebot.TreePostIntended, Verdict: "head_tested", Conclusion: "success"}); err != nil {
 			t.Fatal(err)
 		}
 	}

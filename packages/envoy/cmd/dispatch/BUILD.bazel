@@ -39,6 +39,7 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -471,6 +472,18 @@ dispatch_build_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+)
+
+# .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to
+# ci.yaml's job names.
+# keep
+exports_files(
+    [
+        "testdata/merge-bot-runtime/jobs.json",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
     ],
 )
 

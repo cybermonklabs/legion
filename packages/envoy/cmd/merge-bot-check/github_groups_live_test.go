@@ -55,7 +55,7 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 	for _, tc := range []struct {
 		different bool
 		appID     int64
-	}{{false, 5341240}, {true, 5341240}, {false, 1}, {false, 0}} {
+	}{{false, 5341240}, {true, 5341240}, {false, 5341305}, {false, 1}, {false, 0}} {
 		t.Run(fmt.Sprintf("different=%v/app=%d", tc.different, tc.appID), func(t *testing.T) {
 			s := newGroupsStandIn(t, tc.different)
 			s.appID = tc.appID

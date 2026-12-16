@@ -249,12 +249,9 @@ type DispatchArgs struct {
 	// N <= 64, matching the staging worker. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
-	// MergeBotCI selects how the merge bot starts CI, rendered as DISPATCH_MERGE_BOT_CI: `staging`
-	// reads the run a staging ref's push starts, and `dispatch` starts ci.yaml by workflow_dispatch
-	// with merge-bot-staging, on each staging ref and on a final merge group whose tree no staging
-	// tested. Unset by default: the component omits the variable and Dispatch uses staging. Any
-	// other value is refused, and so is the input with clusterOnly.
-	MergeBotCI string `pulumi:"mergeBotCI,optional"`
+	// MergeBotGateAbsent selects whether an absent or legacy gate verdict blocks the bot.
+	// Empty defaults to block; allow is for a rolling daemon upgrade.
+	MergeBotGateAbsent string `pulumi:"mergeBotGateAbsent,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -882,6 +879,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
+		{"mergeBotGateAbsent", args.MergeBotGateAbsent},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -1544,7 +1542,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
-		{"mergeBotCI", args.MergeBotCI != ""},
+		{"mergeBotGateAbsent", args.MergeBotGateAbsent != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2492,9 +2490,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
-	// Dispatch refuses to start on any other value; the refusal leaves the value out.
-	if args.MergeBotCI != "" && args.MergeBotCI != "staging" && args.MergeBotCI != "dispatch" {
-		return dispatchSettings{}, core.InputErrorf("mergeBotCI", "mergeBotCI must be staging or dispatch")
+	if args.MergeBotGateAbsent != "" && args.MergeBotGateAbsent != "block" && args.MergeBotGateAbsent != "allow" {
+		return dispatchSettings{}, core.InputErrorf("mergeBotGateAbsent", "mergeBotGateAbsent must be block, allow or unset")
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err

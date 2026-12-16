@@ -19,19 +19,26 @@ Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
 Both help forms accept `-h` and exit successfully without reading an API.
 
-- `staging` checks a push run's SHA, two-level staging ref, selection, job set,
-  shared-cache reads and native Bazel writes. It reads attempt 1 only. The run,
-  the staging gates, every selected leg and the native jobs must pass. Each
-  non-empty leg supplies its log and `bazel-bep-<job>-<leg>` archive.
-  The archive's `attempt.json` must identify the same run, attempt, job, leg,
-  check run and head; the checker reads invocation options only from
-  `ordinary/bep.json`. Each invocation must name a remote cache and enable
-  `--remote_upload_local_results`. Disabled cache reads or test-result reuse
-  fail the check. Unreadable or replaced evidence gives UNKNOWN.
-  Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
+- `staging` checks the merge bot's staging push run of `.github/workflows/ci.yaml`: a `push`
+  run on a two-level staging ref `automation/merge-bot/<staging>/<n>`, at the staging's SHA. It
+  reads attempt 1 only. The run and its job `ci-ok` must pass: `ci-ok` is ci.yaml's own verdict
+  over every job the run's graph route started, and it decides a staging as main's ruleset decides
+  a merge group. A `pr-title` job, which does not run on that push, or a verdict job under a
+  `(dispatch)` or `(staging)` name fails the check. Each `bazel-bep-<job>-<leg>` artifact the
+  run's test legs uploaded must be this run's at this head, as GitHub's artifact listing names
+  them, and the run must have no later attempt, whose legs would replace the artifacts. Each
+  holds the leg's ordinary Bazel run's BEP at `ordinary/bep.json`, from which the checker reads
+  invocation options only, or `empty-part` for a leg that ran no test. Each invocation must name
+  a remote cache and enable
+  `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
+  with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
+  endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` checks ruleset 12331919 for `pr-title` and `merge-bot`, allowing
   `legion-verdict` and `private-names` as they join. Other required checks fail.
+  `pr-title` must be pinned to GitHub Actions (App 15368) and `merge-bot` to
+  Legion's GitHub App, legion-implementer (5341240); an unpinned or differently
+  pinned one fails.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
   with the same reason. The ruleset must explicitly list no bypass actor. Missing
@@ -90,7 +97,7 @@ The recording must retain all these settings. An absent setting gives UNKNOWN.
 Use an installation token in `GH_TOKEN` that can create refs, commits, pull
 requests and check runs, and enqueue pull requests.
 For each pull request, retain the head check made with that same enqueue token.
-Its `app.id` must identify GitHub App 5341240 and its head must match the pull request.
+Its `app.id` must identify Legion's GitHub App, legion-implementer (5341240), and its head must match the pull request.
 Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
 Before it enters any pull request, the checker waits up to 10 minutes for every required
 check other than `merge-bot` to succeed at each pull request's head, from the pinned App if the

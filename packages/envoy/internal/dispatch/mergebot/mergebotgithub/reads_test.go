@@ -101,7 +101,7 @@ var failedRuns = map[int64][]fixtureJob{
 	52: {{7001, "test-arm64 (2)", "failure", []step{ran("Set up job", "success"), ran("Download this run's selection", "success"), ran("Run this leg's ordinary bazel test", "success"), ran("Keep the ordinary run's evidence", "success"), ran("Judge this leg", "failure")}, true}},
 	53: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure"), ran("Check the Playwright consumers left the shared store as they found it", "failure")}, true}},
 	54: {{7001, "test-arm64 (2)", "failure", []step{ran("Run this leg's ordinary bazel test", "failure")}, true}},
-	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (staging)", "failure", []step{ran("Check every job", "failure")}, false}},
+	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (dispatch)", "failure", []step{ran("Check every job", "failure")}, false}},
 	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
 }
 
@@ -367,11 +367,13 @@ func TestFailedTargetsExplainsALegThatFailedInItsVerdict(t *testing.T) {
 	}
 }
 
+// The staging reader drops the push run's own verdict, ci-ok, from the failed jobs (run 56), and
+// keeps a job of any other name (run 55's retired dispatch verdict).
 func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
 	for _, tc := range []struct {
 		run   int64
 		count int
-	}{{55, 1}, {56, 2}} {
+	}{{55, 2}, {56, 1}} {
 		reads, _ := newReads(t)
 		result, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
 		if err != nil || len(result.Jobs) != tc.count {

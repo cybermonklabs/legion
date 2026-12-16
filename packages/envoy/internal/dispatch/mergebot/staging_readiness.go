@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -24,7 +25,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 	if input != seen.evaluation.InputFingerprint {
 		return false, false
 	}
-	var bases map[string]string
+	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, member := range s.Members {
 		index := slices.IndexFunc(seen.snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == member.Number })
 		if index < 0 {
@@ -43,31 +44,64 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
-		index = slices.IndexFunc(seen.evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == member.Number && a.Head == member.Head })
-		if index < 0 {
+		admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+		if !found {
 			return false, true
 		}
-		admission := seen.evaluation.Admissions[index]
-		results := IssueResults{Read: true}
-		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, s.Repo, seen.snapshot.ApprovalCheck).Ready {
+		// An order lifts only the window's hold, so a member the window does not hold reads none. An
+		// unread order is no fact against the member: the staging waits for the next step.
+		if admission.Kind == mergewindow.Held {
+			if admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission); err != nil {
+				b.log().Warn("dispatch: merge bot: read person orders at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
+				return false, false
+			}
+		}
+		if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
 		}
-		if pr.Rank.HasIssue {
-			if b.Results == nil {
-				return false, true
-			}
-			if bases == nil {
-				bases = mergewindow.BaseHeads(seen.snapshot)
-			}
-			results, err = b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, member.Head, s.Repo, bases[pr.BaseRef], member.Number)
-			if err != nil {
-				b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
-				return false, true
-			}
+		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef])
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
+			return false, true
 		}
-		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, s.Repo, seen.snapshot.ApprovalCheck).Ready {
+		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
 		}
 	}
 	return true, true
+}
+
+// readIssue reads what Ready needs of pr's Dispatch issue at head, against base, the judged head
+// of its base branch. Print mode reads no design gate: only stage and land act on it.
+func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+	if !pr.Rank.HasIssue {
+		return IssueResults{Read: true}, nil
+	}
+	if mode := b.Modes.Of(repo); (mode == ModeStage || mode == ModeLand) && !b.designGateReady(ctx, repo, pr.Rank.IssueKey, Member{Number: pr.Number, Head: head}) {
+		return IssueResults{DesignGateNotOpen: true}, nil
+	}
+	if b.Results == nil {
+		return IssueResults{}, errors.New("the bot has no issue results reader")
+	}
+	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number)
+}
+
+func (b *Bot) designGateReady(ctx context.Context, repo, issue string, member Member) bool {
+	if issue == "" {
+		return false
+	}
+	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read design gate", "repo", repo, "issue", issue, "error", err)
+		return false
+	}
+	if !published || !openPresent {
+		if b.GateAbsentAllow {
+			b.log().Warn("dispatch: merge bot: admit head without a published design-gate verdict",
+				"repo", repo, "issue", issue, "number", member.Number, "head", member.Head)
+			return true
+		}
+		return false
+	}
+	return open != nil && *open
 }

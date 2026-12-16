@@ -2,12 +2,41 @@ package mergebot
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
+	"time"
 )
 
 type removalRead struct {
 	event RemovalEvent
 	found bool
+}
+
+type queueRemovalRecorder interface {
+	RecordQueueRemoval(context.Context, string, int, string, string, time.Time) (bool, error)
+}
+
+func (b *Bot) readRemoval(ctx context.Context, repo string, h *endedHead, state *outcomeState) (removalRead, error) {
+	removal, err := readOutcome(ctx, state, func(readCtx context.Context) (removalRead, error) {
+		event, found, err := b.GitHub.RemovalEvent(readCtx, repo, h.entry.Number, h.group)
+		return removalRead{event: event, found: found}, err
+	})
+	if err != nil || b.Modes.Of(repo) != ModeLand || !removal.found || removal.event.Reason == "" || strings.EqualFold(removal.event.Reason, "manual") || removal.event.At.IsZero() {
+		return removal, err
+	}
+	recorder, ok := b.Stagings.(queueRemovalRecorder)
+	if !ok {
+		return removalRead{}, fmt.Errorf("merge bot queue removal journal is unavailable")
+	}
+	recorded, err := recorder.RecordQueueRemoval(ctx, repo, h.entry.Number, h.entry.Head, removal.event.Reason, removal.event.At)
+	if err != nil {
+		return removalRead{}, err
+	}
+	if !recorded {
+		b.log().Warn("dispatch: merge bot: observed removal has no confirmed queue entry", "repo", repo, "number", h.entry.Number, "head", h.entry.Head)
+	}
+	return removal, nil
 }
 
 // associateDeparture freezes the authority and run choice before any cause
@@ -21,10 +50,7 @@ func (b *Bot) associateDeparture(ctx context.Context, repo string, h *endedHead,
 			h.decision = &departureDecision{associated: true}
 			return nil
 		}
-		removal, err := readOutcome(ctx, state, func(readCtx context.Context) (removalRead, error) {
-			event, found, err := b.GitHub.RemovalEvent(readCtx, repo, h.entry.Number, h.group)
-			return removalRead{event: event, found: found}, err
-		})
+		removal, err := b.readRemoval(ctx, repo, h, state)
 		if err != nil {
 			return err
 		}

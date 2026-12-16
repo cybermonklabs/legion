@@ -857,8 +857,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotGroupSizes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
 	}
-	if args.MergeBotCI != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_CI", args.MergeBotCI))
+	if args.MergeBotGateAbsent != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GATE_ABSENT", args.MergeBotGateAbsent))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)

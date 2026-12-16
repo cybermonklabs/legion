@@ -1,0 +1,495 @@
+package mergebot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+// errLandingWaits marks a member recheck that read no fact against the member, so the landing
+// waits for the next step instead of failing.
+var errLandingWaits = errors.New("the landing waits for the next step")
+
+func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
+	store, ok := b.Stagings.(QueueStore)
+	if !ok || b.QueueLease == nil {
+		return false, errors.New("merge bot queue store or window lease is unavailable")
+	}
+	reads, ok := b.StagingGitHub.(QueueReads)
+	if !ok {
+		return false, errors.New("merge bot queue reads are unavailable")
+	}
+	writes, ok := b.Writes.(QueueWrites)
+	if !ok {
+		return false, errors.New("merge bot queue writes are unavailable")
+	}
+	_, err := b.QueueLease(ctx, func(ctx context.Context) error {
+		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
+		if err != nil || !found || current.ID != s.ID {
+			return err
+		}
+		return b.landUnderLease(ctx, store, reads, writes, current)
+	})
+	return false, err
+}
+
+func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging) error {
+	mode := b.Modes.Of(s.Repo)
+	if mode != ModeLand && mode != ModeStage {
+		return nil
+	}
+	failure, err := store.LandingFailure(ctx, s.Repo, s.ID)
+	if err != nil {
+		return err
+	}
+	if failure != "" {
+		return b.rollbackLanding(ctx, store, reads, writes, s, failure)
+	}
+	if mode == ModeStage {
+		return b.failLanding(ctx, store, reads, writes, s, "land mode changed to stage")
+	}
+	actions, err := store.QueueActions(ctx, s.Repo, s.ID)
+	if err != nil {
+		return err
+	}
+	queue, err := reads.QueueSnapshot(ctx, s.Repo)
+	if err != nil {
+		return err
+	}
+	confirmed := 0
+	for _, member := range s.Members {
+		if a, ok := queueAction(actions, member, "enqueue"); ok && !a.ConfirmedAt.IsZero() {
+			confirmed++
+		}
+	}
+	// A completed group remains the only in-flight staging until its heads land.
+	if confirmed == len(s.Members) {
+		allMerged := true
+		for _, member := range s.Members {
+			_, head, _, closed, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+			if err != nil {
+				return err
+			}
+			if head != member.Head {
+				return b.failLanding(ctx, store, reads, writes, s, "a queued head changed")
+			}
+			if merged {
+				continue
+			}
+			allMerged = false
+			if closed {
+				return b.failLanding(ctx, store, reads, writes, s, "a queued pull request closed")
+			}
+			index := slices.IndexFunc(queue, func(entry QueueEntry) bool { return entry.Number == member.Number })
+			if index >= 0 {
+				if queue[index].Head != member.Head {
+					return b.failLanding(ctx, store, reads, writes, s, "a queued head changed")
+				}
+				continue
+			}
+			action, _ := queueAction(actions, member, "enqueue")
+			state, _, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(action.IntendedAt))
+			if err != nil {
+				return b.failLanding(ctx, store, reads, writes, s, "queue timeline cannot be read in full")
+			}
+			if state == "added" {
+				// GitHub has the entry between the queue and the merge; read again next pass.
+				return nil
+			}
+			// GitHub can report the removal before the pull request reads as merged.
+			_, _, _, _, mergedNow, err := reads.QueuePull(ctx, s.Repo, member.Number)
+			if err != nil {
+				return err
+			}
+			if mergedNow {
+				continue
+			}
+			return b.failLanding(ctx, store, reads, writes, s, "a confirmed queue entry left the queue without merging")
+		}
+		if allMerged {
+			_, err := store.FinishLanding(ctx, s.Repo, s.ID)
+			return err
+		}
+		return nil
+	}
+	if len(queue) > len(s.Members) {
+		return b.failLanding(ctx, store, reads, writes, s, "queue has an unexpected entry")
+	}
+	for i, entry := range queue {
+		if entry.Position != i+1 || entry.Number != s.Members[i].Number || entry.Head != s.Members[i].Head {
+			return b.failLanding(ctx, store, reads, writes, s, "queue order or head changed")
+		}
+	}
+	// An inactive member's head check may be retired without being posted. Check the member
+	// first, or waiting for all head checks would leave this landing in flight forever.
+	for _, member := range s.Members {
+		_, head, _, closed, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+		if err != nil {
+			return err
+		}
+		if closed || merged || head != member.Head {
+			return b.failLanding(ctx, store, reads, writes, s, "member head or state changed")
+		}
+	}
+	ready, retired, err := store.HeadChecksState(ctx, s.Repo, s.ID)
+	if err != nil {
+		return err
+	}
+	if retired {
+		return b.failLanding(ctx, store, reads, writes, s, "a member's head check retired before posting")
+	}
+	if !ready {
+		return nil
+	}
+	seen, found := b.latest[s.Repo]
+	if !found || seen.evaluation.InputFingerprint == "" {
+		return nil
+	}
+	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
+	if err != nil || input != seen.evaluation.InputFingerprint {
+		return err
+	}
+	// Read every member before the first new entry, even on a resumed landing.
+	for i, member := range s.Members {
+		_, head, base, closed, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+		if err != nil {
+			return err
+		}
+		if closed || merged || head != member.Head || base != seen.snapshot.DefaultBranch {
+			return b.failLanding(ctx, store, reads, writes, s, "member head, state or base changed")
+		}
+		if err := b.landingMemberReady(ctx, s, seen, member, i < len(queue)); err != nil {
+			if errors.Is(err, errLandingWaits) {
+				return err
+			}
+			return b.failLanding(ctx, store, reads, writes, s, err.Error())
+		}
+	}
+	for i, member := range s.Members {
+		action, exists := queueAction(actions, member, "enqueue")
+		if exists && action.Failure != "" {
+			return b.failLanding(ctx, store, reads, writes, s, action.Failure)
+		}
+		if exists && !action.ConfirmedAt.IsZero() {
+			if i >= len(queue) {
+				return b.failLanding(ctx, store, reads, writes, s, "a confirmed queue entry disappeared")
+			}
+			continue
+		}
+		if exists {
+			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(action.IntendedAt))
+			if err != nil {
+				return b.failLanding(ctx, store, reads, writes, s, "queue timeline cannot be read in full")
+			}
+			switch state {
+			case "added":
+				if i >= len(queue) {
+					return b.failLanding(ctx, store, reads, writes, s, "accepted entry is no longer queued")
+				}
+				if err := store.ConfirmQueueActionAt(ctx, action.ID, queueReceipt(i+1), at); err != nil {
+					return err
+				}
+				continue
+			case "removed":
+				if i < len(queue) || at.IsZero() {
+					return b.failLanding(ctx, store, reads, writes, s, "removed queue entry was re-entered or lacks its event time")
+				}
+				if err := store.ConfirmQueueActionAt(ctx, action.ID, `{"observed":"timeline"}`, at); err != nil {
+					return err
+				}
+				return b.failLanding(ctx, store, reads, writes, s, "an accepted queue entry was removed")
+			case "none":
+				if i < len(queue) {
+					return b.failLanding(ctx, store, reads, writes, s, "queue entry has no attributable timeline event")
+				}
+			default:
+				return b.failLanding(ctx, store, reads, writes, s, "queue timeline is removed or ambiguous")
+			}
+		} else {
+			if i < len(queue) {
+				return b.failLanding(ctx, store, reads, writes, s, "queue entry has no journal intent")
+			}
+			action.ID, err = store.IntendQueueAction(ctx, s.Repo, s.ID, member.Number, member.Head, "enqueue")
+			if err != nil {
+				return err
+			}
+		}
+		// Facts can change while GitHub handles the preceding member.
+		input, err = b.Stagings.StagingWindowInput(ctx, s.Repo)
+		if err != nil || input != seen.evaluation.InputFingerprint {
+			return err
+		}
+		if err := b.landingMemberReady(ctx, s, seen, member, false); err != nil {
+			if errors.Is(err, errLandingWaits) {
+				return err
+			}
+			return b.failLanding(ctx, store, reads, writes, s, err.Error())
+		}
+		node, head, base, closed, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+		if err != nil {
+			return err
+		}
+		if head != member.Head || base != seen.snapshot.DefaultBranch || closed || merged {
+			return b.failLanding(ctx, store, reads, writes, s, "member changed before queue entry")
+		}
+		position, err := writes.Enqueue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(action.ID, 10))
+		if err != nil {
+			var refusal *QueueRefusal
+			if !errors.As(err, &refusal) {
+				return err
+			}
+			if err := store.RefuseQueueAction(ctx, action.ID, refusal.Error()); err != nil {
+				return err
+			}
+			return b.failLanding(ctx, store, reads, writes, s, refusal.Error())
+		}
+		if err := store.ConfirmQueueAction(ctx, action.ID, queueReceipt(position)); err != nil {
+			return err
+		}
+		if position != i+1 {
+			return b.failLanding(ctx, store, reads, writes, s, "GitHub accepted an unexpected queue position")
+		}
+		queue = append(queue, QueueEntry{Number: member.Number, Head: member.Head, Position: position})
+	}
+	return nil
+}
+
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, alreadyQueued bool) error {
+	idx := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number })
+	if idx < 0 {
+		return fmt.Errorf("member #%d is absent from the latest window read", member.Number)
+	}
+	pr := seen.snapshot.PullRequests[idx]
+	if pr.Head != member.Head || pr.ChecksHead != member.Head {
+		return fmt.Errorf("member #%d head or checks changed", member.Number)
+	}
+	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+	if !found {
+		return fmt.Errorf("member #%d has no current window admission", member.Number)
+	}
+	if alreadyQueued && admission.Kind == mergewindow.Queued {
+		// Queue membership was read and matched above; still recheck every other fact.
+		admission.Kind = mergewindow.Free
+		pr.Queued = false
+	}
+	// An order lifts only the window's hold, so a member the window does not hold reads none. An
+	// unread order is no fact against the member: the landing waits for the next step.
+	if admission.Kind == mergewindow.Held {
+		var err error
+		if admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission); err != nil {
+			return fmt.Errorf("member #%d person order is unreadable: %w: %w", member.Number, errLandingWaits, err)
+		}
+	}
+	if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		return fmt.Errorf("member #%d is not ready", member.Number)
+	}
+	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef])
+	if err != nil {
+		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
+	}
+	if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		return fmt.Errorf("member #%d is not ready: %s", member.Number, r.Reason)
+	}
+	return nil
+}
+
+func queueAction(actions []QueueAction, member Member, operation string) (QueueAction, bool) {
+	for _, action := range actions {
+		if action.Number == member.Number && action.Head == member.Head && action.Action == operation {
+			return action, true
+		}
+	}
+	return QueueAction{}, false
+}
+
+func queueReceipt(position int) string {
+	return `{"position":` + strconv.Itoa(position) + `}`
+}
+
+func (b *Bot) failLanding(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, reason string) error {
+	if err := store.FailLanding(ctx, s.Repo, s.ID, reason); err != nil {
+		return err
+	}
+	b.log().Warn("dispatch: merge bot: landing failed; removing its queue entries", "repo", s.Repo, "staging", s.ID, "reason", reason)
+	return b.rollbackLanding(ctx, store, reads, writes, s, reason)
+}
+
+func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, reason string) error {
+	actions, err := store.QueueActions(ctx, s.Repo, s.ID)
+	if err != nil {
+		return err
+	}
+	queue, err := reads.QueueSnapshot(ctx, s.Repo)
+	if err != nil {
+		return err
+	}
+	for i := len(s.Members) - 1; i >= 0; i-- {
+		member := s.Members[i]
+		index := slices.IndexFunc(queue, func(e QueueEntry) bool { return e.Number == member.Number })
+		enqueue, exists := queueAction(actions, member, "enqueue")
+		dequeue, attempted := queueAction(actions, member, "dequeue")
+		if index < 0 {
+			if attempted && dequeue.ConfirmedAt.IsZero() {
+				if err := b.settleGoneDequeue(ctx, store, reads, s, member, dequeue); err != nil {
+					return err
+				}
+			} else if exists && !enqueue.ConfirmedAt.IsZero() && !attempted {
+				observed, err := observeQueueRemoval(ctx, store, reads, s, member, enqueue)
+				if err != nil {
+					return err
+				}
+				if !observed {
+					// The queue no longer holds it, so rollback has nothing to remove.
+					b.log().Warn("dispatch: merge bot: confirmed queue entry left with no readable removal", "repo", s.Repo, "number", member.Number, "head", member.Head)
+				}
+			}
+			continue
+		}
+		entry := queue[index]
+		if entry.Head != member.Head || !exists {
+			return errors.New("cannot attribute a queue entry during rollback")
+		}
+		if enqueue.ConfirmedAt.IsZero() {
+			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
+			if err != nil || state != "added" {
+				return errors.New("cannot attribute an unconfirmed queue entry")
+			}
+			if err := store.ConfirmQueueActionAt(ctx, enqueue.ID, queueReceipt(entry.Position), at); err != nil {
+				return err
+			}
+		}
+		if attempted && !dequeue.ConfirmedAt.IsZero() {
+			return errors.New("a confirmed removal is queued again")
+		}
+		if attempted && dequeue.Failure != "" {
+			return fmt.Errorf("dequeue was refused: %s", dequeue.Failure)
+		}
+		if attempted {
+			state, _, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
+			if err != nil || state != "none" {
+				return errors.New("pending dequeue history is ambiguous")
+			}
+		} else {
+			dequeue.ID, err = store.IntendQueueAction(ctx, s.Repo, s.ID, member.Number, member.Head, "dequeue")
+			if err != nil {
+				return err
+			}
+		}
+		node, head, _, _, _, err := reads.QueuePull(ctx, s.Repo, member.Number)
+		if err != nil {
+			return err
+		}
+		if head != member.Head {
+			return errors.New("head changed during rollback")
+		}
+		position, err := writes.Dequeue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(dequeue.ID, 10))
+		if err != nil {
+			var refusal *QueueRefusal
+			if errors.As(err, &refusal) {
+				if recordErr := store.RefuseQueueAction(ctx, dequeue.ID, refusal.Error()); recordErr != nil {
+					return recordErr
+				}
+			}
+			return err
+		}
+		if err := store.ConfirmQueueAction(ctx, dequeue.ID, queueReceipt(position)); err != nil {
+			return err
+		}
+		if position != entry.Position {
+			return errors.New("dequeue returned an unexpected position")
+		}
+		queue, err = reads.QueueSnapshot(ctx, s.Repo)
+		if err != nil {
+			return err
+		}
+	}
+	_, err = store.DiscardStaging(ctx, s.Repo, s.ID, reason)
+	return err
+}
+
+// queueClockSkew covers GitHub's event clock lagging Dispatch's database clock,
+// so an event for an intent is never filtered out as earlier than the intent.
+const queueClockSkew = time.Minute
+
+func historySince(intended time.Time) time.Time {
+	return intended.Add(-queueClockSkew)
+}
+
+// settleGoneDequeue settles the unconfirmed dequeue of a member the queue no longer holds from
+// GitHub's own state, since the rollback wants the entry out of the queue, whoever took it out:
+// the App's removal after the intent confirms it; a merge (GitHub can merge the entry while the
+// dequeue is refused or its answer is lost) confirms it as observed merged; and one removal by
+// anyone else after the intent is journalled as removed, with the actor GitHub's timeline names
+// or unknown, and a warning. Such a removal confirms the dequeue as observed only when GitHub made
+// it; a manual one leaves the dequeue unconfirmed, so the writer check still sees a removal the
+// bot did not make. A timeline that shows no removal, or more than one, settles nothing.
+func (b *Bot) settleGoneDequeue(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, dequeue QueueAction) error {
+	state, at, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
+	if err != nil {
+		return err
+	}
+	if state == "removed" {
+		return store.ConfirmQueueActionAt(ctx, dequeue.ID, queueReceipt(0), at)
+	}
+	_, _, _, _, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+	if err != nil {
+		return err
+	}
+	if merged {
+		return store.ConfirmQueueAction(ctx, dequeue.ID, `{"observed":"merged"}`)
+	}
+	event, found, err := reads.QueueRemovalObservation(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("cannot prove a pending dequeue completed")
+	}
+	actor := event.Actor
+	if actor == "" {
+		actor = "unknown"
+	}
+	recorded, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, event.Reason, actor, event.At)
+	if err != nil {
+		return err
+	}
+	if !recorded {
+		return errors.New("observed removal has no confirmed enqueue")
+	}
+	b.log().Warn("dispatch: merge bot: another actor removed a queue entry the rollback was dequeuing",
+		"repo", s.Repo, "staging", s.ID, "number", member.Number, "head", member.Head, "actor", actor, "reason", event.Reason)
+	if strings.EqualFold(event.Reason, "manual") {
+		return nil
+	}
+	receipt, err := json.Marshal(map[string]string{"observed": "removed", "reason": event.Reason})
+	if err != nil {
+		return err
+	}
+	return store.ConfirmQueueActionAt(ctx, dequeue.ID, string(receipt), event.At)
+}
+
+func observeQueueRemoval(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue QueueAction) (bool, error) {
+	event, found, err := reads.QueueRemovalObservation(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
+	if err != nil || !found {
+		return false, err
+	}
+	if strings.EqualFold(event.Reason, "manual") {
+		return true, nil
+	}
+	recorded, err := store.RecordQueueRemoval(ctx, s.Repo, member.Number, member.Head, event.Reason, event.At)
+	if err != nil {
+		return false, err
+	}
+	if !recorded {
+		return false, errors.New("observed removal has no confirmed enqueue")
+	}
+	return true, nil
+}

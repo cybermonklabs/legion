@@ -25,6 +25,7 @@ import (
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
+	BotHeadChecks                bool `json:",omitempty"`
 	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
@@ -211,7 +212,16 @@ func newWindow(s Snapshot) *window {
 		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}}
 	byHeadRef := layersByHeadRef(prs)
 	for i, p := range prs {
-		w.readiness[i] = Ready(p, s.RequiredChecks, s.ApprovalCheck)
+		required := s.RequiredChecks
+		if s.BotHeadChecks {
+			required = RequiredHeadChecks(required)
+		}
+		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
+		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
+			if name, failed := FirstUnsuccessfulCheck(p, required); failed {
+				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
+			}
+		}
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}

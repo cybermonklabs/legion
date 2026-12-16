@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/githubrate"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -47,11 +45,13 @@ type PullRequestState struct {
 	MergedAt time.Time
 }
 
-// RemovalEvent is GitHub's authoritative queue-removal reason and time. Its
-// clock is shared with Actions completion times, not database queue snapshots.
+// RemovalEvent is GitHub's authoritative queue-removal reason and time, and the login of the
+// actor its timeline names ("" where it names none). Its clock is shared with Actions completion
+// times, not database queue snapshots.
 type RemovalEvent struct {
 	Reason string
 	At     time.Time
+	Actor  string
 }
 
 // FailedJob keeps a job's evidence and classification together. A nil TargetsFile
@@ -131,12 +131,11 @@ const GitHubCaller = "merge_bot"
 // clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes           Modes
-	CIMode          string
 	GroupSizes      GroupSizes
+	GateAbsentAllow bool
 	Store           BotStore
 	GitHub          GitHubReads
 	Stagings        StagingStore
-	StagingDispatch StagingDispatch
 	StagingGitHub   StagingReads
 	TreeChecks      TreeCheckStore
 	TreeGitHub      TreeCheckReads
@@ -148,6 +147,7 @@ type Bot struct {
 	Teller          Teller
 	Flaky           FlakyRecord
 	Writes          LandWrites
+	QueueLease      func(context.Context, func(context.Context) error) (bool, error)
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
@@ -172,10 +172,6 @@ type Bot struct {
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
 }
-type StagingDispatch interface {
-	Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error)
-	Runs(ctx context.Context, repo, sha string) ([]StagingRun, error)
-}
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
 type StagingBuilder interface {
@@ -183,11 +179,10 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
-// StagingTokens mints the repository-scoped tokens a staging needs: Contents: write to push its
-// refs, and in dispatch CI mode Actions: write to start its CI.
+// StagingTokens mints the repository-scoped token a staging needs: Contents: write to push its
+// refs. The push starts the staging's CI, as ci.yaml runs on a push of the bot's branches.
 type StagingTokens interface {
 	ContentsWriteToken(ctx context.Context, repo string) (string, error)
-	ActionsWriteToken(ctx context.Context, repo string) (string, error)
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.
@@ -213,12 +208,11 @@ type FlakyRecord interface {
 	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
-// LandWrites posts the tested-tree check and starts its CI; only land mode calls it.
+// LandWrites posts the tested-tree check; only land mode calls it. The check follows the run
+// GitHub's merge queue starts on the merge group, so it starts no CI of its own.
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	CompleteCheck(ctx context.Context, repo string, id int64, conclusion, title, summary string) error
-	StartCI(ctx context.Context, repo, ref, migrationBase, intent string) error
-	CancelCI(ctx context.Context, repo string, run int64) error
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.
@@ -444,8 +438,26 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 			return false
 		}
 	}
+	orders, orderResults, err := b.readPersonOrders(ctx, repo, seen)
+	if err != nil {
+		log.Error("dispatch: merge bot: read person orders", "error", err)
+		return false
+	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded})
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders})
+	outcome := func(number int) (bool, string, bool) {
+		if slices.ContainsFunc(group.Members, func(m Member) bool { return m.Number == number && m.OrderLink != "" }) {
+			return true, "", true
+		}
+		if i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == number }); i >= 0 {
+			return false, "left out of the group: " + string(group.LeftOut[i].Reason), true
+		}
+		return false, "", false
+	}
+	if err := b.journalPersonOrders(ctx, repo, orderResults, orders, outcome); err != nil {
+		log.Error("dispatch: merge bot: journal person orders", "error", err)
+		return false
+	}
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -465,25 +477,25 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
-// pull request's are read. A pull request with no Dispatch issue has nothing to fail. One whose
-// read fails is left out of the map, which Build reads as results not read, and logged.
-func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
+// pull request's are read. In stage and land mode they hold the issue's design gate, so a held
+// head stays out of the group rather than ending each staging it enters not_ready (readIssue).
+// One whose read fails is left out of the map, which Build reads as results not read, and logged.
+func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated, orders map[int]PersonOrderPlacement) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p
 	}
 	results := map[int]IssueResults{}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	for _, admission := range seen.evaluation.Admissions {
+	for _, admission := range heldAdmissions(seen.evaluation, orders) {
 		pr, held := prs[admission.Number]
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, repo, seen.snapshot.ApprovalCheck).Ready {
+		if order, ok := orders[admission.Number]; ok && liftsHold(seen.evaluation, admission, order) {
+			admission.Kind = mergewindow.Free
+		}
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
-		if !pr.Rank.HasIssue {
-			results[pr.Number] = IssueResults{Read: true}
-			continue
-		}
-		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef], pr.Number)
+		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef])
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue
@@ -497,7 +509,9 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 // decision times. A rank does not matter beside the member's resulting place.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
-		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
+		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool {
+			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && x.OrderLink == y.OrderLink && slices.Equal(x.OrderHolders, y.OrderHolders)
+		}) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
 			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind && x.Fact == y.Fact
 		})

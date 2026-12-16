@@ -24,13 +24,6 @@ func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.
 	})
 }
 
-// ListStagingRuns lists ci.yaml push runs at the exact staging commit.
-func ListStagingRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
-	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "push", headSHA, pageRetry(waits), decode)
-	})
-}
-
 // MainRecordArtifact adds the publication time needed to bound a record's cutoff.
 type MainRecordArtifact struct {
 	FetchedArtifact
@@ -107,10 +100,10 @@ func FetchRecordProducer(ctx context.Context, waits pageClock, client *githubapp
 	return RecordProducer{ID: payload.ID, Workflow: payload.Path, Branch: payload.Branch, HeadRepository: payload.HeadRepository.FullName, Conclusion: payload.Conclusion}, nil
 }
 
-// ListDispatchRunsAt lists ci.yaml workflow dispatches at the exact commit.
-func ListDispatchRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
+// ListRunsAt lists ci.yaml's runs of event at the exact commit.
+func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, event, headSHA string) ([]FetchedRun, error) {
 	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "workflow_dispatch", headSHA, pageRetry(waits), decode)
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", event, headSHA, pageRetry(waits), decode)
 	})
 }
 

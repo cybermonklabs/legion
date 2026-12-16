@@ -51,17 +51,11 @@ func (r budgetedTreeReads) CommitTree(ctx context.Context, repo, sha string) (st
 	}
 	return r.inner.CommitTree(ctx, repo, sha)
 }
-func (r budgetedTreeReads) MergeBase(ctx context.Context, repo, head string) (string, error) {
-	if err := r.reads.take(); err != nil {
-		return "", err
-	}
-	return r.inner.MergeBase(ctx, repo, head)
-}
-func (r budgetedTreeReads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]StagingRun, error) {
+func (r budgetedTreeReads) EventRuns(ctx context.Context, repo, sha, event string) ([]StagingRun, error) {
 	if err := r.reads.take(); err != nil {
 		return nil, err
 	}
-	return r.inner.IntentRuns(ctx, repo, sha, intent)
+	return r.inner.EventRuns(ctx, repo, sha, event)
 }
 func (r budgetedTreeReads) CheckRunsByExternalID(ctx context.Context, repo, sha, external string) ([]int64, error) {
 	if err := r.reads.take(); err != nil {

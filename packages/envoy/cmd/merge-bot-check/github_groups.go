@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
+// queueWriterAppID is Legion's GitHub App (legion-implementer), which posts the merge-bot check and
+// enqueues each pull request.
 const queueWriterAppID int64 = 5341240
 
 // The measurement's bounds and poll interval; tests shorten them for a local stand-in.
