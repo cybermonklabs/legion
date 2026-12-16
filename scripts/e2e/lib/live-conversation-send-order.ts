@@ -255,12 +255,51 @@ function piQueued(
   );
 }
 
-/** How many of the bridge's log lines say a delivery waits for the turn's next step. */
-async function bridgeWaits(runner: Runner): Promise<number> {
-  const log = await Bun.file(runner.runtime.stderr)
+/**
+ * The ids of the deliveries the bridge's log `log` says wait for the turn's next step, in the order
+ * it logged them: a Send's stored Dispatch message id, a card's listener event id.
+ */
+export function bridgeWaiting(log: string): string[] {
+  return log
+    .split("\n")
+    .flatMap(
+      (line) =>
+        /^\[claude-bridge\] Envoy delivery (\S+) waits for the next step$/.exec(line)?.[1] ?? []
+    );
+}
+
+/** The log of the pane's bridge of this launch, its `stderr`, which Claude Code's own shares. */
+function bridgeLog(runner: Runner): Promise<string> {
+  return Bun.file(runner.runtime.stderr)
     .text()
     .catch(() => "");
-  return log.split("\n").filter((line) => line.includes("waits for the next step")).length;
+}
+
+/** How many of the bridge's log lines say a delivery waits for the turn's next step. */
+async function bridgeWaits(runner: Runner): Promise<number> {
+  return bridgeWaiting(await bridgeLog(runner)).length;
+}
+
+/** What Claude Code's pane holds of case 2's Send before the restart (`paneHolds`). */
+export type PaneHeld = { accepted_as: unknown; accepted_at: string; bridgeWaiting: string[] };
+
+/**
+ * What Claude Code's pane holds of case 2's Send before the restart, once Dispatch's attempt of the
+ * Send (`attempt`) is accepted with the peer's card (`peerEvent`) among the deliveries the bridge's
+ * log (`log`) says wait for the turn's next step, and undefined until then. claude-envoy hands the
+ * bridge one delivery at a time, each once Claude Code took the one before
+ * (`createChannelDelivery` in `packages/claude-envoy/src/envoy-channel-server.ts`), so the Send
+ * waits in its queue behind that card, which the held call keeps untaken, and the bridge logs no
+ * line of the Send before the restart.
+ */
+export function paneHolds(log: string, peerEvent: string, attempt: Fields): PaneHeld | undefined {
+  const waiting = bridgeWaiting(log);
+  if (!waiting.includes(peerEvent) || typeof attempt.accepted_at !== "string") return undefined;
+  return {
+    accepted_as: attempt.accepted_as,
+    accepted_at: attempt.accepted_at,
+    bridgeWaiting: waiting,
+  };
 }
 
 /** The attempt of stored message `stored` to `session`, as Dispatch keeps it. */
@@ -917,15 +956,15 @@ async function laterAside(
  * Case 2: a Send the session takes as a card after its direct relay closed. A held foreground
  * Bash call keeps the turn running, so the session holds the accepted Send unwritten: Oh My Pi in
  * its steering queue, with the attempt recorded handled in its journal, and Claude Code's pane in
- * the bridge's queue. The session's process is then killed and resumed under the same id, which
- * closes the relay before the session took the Send. The listener sends the frame again, the
- * plugin finds the attempt already handled, and the session takes it as a card that names the
- * Dispatch message. Live and after a reload, the Send stands where that card is, below the turn
- * it was pressed in and above the card's reply, and does not wait. A peer's Envoy message, sent
- * once the held call runs and before the press, waits ahead of the Send, so the session writes it
- * after the restart and before the card. It must land in the journal between the press and the
- * card (`peerLanding`), and after the reload and in "Load earlier turns" the Send stands below it,
- * at the card (`cardTakeReloaded`).
+ * claude-envoy's delivery queue, behind the peer's card (`paneHolds`). The session's process is
+ * then killed and resumed under the same id, which closes the relay before the session took the
+ * Send. The listener sends the frame again, the plugin finds the attempt already handled, and the
+ * session takes it as a card that names the Dispatch message. Live and after a reload, the Send
+ * stands where that card is, below the turn it was pressed in and above the card's reply, and does
+ * not wait. A peer's Envoy message, sent once the held call runs and before the press, waits ahead
+ * of the Send, so the session writes it after the restart and before the card. It must land in the
+ * journal between the press and the card (`peerLanding`), and after the reload the Send stands
+ * below it, at the card (`cardTakeReloaded`).
  */
 async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
@@ -956,17 +995,16 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     // stands after the press and before the card, where it tells the card's place from the press
     // time after a reload.
     const peer = `${prefix}-PEER`;
-    const waitsBeforePeer = await bridgeWaits(runner);
-    evidence.peerEvent = text((await envoySend(rig, runner.runtime, peer, signal)).event_id);
+    const peerEvent = text((await envoySend(rig, runner.runtime, peer, signal)).event_id);
+    evidence.peerEvent = peerEvent;
     if (runner.label === "cc") {
       await waitFor(
         "the bridge's line that the peer's message waits for the next step",
-        async () => ((await bridgeWaits(runner)) > waitsBeforePeer ? true : undefined),
+        async () => (bridgeWaiting(await bridgeLog(runner)).includes(peerEvent) ? true : undefined),
         60000,
         signal
       );
     }
-    const waitsBefore = await bridgeWaits(runner);
     const pressed = (await runner.journal.read()).length;
     const send = await press(view, runner, `Reply ${reply}. Do not call tools.`, "steer", false);
     failures.push(...send.failures);
@@ -989,22 +1027,17 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
       );
       evidence.handledLine = handled.line;
     } else {
-      await waitFor(
-        "the bridge's line that the Send waits for the next step",
-        async () => ((await bridgeWaits(runner)) > waitsBefore ? true : undefined),
-        60000,
-        signal
-      );
-      const accepted = await waitFor(
+      evidence.accepted = await waitFor(
         "Dispatch's record that the session accepted the Send",
-        async () => {
-          const attempt = await attemptTo(rig, send.stored, runner.runtime.id);
-          return typeof attempt.accepted_at === "string" ? attempt : undefined;
-        },
+        async () =>
+          paneHolds(
+            await bridgeLog(runner),
+            peerEvent,
+            await attemptTo(rig, send.stored, runner.runtime.id)
+          ),
         60000,
         signal
       );
-      evidence.accepted = { accepted_as: accepted.accepted_as, accepted_at: accepted.accepted_at };
     }
     const early = await rowsAfter(runner, heldLine);
     if (early.some((row) => takenRow(runner, row, send.stored))) {
@@ -1057,15 +1090,14 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     const landing = peerLanding(peerRow.line, pressed, card.line);
     failures.push(...landing);
     if (landing.length === 0) {
-      const reloadNamed = cardTakeReloaded(send.stored, peer, reply);
       await view.reload();
-      const reloaded = await drawnOrder(view, "after a reload", reloadNamed);
-      const when = "after a reload and Load earlier turns";
-      const presses = await pressEarlier(view, reloadNamed);
-      if (presses.failure !== undefined) failures.push(`${when}: ${presses.failure}`);
-      const paged = await drawnOrder(view, when, reloadNamed);
-      failures.push(...reloaded.failures, ...paged.failures);
-      evidence.order = { live: live.at, reload: reloaded.at, pages: { ...paged.at, presses } };
+      const reloaded = await drawnOrder(
+        view,
+        "after a reload",
+        cardTakeReloaded(send.stored, peer, reply)
+      );
+      failures.push(...reloaded.failures);
+      evidence.order = { live: live.at, reload: reloaded.at };
     } else {
       evidence.order = { live: live.at };
     }

@@ -85,7 +85,7 @@ export async function codexMergeBase(
     ]);
     return { status, out: out.trim(), err: err.trim() };
   };
-  const instead = "name the Codex host's revision with --plugins-from";
+  const derived = "the merge base is derived from origin's main, and";
   const fetched = await git(
     "fetch",
     "--quiet",
@@ -94,12 +94,12 @@ export async function codexMergeBase(
     "+refs/heads/main:refs/remotes/origin/main"
   );
   if (fetched.status !== 0) {
-    throw new Error(`git fetch of origin's main in ${checkout} failed: ${fetched.err}; ${instead}`);
+    throw new Error(`${derived} git fetch of main in ${checkout} failed: ${fetched.err}`);
   }
   const base = await git("merge-base", "origin/main", "HEAD");
   if (base.status !== 0 || base.out === "") {
     throw new Error(
-      `git merge-base origin/main HEAD in ${checkout} failed: ${base.err}; ${instead}`
+      `${derived} git merge-base origin/main HEAD in ${checkout} failed: ${base.err}`
     );
   }
   return base.out;

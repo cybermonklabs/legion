@@ -36,10 +36,13 @@ import {
   personLiveSocket,
 } from "./live-conversation-codex";
 import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-conversation-runtime";
+import { taskReminder } from "./live-conversation-scenarios";
 import {
+  bridgeWaiting,
   cardTakeReloaded,
   enteredConversation,
   namedOrder,
+  paneHolds,
   peerLanding,
   unansweredReplies,
 } from "./live-conversation-send-order";
@@ -1600,10 +1603,15 @@ test("The Codex host's revision is the checkout's merge base with origin/main, w
 
   expect(await codexMergeBase(clone, gitEnvironment(home))).toBe(start);
   expect(git(home, ["-C", clone, "rev-parse", "refs/remotes/origin/main"])).toBe(main);
-  // A checkout with no origin to fetch main from names the flag that sets the revision instead.
+  // A checkout with no origin to fetch main from says the merge base comes from main, and why the
+  // fetch failed.
   const alone = join(directory, "alone");
   git(home, ["init", "--quiet", "--initial-branch=main", alone]);
-  await expect(codexMergeBase(alone, gitEnvironment(home))).rejects.toThrow("--plugins-from");
+  const refused = codexMergeBase(alone, gitEnvironment(home));
+  await expect(refused).rejects.toThrow(
+    `the merge base is derived from origin's main, and git fetch of main in ${alone} failed:`
+  );
+  await expect(codexMergeBase(alone, gitEnvironment(home))).rejects.not.toThrow("--plugins-from");
 });
 
 test("The Codex host's revision is the merge base with origin's main of now, not with a stale origin/main", async () => {
@@ -1752,6 +1760,11 @@ test("Each transcript row that carries a pane Send is drawn by one row of its ow
   expect(judge([row(`dispatch:${paneSend.id}`, paneSend.body), first, second])).toContain(
     `a transcript row that carries the Send is drawn beside Dispatch's own copy: first-delivery (dispatch:${paneSend.id})`
   );
+  // Dispatch's own copy stands in for no carrier but the first that names the Send.
+  expect(judge([first, row(`dispatch:${paneSend.id}`, paneSend.body)])).toEqual([
+    "a transcript row that carries the Send is drawn beside Dispatch's own copy: first-delivery (dispatch:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c)",
+    "a transcript row that carries the Send is not drawn: second-delivery",
+  ]);
   // A carrier drawn as an event row is not the person's own.
   const event: Row = {
     ...row("e:second-delivery", paneSend.body),
@@ -1933,6 +1946,81 @@ test("Each reply a held turn asked for and the session never gave is owed before
       held
     )
   ).toEqual([]);
+});
+
+test("Claude Code's pane holds case 2's Send once Dispatch has its accept, while the bridge logs only the peer's card ahead of it", () => {
+  const peer = "50789865ddb283ada595c56d2bc6b0fa";
+  const sent = "4e8be163-97e4-477e-a608-d6a63175fbea";
+  const earlier = [
+    "50c6be27-a93e-4a87-b70c-b6840ae702ae",
+    "1eda74a1-61c0-4c82-ae42-25492362e022",
+    "38d5da0c-b505-4164-aa29-aac1b1fa26fe",
+    "cedd95b4-302b-4329-b720-aab3ee4477bd",
+  ];
+  const bridge = (line: string) => `[claude-bridge] ${line}\n`;
+  const waits = (id: string) => bridge(`Envoy delivery ${id} waits for the next step`);
+  const beforePeer = [
+    bridge("started env (pid 1412) for session 988807de-6bc4-438a-82ab-965c3b051c52"),
+    ...earlier.map(waits),
+    bridge("interrupt control response legion-interrupt-1: success"),
+    bridge(
+      `stop ddd547e4-98cc-4f07-ac2c-7e3ae5c494ea of turn 20125ec68ecd2a205394c86cc59361cd: stopped in 40 ms, withdrew [${earlier[3]}]`
+    ),
+  ].join("");
+  // The pane's log once the Send was pressed and accepted: claude-envoy hands the bridge one
+  // delivery at a time, so the Send waits behind the peer's card, which the held call keeps
+  // untaken, and the bridge has logged no line of the Send.
+  const pressed = beforePeer + waits(peer);
+  const accepted = { accepted_as: "user_turn", accepted_at: "2026-12-16T09:28:56.235Z" };
+  expect(paneHolds(pressed, peer, accepted)).toEqual({
+    ...accepted,
+    bridgeWaiting: [...earlier, peer],
+  });
+  // Until Dispatch has the accept, or while the peer's card does not wait ahead of the Send, the
+  // pane holds nothing the case can restart on.
+  expect(paneHolds(pressed, peer, { accepted_as: null })).toBeUndefined();
+  expect(paneHolds(beforePeer, peer, accepted)).toBeUndefined();
+  // Once the held call ends, Claude Code takes the peer's card and the bridge logs the Send after
+  // it; a turn the bridge starts and a line of Claude Code's own stderr name no waiting delivery.
+  const ended = [
+    pressed,
+    waits(sent),
+    "Claude Code: a delivery waits for the next step\n",
+    bridge("Envoy delivery 019b2c4e-0000-7000-8000-000000000009 starts a turn"),
+    bridge("signalled to stop: sending SIGTERM to Claude Code"),
+  ].join("");
+  expect(bridgeWaiting(ended)).toEqual([...earlier, peer, sent]);
+});
+
+test("The task reminder case takes the queued turn's reminder, else the journal's first, and fails only on a journal with none", () => {
+  const row = (line: number, uuid: string, entry: Fields): TranscriptRow => ({
+    line,
+    uuid,
+    ...entry,
+  });
+  const reminder = (line: number, uuid: string) =>
+    row(line, uuid, {
+      type: "attachment",
+      attachment: { type: "task_reminder", content: [], itemCount: 0 },
+    });
+  const tokens = (line: number, uuid: string) =>
+    row(line, uuid, { type: "attachment", attachment: { type: "total_tokens_reminder" } });
+  // A journal whose reminders follow an envoy_send result and the compaction, with none between the
+  // queued turn's Bash result (173) and its queued input (188).
+  const first = reminder(155, "58ce1cd7-f1ab-40fe-aed1-4608d53072d3");
+  const compacted = reminder(287, "807694c1-4eae-4c88-ad9b-5f3e035fba3a");
+  const journal = [
+    first,
+    tokens(175, "ff79a3f1-6f25-47b3-b3d2-f6a269a15d12"),
+    tokens(189, "3bad0a58-54af-4ec0-be66-7ebcfe4a503a"),
+    compacted,
+  ];
+  expect(taskReminder(journal, 173, 188)).toBe(first);
+  expect(taskReminder(journal, undefined, undefined)).toBe(first);
+  // A reminder inside the window is the one taken.
+  const inside = reminder(180, "35b7ece4-e983-4d7e-ad69-e8c100a15507");
+  expect(taskReminder([...journal, inside], 173, 188)).toBe(inside);
+  expect(taskReminder(journal.slice(1, 3), 173, 188)).toBeUndefined();
 });
 
 test("The driver's own live socket names a page build, as Dispatch requires of a person's socket", () => {

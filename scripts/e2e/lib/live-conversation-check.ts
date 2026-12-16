@@ -471,11 +471,11 @@ function firstLine(row: Row): string {
 /**
  * Why the rows the thread draws of a case's carriers (`carriers`, `Check.carriers`) fail the case.
  * The thread draws a transcript row under its uuid (`u:<uuid>`, or `e:<uuid>` as an event), and a
- * Send's own row, under the view's key or `dispatch:<id>`, draws the first carrier that has no row
- * of its own and whose frame names the Send's stored message. Each carrier must be drawn by one
- * row, and for a Send (`dispatch`) as the person's own and never beside Dispatch's own copy of the
- * Send, a row of the Send that no carrier's frame took over. Any other row `assess` takes for the
- * case (`matched`, indexes into `rows`) draws it twice too.
+ * Send's own row, under the view's key or `dispatch:<id>`, can draw only the first carrier whose
+ * frame names the Send's stored message, where that carrier has no row of its own. Each carrier
+ * must be drawn by one row, and for a Send (`dispatch`) as the person's own and never beside
+ * Dispatch's own copy of the Send, a row of the Send that no carrier's frame took over. Any other
+ * row `assess` takes for the case (`matched`, indexes into `rows`) draws it twice too.
  */
 function carrierProblems(
   carriers: readonly TranscriptRow[],
@@ -493,16 +493,18 @@ function carrierProblems(
       : rows.filter(
           (shown) => dispatchKey(shown) === `dispatch:${dispatch.id}` && !drawsCarrier(shown)
         );
-  const named = (uuid: string) =>
-    dispatch !== undefined &&
-    [...frames.messages.values()].some(({ message }) => {
-      const sent = fields(message);
-      return text(sent.id).endsWith(`:${uuid}`) && sent.dispatchMessageId === dispatch.id;
-    });
+  const first = uuids.find(
+    (uuid) =>
+      dispatch !== undefined &&
+      [...frames.messages.values()].some(({ message }) => {
+        const sent = fields(message);
+        return text(sent.id).endsWith(`:${uuid}`) && sent.dispatchMessageId === dispatch.id;
+      })
+  );
   let taken = false;
   const drawn = uuids.map((uuid) => {
     const own = rows.filter((shown) => shown.id.endsWith(`:${uuid}`));
-    if (own.length > 0 || taken || sendRows.length === 0 || !named(uuid)) return { uuid, own };
+    if (own.length > 0 || uuid !== first || sendRows.length === 0) return { uuid, own };
     taken = true;
     return { uuid, own: sendRows };
   });

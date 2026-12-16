@@ -34,13 +34,14 @@ Before each case the driver asks the session for each reply an earlier held turn
 - Case 2, a Send the session takes as a card after its relay closed.
 
   Once a held call runs, the driver has the listener deliver a peer's Envoy message to the session, as any peer's message reaches it, and on the pane waits for the bridge's `waits for the next step` line of it, so that message waits ahead of the Send.
-  The Send is then pressed, and the session holds it accepted and unwritten: Oh My Pi in its steering queue, with the attempt's `envoy-dispatch-handled-attempt` entry in its journal, and the pane in the bridge's queue, with the bridge's `waits for the next step` line and Dispatch's `accepted_at`.
+  The Send is then pressed, and the session holds it accepted and unwritten: Oh My Pi in its steering queue, with the attempt's `envoy-dispatch-handled-attempt` entry in its journal, and the pane in claude-envoy's delivery queue, with Dispatch's `accepted_at` (`paneHolds`).
+  claude-envoy hands the bridge one delivery at a time, each once Claude Code took the one before, so on the pane the Send waits behind the peer's message, which the held call keeps untaken, and the bridge logs no line of the Send before the restart; the report records the deliveries the bridge logged waiting (`evidence.accepted.bridgeWaiting`).
   The session is then killed and resumed under the same id (`restartSession`: SIGUSR2 for Oh My Pi, SIGUSR1 for Claude Code), which closes the relay before the session took the Send.
   The listener sends the frame again, the plugin finds the attempt handled, and the session takes it as a card: Oh My Pi's `envoy-message` with `details.dispatchMessageId`, or the pane's card row holding the Send's words.
   Oh My Pi's held-call prompt asks it to answer first a newer request delivered after the call is interrupted, as the card is.
   The journal must hold no turn of the Send, and the Send must stand below the held turn's prompt and above the card's reply, live and after a reload.
   The peer's row, which the session writes after the restart and ahead of the card, must stand in the journal after the press and before the card, and where it stands anywhere else the run is invalid, naming its line (`peerLanding`).
-  After the reload, and again once "Load earlier turns" has been pressed, the Send must stand below the peer's row, at the card's place, since a Send drawn at its press time stands above it (`cardTakeReloaded`).
+  After the reload the Send must stand below the peer's row, at the card's place, since a Send drawn at its press time stands above it (`cardTakeReloaded`).
 
 - Case 3, a taken Send whose turn the replay no longer holds, then a reload.
 

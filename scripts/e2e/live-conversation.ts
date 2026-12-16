@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { HistoryProbeResponse } from "./lib/live-conversation-browser";
 import type { Report } from "./lib/live-conversation-check";
+import { OLD_HOST_FRAME_SHAPE } from "./lib/live-conversation-codex";
 import {
   type NativeAttachmentInventoryEntry,
   nativeAttachmentScenarios,
@@ -143,7 +144,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   if (oldPlugin) {
     if (values.baseline) {
       throw new Error(
-        "--codex-old-plugin has no --baseline: its control is the head run against a Dispatch or web that refuses a message frame with no order"
+        `--codex-old-plugin has no --baseline: its control is the head run against a Dispatch or web that refuses a frame in the shape the merge base's Codex host writes and the head's does not (${OLD_HOST_FRAME_SHAPE})`
       );
     }
     if ((values["codex-reference"] === undefined) === (values["older-dispatch"] !== true)) {

@@ -214,6 +214,24 @@ function claudeAttachment(kind: string, operation: string, source: string, type:
   };
 }
 
+/**
+ * A `task_reminder` attachment of the journal `rows`: the first written after line `after` and
+ * before line `before` (the queued turn's Bash result and its queued input) where there is one,
+ * and else the journal's first, since Claude Code writes a task reminder at a cadence of its own.
+ */
+export function taskReminder(
+  rows: readonly TranscriptRow[],
+  after: number | undefined,
+  before: number | undefined
+): TranscriptRow | undefined {
+  const reminders = rows.filter(attachment("task_reminder"));
+  return (
+    reminders.find(
+      (row) => after !== undefined && before !== undefined && row.line > after && row.line < before
+    ) ?? reminders[0]
+  );
+}
+
 /** The row of what the slash command `command` printed, which Claude Code writes after its echo. */
 function commandOutput(operation: string, command: string): Check {
   return {
@@ -2008,12 +2026,7 @@ export async function scenarios(
         const call = queued?.callId;
         const result =
           call === undefined ? undefined : rows.find((row) => bashResult(row, "cc", call));
-        const delivery = rows.find(queuedInput);
-        if (!result || !delivery) return undefined;
-        return rows.find(
-          (row) =>
-            row.line > result.line && row.line < delivery.line && attachment("task_reminder")(row)
-        );
+        return taskReminder(rows, result?.line, rows.find(queuedInput)?.line);
       },
     },
     words(
