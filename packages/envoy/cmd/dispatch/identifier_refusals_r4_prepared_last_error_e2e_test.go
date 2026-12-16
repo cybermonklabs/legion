@@ -1282,14 +1282,18 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
-	for _, sub := range subs {
-		r4PreparedPermitContributionLines(&bToH, left, hObs, sub.name+"|error-log")
-	}
-	for prefix, repairs := range safety {
-		if repairs {
-			r4PreparedPermitSafetyCopies(&bToH, left, prefix,
-				expected[left.Role][prefix], expected[roles.Head.Name][prefix])
+	for index, sub := range subs {
+		prefix := sub.name + "|"
+		r4PreparedPermitContributionLines(&bToH, left, hObs, prefix+"error-log")
+		bToH.TablePermissions = append(bToH.TablePermissions, r4PreparedLastErrorPassCopies(left, hObs, prefix)...)
+		if !safety[prefix] {
+			continue
 		}
+		next := ""
+		if index+1 < len(subs) {
+			next = "window:" + subs[index+1].name + "|calibration pass"
+		}
+		r4PreparedPermitSafetyCopies(&bToH, left, prefix, next, expected[left.Role][prefix], expected[roles.Head.Name][prefix])
 	}
 	var wToB r4ComparisonConfig
 	passes := map[string]r4PreparedStoredDiagnostic{}
@@ -1342,6 +1346,9 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		identifierObservePassWindow(t, obs, "window:failing pass", failingPass, map[string]*identifierPassRecord{"": priorPass})
 		_, rejected := r4PreparedAwaitLastErrorOrReject(t, stack, "R4P10SQLFAIL", 0)
 		r4ObserveWindow(obs, "failing pass", failingWindow.end(t))
+		identifierObservePass(t, obs, "failing|", failingPass)
+		_, _, cause, _ := r4PreparedReadDeliveryCause(t, stack)
+		r4PreparedObserveRow(obs, "failing|github_read_attempts", "read=delivery_reconcile", map[string]any{"cause": cause})
 		if !rejected {
 			t.Errorf("%s sql-failure: ordinary SQL failure was not logged by RecordReconcileError caller", role.Name)
 		}
@@ -1367,7 +1374,16 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		bObs = runRole(*roles.Base)
 	}
 	hObs := runRole(roles.Head)
-	r4PreparedCompareWitnessed(t, "last-error/sql-failure", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := bObs
+	if left == nil {
+		left = wObs
+	}
+	bToH := r4ComparisonConfig{
+		Permitted:        []r4PermittedTransform{r4PreparedLineFeedsAt("P09-cause", r4TableLocation("failing|github_read_attempts", "read=delivery_reconcile", "cause"))},
+		TablePermissions: r4PreparedLastErrorPassCopies(left, hObs, "failing|"),
+	}
+	r4PreparedCompareWitnessed(t, "last-error/sql-failure", wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }
 
 // r4PreparedNextVerdictFrame reads the live socket's freshness frames up to the first whose
@@ -1455,13 +1471,22 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		}
 	}
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := bObs
+	if left == nil {
+		left = wObs
+	}
 	var permitted []r4PermittedTransform
+	var copies []r4TablePermission
 	for _, step := range steps {
 		permitted = append(permitted,
 			r4PreparedLineFeedsAt("P10-last-error", r4TableLocation(step.name+"|delivery_settings", "singleton=true", "last_error")),
 			r4PreparedLineFeedsAt("P10-last-error-frame", r4TableLocation(step.name+"|frame", "freshness", "last_error")))
+		// A step observes no attempt row: the pass's cause is its one error, the text last_error
+		// stores, so its window copies are copies of the stored last_error.
+		copies = append(copies, r4PreparedLastErrorPassCopies(left, hObs, step.name+"|")...)
 	}
-	r4PreparedCompare(t, "last-error/hub-verdict", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
+	r4PreparedCompare(t, "last-error/hub-verdict", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted, TablePermissions: copies})
 }
 
 // r4PreparedReconcileFailures rebuilds a pass's raw failure message from its log: each failed step
@@ -1506,10 +1531,29 @@ func r4PreparedObserveFreshnessAnswers(t *testing.T, obs *r4Observation, prefix 
 	r4PreparedObserveSources(t, obs, stack)
 }
 
+// r4PreparedLastErrorPassCopies is the permissions of each window copy of the cause and the
+// last_error that the pass of each of prefixes stored, as the case observed them
+// (<prefix>github_read_attempts, <prefix>delivery_settings): the pass's own window's row images
+// after it and the next window's images before it. Each takes P09's or P10's rule
+// (r4PreparedPassCopies), so B's copy must be B's stored text with H's times put in, and H's copy
+// H's stored text, which must be B's with its lone CRs written as LF.
+func r4PreparedLastErrorPassCopies(left, head *r4Observation, prefixes ...string) []r4TablePermission {
+	var permissions []r4TablePermission
+	for _, prefix := range prefixes {
+		permissions = append(permissions, r4PreparedPassCopies(*left, *head, "P09-cause", prefix+"github_read_attempts", "read=delivery_reconcile", "cause")...)
+		permissions = append(permissions, r4PreparedPassCopies(*left, *head, "P10-last-error", prefix+"delivery_settings", "singleton=true", "last_error")...)
+	}
+	return permissions
+}
+
 // r4PreparedPermitSafetyCopies holds each store-safety copy of prefix's pass to each side's own
 // reconstruction. Each copy prints the pass's window, so B's arrives with H's window bounds in
 // place of its own (identifierFragmentBinding), and is held to its reconstruction with the same.
-func r4PreparedPermitSafetyCopies(cfg *r4ComparisonConfig, base *r4Observation, prefix, expectedBase, expectedHead string) {
+// next names the window that ran after the pass, "" where none did: its pass writes
+// delivery_settings on both sides, so H's row stays in that window's comparison, and its image
+// before the window is a store-safety copy too (r4PreparedWithoutNewlyStoredDiagnostics takes H's
+// row out of the pass's own window alone).
+func r4PreparedPermitSafetyCopies(cfg *r4ComparisonConfig, base *r4Observation, prefix, next, expectedBase, expectedHead string) {
 	check := func(left, right any) error {
 		head, _ := right.(string)
 		want, err := identifierFragmentBoundsReplaced(expectedBase, head)
@@ -1521,6 +1565,11 @@ func r4PreparedPermitSafetyCopies(cfg *r4ComparisonConfig, base *r4Observation, 
 	cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{
 		RuleID: "P10-store-safety", Location: r4TableLocation(prefix+"delivery_settings", "singleton=true", "last_error"), Check: check,
 	})
+	if next != "" {
+		cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{
+			RuleID: "P10-store-safety", Location: r4PreparedWindowLocation(next, "delivery_settings", "singleton=true", "before.last_error"), Check: check,
+		})
+	}
 	for name, answer := range base.Answers {
 		if !strings.HasPrefix(name, prefix+"copy|") {
 			continue
