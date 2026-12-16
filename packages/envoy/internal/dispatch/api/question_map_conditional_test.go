@@ -1053,12 +1053,9 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// 4h. GET /api/v2/asks?source= with v1 tag -> 200, no ETag, map's asks.
 		v1Tag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "v1 tag for v2 check")
 		res, _ = srv.pollPath(t, "alice", "/api/v2/asks?source=artifact:"+specID, v1Tag)
-		// A project of this database is private by now (2k), and GET /api/v2/asks is
-		// sightUntilPrivate: it answers every caller the gate's refusal while any project is
-		// private, so the page below is read only while it answers one.
-		if res.Code == http.StatusForbidden {
-			return
-		}
+		// A project of this database is private by now (2k). GET /api/v2/asks is sightUntilPrivate,
+		// which refuses a restricted member alone, and alice is a full member, so it answers her
+		// the page as before.
 		requireNoETag(res, http.StatusOK, "GET /api/v2/asks?source= with v1 tag")
 		v2Page := decodeBody[struct {
 			Items []struct {
