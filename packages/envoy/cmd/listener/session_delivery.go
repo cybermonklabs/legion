@@ -165,7 +165,8 @@ type sessionRelay interface {
 	// registered reports a registration of sessionID that recorded consumer delivery on its entry,
 	// or, at the edge, a role claim refresh that wrote the session's record (api.go's roleSetHandler).
 	// Either starts an ended relay run, and restarts at once one waiting to retry or paused on a
-	// frame sent before heard: the registration's mark (sessionDelivery.mark), or the one a claim
+	// frame sent before heard, unless that run's last restart took its mark after heard
+	// (relayRun.wake): heard is the registration's mark (sessionDelivery.mark), or the one a claim
 	// takes once it recorded the session's admission (resumeHeld). A claim passes epochChanged false.
 	// epochChanged is set when the entry it replaced did not hold consumer delivery with the same
 	// epoch: the plugin connected anew, so the relay restarts the session's consumer at its ack
