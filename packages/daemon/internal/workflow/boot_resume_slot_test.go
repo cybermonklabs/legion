@@ -197,7 +197,7 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 				t.Fatalf("the boot's owners = %+v, want %+v: each distinct task claim once", got, want)
 			}
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
 

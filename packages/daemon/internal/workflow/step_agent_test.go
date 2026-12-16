@@ -234,12 +234,12 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 					switch path {
 					case "owed entry", "ready":
 						// The owed case reaches sendOwedEntry through the ready handler's behind-entry branch.
-						if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:ready",
+						if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready",
 							intake.ClaimReady{Issue: issue.Key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 							t.Fatalf("apply the ready: %v", err)
 						}
 					case "boot resume":
-						if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1",
+						if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1",
 							intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 							t.Fatalf("apply the boot: %v", err)
 						}

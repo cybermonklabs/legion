@@ -15,8 +15,11 @@ const daemonModule = "github.com/sjawhar/legion/daemon/"
 
 // These types have private strings, but their constructors admit only storable text.
 // TestParseRefusesNulAndInvalidUTF8 checks ghrepo.Parse, the constructor for Repository.
+// record.StepRef has no constructor outside record: record makes one only from a run it
+// stored or read back (StartRun, Run, OpenRuns, LatestRun), so its task and kind are stored text.
 var parserClean = map[string]string{
 	daemonModule + "internal/ghrepo.Repository": "ghrepo.Parse",
+	daemonModule + "internal/record.StepRef":    "record's stored runs",
 }
 
 // The private fields of a cleaned value cannot be changed. These are the
