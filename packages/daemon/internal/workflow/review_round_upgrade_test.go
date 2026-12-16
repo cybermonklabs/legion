@@ -21,11 +21,13 @@ import (
 const phaseReviewedHeadMigration = 20261116234034
 
 // storeBeforeTheReviewedHead is a store on a database of its own carrying every embedded migration
-// but the reviewed commit's, as the release before it leaves the database, and a pool on the same
-// database for the package's helpers. Each migration is applied with its version row as
-// store.apply applies it, the version column widened at the first timestamped one, as
-// internal/daemon's preEntryStore does: the record's own writes name phases.reviewed_head, which
-// this database does not have yet, so the rows the test seeds are written in SQL.
+// but the reviewed commit's and the round counts' drop (20261216115619_no_round_count, which the
+// release before never ran: it writes the round columns), as the release before it leaves the
+// database, and a pool on the same database for the package's helpers. Each migration is applied
+// with its version row as store.apply applies it, the version column widened at the first
+// timestamped one, as internal/daemon's preEntryStore does: the record's own writes name
+// phases.reviewed_head, which this database does not have yet, so the rows the test seeds are
+// written in SQL.
 func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -41,7 +43,7 @@ func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version == phaseReviewedHeadMigration {
+		if migration.Version == phaseReviewedHeadMigration || migration.Version == noRoundCountMigration {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -101,8 +103,8 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 	if err != nil {
 		t.Fatalf("migrate through the reviewed commit: %v", err)
 	}
-	if applied != 1 {
-		t.Fatalf("the upgrade applied %d migrations, want 1: the reviewed commit's alone", applied)
+	if applied != 2 {
+		t.Fatalf("the upgrade applied %d migrations, want 2: the reviewed commit's and the round counts' drop", applied)
 	}
 
 	reviewer := reviewerRow(t, pool)
