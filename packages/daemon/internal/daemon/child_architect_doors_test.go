@@ -171,10 +171,15 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 }
 
 // drain runs the outbox as the lanes would until no row is due: each pass runs every row due when
-// it starts (outbox.RunOnce), so a start held behind its issue's branch row runs on the pass after
-// that row's. A row that waits or fails is retried on its backoff, which is due after the drain.
+// it starts, as outbox.RunOnce does, so a start held behind its issue's branch row runs on the pass
+// after that row's. A row that waits or fails is retried on its backoff, which is due after the
+// drain: a row runs at most once in one drain, since a pass of a loaded test binary can start after
+// the backoff of a row an earlier pass ran, and a second attempt inside the drain would then do
+// what that attempt does on its backoff in production, a notice's publish to an architect its first
+// attempt woke among them.
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
+	ran := map[int64]bool{}
 	for range 8 {
 		settleOwedPasses(r.t, r.pool, r.handlers...)
 		testrank.Drain(r.t, r.pool, r.handlers...)
@@ -182,11 +187,17 @@ func (r *childArchitectRig) drain() {
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
 		}
+		due = slices.DeleteFunc(due, func(row record.OutboxRow) bool {
+			// RunOnce leaves a controller publication queued for a runner with no broker publisher.
+			return ran[row.ID] || row.Kind == record.OutboxKindProjectControllerPublish && r.runner.putProjectController == nil
+		})
 		if len(due) == 0 {
 			break
 		}
-		if err := r.runner.RunOnce(r.ctx); err != nil {
-			r.t.Fatalf("run the outbox: %v", err)
+		for _, row := range due {
+			ran[row.ID] = true
+			// A row whose claim fails is logged by runRow and left for the next drain, as RunOnce leaves it.
+			_ = r.runner.runRow(r.ctx, row)
 		}
 		for _, m := range r.sup.supervised() {
 			m.Wait()
