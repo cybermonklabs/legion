@@ -105,10 +105,15 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":tmux"],
-    # The real-tmux tests' `legion` and stand-in Oh My Pi, which Bazel builds (standins).
+    # The real-tmux tests' `legion` and stand-in Oh My Pi, which Bazel builds (standins), and the
+    # SHELL the rig's daemon hands the tmux server it forks, which tmux takes as its default-shell:
+    # a Bazel test is given no SHELL, and without one tmux takes the passwd shell of the uid the
+    # test runs as, which linux-sandbox can make nobody's /usr/sbin/nologin, under which no pane
+    # runs its command.
     env = {
         "LEGION_TEST_BUILD_LEGION": "$(rlocationpath :legion)",
         "LEGION_TEST_BUILD_OMP_STANDIN": "$(rlocationpath :omp)",
+        "SHELL": "/bin/sh",
     },  # keep
     # Its tests run the `legion` and the stand-in Oh My Pi Bazel builds (env), and the declared Oh
     # My Pi (LEGION_TEST_OMP, the pinned x86_64 build) the model, resume and role-session tests run;
