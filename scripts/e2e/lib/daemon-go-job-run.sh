@@ -28,32 +28,22 @@ daemon_go_results() {
 }
 
 # daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
-# machine's architecture: .github/scripts/ci-tools.sh's ci_tools_fetch reads the row of
-# .github/ci-tools.yaml (CI_TOOLS_MANIFEST where set), fetches the release tarball from its primary
-# under the row's max_time, falls back to its second source, and refuses a tarball of another
-# digest. ci-tools.sh runs in a shell of its own: it picks its fetch function at run time by a name
-# the source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e
-# sources. Run from the checkout's root.
+# machine's architecture, with .github/scripts/fetch-ci-tool.sh: it reads the nats-server row of
+# .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where set), fetches the
+# release tarball from its primary under the row's max_time, falls back to its second source,
+# refuses a tarball of another digest, and takes the binary out of it. It runs as a program, not
+# sourced: ci-tools.sh picks its fetch function at run time by a name the source scan of
+# lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources. What it says
+# goes to standard output where it succeeds and to standard error where it fails. Run from the
+# checkout's root.
 daemon_go_nats_server() {
-  local dir=$1 row arch version
-  case $(uname -m) in
-    x86_64) row=nats-server arch=amd64 ;;
-    aarch64) row=nats-server-aarch64 arch=arm64 ;;
-    *) echo "no nats-server row of .github/ci-tools.yaml is built for $(uname -m)" >&2; return 1 ;;
-  esac
-  version=$(python3 - "${CI_TOOLS_MANIFEST:-.github/ci-tools.yaml}" "$row" <<'EOF'
-import sys
-import yaml
-
-with open(sys.argv[1]) as manifest:
-    print(next(row for row in yaml.safe_load(manifest)["tools"] if row["name"] == sys.argv[2])["version"])
-EOF
-  ) && [ -n "$version" ] || { echo "the $row row of .github/ci-tools.yaml could not be read" >&2; return 1; }
-  bash -c 'source .github/scripts/ci-tools.sh && ci_tools_fetch "$1" "$2"' _ "$row" "$dir/nats-server.tar.gz" ||
-    { echo "the nats-server .github/ci-tools.yaml pins ($row) could not be fetched (above)" >&2; return 1; }
-  echo "nats-server $version: the $row row of .github/ci-tools.yaml"
-  tar -xzf "$dir/nats-server.tar.gz" -C "$dir" --strip-components=1 "nats-server-v$version-linux-$arch/nats-server" || return 1
-  rm -f "$dir/nats-server.tar.gz"
+  local dir=$1 said
+  if ! said=$(.github/scripts/fetch-ci-tool.sh nats-server "$dir/nats-server" 2>&1); then
+    printf '%s\n' "$said" >&2
+    echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
+    return 1
+  fi
+  printf '%s\n' "$said"
 }
 
 daemon_go_main() {

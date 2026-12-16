@@ -7151,8 +7151,10 @@ whose fixture writes such a path goes into that test's list, or, for a test insi
 into `ScriptTests` in `gcp/export_test.go`.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from helm and the NATS tools they build first with the
-repository's `scripts/go-build-module.sh`, which takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the tools they put in place first: helm and the
+exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the releases
+`.github/ci-tools.yaml` pins), nats-server built from `packages/envoy`'s module and the config
+reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.

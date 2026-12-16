@@ -88,8 +88,8 @@
 # from the checkout the file is in.
 # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
-# lib/nats-server.sh holds build_nats_server and build_nats_version, which require_nats_server
-# builds the nats-server with. It needs nothing of this file's.
+# lib/nats-server.sh holds build_nats_server and fetch_nats_release, which require_nats_server
+# puts the nats-server in place with. It needs nothing of this file's.
 # shellcheck source-path=SCRIPTDIR source=nats-server.sh
 . "$root/scripts/e2e/lib/nats-server.sh"
 
@@ -157,8 +157,9 @@ key_leaks() {
 # v2.12.4 or v2.14.0 (packages/envoy/natsversion). It is the pin of this checkout's packages/envoy,
 # named here while root is this checkout: a caller may set root to a base tree, whose go.mod can
 # pin another version. A caller may also set nats_version to another release it needs, such as
-# v2.15.3 for a broker whose stream delete a following create cannot race; nats_pin keeps this
-# file's own, which alone require_nats_server holds to packages/envoy's pin.
+# v2.15.3 for a broker whose stream delete a following create cannot race, which must then be the
+# release the nats-server row of .github/ci-tools.yaml pins; nats_pin keeps this file's own, which
+# alone require_nats_server holds to packages/envoy's pin.
 nats_version=v2.15.1
 nats_pin=$nats_version
 nats_envoy=$root/packages/envoy
@@ -217,21 +218,22 @@ require_test_pg_dsn() {
 }
 
 # require_nats_server is the nats-server's part of the prerequisites both runs make: it sets the
-# caller's nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to nats_version built into
-# the run's own $work/bin: at nats_envoy's pin (build_nats_server) where nats_version is nats_pin,
-# else as the caller asks for it (build_nats_version). It fails (exit 1) when it can build none or
+# caller's nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to nats_version put into the
+# run's own $work/bin: built at nats_envoy's pin (build_nats_server) where nats_version is
+# nats_pin, else the release the nats-server row of .github/ci-tools.yaml pins, refused where that
+# is not nats_version (fetch_nats_release). It fails (exit 1) when it can put none in place or
 # nats_bin names no executable, and notes the server's version.
 require_nats_server() {
   nats_bin=${LEGION_E2E_NATS_BIN:-}
   if [ -z "$nats_bin" ]; then
-    note "LEGION_E2E_NATS_BIN names none; building nats-server $nats_version into $work/bin"
+    note "LEGION_E2E_NATS_BIN names none; putting nats-server $nats_version into $work/bin"
     nats_bin=$work/bin/nats-server
     if [ "$nats_version" = "$nats_pin" ]; then
       build_nats_server "$nats_envoy" "$nats_version" "$nats_bin" ||
         fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
     else
-      build_nats_version "$nats_version" "$nats_bin" ||
-        fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+      fetch_nats_release "$nats_version" "$nats_bin" ||
+        fail "could not fetch nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
     fi
   fi
   [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"

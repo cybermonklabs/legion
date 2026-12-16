@@ -359,8 +359,8 @@ harness_test(
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
 # nats.yaml with a fresh render by the helm on PATH (the job's install-helm puts the pinned one
-# there), or, where none answers the pinned version, by that helm built with
-# scripts/go-build-module.sh, which fetches its module: no-sandbox, requires-network. Part open-docs
+# there), or, where none answers the pinned version, by the helm row of .github/ci-tools.yaml,
+# which .github/scripts/fetch-ci-tool.sh fetches: no-sandbox, requires-network. Part open-docs
 # reads two files of this directory outside cluster/: the reading cluster.sh copies into the drive's
 # pod, and the cgroup sample it parses.
 # keep
@@ -375,7 +375,7 @@ harness_test(
         "open-docs-2026-11-30.json",
         "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
-        "//scripts:go-build-module.sh",
+        "//.github/scripts:fetch_ci_tool",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     deadline = 900,

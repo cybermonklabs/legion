@@ -94,13 +94,15 @@ step_test(
         "//scripts:bundled-dependencies.ts",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
-        "//scripts:go-build-module.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
         "//tools:go.mod",
         "//tools:go.sum",
+        # go-licenses' and gopls's modules, which the go-licenses, go-notices and gopls stages copy.
+        "//tools:pinned_go_licenses",
+        "//tools:pinned_gopls",
         # tools/moves/cmd and tools/moves/internal, which the go-source stage copies for
         # legion-carry, by the context_files of each package the .dockerignore keeps: not
         # internal/testrepo or internal/splittest, the test-only packages it drops.
@@ -170,9 +172,9 @@ bun_script_test(
         "docker/codegraph/bun.lock",
         "docker/codegraph/package.json",
         "docker/omp-plugins/bun.lock",
+        "docker/omp-plugins/codegraph-text.test.ts",
         "docker/omp-plugins/codegraph-text-forbidden.ts",
         "docker/omp-plugins/codegraph-text-test.sh",
-        "docker/omp-plugins/codegraph-text.test.ts",
         "docker/omp-plugins/package.json",
         "@codegraph_cli_deps//:package.json",
         "@codegraph_plugin_deps//:package.json",

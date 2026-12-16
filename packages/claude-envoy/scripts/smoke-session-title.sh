@@ -52,12 +52,13 @@ fail() {
 
 # GOPATH's bin, which is often off PATH, is searched for nats-server too. nats_build is the command
 # each failure about nats-server prints: it builds the version packages/envoy/go.mod pins into that
-# bin. The listener refuses a nats-server below natsversion's floor.
+# bin, in packages/envoy from its go.mod and go.sum. The listener refuses a nats-server below
+# natsversion's floor.
 if ! command -v nats-server >/dev/null 2>&1; then
   PATH="$(go env GOPATH 2>/dev/null)/bin:${PATH}"
   export PATH
 fi
-nats_build="\"${repo_root}/scripts/go-build-module.sh\" github.com/nats-io/nats-server/v2 \"\$(GOWORK=off go -C \"${repo_root}/packages/envoy\" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)\" github.com/nats-io/nats-server/v2 \"\$(go env GOPATH)/bin/nats-server\""
+nats_build="GOWORK=off go -C \"${repo_root}/packages/envoy\" build -o \"\$(go env GOPATH)/bin/nats-server\" github.com/nats-io/nats-server/v2"
 for tool in bun curl jq go nats-server; do
   command -v "$tool" >/dev/null 2>&1 ||
     fail "$tool is required (nats-server: ${nats_build})"

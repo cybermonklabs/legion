@@ -18,8 +18,9 @@
 # fetches the commit the run checked out with its first parent. It runs under the lock
 # .github/scripts/with-legion-base.sh holds for its fetch of the change base, since Bazel runs
 # both beside each other in one checkout and two fetches with a depth into one .git at once fail.
-# golangci-lint is built into this run's own scratch directory with scripts/go-build-module.sh, as
-# the step built it into the job's $RUNNER_TEMP.
+# golangci-lint is built into this run's own scratch directory from tools/pinned/golangci-lint,
+# whose go.mod and go.sum hold its version and its modules, as the step built it into the job's
+# $RUNNER_TEMP; the check refuses that module where its release is not GolangciVersion.
 #
 # Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
 set -euo pipefail
@@ -31,10 +32,13 @@ version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../to
 quality_cache=$(mktemp -d)
 trap 'rm -rf "$quality_cache"' EXIT
 golangci_staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
+pinned_module=../../tools/pinned/golangci-lint
 go_version=$(cd "$golangci_staging" && GOWORK=off GOFLAGS='' go env GOVERSION) || true
 [ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
+pinned=$(GOWORK=off GOFLAGS='' go -C "$pinned_module" list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2) || true
+[ "$pinned" = "$version" ] || { echo "::error file=tools/pinned/golangci-lint/go.mod::this module builds golangci-lint ${pinned:-(none read)}, and tools/quality/internal/tools/golangci.go#GolangciVersion pins $version: move the two together"; exit 1; }
 golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
-GOWORK=off GOFLAGS='' ../../scripts/go-build-module.sh github.com/golangci/golangci-lint/v2 "$version" github.com/golangci/golangci-lint/v2/cmd/golangci-lint "$golangci_staging/golangci-lint"
+GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci_staging/golangci-lint" github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 mv "$golangci_staging" "$golangci_dir"
 golangci="$golangci_dir/golangci-lint"
 lock="$(git rev-parse --absolute-git-dir)/legion-base-fetch.lock"

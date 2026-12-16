@@ -249,8 +249,8 @@ namespace (every role of an issue pod shares the pod's) that name it by the same
 at a time, under any `-p`; on darwin, those that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise, after
-`sh scripts/go-build-module.sh github.com/nats-io/nats-server/v2 v2.15.3 github.com/nats-io/nats-server/v2 "$TMPDIR/nats-server"`,
+and otherwise, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
+(the 2.15.3 release `.github/ci-tools.yaml` pins, held to its sha256; it needs `curl` and `python3` with PyYAML),
 as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
@@ -272,7 +272,7 @@ A change worth a changelog line adds a fragment to each package it changes that
 number, then run, in the package:
 
 ```sh
-sh "$(git rev-parse --show-toplevel)/scripts/go-build-module.sh" github.com/miniscruff/changie v1.26.0 github.com/miniscruff/changie "${TMPDIR:-/tmp}/changie"
+"$(git rev-parse --show-toplevel)/.github/scripts/fetch-ci-tool.sh" changie "${TMPDIR:-/tmp}/changie"
 "${TMPDIR:-/tmp}/changie" new --kind <Added|Changed|Removed|Fixed> --body '<text>' --custom Issue=pr<number>
 ```
 

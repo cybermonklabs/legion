@@ -77,10 +77,10 @@
 #      The `helm` row's `version` is the version of the last
 #      `HELM=helm.sh/helm/v<major>/cmd/helm@v<version>` line of
 #      packages/envoy/loadtest/cluster/render-nats.sh, without its leading `v`. The render runs
-#      an installed helm only where that helm answers this version, and
-#      .github/actions/install-helm installs this row's, so a row at another version installs a
-#      helm the render passes over for the one it builds from HELM's module. That file is read only
-#      where a helm row exists, and then a file that is missing, is not readable as text, or
+#      an installed helm only where that helm answers this version, and otherwise fetches this
+#      row with .github/scripts/fetch-ci-tool.sh, as .github/actions/install-helm installs it, and
+#      refuses it at another version, so a row at another version breaks both. That file is read
+#      only where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
 #      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
@@ -94,8 +94,8 @@
 #      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
 #      installs these rows on a runner, so the row and the image install one tool and check one
 #      binary.
-#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff and nats-server
-#      rows are their own pins.
+#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, bazel-remote,
+#      nats-server, natscli, prometheus-nats-exporter and shfmt rows are their own pins.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
@@ -434,9 +434,9 @@ ARG_LINE = re.compile(r"^ARG\s+(\w+)=(\S+)\s*$")
 # The Go constant the live programs pin the docker provider plugin at, read as the Dockerfile's
 # ARGs are: one line, one value, and the last one the file declares.
 DOCKER_PLUGIN_VERSION = re.compile(r'^const\s+DockerPluginVersion\s*=\s*"([^"]*)"\s*$')
-# The helm module render-nats.sh builds helm from where no helm of its version is installed,
-# read the same way: the value of the last `HELM=` line, the module path and its `@v<version>`,
-# whichever major version that path names.
+# The helm command and version render-nats.sh runs, read the same way: the value of the last
+# `HELM=` line, the command's package path and its `@v<version>`, whichever major version that
+# path names.
 HELM_MODULE = re.compile(r"""^HELM=["']?(helm\.sh/helm/v\d+/cmd/helm@v[^\s"']+)["']?\s*$""")
 # A URL ends at whitespace or at a quote of any of the three kinds a YAML or a shell line uses.
 # GitHub serves one release asset at many addresses, and a rule that compares text reaches only
@@ -1013,10 +1013,10 @@ for row in readable:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the helm row's version is {version} and "
             f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. The render "
-            f"runs an installed helm only where it answers v{helm_version}, and "
-            f".github/actions/install-helm installs this row's, so the render passes this row's "
-            f"helm over and builds its own from HELM's module: move this row to the HELM= line's "
-            f"version, or that line to the row's."
+            f"runs an installed helm only where it answers v{helm_version}, and fetches this row "
+            f"with .github/scripts/fetch-ci-tool.sh otherwise, which refuses a row of another "
+            f"version, as .github/actions/install-helm installs this row's: move this row to the "
+            f"HELM= line's version, or that line to the row's."
         )
     if name == "bazel" and bazel_pin and version != bazel_pin:
         problems.append(

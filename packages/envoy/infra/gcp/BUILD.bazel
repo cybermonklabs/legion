@@ -152,9 +152,10 @@ go_test(
     # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//.github/scripts:fetch_ci_tool",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
-        "//scripts:go-build-module.sh",  # keep
+        "//tools:pinned_nats_server_config_reloader",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":gcp"],

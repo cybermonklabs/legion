@@ -745,25 +745,35 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     sh /tmp/retry-fetch.sh apk add --no-cache git
 
 # ------------------------------------------------------------------------------------------------
-# go-licenses (pinned in go-third-party-notices.sh), for the go-notices stage, and gopls, for the
-# runtime stage, each in a stage of its own: neither reads this checkout's source or module files,
-# so neither a source change nor a dependency bump rebuilds them, and the two build beside each
-# other and beside go-modules, where one stage built them one after the other before the download.
+# go-licenses, for the go-notices stage, and gopls, for the runtime stage, each in a stage of its
+# own, built from its module under tools/pinned, whose go.mod and go.sum hold the tool's release
+# and every module it links: neither reads this checkout's source or the root workspace's module
+# files, so neither a source change nor a dependency bump rebuilds them, and the two build beside
+# each other and beside go-modules, where one stage built them one after the other before the
+# download. go-third-party-notices.sh finds its module at /usr/local/tools/pinned/go-licenses,
+# ../tools/pinned/go-licenses from /usr/local/bin, as it finds it from scripts/ in a checkout.
 FROM go-base AS go-licenses
-COPY scripts/go-third-party-notices.sh scripts/go-build-module.sh /usr/local/bin/
+COPY scripts/go-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
 
-# go-build-module.sh builds gopls at the tag GOPLS_VERSION names with gopls's own go.mod and go.sum,
-# whatever this checkout's go.work says, so the binary changes only with GOPLS_VERSION (or
-# GO_VERSION), never with a commit.
+# gopls at the release tools/pinned/gopls/go.mod requires, built from that module, whose versions
+# are gopls's own go.mod's whatever this checkout's go.work says, so the binary changes only with
+# that module (or GO_VERSION), never with a commit. The stage refuses a module whose release is not
+# GOPLS_VERSION, which the image's notices name.
 FROM go-base AS gopls
 ARG GOPLS_VERSION
+COPY tools/pinned/gopls/go.mod tools/pinned/gopls/go.sum /src/gopls/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    --mount=type=bind,source=scripts/go-build-module.sh,target=/tmp/go-build-module.sh \
     set -eu; \
+    pinned=$(GOWORK=off sh /tmp/retry-fetch.sh go -C /src/gopls list -m -f '{{.Version}}' golang.org/x/tools/gopls); \
+    if [ "$pinned" != "v${GOPLS_VERSION}" ]; then \
+      echo "tools/pinned/gopls/go.mod builds gopls $pinned, and ARG GOPLS_VERSION is ${GOPLS_VERSION}: move the two together" >&2; \
+      exit 1; \
+    fi; \
     mkdir -p /out; \
-    CGO_ENABLED=0 sh /tmp/retry-fetch.sh sh /tmp/go-build-module.sh golang.org/x/tools/gopls "v${GOPLS_VERSION}" golang.org/x/tools/gopls /out/gopls
+    GOWORK=off CGO_ENABLED=0 sh /tmp/retry-fetch.sh go -C /src/gopls build -o /out/gopls golang.org/x/tools/gopls
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
@@ -837,7 +847,8 @@ WORKDIR /src/packages/daemon
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.
 FROM go-source AS go-notices
-COPY scripts/go-third-party-notices.sh scripts/go-build-module.sh /usr/local/bin/
+COPY scripts/go-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \

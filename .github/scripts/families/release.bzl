@@ -267,9 +267,9 @@ def release_targets():
             # file beside it, into the notices of pulumi-resource-envoy-infra, which links that
             # package.
             "//packages/envoy/infra/internal/natschart:all_files",
-            # go-third-party-notices.sh builds go-licenses with it.
-            "//scripts:go-build-module.sh",
             "//scripts:go-third-party-notices.sh",
+            # go-third-party-notices.sh builds go-licenses from it.
+            "//tools:pinned_go_licenses",
         ] + [
             ":release-binaries/%s_%s" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES

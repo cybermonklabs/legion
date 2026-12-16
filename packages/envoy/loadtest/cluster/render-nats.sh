@@ -14,12 +14,12 @@
 # __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
-# `helm version --template '{{.Version}}'`, it runs that helm and needs no go: CI's
-# .github/actions/install-helm installs it, from the helm row of .github/ci-tools.yaml, which
-# .github/scripts/check-ci-tools.sh holds to HELM. Otherwise it needs go: once the chart passes its
-# check, scripts/go-build-module.sh builds that helm from its module into the render's scratch
-# directory, fetching the module through go's module proxy where the module cache does not hold
-# it, and the render runs that build.
+# `helm version --template '{{.Version}}'`, it runs that helm: CI's .github/actions/install-helm
+# installs it, from the helm row of .github/ci-tools.yaml, which .github/scripts/check-ci-tools.sh
+# holds to HELM. Otherwise, once the chart passes its check, .github/scripts/fetch-ci-tool.sh
+# fetches that same row (its helm-aarch64 row on arm64) into the render's scratch directory, from
+# get.helm.sh or the row's copy in ghcr.io and held to the row's sha256, and the render runs that
+# helm, refused where it answers another version.
 #
 # --out FILE writes FILE instead of manifests/nats.yaml. --pin-from FILE takes each image's digest
 # from FILE (an earlier render) instead of the registry, and then needs no curl and no jq.
@@ -48,11 +48,10 @@ CHART_VERSION=2.15.1
 CHART_SHA256=b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1
 CHART=$here/nats-$CHART_VERSION.tgz
 # The helm command and version the render runs. The helm row of .github/ci-tools.yaml, which CI
-# installs, carries the same version, and .github/scripts/check-ci-tools.sh refuses the two apart,
-# so a raise moves this line and that row (its version, digest and URLs) in one commit.
+# installs and the render fetches where no helm on PATH answers this version, carries the same
+# version, and .github/scripts/check-ci-tools.sh refuses the two apart, so a raise moves this line
+# and that row (its version, digest and URLs) in one commit.
 HELM=helm.sh/helm/v3/cmd/helm@v3.20.2
-# The module that provides HELM's command, which scripts/go-build-module.sh builds it from.
-HELM_MODULE=helm.sh/helm/v3
 # Each image: the chart value that names it, and the tag render-nats.sh pins (the chart's own
 # defaults, on mirror.gcr.io).
 IMAGES=(
@@ -82,14 +81,12 @@ tools=(sha256sum)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || die "render-nats.sh needs $tool on PATH"
 done
-# The helm that renders: the one on PATH where it answers the version HELM names, else that
-# version built from its module below, which is the one path that needs go.
+# The helm that renders: the one on PATH where it answers the version HELM names, else the helm
+# row's, fetched below.
 helm_version=${HELM##*@}
-helm_package=${HELM%@*}
 if command -v helm >/dev/null && [ "$(helm version --template '{{.Version}}' 2>/dev/null)" = "$helm_version" ]; then
   helm=(helm)
 else
-  command -v go >/dev/null || die "render-nats.sh needs helm $helm_version or go on PATH, and finds neither"
   helm=()
 fi
 
@@ -120,8 +117,11 @@ for entry in "${IMAGES[@]}"; do
 done
 
 if [ ${#helm[@]} -eq 0 ]; then
-  "$REPO_DIR/scripts/go-build-module.sh" "$HELM_MODULE" "$helm_version" "$helm_package" "$tmp/helm" ||
-    die "scripts/go-build-module.sh could not build $HELM"
+  "$REPO_DIR/.github/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
+    die "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
+  fetched=$("$tmp/helm" version --template '{{.Version}}' 2>/dev/null) || fetched=''
+  [ "$fetched" = "$helm_version" ] ||
+    die "the helm row of .github/ci-tools.yaml gave a helm that answers ${fetched:-nothing}, and HELM pins $helm_version"
   helm=("$tmp/helm")
 fi
 

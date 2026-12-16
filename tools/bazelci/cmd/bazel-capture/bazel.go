@@ -55,34 +55,30 @@ func (o *options) bazelCommandIn(dir string, args ...string) command {
 	}
 }
 
-// goBuildModule is the repository's scripts/go-build-module.sh, from the tools module's root, where
-// the capture runs and which --testdata's default is from too.
-const goBuildModule = "../scripts/go-build-module.sh"
+// fetchCiTool is the repository's .github/scripts/fetch-ci-tool.sh, from the tools module's root,
+// where the capture runs and which --testdata's default is from too.
+const fetchCiTool = "../.github/scripts/fetch-ci-tool.sh"
 
-// buildGoTools builds into dir, with goBuildModule, bazelisk at bazeliskVersion unless --bazel
-// names a binary and bazel-remote at bazelRemoteVersion unless --bazel-remote names one, and
-// records each build.
-func (o *options) buildGoTools(ctx context.Context, rec *recorder, dir string) error {
-	script, err := filepath.Abs(goBuildModule)
+// fetchTools puts into dir, with fetchCiTool, the bazelisk release .github/ci-tools.yaml pins for
+// this machine unless --bazel names a binary, and the bazel-remote release it pins unless
+// --bazel-remote names one, each held to its row's sha256, and records each fetch.
+func (o *options) fetchTools(ctx context.Context, rec *recorder, dir string) error {
+	script, err := filepath.Abs(fetchCiTool)
 	if err != nil {
 		return err
 	}
-	// Each tool's main package is its module's root package.
 	for _, tool := range []struct {
-		path                  *string
-		module, version, name string
+		path *string
+		name string
 	}{
-		{&o.bazel, "github.com/bazelbuild/bazelisk", bazeliskVersion, "bazelisk"},
-		{&o.bazelRemote, "github.com/buchgr/bazel-remote/v2", bazelRemoteVersion, "bazel-remote"},
+		{&o.bazel, "bazelisk"},
+		{&o.bazelRemote, "bazel-remote"},
 	} {
 		if *tool.path != "" {
 			continue
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
 		bin := filepath.Join(dir, tool.name)
-		if err := rec.expect(ctx, command{dir: dir, args: []string{"sh", script, tool.module, tool.version, tool.module, bin}}, 0); err != nil {
+		if err := rec.expect(ctx, command{dir: filepath.Dir(script), args: []string{"bash", script, tool.name, bin}}, 0); err != nil {
 			return err
 		}
 		*tool.path = bin
@@ -143,7 +139,7 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 		return err
 	}
 	session := &recorder{stderr: stderr}
-	if err := o.buildGoTools(ctx, session, filepath.Join(scratch, "bin")); err != nil {
+	if err := o.fetchTools(ctx, session, filepath.Join(scratch, "bin")); err != nil {
 		return err
 	}
 	defer func() {

@@ -93,20 +93,6 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test-arm64: go-build-module.sh's test (`bash scripts/go-build-module.test.sh`). It
-# builds a module it makes up, from a file:// proxy of its own with nothing else on GOPROXY, with
-# the host go, under the job's build cache (GOCACHE), which the sandbox mounts read-only, so
-# no-sandbox; the Go it runs is the one the job installs from the daemon's go.mod (in its data).
-harness_test(
-    name = "go_build_module_test",
-    src = "go-build-module.test.sh",
-    data = [
-        "go-build-module.sh",
-        "//packages/daemon:go.mod",
-    ],
-    tags = ["no-sandbox"],
-)
-
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
@@ -340,25 +326,6 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
-    ],
-)
-
-# go-build-module.sh, for each target that runs it: the notices script's go-licenses build
-# (//.github/scripts:go_release_notices, //packages/envoy:pack_envoy_binaries and the image
-# targets, whose builds copy it), the boundary check's golangci-lint build
-# (//.github/scripts:dispatch_boundary), the source scan's shfmt build (//scripts/e2e/lib:bun_test),
-# the NATS render's helm build (//packages/envoy/loadtest:cluster_test) and the natslive tests of
-# //packages/envoy/infra/gcp.
-# keep
-exports_files(
-    ["go-build-module.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/infra/gcp:__pkg__",
-        "//packages/envoy/loadtest:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
     ],
 )
 

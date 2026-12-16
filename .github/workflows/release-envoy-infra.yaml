@@ -16,8 +16,8 @@ on:
     # Every input the plugin's and the command's builds read: packages/envoy (their module, and the
     # Envoy module whose packages they compile in), the root go.work and go.work.sum and the go.mod
     # and go.sum of the workspace's other modules, which choose the versions they build with, the
-    # notices script that writes their archives' notices with the script it builds go-licenses
-    # with, the list of the targets they build, the Pulumi CLI install the smoke test runs, with the
+    # notices script that writes their archives' notices with the module it builds go-licenses
+    # from, the list of the targets they build, the Pulumi CLI install the smoke test runs, with the
     # tool manifest that names both sources of that CLI's row and the fetch helper the install reads
     # them through, and this workflow. Which of them cut a version, the version step decides from
     # what the two compile.
@@ -30,7 +30,8 @@ on:
       - "tools/go.mod"
       - "tools/go.sum"
       - "scripts/go-third-party-notices.sh"
-      - "scripts/go-build-module.sh"
+      - "tools/pinned/go-licenses/go.mod"
+      - "tools/pinned/go-licenses/go.sum"
       - ".github/envoy-infra-targets.json"
       - ".github/actions/install-pulumi/**"
       - ".github/ci-tools.yaml"

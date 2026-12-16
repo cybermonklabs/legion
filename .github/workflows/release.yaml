@@ -48,11 +48,14 @@ on:
       - "scripts/pi-plugin-prepack.sh"
       - "scripts/bundled-dependencies.ts"
       # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, the
-      # script the Go notices build go-licenses with, which the worker image builds gopls with too,
-      # and the Go archives' target list.
+      # module the Go notices build go-licenses from, the module the worker image builds gopls
+      # from, and the Go archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
-      - "scripts/go-build-module.sh"
+      - "tools/pinned/go-licenses/go.mod"
+      - "tools/pinned/go-licenses/go.sum"
+      - "tools/pinned/gopls/go.mod"
+      - "tools/pinned/gopls/go.sum"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
       # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and

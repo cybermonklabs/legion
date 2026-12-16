@@ -150,6 +150,20 @@ def images_targets():
         ],
     )
 
+    # Job test-arm64: the fetch of a row's executable for scripts and tests outside
+    # .github/actions. A file:// directory serves the releases; a case reads this repository's own
+    # tool list.
+    harness_test(
+        name = "fetch_ci_tool_test",
+        src = "fetch-ci-tool.test.sh",
+        data = [
+            "ci-tools.sh",
+            "fetch-ci-tool.sh",
+            "test-lib.sh",
+            "//:.github/ci-tools.yaml",
+        ],
+    )
+
     # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
     harness_test(
         name = "mirror_ci_tools_test",

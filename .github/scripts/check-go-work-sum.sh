@@ -10,8 +10,9 @@
 # A workspace download asks the checksum database only for a hash no committed file holds.
 # With every hash committed, the download needs only the module proxy.
 # This part does not cover downloads that do not read the root go.work.sum: a tool's build from its
-# own module outside the workspace (scripts/go-build-module.sh, which builds go-licenses for
-# scripts/go-third-party-notices.sh), or module-mode downloads such as the listener image's go mod
+# own module outside the workspace (each module under tools/pinned, such as the one
+# scripts/go-third-party-notices.sh builds go-licenses from, whose go.sum holds every checksum that
+# build reads), or module-mode downloads such as the listener image's go mod
 # download, the GOWORK=off builds that .github/scripts/build-envoy-command.sh runs in
 # packages/envoy for the architecture-check and spec-check actions, and the heldport wrapper
 # image's build of packages/envoy/infra.

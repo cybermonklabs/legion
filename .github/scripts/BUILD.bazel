@@ -57,6 +57,21 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+# What a target outside this package needs to run fetch-ci-tool.sh: the script, the helper it
+# sources and the manifest that helper reads by default. The targets whose scripts and tests fetch
+# a row's tool with it hold this in their data: //scripts/e2e/lib:bun_test (shfmt),
+# //packages/envoy/loadtest:cluster_test (helm) and //packages/envoy/infra/gcp's natslive tests
+# (helm and prometheus-nats-exporter).
+filegroup(
+    name = "fetch_ci_tool",
+    srcs = [
+        "ci-tools.sh",
+        "fetch-ci-tool.sh",
+        "//:.github/ci-tools.yaml",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "reads_dispatch_harness",
     # dispatch's pull-request-lane test reads each shard lane's project selection.
@@ -84,6 +99,7 @@ exports_files(
         "dispatch-browser-visual-suite.sh",
         "dispatch-browser-wait-for-store.sh",
         "edited-migrations-base.sh",
+        "fetch-ci-tool.sh",
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
         "gh-read.sh",
