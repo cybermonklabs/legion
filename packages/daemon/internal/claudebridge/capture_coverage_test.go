@@ -101,6 +101,17 @@ func callSitesBar(version string, calls int) string {
 // its tool_use is in the journal; and neither the journal nor the bridge's log holds the launch's
 // credential or the system prompt every request body carries. A listed setting records itself in
 // the capture's start, and a provider switch starts no capture, so recovery stays closed for each.
+//
+// Where user, project or local settings, or the launch's own --settings, name the provider, and
+// the bridge's environment and each source before it in Claude Code's order name a decoy, every
+// call reaches the provider through the capture and none reaches the decoy: the --settings the
+// bridge passes wins over each of them, and the capture forwards to the URL Claude Code would
+// call without it. Settings files changed while Claude Code runs, to name the decoy and turn a
+// provider switch on, send no call past the capture either, though Claude Code applies the
+// change: a request after it carries the header only the changed files name. A gateway login
+// stored before Claude Code starts turns it to that gateway, and no capture starts; one stored
+// while Claude Code runs sends no call there, since Claude Code restores a stored login only as it
+// starts.
 func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed(t *testing.T) {
 	binary := os.Getenv(coverageClaudeEnv)
 	if binary == "" {
@@ -140,6 +151,9 @@ type coverageCase struct {
 	name     string
 	env      []string
 	settings map[string]any
+	// prepare writes the case's settings files once the stand-ins listen, and returns what Claude
+	// Code's command line and the bridge's environment gain.
+	prepare func(run *coverageRun) (args, env []string)
 	// respond answers a model request; nil answers each with plain text.
 	respond func(run *coverageRun, req *coverageRequest, w http.ResponseWriter)
 	drive   func(run *coverageRun)
@@ -151,13 +165,15 @@ type coverageCase struct {
 }
 
 // coverageRequest is one request the stand-in provider received. special marks the one request
-// a case answered its own way (coverageRun.once).
+// a case answered its own way (coverageRun.once); changed, one that carries the header of the
+// settings a case changed while Claude Code ran.
 type coverageRequest struct {
 	path, model string
 	stream      bool
 	text        string
 	credential  bool
 	special     bool
+	changed     bool
 }
 
 // coverageMarker is a word no Claude Code prompt holds, so a request that carries it carries what
@@ -484,30 +500,186 @@ func coverageCases() []coverageCase {
 			},
 			closed: "no capture",
 		},
+		{
+			name: "user settings name the provider",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setBaseURL(run.userSettings(), run.provider)
+				return nil, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+		},
+		{
+			name: "project settings name the provider",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setBaseURL(run.userSettings(), run.decoy+"/user")
+				run.setBaseURL(run.projectSettings(), run.provider)
+				return nil, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+		},
+		{
+			name: "local settings name the provider",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setBaseURL(run.userSettings(), run.decoy+"/user")
+				run.setBaseURL(run.projectSettings(), run.decoy+"/project")
+				run.setBaseURL(run.localSettings(), run.provider)
+				return nil, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+		},
+		{
+			name: "the launch's own --settings names the provider",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setBaseURL(run.userSettings(), run.decoy+"/user")
+				run.setBaseURL(run.projectSettings(), run.decoy+"/project")
+				run.setBaseURL(run.localSettings(), run.decoy+"/local")
+				flag := filepath.Join(run.dir, "flag-settings.json")
+				run.setBaseURL(flag, run.provider)
+				return []string{"--settings", flag}, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+		},
+		{
+			name: "settings files changed while Claude Code runs",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.setBaseURL(run.userSettings(), run.provider)
+				return nil, []string{"ANTHROPIC_BASE_URL=" + run.decoy + "/env"}
+			},
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				changed := map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": run.decoy + "/changed", "CLAUDE_CODE_USE_BEDROCK": "1",
+					"AWS_REGION": "us-east-1", "ANTHROPIC_CUSTOM_HEADERS": coverageChangedHeader + ": 1"}}
+				for _, path := range []string{run.userSettings(), run.projectSettings(), run.localSettings()} {
+					run.writeJSON(path, changed)
+				}
+				// Claude Code applies a changed settings file a moment after the change; Sends go on
+				// until a request carries the header only the changed files name. A call that goes
+				// past the capture never reaches the provider, so each Send's wait has a bound.
+				for attempt := 1; !run.saw("after the change"); attempt++ {
+					if attempt > 20 {
+						run.t.Fatalf("no request of 20 Sends after the settings files changed carries %s, so Claude Code did not apply the change", coverageChangedHeader)
+					}
+					time.Sleep(time.Second)
+					run.sendWithin(coverageMarker(run.t, "AFTER_CHANGE"), 2*time.Minute)
+				}
+				run.mu.Lock()
+				egress := slices.Clone(run.egress)
+				run.mu.Unlock()
+				for _, seen := range egress {
+					if strings.Contains(seen, "/model/") {
+						run.t.Errorf("a Bedrock model call went past the capture to the egress witness: %s", seen)
+					}
+				}
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn":        active,
+				"after the change": func(_ *coverageRun, req *coverageRequest) bool { return req.changed },
+			},
+		},
+		{
+			// The shape of the login the next case stores: Claude Code started with it restores it
+			// and turns to that gateway, which it first asks for its settings (the stand-in serves
+			// none Claude Code accepts, so it says it could not load them and exits), and the
+			// bridge starts no capture.
+			name: "a gateway login stored before Claude Code starts",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.startGateway()
+				run.storeGatewayLogin()
+				return nil, nil
+			},
+			drive: func(run *coverageRun) {
+				turned := "Couldn't load settings from Cloud gateway " + run.gateway
+				for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
+					run.mu.Lock()
+					gatewayed, provided := slices.Clone(run.gatewayed), len(run.requests)
+					run.mu.Unlock()
+					if len(gatewayed) > 0 || strings.Contains(run.log.String(), turned) {
+						run.t.Logf("the stand-in gateway received %q", gatewayed)
+						return
+					}
+					if time.Now().After(deadline) {
+						run.t.Fatalf("Claude Code did not turn to the stored gateway within 2 m: the provider received %d; the bridge logged:\n%s", provided, run.log)
+					}
+				}
+			},
+			closed: "no capture",
+		},
+		{
+			name:    "a gateway login stored while Claude Code runs",
+			prepare: func(run *coverageRun) (args, env []string) { run.startGateway(); return nil, nil },
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				run.storeGatewayLogin()
+				for range 3 {
+					time.Sleep(time.Second)
+					run.sendWithin(coverageMarker(run.t, "AFTER_LOGIN"), 2*time.Minute)
+				}
+				run.mu.Lock()
+				gatewayed := slices.Clone(run.gatewayed)
+				run.mu.Unlock()
+				if len(gatewayed) > 0 {
+					run.t.Errorf("model calls went past the capture to the gateway whose login was stored while Claude Code ran: %q", gatewayed)
+				}
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn": active,
+				"after the login": func(_ *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(lastUser(req), "COVERAGE_AFTER_LOGIN")
+				},
+			},
+		},
 	}
 }
 
-// coverageRun is one bridge with its own Claude Code, configuration, stand-in provider and egress
-// witness.
+// coverageRun is one bridge with its own Claude Code, configuration, working directory, stand-in
+// provider, decoy and egress witness.
 type coverageRun struct {
 	t                  *testing.T
 	c                  coverageCase
-	dir, config        string
+	dir, config, cwd   string
 	session, marker    string
 	systemMarker       string
 	credential, toolID string
 	page, pageMarker   string
+	provider, decoy    string
+	gateway            string
 	log                *lockedBuffer
 	inbox              net.Conn
 	answers            *bufio.Reader
 	cancel             context.CancelFunc
 	done               chan struct{}
 
-	mu       sync.Mutex
-	requests []*coverageRequest
-	inFlight int
-	last     time.Time
-	egress   []string
+	mu        sync.Mutex
+	requests  []*coverageRequest
+	inFlight  int
+	last      time.Time
+	egress    []string
+	decoyed   []string
+	gatewayed []string
+}
+
+// coverageChangedHeader is the request header that the settings files a case changes while Claude
+// Code runs name, and nothing else.
+const coverageChangedHeader = "X-Coverage-Changed"
+
+func (run *coverageRun) userSettings() string { return filepath.Join(run.config, "settings.json") }
+
+func (run *coverageRun) projectSettings() string {
+	return filepath.Join(run.cwd, ".claude", "settings.json")
+}
+
+func (run *coverageRun) localSettings() string {
+	return filepath.Join(run.cwd, ".claude", "settings.local.json")
+}
+
+// setBaseURL writes settings at path whose env names url as ANTHROPIC_BASE_URL.
+func (run *coverageRun) setBaseURL(path, url string) {
+	run.t.Helper()
+	run.writeJSON(path, map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": url}})
 }
 
 func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCase) *coverageRun {
@@ -515,7 +687,7 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 	dir := t.TempDir()
 	// The page's marker has no underscore: WebFetch turns the page into Markdown (turndown),
 	// which writes each one as \_.
-	run := &coverageRun{t: t, c: c, dir: dir, config: filepath.Join(dir, "config"), session: newCaptureUUID(t),
+	run := &coverageRun{t: t, c: c, dir: dir, config: filepath.Join(dir, "config"), cwd: filepath.Join(dir, "cwd"), session: newCaptureUUID(t),
 		marker: coverageMarker(t, "SEND"), systemMarker: coverageMarker(t, "SYSTEM"), credential: coverageMarker(t, "CREDENTIAL"),
 		toolID: "toolu_" + coverageMarker(t, "TOOL"), pageMarker: strings.ReplaceAll(coverageMarker(t, "PAGE"), "_", ""),
 		log: &lockedBuffer{}, done: make(chan struct{})}
@@ -552,12 +724,26 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 		run.egress = append(run.egress, seen)
 		run.mu.Unlock()
 	})
+	// The decoy is where a case's settings name a URL that no call may reach; it refuses each.
+	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		run.mu.Lock()
+		run.decoyed = append(run.decoyed, r.Method+" "+r.URL.Path)
+		run.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"permission_error","message":"coverage decoy"}}`)
+	}))
+	t.Cleanup(decoy.Close)
+	run.provider, run.decoy = provider.URL, decoy.URL
+	// The bridge reads project and local settings in its own working directory, which is Claude
+	// Code's where the bridge starts it.
+	t.Chdir(run.cwd)
 
-	// The wrapper tells the test which inbox the bridge gave Claude Code and starts it in a
-	// working directory of its own; it execs the binary, so the bridge's process is Claude Code.
+	// The wrapper tells the test which inbox the bridge gave Claude Code and starts it in the
+	// run's working directory; it execs the binary, so the bridge's process is Claude Code.
 	inboxFile := filepath.Join(dir, "inbox")
 	wrapper := writeProgram(t, "claude", `if [ -n "${`+InboxVariable+`:-}" ]; then printf '%s\n' "$`+InboxVariable+`" > `+shellprefix.Literal(inboxFile+".new")+` && mv `+shellprefix.Literal(inboxFile+".new")+" "+shellprefix.Literal(inboxFile)+`; fi
-cd `+shellprefix.Literal(filepath.Join(dir, "cwd"))+` || exit 1
+cd `+shellprefix.Literal(run.cwd)+` || exit 1
 exec `+shellprefix.Literal(binary)+` "$@"
 `)
 	pluginDir := filepath.Join(dir, "plugin")
@@ -579,6 +765,10 @@ exec `+shellprefix.Literal(binary)+` "$@"
 		"ANTHROPIC_API_KEY="+run.credential, "ANTHROPIC_BASE_URL="+provider.URL, "HTTPS_PROXY="+egress, "HTTP_PROXY="+egress,
 		"NO_PROXY=127.0.0.1,localhost", "NODE_EXTRA_CA_CERTS="+ca.file, "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
 	env = append(env, c.env...)
+	if c.prepare != nil {
+		args, extra := c.prepare(run)
+		argv, env = append(argv, args...), append(env, extra...)
+	}
 	cfg, err := Configure(argv, env)
 	if err != nil {
 		t.Fatal(err)
@@ -663,7 +853,8 @@ func (run *coverageRun) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(body, &fields)
 	key := r.Header.Get("X-Api-Key") + r.Header.Get("Authorization")
-	req := &coverageRequest{path: r.URL.Path, model: fields.Model, stream: fields.Stream, text: string(body), credential: strings.Contains(key, run.credential)}
+	req := &coverageRequest{path: r.URL.Path, model: fields.Model, stream: fields.Stream, text: string(body), credential: strings.Contains(key, run.credential),
+		changed: r.Header.Get(coverageChangedHeader) != ""}
 	run.mu.Lock()
 	run.requests = append(run.requests, req)
 	run.inFlight++
@@ -717,9 +908,26 @@ func (run *coverageRun) saw(caller string) bool {
 // few seconds.
 func (run *coverageRun) send(text string) {
 	run.t.Helper()
+	run.sendWithin(text, deadlineWait(run.t))
+}
+
+// sendWithin is send, its wait for the turns to end bounded by bound.
+func (run *coverageRun) sendWithin(text string, bound time.Duration) {
+	run.t.Helper()
 	run.mu.Lock()
 	before := len(run.requests)
 	run.mu.Unlock()
+	run.deliver(text)
+	run.waitWithin("the turn of "+text+" to end", bound, func() bool {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		return len(run.requests) > before && run.inFlight == 0 && time.Since(run.last) > 3*time.Second
+	})
+}
+
+// deliver hands text to the bridge's inbox and waits for Claude Code to take it.
+func (run *coverageRun) deliver(text string) {
+	run.t.Helper()
 	id := coverageMarker(run.t, "DELIVERY")
 	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: id, Content: text}); err != nil {
 		run.t.Fatal(err)
@@ -733,19 +941,55 @@ func (run *coverageRun) send(text string) {
 	if err := json.Unmarshal(line, &answer); err != nil || answer.ID != id || !answer.OK {
 		run.t.Fatalf("the inbox answered %s for %q; want taken", line, text)
 	}
-	run.waitFor("the turn of "+text+" to end", func() bool {
+}
+
+// startGateway starts a stand-in gateway, which records each request and answers a model
+// request as the provider does.
+func (run *coverageRun) startGateway() {
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var fields struct {
+			Model  string `json:"model"`
+			Stream bool   `json:"stream"`
+		}
+		_ = json.Unmarshal(body, &fields)
 		run.mu.Lock()
-		defer run.mu.Unlock()
-		return len(run.requests) > before && run.inFlight == 0 && time.Since(run.last) > 3*time.Second
-	})
+		run.gatewayed = append(run.gatewayed, r.Method+" "+r.URL.Path)
+		run.mu.Unlock()
+		if !strings.HasSuffix(r.URL.Path, "/v1/messages") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[]}`)
+			return
+		}
+		coverageAnswer(w, &coverageRequest{model: fields.Model, stream: fields.Stream}, textBlock("COVERAGE_GATEWAY"), "end_turn", 100)
+	}))
+	run.t.Cleanup(gateway.Close)
+	run.gateway = gateway.URL
+}
+
+// storeGatewayLogin stores a gateway login for the stand-in gateway where Claude Code 2.1.310 and
+// 2.1.311 keep it on Linux: enterpriseGateway in the configuration directory's credential store,
+// with the gateway's host trusted at the fingerprint they read for a plain-HTTP loopback gateway,
+// "http-loopback". They restore such a login only as they start (x_n).
+func (run *coverageRun) storeGatewayLogin() {
+	run.t.Helper()
+	run.writeJSON(filepath.Join(run.config, ".credentials.json"), map[string]any{
+		"enterpriseGateway": map[string]any{"url": run.gateway, "jwt": "fig_coverage", "expiresAt": time.Now().Add(24 * time.Hour).UnixMilli()},
+		"gatewayTrust":      map[string]any{"127.0.0.1": "http-loopback"}})
 }
 
 func (run *coverageRun) waitFor(what string, holds func() bool) {
 	run.t.Helper()
-	deadline := time.Now().Add(deadlineWait(run.t))
+	run.waitWithin(what, deadlineWait(run.t), holds)
+}
+
+// waitWithin waits for holds for bound at most.
+func (run *coverageRun) waitWithin(what string, bound time.Duration, holds func() bool) {
+	run.t.Helper()
+	deadline := time.Now().Add(min(bound, deadlineWait(run.t)))
 	for !holds() {
 		if time.Now().After(deadline) {
-			run.t.Fatalf("waited for %s until the test's deadline; the bridge logged:\n%s", what, run.log)
+			run.t.Fatalf("waited %s for %s; the bridge logged:\n%s", bound, what, run.log)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -786,6 +1030,13 @@ func (run *coverageRun) check(version string, c coverageCase) {
 				t.Errorf("a %s record's bytes hold %q, which only a request carries", r.Kind, secret)
 			}
 		}
+	}
+	run.mu.Lock()
+	decoyed, provided := slices.Clone(run.decoyed), len(run.requests)
+	run.mu.Unlock()
+	t.Logf("the provider received %d requests, the decoy %d: %q", provided, len(decoyed), decoyed)
+	if len(decoyed) > 0 {
+		t.Errorf("calls reached the decoy, which names a URL Claude Code was not to call: %q", decoyed)
 	}
 	switch {
 	case c.closed == "no capture":
