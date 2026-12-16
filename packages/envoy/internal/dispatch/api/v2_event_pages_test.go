@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -392,7 +393,7 @@ func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
 			if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
 				t.Fatalf("%s as_of=%s: %d %s, want the issue route's 400 QUERY_KEY_UNKNOWN for as_of", path, value, response.Code, response.Body.String())
 			}
-			if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+			if response.Header().Get(dispatchwire.DispatchAsOfHeader) != "" {
 				t.Fatal("a refused cut carries Dispatch-As-Of")
 			}
 		}
@@ -420,7 +421,7 @@ func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
 			if problem := cutTokenRefusalDifference(response, cut, pattern); problem != "" {
 				t.Fatalf("%s: %s", target, problem)
 			}
-			if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+			if response.Header().Get(dispatchwire.DispatchAsOfHeader) != "" {
 				t.Fatal("a refused cut token carries Dispatch-As-Of")
 			}
 		}

@@ -10,9 +10,10 @@ import (
 	"strings"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -316,7 +317,7 @@ type claimTakeability struct {
 // dated by, zero for a record that names none.
 //
 // A live holder keeps its claim: its own release, or a person, is what ends it. An unresponsive
-// holder keeps it too, until its silence outlasts contracts.IssueClaimUnresponsiveGrace: missing
+// holder keeps it too, until its silence outlasts issueswire.IssueClaimUnresponsiveGrace: missing
 // heartbeats under box load is ordinary, and a session that comes back must still have the issue
 // it was working (dispatch://INFRA-392). That grace is the age the silence may reach, as the
 // registry's own windows are (internal/session's StateOf) and as the constant itself reads - the
@@ -339,7 +340,7 @@ func judgeClaim(state string, lastSeenMilli int64, now time.Time) claimTakeabili
 		if judged.lastSeen.IsZero() {
 			break
 		}
-		judged.takeableAt = judged.lastSeen.Add(contracts.IssueClaimUnresponsiveGrace)
+		judged.takeableAt = judged.lastSeen.Add(issueswire.IssueClaimUnresponsiveGrace)
 		judged.takeable = now.After(judged.takeableAt)
 	}
 	return judged

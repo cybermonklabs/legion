@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -303,13 +304,13 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 	}
 	// long is a paragraph that puts the free-text ask over its length limit wherever the ask holds
 	// it, and longFirst a document holding it ahead of that ask.
-	long := strings.Repeat("a", contracts.DispatchEventBodyMax)
+	long := strings.Repeat("a", eventswire.DispatchEventBodyMax)
 	longFirst, err := pmdoc.ParseRendering(long + "\n\n" + freeTextAskFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
 	longBlock := blockIDOfText(t, longFirst, long)
-	const limit = contracts.DispatchEventBodyMax
+	const limit = eventswire.DispatchEventBodyMax
 	longAsk := AskWordingUnits("Which day?\n\n"+long, nil)
 	const (
 		moved, decided, asked, options, closing = "Moved.", "We ship on Friday.", "Which day?", "- Friday - Monday", "After."

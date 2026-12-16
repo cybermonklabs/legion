@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -220,8 +221,8 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	t.Parallel()
 	// parseEventExcludeTypes finds a type by binary search, which needs the list sorted.
-	if !slices.IsSorted(contracts.DispatchEventTypes) {
-		t.Fatalf("contracts.DispatchEventTypes is not sorted: %v", contracts.DispatchEventTypes)
+	if !slices.IsSorted(eventswire.DispatchEventTypes) {
+		t.Fatalf("eventswire.DispatchEventTypes is not sorted: %v", eventswire.DispatchEventTypes)
 	}
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "EXCLB", "Bad excluded types", "A spec")

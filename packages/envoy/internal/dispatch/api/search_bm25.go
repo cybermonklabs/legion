@@ -9,9 +9,10 @@ import (
 	"strings"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -73,9 +74,9 @@ const (
 	searchListTitle   = "title"
 )
 
-// searchTotalCap is how many matches a search counts at most (contracts.SearchTotalCap says why).
+// searchTotalCap is how many matches a search counts at most (searchwire.SearchTotalCap says why).
 // The answer says the count stopped there (displaymodel.SearchResponse.TotalCapped).
-const searchTotalCap = contracts.SearchTotalCap
+const searchTotalCap = searchwire.SearchTotalCap
 
 // searchBM25Params is where a statement binds what the bm25 read narrows by: the words it ranks by
 // (words, searchEngine.ranked), the conditions an item must meet (must, searchEngine.conditions),
@@ -201,7 +202,7 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // search names and the reader's visibility, in two lists, the body list and the title list, each
 // in BM25 order across every kind. Its ordered scans read one partial index a kind
 // (searchBM25KindIndex, searchBM25KindNameIndex), each scan one subquery of one union, so a kind
-// few of a common word's matches belong to keeps its own best contracts.SearchKindDepth matches
+// few of a common word's matches belong to keeps its own best searchwire.SearchKindDepth matches
 // rather than losing every place to another kind's: a body scan for each kind the search asks
 // for, and a title scan for each of those that has a name (searchBM25RankedTitleScan). Beside
 // them one scan reads the few names of those kinds that hold every word, through the name index
@@ -299,7 +300,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
    from search_items s
   where s.kind = %[1]s and %[2]s%[3]s
   order by s.text <@> to_bm25query($1, %[4]s)
-  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindIndex(kind)), contracts.SearchKindDepth, bodyScore))
+  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindIndex(kind)), searchwire.SearchKindDepth, bodyScore))
 		}
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
@@ -382,7 +383,7 @@ func searchBM25TextScore(index string) string {
 // searchBM25RankedTitleScan is the ordered title scan of kind. The title scans of a read
 // (searchBM25ReadSQL) answer, for each kind with a name the search asks for, the kind's items whose
 // names hold every word of the query (nameQuery, as a name writes it) and that meet every condition
-// of a body scan (anyWord, filters): the best contracts.SearchKindDepth of them by the kind's name
+// of a body scan (anyWord, filters): the best searchwire.SearchKindDepth of them by the kind's name
 // index. Each such kind has this scan, and beside them the read holds one scan of the few names
 // that hold every word (searchBM25FewTitlesScan); it runs the one or the others, by how many names
 // hold every word (searchBM25TitleTests, whose ranked test this scan is gated on).
@@ -404,11 +405,11 @@ func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked, scoreC
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[4]s
   order by s.name <@> to_bm25query(%[5]s, %[6]s)
   limit %[7]d)`, store.QuoteLiteral(kind), anyWord, ranked, filters, nameQuery,
-		store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth, scoreColumn)
+		store.QuoteLiteral(searchBM25KindNameIndex(kind)), searchwire.SearchKindDepth, scoreColumn)
 }
 
 // searchBM25FewTitlesScan is the title scan of the kinds named, the kinds with a name the search
-// asks for, that runs where at most contracts.SearchKindDepth names of any kind hold every word of
+// asks for, that runs where at most searchwire.SearchKindDepth names of any kind hold every word of
 // the query (searchBM25TitleTests, whose few test this scan is gated on). It reads them through a
 // Boolean scan of the name index over every kind (searchBM25NameIndex, pg_textsearch's `@@`),
 // which reads its postings and nothing of a name that lacks a word, and then each of those rows by
@@ -458,7 +459,7 @@ var searchBM25NamedKinds = func() int {
 // searchBM25TitleTests are the two tests that choose the title scans: few gates the scan of the
 // few names (searchBM25FewTitlesScan) and ranked the ordered scans (searchBM25RankedTitleScan), on
 // whether the names of any kind that hold every word of the query, counted to one past
-// contracts.SearchKindDepth (searchBM25EveryWordNames), are at most that depth (few), or more
+// searchwire.SearchKindDepth (searchBM25EveryWordNames), are at most that depth (few), or more
 // (ranked). The count holds no narrowing of the search, so it is at least the number of rows any
 // title scan can answer; a search narrowed to fewer such names than the depth may still take the
 // ordered scans, and answers as they do. A query whose name holds no lexeme passes neither test,
@@ -471,11 +472,11 @@ func searchBM25TitleTests(nameQuery string) (few, ranked string) {
 	limit := strconv.Itoa(2*searchBM25BooleanOperands - 1)
 	count := `(select count(*) from (` + searchBM25EveryWordNames(nameQuery, "") + `) named)`
 	few = `case when ` + everyWord + ` between 1 and ` + limit + `
-         then ` + count + ` <= ` + strconv.Itoa(contracts.SearchKindDepth) + `
+         then ` + count + ` <= ` + strconv.Itoa(searchwire.SearchKindDepth) + `
          else false end`
 	ranked = `case when ` + everyWord + ` = 0 then false
          when ` + everyWord + ` > ` + limit + ` then true
-         else ` + count + ` > ` + strconv.Itoa(contracts.SearchKindDepth) + ` end`
+         else ` + count + ` > ` + strconv.Itoa(searchwire.SearchKindDepth) + ` end`
 	return few, ranked
 }
 
@@ -486,7 +487,7 @@ func searchBM25TitleTests(nameQuery string) (few, ranked string) {
 const searchBM25BooleanOperands = 64
 
 // searchBM25EveryWordNames selects column (nothing where it is empty) of the names of any kind
-// that hold every word of the query, as a name writes it, to one past contracts.SearchKindDepth:
+// that hold every word of the query, as a name writes it, to one past searchwire.SearchKindDepth:
 // a Boolean scan of the name index over every kind, which indexes the name concatenated with the
 // empty string, so the test writes that expression. `@@` parses a name with
 // default_text_search_config, which searchBM25ReadPlanSettings sets to english, the configuration
@@ -494,12 +495,12 @@ const searchBM25BooleanOperands = 64
 func searchBM25EveryWordNames(nameQuery, column string) string {
 	return fmt.Sprintf(`select %[1]s from search_items n
                 where n.name <> '' and (n.name || '') @@ plainto_tsquery('english', %[2]s)
-                limit %[3]d`, column, nameQuery, contracts.SearchKindDepth+1)
+                limit %[3]d`, column, nameQuery, searchwire.SearchKindDepth+1)
 }
 
 // searchBM25NewestSQL is the body list of a query of conditions alone (searchBM25ReadSQL): for
 // each kind the search asks for (kinds is the set it leaves out), that kind's newest
-// contracts.SearchKindDepth items that meet the conditions and every narrowing of filters, newest
+// searchwire.SearchKindDepth items that meet the conditions and every narrowing of filters, newest
 // first and then by id, each kind one subquery of the read's union, none of them a post a delete
 // has marked (searchBM25OwnerFilter). Each reads search_items_kind_written_at (store's
 // searchIndexes), whose order within a kind is that order, and stops at its limit, so the
@@ -515,7 +516,7 @@ func searchBM25NewestSQL(kinds searchKinds, filters string) string {
    from search_items s
   where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s
   order by s.written_at desc, s.id
-  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth))
+  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, searchwire.SearchKindDepth))
 	}
 	return strings.Join(reads, "\nunion all\n")
 }
@@ -853,13 +854,13 @@ func readSearchEngine(ctx context.Context, querier searchQuerier, q string) (sea
 func (e searchEngine) operators() []string {
 	operators := []string{}
 	if e.phrase {
-		operators = append(operators, contracts.SearchOperatorPhrase)
+		operators = append(operators, searchwire.SearchOperatorPhrase)
 	}
 	if e.or {
-		operators = append(operators, contracts.SearchOperatorOr)
+		operators = append(operators, searchwire.SearchOperatorOr)
 	}
 	if e.exclude {
-		operators = append(operators, contracts.SearchOperatorExclude)
+		operators = append(operators, searchwire.SearchOperatorExclude)
 	}
 	return operators
 }
@@ -1041,7 +1042,7 @@ func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchInd
 // one builds them in the background (cmd/dispatch's startup_search_indexes.go), and the zero set
 // once every one is built. The search reads around them (searchBM25ReadSQL): under load a
 // background build can take over an hour. Its answer says it read around them
-// (contracts.SearchDegradedIndexesBuilding, runSearch). A search
+// (searchwire.SearchDegradedIndexesBuilding, runSearch). A search
 // at a past time reads none of these indexes and reads no catalog here. Nothing drops an index at
 // run time, so the server reads the catalog only until it reads every index built
 // (server.searchIndexesBuilt).

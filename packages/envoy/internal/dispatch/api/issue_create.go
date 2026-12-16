@@ -9,10 +9,11 @@ import (
 	"strings"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -237,8 +238,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := itemblocks.Units16(input.Title); length > contracts.IssueTitleMax {
-		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
+	if length := itemblocks.Units16(input.Title); length > issueswire.IssueTitleMax {
+		capExceeded(w, r, "title", length, issueswire.IssueTitleMax)
 		return
 	}
 	warnOfALoneCR(r, "labels", input.Labels...)

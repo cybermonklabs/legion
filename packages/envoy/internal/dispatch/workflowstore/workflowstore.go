@@ -34,7 +34,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // The kinds and the supertags of the two nodes this store writes, a step's run and a plan, and the
@@ -75,17 +75,17 @@ const NoEvent int64 = 0
 // the merge are acts of Legion that no plan names, so their place is 0 and their kind tells them
 // apart. Each is the one word contracts gives it, which the Legion daemon reads too.
 const (
-	StepKindStep  = contracts.StepKindStep
-	StepKindRetro = contracts.StepKindRetro
-	StepKindMerge = contracts.StepKindMerge
+	StepKindStep  = dispatchwire.StepKindStep
+	StepKindRetro = dispatchwire.StepKindRetro
+	StepKindMerge = dispatchwire.StepKindMerge
 )
 
 // The three results of a run that ended, each the word contracts gives it. A run that still runs
 // has none.
 const (
-	ResultPassed  = contracts.StepResultPassed
-	ResultFailed  = contracts.StepResultFailed
-	ResultStopped = contracts.StepResultStopped
+	ResultPassed  = dispatchwire.StepResultPassed
+	ResultFailed  = dispatchwire.StepResultFailed
+	ResultStopped = dispatchwire.StepResultStopped
 )
 
 // The attributes of a step, each the name of its value tuples and of its key in the node row's

@@ -18,10 +18,11 @@ import (
 	"strings"
 	"time"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -115,7 +116,7 @@ var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"after. limit 1 to %d (default %d) and offset; total "+
 	"the exact count of the items the window keeps. An after or a before that is no time and id, and an after "+
 	"above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id.",
-	contracts.PostHistoryPageLimit, contracts.PostHistoryPageLimit)
+	postswire.PostHistoryPageLimit, postswire.PostHistoryPageLimit)
 
 // messageThreadText is what the descriptions of a route answering message threads say of the
 // row it answers.
@@ -1058,7 +1059,7 @@ func handoffListOrder(sort querySort) string {
 // /api/v1/issues/{key}/handoffs/{phase}/latest (the route map's row 106), and so with the body's
 // field trees for a caller that sent `Dispatch-Trees: 1`, as that read gives them (writeHandoff).
 // A page with the bodies holds at most includedPageMax handoffs, each body up to
-// contracts.DispatchHandoffBodyMax, which the decoder holds before the handler runs
+// legionwire.DispatchHandoffBodyMax, which the decoder holds before the handler runs
 // (issueHandoffsV2Query's renders tag).
 func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {

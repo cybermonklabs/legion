@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -193,11 +195,11 @@ func (w *searchAtCutWorld) searchAtAs(t *testing.T, query url.Values, cut asof.C
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
-		t.Fatalf("GET %s: %s is %q, want the cut %s", target, contracts.DispatchAsOfHeader, named, cut)
+	if named := response.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut.String() {
+		t.Fatalf("GET %s: %s is %q, want the cut %s", target, dispatchwire.DispatchAsOfHeader, named, cut)
 	}
 	answer := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, response),
-		absent: absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))}
+		absent: absentPointers(response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader))}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer.raw); err != nil {
 		t.Fatalf("GET %s: decode the answer: %v", target, err)
 	}
@@ -472,7 +474,7 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 // limit but reservedNearest ahead of the reserved item's reservedNearest+reservedPast windows, and a
 // target item lies past those: alice fills her limit with the reserved item's windows and does not
 // find the target, and bob, past every hidden window, does. The issue arm keeps one window of each
-// issue and contracts.SearchKindDepth issues ($7), which no fixture of this size crowds through the
+// issue and searchwire.SearchKindDepth issues ($7), which no fixture of this size crowds through the
 // route, where both readers find its target, an issue farther from the query than the reserved one.
 // So the test reads the issue arm's limit on the meaning statement the search at the cut sent,
 // run through the production scanner (cutReadResponse) with $7 at one: the reserved issue fills
@@ -582,8 +584,8 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		sent[scope] = cutReadsMeaningStatement(t, statements, w.handler, "/api/v1/search/results?"+query.Encode(), cut)
 	}
 	every := sent[meaningEveryProject]
-	if depth, _ := every.Args[cutArgDepth].(int); depth != contracts.SearchKindDepth {
-		t.Fatalf("the meaning statement takes $%d as %#v, want the depth %d", cutArgDepth+1, every.Args[cutArgDepth], contracts.SearchKindDepth)
+	if depth, _ := every.Args[cutArgDepth].(int); depth != searchwire.SearchKindDepth {
+		t.Fatalf("the meaning statement takes $%d as %#v, want the depth %d", cutArgDepth+1, every.Args[cutArgDepth], searchwire.SearchKindDepth)
 	}
 	// Each set of hidden nodes of a kind opens its where clause with the same test of the kind
 	// (searchAsOfHiddenNode), which the control plants on. A set the control did not empty would
@@ -603,7 +605,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		t.Fatalf("the meaning statement holds %d of the document arm's test of a window's document by its ref_key (%q), want 1: the control plants on it", held, perWindow)
 	}
 	walkSetAlone := strings.Replace(every.SQL, perWindow, "true", 1)
-	for _, depth := range []int{contracts.SearchKindDepth, 1} {
+	for _, depth := range []int{searchwire.SearchKindDepth, 1} {
 		for _, side := range []struct {
 			reader, name, sql string
 			reserved, target  bool
@@ -620,7 +622,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			args[searchMeaningSeenParam-1] = refs.VisibilityArg(model.Actor{Kind: "user", ID: side.reader})
 			run := searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: side.sql, Args: args}, 0)}
 			for _, items := range arms {
-				if crowded := items.filler != ""; crowded != (depth == contracts.SearchKindDepth) {
+				if crowded := items.filler != ""; crowded != (depth == searchwire.SearchKindDepth) {
 					continue
 				}
 				if found := run.hit(items.kind, items.reserved) != nil; found != side.reserved {
@@ -733,8 +735,8 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 	before := w.cut(t)
 	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
 		refusal := requireNotFilled(t, w.handler, withAsOf(t, path+"?"+keywords("lighthouse").Encode(), before))
-		if through := refusal.Header().Get(contracts.DispatchAsOfFilledThroughHeader); through != "" {
-			t.Errorf("%s with no fill names %s %q, want none: the fill has reached no time", path, contracts.DispatchAsOfFilledThroughHeader, through)
+		if through := refusal.Header().Get(dispatchwire.DispatchAsOfFilledThroughHeader); through != "" {
+			t.Errorf("%s with no fill names %s %q, want none: the fill has reached no time", path, dispatchwire.DispatchAsOfFilledThroughHeader, through)
 		}
 		if !strings.Contains(refusal.Body.String(), "no time") {
 			t.Errorf("%s with no fill says %s, want that the fill has reached no time", path, refusal.Body.String())
@@ -752,11 +754,11 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 	cut := databaseCut(t, w.database)
 	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
 		refusal := requireNotFilled(t, w.handler, withAsOf(t, path+"?"+keywords("lighthouse").Encode(), cut))
-		through := refusal.Header().Get(contracts.DispatchAsOfFilledThroughHeader)
+		through := refusal.Header().Get(dispatchwire.DispatchAsOfFilledThroughHeader)
 		reach, err := time.Parse(time.RFC3339Nano, through)
 		if err != nil || !reach.Before(written) || !reach.Before(cut.Time()) {
 			t.Fatalf("%s names %s %q, want a time before the unfilled comment's event at %s and the cut %s",
-				path, contracts.DispatchAsOfFilledThroughHeader, through, written.Format(time.RFC3339Nano), cut)
+				path, dispatchwire.DispatchAsOfFilledThroughHeader, through, written.Format(time.RFC3339Nano), cut)
 		}
 		if !strings.Contains(refusal.Body.String(), through) {
 			t.Errorf("%s refuses with %s, which does not name the reach %s", path, refusal.Body.String(), through)
@@ -778,8 +780,8 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 		Results json.RawMessage `json:"results"`
 	}
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-	if response.Code != http.StatusConflict || refusal.Code != contracts.DispatchAsOfSearchNotFilled || refusal.Results != nil {
-		t.Fatalf("GET %s: status=%d body=%s, want 409 %s and no result", target, response.Code, response.Body.String(), contracts.DispatchAsOfSearchNotFilled)
+	if response.Code != http.StatusConflict || refusal.Code != dispatchwire.DispatchAsOfSearchNotFilled || refusal.Results != nil {
+		t.Fatalf("GET %s: status=%d body=%s, want 409 %s and no result", target, response.Code, response.Body.String(), dispatchwire.DispatchAsOfSearchNotFilled)
 	}
 	return response
 }

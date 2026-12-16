@@ -475,7 +475,7 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 	case BlockAttributeMinutes:
 		// A base-10 integer with no sign: strconv.ParseUint refuses a sign, a fraction, a unit and a
 		// space, and heldMinutesValue a count no document holds. A write's parse then refuses a
-		// count outside 1..contracts.MinutesAttributeMax the write does not keep (refuseSetMinutes).
+		// count outside 1..blockswire.MinutesAttributeMax the write does not keep (refuseSetMinutes).
 		parsed, err := strconv.ParseUint(text, 10, 64)
 		minutes, ok := heldMinutesValue(float64(parsed))
 		if err != nil || !ok {
@@ -516,7 +516,7 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 // parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The
 // version-16 build that stored the form wrote a size as its total minutes followed by one `m`,
 // any whole count from 0, and the documents it stored still exist: the read of `<n>m`, and of a
-// count outside 1..contracts.MinutesAttributeMax, is theirs. A write reads the form only for an
+// count outside 1..blockswire.MinutesAttributeMax, is theirs. A write reads the form only for an
 // attribute this build cannot create yet, as a value it may keep but never set
 // (typedDirectiveRefusal, refuseSetMinutes), and writes a value back in it only there
 // (encodeTypedAttribute).

@@ -16,7 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -232,10 +233,10 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	}
 	busyID := searchIDOf(t, control, busy)
 	answer := decodeBody[displaymodel.SearchResponse](t, busy)
-	if answer.Degraded != contracts.SearchDegradedEmbedderUnavailable ||
+	if answer.Degraded != searchwire.SearchDegradedEmbedderUnavailable ||
 		!slices.ContainsFunc(answer.Results, func(r displaymodel.SearchResult) bool { return r.Kind == "issue" && r.ID == corpus.issueKey }) {
 		t.Errorf("%s answered %+v degraded %q, want the keyword hit %s marked %q",
-			control, answer.Results, answer.Degraded, corpus.issueKey, contracts.SearchDegradedEmbedderUnavailable)
+			control, answer.Results, answer.Degraded, corpus.issueKey, searchwire.SearchDegradedEmbedderUnavailable)
 	}
 	requireNoEmbedding(t, held, control, "astrolabe")
 	requireKeywordBusyRecord(t, served, database, control, busyID, searchOutcomeOK)
@@ -271,9 +272,9 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	if waited := time.Since(started); waited < searchEmbedTimeout {
 		t.Errorf("%s answered after %v, want no sooner than the embedding's bound, %v", target, waited, searchEmbedTimeout)
 	}
-	if want := map[string][]string{"comment": {corpus.commentID}}; answer.degraded != contracts.SearchDegradedEmbedderUnavailable ||
+	if want := map[string][]string{"comment": {corpus.commentID}}; answer.degraded != searchwire.SearchDegradedEmbedderUnavailable ||
 		!maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) {
-		t.Errorf("%s answered %v, degraded %q, want %v marked %q", target, answer.hits, answer.degraded, want, contracts.SearchDegradedEmbedderUnavailable)
+		t.Errorf("%s answered %v, degraded %q, want %v marked %q", target, answer.hits, answer.degraded, want, searchwire.SearchDegradedEmbedderUnavailable)
 	}
 	served.detached.Wait()
 	if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); deref(record.FallbackReason) != searchFallbackEmbedTimeout {
@@ -321,7 +322,7 @@ func TestAPastTimeCommentHitNamesItsBestBlock(t *testing.T) {
 }
 
 // TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows is why the document arm at a
-// cut walks searchWindowCandidates windows rather than the contracts.SearchKindDepth items it
+// cut walks searchWindowCandidates windows rather than the searchwire.SearchKindDepth items it
 // keeps: one document of more windows than that depth, every one of them nearer the query than
 // anything else, fills a walk of that depth on its own, and the arm's `distinct on (id)` then
 // yields that one document, losing the short document the query matches by meaning too. The
@@ -335,7 +336,7 @@ func TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows(t *testin
 	// One block per window: a block of exactly the most block text a window holds
 	// (itemblocks.WindowTextChars) leaves no room for the one after it.
 	const windowChars = 1200
-	paragraphs := make([]string, contracts.SearchKindDepth+1)
+	paragraphs := make([]string, searchwire.SearchKindDepth+1)
 	for index := range paragraphs {
 		line := fmt.Sprintf("Passage %04d of the long document. ", index)
 		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
@@ -344,8 +345,8 @@ func TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows(t *testin
 	short := uploadSearchDocument(t, w.handler, w.issue, "short.md", "A short note on the same subject.\n")
 	windowOwedOwners(t, w.served.deps)
 	windows := windowTexts(t, w.database, "document_block", long.ID)
-	if len(windows) <= contracts.SearchKindDepth {
-		t.Fatalf("the long document holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
+	if len(windows) <= searchwire.SearchKindDepth {
+		t.Fatalf("the long document holds %d windows, want more than the %d items an arm keeps", len(windows), searchwire.SearchKindDepth)
 	}
 	// Each of the long document's windows has a vector of its own, a hair apart from the next and
 	// every one nearer the query than the short document's 0.5, so the exact order has one total

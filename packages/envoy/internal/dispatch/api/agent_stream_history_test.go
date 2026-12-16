@@ -10,7 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -110,7 +111,7 @@ func TestAgentStreamHistoryRelaysTheRequestedPageUnchanged(t *testing.T) {
 	const page = "{\n  \"frames\" : [{\"kind\":\"opaque\",\"seq\":2},{\"kind\":\"opaque\",\"seq\":1}]," +
 		`"earlier":"next cursor","session_id":"` + plannerSessionID + `","kind":"history","v":1}`
 	const cursorStart = " +/& "
-	before := cursorStart + strings.Repeat("é", (contracts.AgentStreamHistoryCursorBytes-len(cursorStart))/2) + "!"
+	before := cursorStart + strings.Repeat("é", (agentswire.AgentStreamHistoryCursorBytes-len(cursorStart))/2) + "!"
 	calls := 0
 	source := &historyTestSource{Memory: agentstream.NewMemory(), history: func(ctx context.Context, session, cursor string) (agentstream.Frame, error) {
 		calls++
@@ -160,10 +161,10 @@ func TestAgentStreamHistoryRejectsInvalidOrOversizeReplies(t *testing.T) {
 		"malformed frame":   envelope + `"frames":[{"text":}]}`,
 		"null earlier":      envelope + `"frames":[],"earlier":null}`,
 		"empty earlier":     envelope + `"frames":[],"earlier":""}`,
-		"too many frames":   envelope + `"frames":[` + strings.Repeat(`{},`, contracts.AgentStreamHistoryMessages) + `{}]}`,
-		"array too big":     envelope + `"frames":[{"text":"` + strings.Repeat("x", contracts.AgentStreamHistoryBytes) + `"}]}`,
+		"too many frames":   envelope + `"frames":[` + strings.Repeat(`{},`, agentswire.AgentStreamHistoryMessages) + `{}]}`,
+		"array too big":     envelope + `"frames":[{"text":"` + strings.Repeat("x", agentswire.AgentStreamHistoryBytes) + `"}]}`,
 		"envelope too big":  envelope + `"frames":[],"extension":"` + strings.Repeat("x", 1<<20) + `"}`,
-		"earlier too long":  envelope + `"frames":[],"earlier":"` + strings.Repeat("é", contracts.AgentStreamHistoryCursorBytes/2+1) + `"}`,
+		"earlier too long":  envelope + `"frames":[],"earlier":"` + strings.Repeat("é", agentswire.AgentStreamHistoryCursorBytes/2+1) + `"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(reply))

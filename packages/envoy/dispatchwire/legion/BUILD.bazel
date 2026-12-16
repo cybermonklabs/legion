@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# The file gen-go.ts --check compares with its render, named in the data of //packages/contracts'
+# tests.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["values_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+go_library(
+    name = "legion",
+    srcs = [
+        "doc.go",
+        "values_generated.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchwire/legion",
+    visibility = ["//visibility:public"],
+)

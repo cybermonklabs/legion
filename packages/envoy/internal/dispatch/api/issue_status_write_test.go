@@ -18,10 +18,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,7 +61,7 @@ func sendMarkedStatusWrite(t *testing.T, handler http.Handler, version, key stri
 	request := newDispatchRequest(t, http.MethodPost, markedStatusWritePath(version, key), body, "")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	if requestKey != "" {
-		request.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, requestKey)
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -254,7 +255,7 @@ func TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("the marked write: status=%d body=%s, want 200", response.Code, response.Body.String())
 		}
-		if echoed := response.Header().Get(contracts.IdempotencyKeyHeader); echoed != requestKey {
+		if echoed := response.Header().Get(dispatchwire.IdempotencyKeyHeader); echoed != requestKey {
 			t.Fatalf("the marked write names the key %q back, want %q: the keyed layer judged it", echoed, requestKey)
 		}
 		answered := decodeBody[model.Issue](t, response)

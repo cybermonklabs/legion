@@ -8,10 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -51,8 +52,8 @@ type legacyIdentity struct {
 }
 
 // historyProjectionID is a whole projection-only identity, as the contract of the issue tree at a
-// stored version reads one (contracts.HistoryProjectionIDPattern).
-var historyProjectionID = regexp.MustCompile(contracts.HistoryProjectionIDPattern)
+// stored version reads one (documentswire.HistoryProjectionIDPattern).
+var historyProjectionID = regexp.MustCompile(documentswire.HistoryProjectionIDPattern)
 
 // legacyIdentities is each block of view as a legacyIdentity, in the view's order. It also fails
 // t for a block whose id is neither a store address, which holds `#`, nor a projection-only

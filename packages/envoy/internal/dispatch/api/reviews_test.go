@@ -12,9 +12,10 @@ import (
 	"testing"
 	"time"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -264,7 +265,7 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 	// reach, the space after it and the fixed options leave the rest of the ask bound for the
 	// summary; each "é" is one UTF-16 unit and two bytes, and the padding around a summary is
 	// not part of it.
-	room := contracts.DispatchEventBodyMax -
+	room := eventswire.DispatchEventBodyMax -
 		docs.AskWordingUnits(docs.ApprovalQuestion(approvalOf("spec.md", maxApprovalVersion), ""), approvalAskOptions) - 1
 	over := strings.Repeat("é", room+1)
 	overCap := "summary is 1 characters over the " + strconv.Itoa(room) + "-character limit (" + strconv.Itoa(room+1) + "/" + strconv.Itoa(room) + ")"
@@ -334,7 +335,7 @@ func TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion(t *testing.T) {
 		for _, requested := range []int{1, 9, 12345} {
 			// The longest summary approvalQuestion accepts, by binary search over its verdict:
 			// it accepts every length up to that one and refuses every length past it.
-			refused := sort.Search(contracts.DispatchEventBodyMax+2, func(length int) bool {
+			refused := sort.Search(eventswire.DispatchEventBodyMax+2, func(length int) bool {
 				_, err := approvalQuestion(approvalOf(name, requested), strings.Repeat("é", length))
 				return err != nil
 			})
@@ -346,13 +347,13 @@ func TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion(t *testing.T) {
 			// A move to the first version of each digit count, then to the longest of all.
 			for boundary := 9; boundary < maxApprovalVersion; boundary = boundary*10 + 9 {
 				moved := docs.ApprovalQuestion(approvalOf(name, boundary+1), summary)
-				if units := docs.AskWordingUnits(moved, approvalAskOptions); units > contracts.DispatchEventBodyMax {
-					t.Fatalf("%s requested at version %d, moved to %d: question and options are %d units, past the %d bound", name, requested, boundary+1, units, contracts.DispatchEventBodyMax)
+				if units := docs.AskWordingUnits(moved, approvalAskOptions); units > eventswire.DispatchEventBodyMax {
+					t.Fatalf("%s requested at version %d, moved to %d: question and options are %d units, past the %d bound", name, requested, boundary+1, units, eventswire.DispatchEventBodyMax)
 				}
 			}
 			longest := docs.ApprovalQuestion(approvalOf(name, maxApprovalVersion), summary)
-			if units := docs.AskWordingUnits(longest, approvalAskOptions); units != contracts.DispatchEventBodyMax {
-				t.Fatalf("%s requested at version %d, moved to the longest version: question and options are %d units, want exactly the %d bound", name, requested, units, contracts.DispatchEventBodyMax)
+			if units := docs.AskWordingUnits(longest, approvalAskOptions); units != eventswire.DispatchEventBodyMax {
+				t.Fatalf("%s requested at version %d, moved to the longest version: question and options are %d units, want exactly the %d bound", name, requested, units, eventswire.DispatchEventBodyMax)
 			}
 		}
 	}
@@ -374,7 +375,7 @@ func TestAVersionMoveKeepsTheLongestAcceptedSummaryWithinTheAskBound(t *testing.
 			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			map[string]any{"actor": sessionActor(), "summary": summary})
 	}
-	refused := request(strings.Repeat("é", contracts.DispatchEventBodyMax))
+	refused := request(strings.Repeat("é", eventswire.DispatchEventBodyMax))
 	match := regexp.MustCompile(`the (\d+)-character limit`).FindStringSubmatch(refused.Body.String())
 	if refused.Code != http.StatusBadRequest || match == nil {
 		t.Fatalf("summary past the cap: status=%d body=%s, want CAP_EXCEEDED naming the limit", refused.Code, refused.Body.String())
@@ -412,8 +413,8 @@ func TestAVersionMoveKeepsTheLongestAcceptedSummaryWithinTheAskBound(t *testing.
 	if moved.Question != "Approve spec.md (version 10)? "+summary {
 		t.Fatalf("moved question = %q, want version 10 with the summary unchanged", moved.Question)
 	}
-	if units := docs.AskWordingUnits(moved.Question, approvalAskOptions); units > contracts.DispatchEventBodyMax {
-		t.Fatalf("the moved question and its options are %d units, past the %d-unit ask bound", units, contracts.DispatchEventBodyMax)
+	if units := docs.AskWordingUnits(moved.Question, approvalAskOptions); units > eventswire.DispatchEventBodyMax {
+		t.Fatalf("the moved question and its options are %d units, past the %d-unit ask bound", units, eventswire.DispatchEventBodyMax)
 	}
 }
 

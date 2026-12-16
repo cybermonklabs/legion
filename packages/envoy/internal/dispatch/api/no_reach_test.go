@@ -21,10 +21,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -553,10 +554,10 @@ func threeBadRequests(t *testing.T) {
 		// of a kind the route does not write (the rating write's ratingOfKind) only after the
 		// identifier has passed the check of its issue, so a STEP_INPUT is never that check's
 		// refusal.
-		if code := responseCode(t, response); code == contracts.StepWriterCode {
+		if code := responseCode(t, response); code == dispatchwire.StepWriterCode {
 			t.Errorf("%s refuses the probe's caller %d %s before it reads the identifier, so the probe proves nothing about it",
 				route.Method+" "+target, response.Code, code)
-		} else if code == contracts.StepInputCode {
+		} else if code == dispatchwire.StepInputCode {
 			t.Errorf("%s refuses the probe's body %d %s rather than the identifier's project, so the probe proves nothing about it: %s",
 				route.Method+" "+target, response.Code, code, firstLine(response.Body.String()))
 		} else if refused, why := authRefusal(response); refused {

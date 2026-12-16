@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,8 +85,8 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the issue read at the cut: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
-		t.Errorf("%s = %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut)
+	if named := response.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut.String() {
+		t.Errorf("%s = %q, want the cut %s", dispatchwire.DispatchAsOfHeader, named, cut)
 	}
 	want := asof.HeaderValue([]string{
 		"/route_status", "/route_holder", "/route_status_reason", "/holder_state", "/last_seen", "/takeable_at",
@@ -92,8 +94,8 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		"/open_asks/*/referenced_by_count", "/open_asks/*/revision", "/open_asks/*/options/*/id",
 		"/open_asks/*/rewrite", "/pull_request",
 	})
-	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != want {
-		t.Errorf("%s = %q, want %q", contracts.DispatchAsOfAbsentHeader, named, want)
+	if named := response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader); named != want {
+		t.Errorf("%s = %q, want %q", dispatchwire.DispatchAsOfAbsentHeader, named, want)
 	}
 
 	read := decodeBody[map[string]any](t, response)
@@ -144,9 +146,9 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	}
 
 	missing := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, "/api/v1/issues/"+project+"-99", cut), nil, "alice")
-	if missing.Code != http.StatusNotFound || missing.Header().Get(contracts.DispatchAsOfHeader) != "" {
+	if missing.Code != http.StatusNotFound || missing.Header().Get(dispatchwire.DispatchAsOfHeader) != "" {
 		t.Errorf("a missing issue at the cut answers %d with %s %q, want 404 and no header: a refusal answers nothing as of the cut",
-			missing.Code, contracts.DispatchAsOfHeader, missing.Header().Get(contracts.DispatchAsOfHeader))
+			missing.Code, dispatchwire.DispatchAsOfHeader, missing.Header().Get(dispatchwire.DispatchAsOfHeader))
 	}
 
 	t.Run("a member AbsentFields does not hold", func(t *testing.T) {
@@ -163,7 +165,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		if refusal == nil || !strings.Contains(fmt.Sprint(refusal), "/title") {
 			t.Fatalf("the writer took an answer that leaves out /title, which AbsentFields does not hold for the route (refusal %v)", refusal)
 		}
-		if named := recorder.Header().Get(contracts.DispatchAsOfAbsentHeader); named != "" {
+		if named := recorder.Header().Get(dispatchwire.DispatchAsOfAbsentHeader); named != "" {
 			t.Errorf("the refused answer names %q absent", named)
 		}
 	})
@@ -203,7 +205,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 	if response.Code != http.StatusInternalServerError || body != internal {
 		t.Errorf("the answer is %d %q, want 500 %q with none of the handler's body", response.Code, body, internal)
 	}
-	for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader, "ETag"} {
+	for _, header := range []string{dispatchwire.DispatchAsOfHeader, dispatchwire.DispatchAsOfAbsentHeader, "ETag"} {
 		if value := response.Header().Get(header); value != "" {
 			t.Errorf("the 500 carries %s %q, which describes the refused answer", header, value)
 		}
@@ -246,7 +248,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	writeHeaders := func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("ETag", `"the present answer"`)
-		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+		w.Header().Set(documentswire.DispatchDocumentRetiredHeader, documentswire.DispatchDocumentRetiredValue)
 		w.WriteHeader(http.StatusOK)
 	}
 	for _, row := range []struct {
@@ -295,7 +297,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 			if response.Code != http.StatusInternalServerError || response.Body.String() != internal {
 				t.Errorf("the answer is %d %q, want 500 %q with none of the handler's body", response.Code, response.Body.String(), internal)
 			}
-			for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader, "ETag", contracts.DispatchDocumentRetiredHeader} {
+			for _, header := range []string{dispatchwire.DispatchAsOfHeader, dispatchwire.DispatchAsOfAbsentHeader, "ETag", documentswire.DispatchDocumentRetiredHeader} {
 				if value := response.Header().Get(header); value != "" {
 					t.Errorf("the 500 carries %s %q, which describes the refused answer", header, value)
 				}

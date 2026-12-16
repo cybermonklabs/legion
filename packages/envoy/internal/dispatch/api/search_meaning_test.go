@@ -18,9 +18,11 @@ import (
 	"testing"
 	"time"
 
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -475,8 +477,8 @@ func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
 	embedder.callsMu.Unlock()
 
 	response := searchResponse(t, handler, "q=astrolabe")
-	if response.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-		t.Fatalf("Degraded = %q, want %q", response.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+	if response.Degraded != searchwire.SearchDegradedEmbedderUnavailable {
+		t.Fatalf("Degraded = %q, want %q", response.Degraded, searchwire.SearchDegradedEmbedderUnavailable)
 	}
 	if len(response.Results) != 1 || response.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v, want the one keyword match for %q", response.Results, issue.Key)
@@ -498,8 +500,8 @@ func TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "NOEM", "Astrolabe calibration guide", "Keyword body text.")
 
 	response := searchResponse(t, handler, "q=astrolabe")
-	if response.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-		t.Fatalf("Degraded = %q, want %q", response.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+	if response.Degraded != searchwire.SearchDegradedEmbedderUnavailable {
+		t.Fatalf("Degraded = %q, want %q", response.Degraded, searchwire.SearchDegradedEmbedderUnavailable)
 	}
 	if len(response.Results) != 1 || response.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v, want the one keyword match for %q", response.Results, issue.Key)
@@ -683,11 +685,11 @@ func (r *recordingEmbedder) Embed(ctx context.Context, texts []string, inputType
 	return r.fakeEmbedder.Embed(ctx, texts, inputType)
 }
 
-// maxBlock is a body of one block of exactly contracts.DispatchBlockUnits characters: word
+// maxBlock is a body of one block of exactly blockswire.DispatchBlockUnits characters: word
 // repeated, then filler up to the bound, ending in a letter so no trimming can shorten it.
 func maxBlock(word string) string {
-	body := strings.Repeat(word+" ", contracts.DispatchBlockUnits/(len(word)+1))
-	return body + strings.Repeat("x", contracts.DispatchBlockUnits-len(body))
+	body := strings.Repeat(word+" ", blockswire.DispatchBlockUnits/(len(word)+1))
+	return body + strings.Repeat("x", blockswire.DispatchBlockUnits-len(body))
 }
 
 // TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole: a comment and a message of one
@@ -726,8 +728,8 @@ func TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole(t *testing.T) 
 		"message/" + decodeBody[model.Message](t, message).ID: messageBody,
 	}
 	for owner, body := range bodies {
-		if len(body) != contracts.DispatchBlockUnits {
-			t.Fatalf("%s body is %d characters, want %d", owner, len(body), contracts.DispatchBlockUnits)
+		if len(body) != blockswire.DispatchBlockUnits {
+			t.Fatalf("%s body is %d characters, want %d", owner, len(body), blockswire.DispatchBlockUnits)
 		}
 		requireEveryStretchEmbedded(t, owner, body, embedded)
 	}
@@ -817,8 +819,8 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "AZUR", "Astrolabe calibration guide", "Keyword body text.")
 
 	degraded := searchResponse(t, handler, "q=astrolabe")
-	if degraded.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-		t.Fatalf("Degraded = %q while Azure answers 500, want %q", degraded.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+	if degraded.Degraded != searchwire.SearchDegradedEmbedderUnavailable {
+		t.Fatalf("Degraded = %q while Azure answers 500, want %q", degraded.Degraded, searchwire.SearchDegradedEmbedderUnavailable)
 	}
 	if len(degraded.Results) != 1 || degraded.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v while Azure answers 500, want the one keyword match %q", degraded.Results, issue.Key)
@@ -930,7 +932,7 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 }
 
 // TestALongBlocksTailIsFoundByMeaning is what windows are for: one message block of the most
-// text a block may hold (contracts.DispatchBlockUnits), many times what one window holds, whose
+// text a block may hold (blockswire.DispatchBlockUnits), many times what one window holds, whose
 // only distinctive passage is at its end. The block is embedded as the pieces that cover it
 // (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
 // query shares no term with the message, so no keyword leg can find it, and the hit names the
@@ -943,7 +945,7 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "TAIL", "Long block", "Body text.")
-	body := strings.Repeat(line, (contracts.DispatchBlockUnits-len(tail))/len(line)) + tail
+	body := strings.Repeat(line, (blockswire.DispatchBlockUnits-len(tail))/len(line)) + tail
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
 
 	// The piece holding the tail is the only window mapped to a match: it is a later piece of
@@ -1072,7 +1074,7 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 }
 
 // TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows is why a window arm takes
-// searchWindowCandidates candidates rather than the contracts.SearchKindDepth items it keeps.
+// searchWindowCandidates candidates rather than the searchwire.SearchKindDepth items it keeps.
 // One message of more than that many windows, every one of them matching the query more
 // closely than anything else, fills the message arm on its own; the arm's `distinct on (id)`
 // then yields that one message, and every other message the query matches by meaning is lost.
@@ -1090,7 +1092,7 @@ func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 	// One block per window: a block of exactly the most block text a window holds
 	// (embed's windowTextChars) leaves no room for the one after it.
 	const windowChars = 1200
-	paragraphs := make([]string, contracts.SearchKindDepth+1)
+	paragraphs := make([]string, searchwire.SearchKindDepth+1)
 	for index := range paragraphs {
 		line := fmt.Sprintf("Passage %04d of the long message. ", index)
 		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
@@ -1101,8 +1103,8 @@ func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 
 	// The posts record their blocks; windowTexts writes the windows the tick owes them first.
 	windows := windowTexts(t, database, "message_block", "message/"+long.ID)
-	if len(windows) <= contracts.SearchKindDepth {
-		t.Fatalf("the long message holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
+	if len(windows) <= searchwire.SearchKindDepth {
+		t.Fatalf("the long message holds %d windows, want more than the %d items an arm keeps", len(windows), searchwire.SearchKindDepth)
 	}
 	// The long message's windows are the nearest rows of the message arm, so at a candidate
 	// depth of SearchKindDepth they are all of it. Each window has a vector of its own, a hair

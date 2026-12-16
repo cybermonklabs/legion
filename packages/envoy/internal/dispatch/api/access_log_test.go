@@ -20,8 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -252,14 +253,14 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				r.Header.Set("Content-Type", contentType)
 				r.Header.Set("X-Dispatch-User", "alice")
 				r.Header.Set("User-Agent", "Mozilla/5.0")
-				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-chooser.js")
+				r.Header.Set(dispatchwire.DispatchWebBuildHeader, "/assets/index-chooser.js")
 				if row.queryAndHeader {
 					r.Header.Set("Upload-Source", "file-picker")
 				}
 				if row.bearer {
 					r.Header.Set("Authorization", "Bearer agent-token")
 				} else {
-					r.Header.Set(contracts.IdempotencyKeyHeader, key)
+					r.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 				}
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, r)
@@ -313,7 +314,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 						t.Fatalf("same-key upload did not replay the original 201: %d %s", again.Code, again.Body)
 					}
 					headers := again.Result().Header.Clone()
-					headers.Del(contracts.IdempotencyReplayedHeader)
+					headers.Del(dispatchwire.IdempotencyReplayedHeader)
 					if first := response.Result().Header; !maps.EqualFunc(headers, first, slices.Equal[[]string]) {
 						t.Errorf("replay headers = %v, want the original headers %v plus the replay header", again.Result().Header, first)
 					}
@@ -385,7 +386,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 			before := len(accessLines(t, logged))
 			web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				r.Header.Set("User-Agent", "Mozilla/5.0")
-				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-ask.js")
+				r.Header.Set(dispatchwire.DispatchWebBuildHeader, "/assets/index-ask.js")
 				if row.source != "" {
 					r.Header.Set("Dispatch-Message-Source", row.source)
 				}
@@ -1506,8 +1507,8 @@ func sendSearch(t *testing.T, handler http.Handler, logged *logBuffer, path stri
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s?%s = %d: %s", path, query.Encode(), response.Code, response.Body.String())
 	}
-	if query.Has(asOfParameter) && response.Header().Get(contracts.DispatchAsOfHeader) == "" {
-		t.Fatalf("GET %s?%s was answered with no %s, so not at a cut", path, query.Encode(), contracts.DispatchAsOfHeader)
+	if query.Has(asOfParameter) && response.Header().Get(dispatchwire.DispatchAsOfHeader) == "" {
+		t.Fatalf("GET %s?%s was answered with no %s, so not at a cut", path, query.Encode(), dispatchwire.DispatchAsOfHeader)
 	}
 	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
@@ -2020,9 +2021,9 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 		{"no cut", target, false, http.StatusOK, "", "", nil},
 		{"the token on whoami", "/api/v1/whoami", true, http.StatusOK, "", "", nil},
 		{"the token on GET /api/v2/me", "/api/v2/me", true, http.StatusOK, "", "", nil},
-		{"the token on a read that holds no history", agents, true, http.StatusForbidden, contracts.DispatchAsOfTokenNotServed, "", nil},
-		{"an as_of that is not a time", withAsOfValue(t, target, malformedAsOf), false, http.StatusBadRequest, contracts.DispatchInvalidAsOf, "", nil},
-		{"an as_of on a read that answers no as_of", withAsOf(t, agents, cut), false, http.StatusBadRequest, contracts.DispatchAsOfNotServed, "", nil},
+		{"the token on a read that holds no history", agents, true, http.StatusForbidden, dispatchwire.DispatchAsOfTokenNotServed, "", nil},
+		{"an as_of that is not a time", withAsOfValue(t, target, malformedAsOf), false, http.StatusBadRequest, dispatchwire.DispatchInvalidAsOf, "", nil},
+		{"an as_of on a read that answers no as_of", withAsOf(t, agents, cut), false, http.StatusBadRequest, dispatchwire.DispatchAsOfNotServed, "", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(accessLines(t, logged))
@@ -2045,8 +2046,8 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 			if refusal.Code != row.wantCode {
 				t.Errorf("got refusal code %q, want %q (body %s): %s", refusal.Code, row.wantCode, answer.body, line)
 			}
-			if got := answer.header.Values(contracts.DispatchAsOfHeader); !slices.Equal(got, row.wantHeader) {
-				t.Errorf("got %s %q, want %q: %s", contracts.DispatchAsOfHeader, got, row.wantHeader, line)
+			if got := answer.header.Values(dispatchwire.DispatchAsOfHeader); !slices.Equal(got, row.wantHeader) {
+				t.Errorf("got %s %q, want %q: %s", dispatchwire.DispatchAsOfHeader, got, row.wantHeader, line)
 			}
 			if got, found := horizontest.Field(line, "cut"); got != row.wantCut || found != (row.wantCut != "") {
 				t.Errorf("got cut %q (present %t), want %q (present %t): %s", got, found, row.wantCut, row.wantCut != "", line)

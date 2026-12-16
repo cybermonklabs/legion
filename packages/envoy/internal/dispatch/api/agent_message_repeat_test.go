@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -373,7 +374,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // The server holds a key's lease past the run (requestKeyLease = pastTheRun), so the first
 // request's lease is still live when every other request reads the key however long the machine
 // takes between the two, and only the key's own state decides each answer: under the minute
-// production leases a key for (contracts.IdempotencyLease), a loaded machine could let it lapse and
+// production leases a key for (dispatchwire.IdempotencyLease), a loaded machine could let it lapse and
 // a second request take the key over and make a second message. The lease's renewal
 // (renewRequestKeyLease) ticks on the server's clock, which is held here, so it never runs. The
 // held clock also keeps the listener client's window on the one send open however late the
@@ -419,8 +420,8 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 			}
 			ids[decodeBody[model.Message](t, response).ID] = struct{}{}
 		case response.Code == http.StatusConflict:
-			if code, _ := refusalOf(t, response); code != contracts.IdempotencyKeyInFlight {
-				t.Errorf("409 %s, want %s", code, contracts.IdempotencyKeyInFlight)
+			if code, _ := refusalOf(t, response); code != dispatchwire.IdempotencyKeyInFlight {
+				t.Errorf("409 %s, want %s", code, dispatchwire.IdempotencyKeyInFlight)
 			}
 		default:
 			t.Errorf("status=%d body=%s", response.Code, response.Body.String())
@@ -462,7 +463,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/agents/s1/messages", bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, "abort-1")
+	request.Header.Set(dispatchwire.IdempotencyKeyHeader, "abort-1")
 	answered := make(chan struct{})
 	go func() {
 		defer close(answered)
@@ -516,7 +517,7 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	}
 
 	if inFlight := retry(); inFlight.Code != http.StatusConflict {
-		t.Fatalf("a retry inside the lease: status=%d body=%s, want 409 %s", inFlight.Code, inFlight.Body.String(), contracts.IdempotencyKeyInFlight)
+		t.Fatalf("a retry inside the lease: status=%d body=%s, want 409 %s", inFlight.Code, inFlight.Body.String(), dispatchwire.IdempotencyKeyInFlight)
 	}
 	if got := sends.targets(); len(got) != 0 {
 		t.Fatalf("a retry inside the lease sent %v, want nothing", got)

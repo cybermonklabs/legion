@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -60,7 +61,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers that issue and sets no priority. needs and blocked_by name the issue keys it waits on; "+
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
-			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
+			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", issueswire.IssueTitleMax),
 		// A new child is checked against its parent's status under the same lock as /api/v1.
 		Handler:  s.createIssueV2,
 		Resource: "issues", Kind: kindCollection, Key: "{key}",

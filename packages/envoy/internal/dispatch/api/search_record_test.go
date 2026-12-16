@@ -23,12 +23,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -324,7 +326,7 @@ func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 		a.found[words] = hits
 		a.mu.Unlock()
 		if err != nil {
-			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+			return emit(going.Fault(goingwire.GoingErrorAnswerFailed))
 		}
 	}
 	return emit(going.End(0, 0))
@@ -703,8 +705,8 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// what shows that no title and no snippet of a hit reaches the row. The second row stores the
 	// 1,000 characters.
 	words := threeByte(500) + " " + threeByte(499)
-	if units := itemblocks.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
-		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
+	if units := itemblocks.Units16(words); units != searchwire.SearchQueryMax || len(words) != 999*3+1 {
+		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), searchwire.SearchQueryMax)
 	}
 	author := threeByte(searchAuthorMax)
 	searcher := strings.Repeat("s", 255) + "€" + strings.Repeat("t", 42)
@@ -783,10 +785,10 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 
 	// The exact worst case: words of exactly 1,000 three-byte characters, one word no route search
 	// could find a hit for (the first row's words say why), stored through the record's own insert.
-	exact := threeByte(contracts.SearchQueryMax)
-	if units := itemblocks.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
+	exact := threeByte(searchwire.SearchQueryMax)
+	if units := itemblocks.Units16(exact); units != searchwire.SearchQueryMax || len(exact) != 3*searchwire.SearchQueryMax {
 		t.Fatalf("the exact worst words are %d UTF-16 units and %d bytes, want %d units and %d bytes",
-			units, len(exact), contracts.SearchQueryMax, 3*contracts.SearchQueryMax)
+			units, len(exact), searchwire.SearchQueryMax, 3*searchwire.SearchQueryMax)
 	}
 	// The origin GET /api/v2/search-results makes (searchorigin.FromRoute) of a request sent with the
 	// 300-byte User-Agent, read while the request's line is open (accesslog.HandlerFunc) once the
@@ -840,7 +842,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		if step == searchStepIndexes {
-			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
+			trace.start(step).end(searchwire.SearchDegradedIndexesBuilding)
 			continue
 		}
 		if step == searchStepEmbed {
@@ -867,7 +869,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
-			itemblocks.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
+			itemblocks.Units16(exactRecord.Words), exactRecord.WordsCut, searchwire.SearchQueryMax)
 	}
 	if len(exactRecord.ResultIDs) != searchMaxLimit || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
@@ -896,7 +898,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatalf("the exact worst search record takes %d bytes, past the 9,000 a record may take", size)
 	}
 
-	long := threeByte(2 * contracts.SearchQueryMax)
+	long := threeByte(2 * searchwire.SearchQueryMax)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
@@ -904,9 +906,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	served.detached.Wait()
 	cut := oneSearchRecord(t, database, "source = $1", searchorigin.AnswererSource)
-	if want := string([]rune(long)[:contracts.SearchQueryMax]); cut.Words != want || !cut.WordsCut {
+	if want := string([]rune(long)[:searchwire.SearchQueryMax]); cut.Words != want || !cut.WordsCut {
 		t.Errorf("the answerer's record keeps %d units of the words, cut %v, want the first %d units, cut",
-			itemblocks.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
+			itemblocks.Units16(cut.Words), cut.WordsCut, searchwire.SearchQueryMax)
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*) from search_records t where t.id = $1::uuid`, cut.ID).Scan(&size); err != nil {
@@ -1502,10 +1504,10 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the search whose keyword read finds hits answered %d %s, want 200", answer.Code, answer.Body.String())
 		}
-		if result := decodeBody[displaymodel.SearchResponse](t, answer); result.Degraded != contracts.SearchDegradedMeaningTimeout ||
+		if result := decodeBody[displaymodel.SearchResponse](t, answer); result.Degraded != searchwire.SearchDegradedMeaningTimeout ||
 			len(result.Results) != 1 || result.Results[0].ID != issue.Key {
 			t.Fatalf("the search whose keyword read finds hits answered degraded %q and %+v, want %s and %s",
-				result.Degraded, result.Results, contracts.SearchDegradedMeaningTimeout, issue.Key)
+				result.Degraded, result.Results, searchwire.SearchDegradedMeaningTimeout, issue.Key)
 		}
 		requireRecord(t, record, searchOutcomeOK, http.StatusOK, append(slices.Clone(fellBack),
 			searchStep{Name: searchStepPostMarks, Outcome: searchOutcomeOK}, searchStep{Name: searchStepDisplay, Outcome: searchOutcomeOK}))

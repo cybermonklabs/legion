@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // A past-time answer of a route says which cut it answers, and which members it leaves out
@@ -64,15 +64,15 @@ func isArrayIndex(segment string) bool {
 }
 
 // WriteHeaders sets on header the headers of a past-time answer of route at cut, before its body:
-// Dispatch-As-Of (contracts.DispatchAsOfHeader), the cut, and, when the answer leaves out any
-// member, Dispatch-As-Of-Absent (contracts.DispatchAsOfAbsentHeader), the pointer of
+// Dispatch-As-Of (dispatchwire.DispatchAsOfHeader), the cut, and, when the answer leaves out any
+// member, Dispatch-As-Of-Absent (dispatchwire.DispatchAsOfAbsentHeader), the pointer of
 // AbsentFields that holds each member (AbsentPointer), each once (HeaderValue).
 //
 // A member that AbsentFields does not hold for route is a programming error. Then WriteHeaders
 // sets no Dispatch-As-Of-Absent and returns an error that names each such member: an answer names
 // only what the table holds for its route.
 func WriteHeaders(header http.Header, route string, cut Cut, members []string) error {
-	header.Set(contracts.DispatchAsOfHeader, cut.String())
+	header.Set(dispatchwire.DispatchAsOfHeader, cut.String())
 	if len(members) == 0 {
 		return nil
 	}
@@ -90,7 +90,7 @@ func WriteHeaders(header http.Header, route string, cut Cut, members []string) e
 		return fmt.Errorf("asof: AbsentFields holds no pointer for %s, which the answer of %s leaves out",
 			strings.Join(unheld, ", "), route)
 	}
-	header.Set(contracts.DispatchAsOfAbsentHeader, HeaderValue(pointers))
+	header.Set(dispatchwire.DispatchAsOfAbsentHeader, HeaderValue(pointers))
 	return nil
 }
 

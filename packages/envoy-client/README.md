@@ -1113,7 +1113,7 @@ neither does a build without the keyed layer, so each leaves the write unsettled
 The key decides
 only how a final answer reads; every retry goes regardless.
 Each clause holds only once every replica runs `b1c42d1d7d` (below).
-Even the run wait is far shorter than the 24 h `IdempotencyKeyTTL` (`packages/envoy/internal/contracts/generated.go`), after which Dispatch deletes a key and claims a later request under it fresh.
+Even the run wait is far shorter than the 24 h `IdempotencyKeyTTL` (`packages/envoy/dispatchwire/values_generated.go`), after which Dispatch deletes a key and claims a later request under it fresh.
 A 2xx that is no answer of Dispatch
 settles nothing from either state: one whose body is empty or not typed JSON (a captive portal's
 200 page; every Dispatch write answers JSON, or a bodiless 204 or 205), whatever key it names back,

@@ -14,10 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -891,7 +892,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 // whole holds a page of its list to 20 (includedPageMax): include=text and include=blocks on an
 // issue's or a project's artifacts, each document's text up to a MiB and its tree of blocks
 // (documentBlocks); include=body on an issue's handoffs, each body up to
-// contracts.DispatchHandoffBodyMax; and include=thread on each of the lists of asks, each
+// legionwire.DispatchHandoffBodyMax; and include=thread on each of the lists of asks, each
 // ask's replies, rewordings, answers and followers (include=blocks and include=thread by the
 // architect's rulings of 2026-11-21 on dispatch://INFRA-4071, include=blocks on test round 3). On
 // each (list, include) row, all on one store: limit=21 or limit=200 with the include is 400
@@ -1029,7 +1030,7 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", body)
 		request.Header.Set("Content-Type", bodyType)
 		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return response
@@ -1067,9 +1068,9 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 
 	seedExec(t, database, "the trigger dropped", `drop trigger dispatch_test_unreadable_author on artifact_versions`)
 	retried := upload(t, key)
-	if retried.Code != http.StatusCreated || retried.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+	if retried.Code != http.StatusCreated || retried.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "" {
 		t.Fatalf("the retry under the failed upload's key: %d (replayed %q) %s, want the upload run afresh, 201",
-			retried.Code, retried.Header().Get(contracts.IdempotencyReplayedHeader), retried.Body.String())
+			retried.Code, retried.Header().Get(dispatchwire.IdempotencyReplayedHeader), retried.Body.String())
 	}
 	answered := decodeBody[struct {
 		Artifact map[string]json.RawMessage `json:"artifact"`

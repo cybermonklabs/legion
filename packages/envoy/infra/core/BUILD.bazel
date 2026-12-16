@@ -70,6 +70,9 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/agents",
+        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

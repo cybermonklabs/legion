@@ -44,7 +44,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -749,7 +750,7 @@ func (run *statusChangeRun) because(options ...string) string {
 // changed no issue. The named issue's own step is no change of an option, so a call with no option,
 // and one whose options found nothing to change, owe no such comment.
 //
-// The list is one block, which queueIssueComment holds to contracts.DispatchBlockUnits, in the
+// The list is one block, which queueIssueComment holds to blockswire.DispatchBlockUnits, in the
 // UTF-16 units that itemblocks.Check counts. So the list writes the line of each move, counted with
 // the line feed before it, while the lines fit in that bound with room left for one more line.
 // When a line does not fit, the list stops there and its last line counts the moves it leaves out
@@ -777,7 +778,7 @@ func (run *statusChangeRun) namedComment() string {
 	units, left := 0, 0
 	for index, move := range moves {
 		line := "\n" + move.line(run.key)
-		bound := contracts.DispatchBlockUnits
+		bound := blockswire.DispatchBlockUnits
 		if index < len(moves)-1 {
 			bound -= room
 		}

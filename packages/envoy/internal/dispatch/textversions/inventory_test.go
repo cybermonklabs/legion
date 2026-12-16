@@ -15,22 +15,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestEveryEventTypeIsSortedForTheKeywordFill holds the rules to every event type there is: each
-// member of contracts.DispatchEventTypes, the DispatchEvent union of packages/contracts, either
+// member of eventswire.DispatchEventTypes, the DispatchEvent union of packages/contracts, either
 // can start a version (versionRules) or changes no searchable text (unchangingTypes), and is in
 // exactly one of the two; neither list names a type the union lacks; and each type production's
 // log holds (testdata/production_event_types.txt, written by `testdata/capture.sh types`) is a
 // member of the union, so the fill meets no event of a type the rules were never sorted for.
 func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
 	t.Parallel()
-	members := make(map[string]bool, len(contracts.DispatchEventTypes))
+	members := make(map[string]bool, len(eventswire.DispatchEventTypes))
 	var neither, both []string
-	for _, typ := range contracts.DispatchEventTypes {
+	for _, typ := range eventswire.DispatchEventTypes {
 		members[typ] = true
 		_, starts := versionRules[typ]
 		_, unchanging := unchangingTypes[typ]
@@ -62,18 +63,18 @@ func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
 
 	if len(neither) > 0 {
 		t.Errorf("%d of the %d event types are in neither versionRules nor unchangingTypes: %s",
-			len(neither), len(contracts.DispatchEventTypes), strings.Join(neither, ", "))
+			len(neither), len(eventswire.DispatchEventTypes), strings.Join(neither, ", "))
 	}
 	if len(both) > 0 {
 		t.Errorf("%d event types are in both versionRules and unchangingTypes: %s",
 			len(both), strings.Join(both, ", "))
 	}
 	if len(strays) > 0 {
-		t.Errorf("the rules name %d types that are no member of contracts.DispatchEventTypes: %s",
+		t.Errorf("the rules name %d types that are no member of eventswire.DispatchEventTypes: %s",
 			len(strays), strings.Join(strays, ", "))
 	}
 	if len(unknown) > 0 {
-		t.Errorf("production's log holds %d event types that contracts.DispatchEventTypes lacks: %s",
+		t.Errorf("production's log holds %d event types that eventswire.DispatchEventTypes lacks: %s",
 			len(unknown), strings.Join(unknown, ", "))
 	}
 }

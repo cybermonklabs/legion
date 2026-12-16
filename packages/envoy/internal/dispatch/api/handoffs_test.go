@@ -11,7 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -157,24 +159,24 @@ func TestHandoffBodyReadsBackExactlyAsWritten(t *testing.T) {
 	}
 }
 
-// The body cap is contracts.DispatchHandoffBodyMax bytes: a body of exactly that many is
+// The body cap is legionwire.DispatchHandoffBodyMax bytes: a body of exactly that many is
 // recorded, one byte more is 413 CAP_EXCEEDED naming the cap, and so is a request far past it.
 func TestHandoffBodyCapIsEnforcedInBytes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Handoff cap", "spec")
 	wrapper := len(`{"a":""}`)
-	atCap := `{"a":"` + strings.Repeat("x", contracts.DispatchHandoffBodyMax-wrapper) + `"}`
+	atCap := `{"a":"` + strings.Repeat("x", legionwire.DispatchHandoffBodyMax-wrapper) + `"}`
 	if recordedHandoff(t, handler, issue.Key, "review", atCap).Version != 1 {
 		t.Fatal("a body at the cap was not version 1")
 	}
 	for name, body := range map[string]string{
-		"one byte over":        `{"a":"` + strings.Repeat("x", contracts.DispatchHandoffBodyMax-wrapper+1) + `"}`,
-		"past the request cap": `{"a":"` + strings.Repeat("<", 2*contracts.DispatchHandoffBodyMax) + `"}`,
+		"one byte over":        `{"a":"` + strings.Repeat("x", legionwire.DispatchHandoffBodyMax-wrapper+1) + `"}`,
+		"past the request cap": `{"a":"` + strings.Repeat("<", 2*legionwire.DispatchHandoffBodyMax) + `"}`,
 	} {
 		response := postHandoff(t, handler, issue.Key, "review", body)
 		if response.Code != http.StatusRequestEntityTooLarge || responseCode(t, response) != "CAP_EXCEEDED" ||
-			!strings.Contains(response.Body.String(), fmt.Sprint(contracts.DispatchHandoffBodyMax)) {
+			!strings.Contains(response.Body.String(), fmt.Sprint(legionwire.DispatchHandoffBodyMax)) {
 			t.Fatalf("%s: status=%d body=%.300s, want 413 CAP_EXCEEDED naming the cap", name, response.Code, response.Body.String())
 		}
 	}
@@ -385,13 +387,13 @@ func TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion(t *testing.T) 
 	if repeat.Code != first.Code || repeat.Body.String() != first.Body.String() {
 		t.Fatalf("repeat = %d %s, want the first answer %d %s", repeat.Code, repeat.Body.String(), first.Code, first.Body.String())
 	}
-	if replayed := repeat.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "?1" {
-		t.Fatalf("repeat's %s = %q, want ?1: the key answered it, the handler did not run again", contracts.IdempotencyReplayedHeader, replayed)
+	if replayed := repeat.Header().Get(dispatchwire.IdempotencyReplayedHeader); replayed != "?1" {
+		t.Fatalf("repeat's %s = %q, want ?1: the key answered it, the handler did not run again", dispatchwire.IdempotencyReplayedHeader, replayed)
 	}
 	reused := write(spilledHandoff("rewritten"))
-	if reused.Code != http.StatusUnprocessableEntity || responseCode(t, reused) != contracts.IdempotencyKeyReused {
+	if reused.Code != http.StatusUnprocessableEntity || responseCode(t, reused) != dispatchwire.IdempotencyKeyReused {
 		t.Fatalf("a changed handoff under the key: status=%d body=%.300s, want 422 %s",
-			reused.Code, reused.Body.String(), contracts.IdempotencyKeyReused)
+			reused.Code, reused.Body.String(), dispatchwire.IdempotencyKeyReused)
 	}
 
 	listed := decodeBody[[]model.HandoffSummary](t, sessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/handoffs", nil))
@@ -431,9 +433,9 @@ func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	}
 	repeat := write()
 	if repeat.Code != first.Code || repeat.Body.String() != first.Body.String() ||
-		repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		repeat.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "?1" {
 		t.Fatalf("repeat = %d %s replayed=%q, want the first answer %d %s replayed",
-			repeat.Code, repeat.Body.String(), repeat.Header().Get(contracts.IdempotencyReplayedHeader), first.Code, first.Body.String())
+			repeat.Code, repeat.Body.String(), repeat.Header().Get(dispatchwire.IdempotencyReplayedHeader), first.Code, first.Body.String())
 	}
 	latest := decodeBody[model.Handoff](t, sessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/handoffs/implement/latest", nil))
 	if latest.Version != 1 || latest.Body != body {
@@ -474,7 +476,7 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 		},
 		{
 			name: "a repeat while its first write runs, past a megabyte and inside the limit", key: "held",
-			size: handoffRequestLimit - 1, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight,
+			size: handoffRequestLimit - 1, status: http.StatusConflict, code: dispatchwire.IdempotencyKeyInFlight,
 			wantRead: handoffRequestLimit - 1,
 		},
 	} {
@@ -483,7 +485,7 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, target, sent)
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Bearer agent-token")
-			request.Header.Set(contracts.IdempotencyKeyHeader, early.key)
+			request.Header.Set(dispatchwire.IdempotencyKeyHeader, early.key)
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 			if code, _ := refusalOf(t, response); response.Code != early.status || code != early.code {

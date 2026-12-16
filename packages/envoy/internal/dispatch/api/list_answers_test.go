@@ -12,9 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -51,7 +52,7 @@ func listRead(t *testing.T, handler http.Handler, target string, options listRea
 		request.Header.Set("If-None-Match", options.etag)
 	}
 	if options.timed {
-		request.Header.Set(contracts.DispatchTimingHeader, "1")
+		request.Header.Set(dispatchwire.DispatchTimingHeader, "1")
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -183,7 +184,7 @@ func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
 	ids := [2]string{}
 	for i, response := range []*httptest.ResponseRecorder{first, again} {
 		result := response.Result()
-		values := result.Header.Values(contracts.DispatchTimingIDHeader)
+		values := result.Header.Values(dispatchwire.DispatchTimingIDHeader)
 		defer result.Body.Close()
 		if len(values) != 1 {
 			t.Fatalf("status %d timing headers = %q, want one", response.Code, values)

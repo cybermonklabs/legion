@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,11 +13,12 @@ import (
 	"testing"
 	"time"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,11 +50,11 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 	if f.searches != "" {
 		hits, err := request.Search(ctx, f.searches)
 		if err != nil {
-			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+			return emit(going.Fault(goingwire.GoingErrorAnswerFailed))
 		}
 		bodies, err := request.Bodies(ctx, hits)
 		if err != nil {
-			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+			return emit(going.Fault(goingwire.GoingErrorAnswerFailed))
 		}
 		f.mu.Lock()
 		f.hits, f.bodies = hits, bodies
@@ -216,8 +218,8 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if run.ID == "" || run.Words != "when do the pelicans arrive?" || run.Project != "GOI" {
 		t.Fatalf("the POST answered %+v, want the stored run of that question", run)
 	}
-	if window := run.EndsAt.Sub(run.CreatedAt); window != contracts.GoingRunWindow {
-		t.Errorf("the run's window is %v, want %v", window, contracts.GoingRunWindow)
+	if window := run.EndsAt.Sub(run.CreatedAt); window != goingwire.GoingRunWindow {
+		t.Errorf("the run's window is %v, want %v", window, goingwire.GoingRunWindow)
 	}
 	recorded, err := rig.server.readGoingRequest(context.Background(), run.ID)
 	if err != nil {
@@ -262,7 +264,7 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 }
 
 // The question itself is held to its bounds: blank words are no question, and a question past
-// contracts.GoingWordsMax is refused as search refuses a query past its own cap. Neither records
+// goingwire.GoingWordsMax is refused as search refuses a query past its own cap. Neither records
 // a run.
 func TestGoingRequestRefusesAQuestionItCannotAsk(t *testing.T) {
 	t.Parallel()
@@ -279,10 +281,10 @@ func TestGoingRequestRefusesAQuestionItCannotAsk(t *testing.T) {
 			}
 		})
 	}
-	for name, over := range overCapCases(contracts.GoingWordsMax) {
+	for name, over := range overCapCases(goingwire.GoingWordsMax) {
 		t.Run("words "+name, func(t *testing.T) {
 			response := rig.ask(t, "alice", map[string]any{"words": over.text})
-			assertCapExceeded(t, "ask", response, "words", over.length, contracts.GoingWordsMax, "")
+			assertCapExceeded(t, "ask", response, "words", over.length, goingwire.GoingWordsMax, "")
 		})
 	}
 
@@ -524,7 +526,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if _, err := ending.Exec(ctx, `
 		insert into going_events (request_id, sequence, name, data)
 		values ($1::uuid, 3, $2, '{"items":0,"words":2}'::jsonb)
-	`, run.ID, contracts.GoingEventEnd); err != nil {
+	`, run.ID, dispatchwire.GoingEventEnd); err != nil {
 		t.Fatalf("store the ending: %v", err)
 	}
 	// The stream's second poll, on that one connection: its batch runs the frames read, which
@@ -572,7 +574,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		}
 		return armed, false
 	})
-	want := "id: 3\nevent: " + contracts.GoingEventEnd + "\ndata: {\"items\":0,\"words\":2}\n\n"
+	want := "id: 3\nevent: " + dispatchwire.GoingEventEnd + "\ndata: {\"items\":0,\"words\":2}\n\n"
 	if got := sink.text(); got != want {
 		t.Fatalf("the stream wrote %q, want the ending %q: the frame a run ended on reaches the reader waiting for it", got, want)
 	}
@@ -657,7 +659,7 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("stream: status=%d body=%s", response.Code, response.Body.String())
 	}
-	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", dispatchwire.GoingEventError, goingwire.GoingErrorAnswerDidNotArrive)
 	if response.Body.String() != want {
 		t.Fatalf("the stream wrote %q, want the deadline's error %q", response.Body.String(), want)
 	}
@@ -665,7 +667,7 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stored ending: %v", err)
 	}
-	if stored.Sequence != 1 || stored.Event.Name != contracts.GoingEventError {
+	if stored.Sequence != 1 || stored.Event.Name != dispatchwire.GoingEventError {
 		t.Fatalf("the record holds %+v, want the deadline's error stored as the run's one ending", stored)
 	}
 	if again := rig.stream(t, id, "alice", ""); again.Body.String() != want {
@@ -710,12 +712,12 @@ func TestGoingRequestWithNoModelConfiguredStreamsThatFault(t *testing.T) {
 	}
 	run := decodeBody[askedRun](t, response)
 	if frames := rig.awaitTerminal(t, run.ID); len(frames) != 1 ||
-		frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
+		frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, dispatchwire.GoingEventError, goingwire.GoingErrorNoModelConfigured) {
 		t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)
 	}
 
 	stream := rig.stream(t, run.ID, "alice", "")
-	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, contracts.GoingErrorNoModelConfigured)
+	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", dispatchwire.GoingEventError, goingwire.GoingErrorNoModelConfigured)
 	if stream.Code != http.StatusOK || stream.Body.String() != want {
 		t.Fatalf("the stream wrote %q (status %d), want %q", stream.Body.String(), stream.Code, want)
 	}
@@ -787,7 +789,7 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 	if response.Code != http.StatusOK {
 		t.Fatalf("the going run asked under the owner %s answers %d to the same token's canonical owner %s, want 200", stored, response.Code, owner)
 	}
-	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, contracts.GoingErrorNoModelConfigured)
+	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", dispatchwire.GoingEventError, goingwire.GoingErrorNoModelConfigured)
 	if response.Body.String() != want {
 		t.Fatalf("the stream wrote %q, want the run's one frame %q", response.Body.String(), want)
 	}
@@ -907,7 +909,7 @@ func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(goi
 		c.failed = err
 		close(c.opened)
 	}
-	return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+	return emit(going.Fault(goingwire.GoingErrorAnswerFailed))
 }
 
 // The run the POST detaches reads the store on a connection mark of its own and never on the

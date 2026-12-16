@@ -41,10 +41,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -541,7 +542,7 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 		sending.Header.Set("Authorization", "Bearer "+request.As.Token)
 	}
 	if key := cmp.Or(key, request.Key); key != "" {
-		sending.Header.Set(contracts.IdempotencyKeyHeader, key)
+		sending.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 	}
 	return sending
 }

@@ -21,7 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -268,8 +269,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	searchwire.SearchTotalCap, searchwire.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
+	searchDefaultLimit, searchwire.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
 type searchResultsV2Query struct {

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -229,10 +231,10 @@ func (w *asOfThreadWorld) readTreesAt(t *testing.T, target string, cut asof.Cut)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s with trees as of the cut: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
-		t.Fatalf("GET %s with trees as of the cut: %s is %q, want the cut %s", target, contracts.DispatchAsOfHeader, named, cut)
+	if named := response.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut.String() {
+		t.Fatalf("GET %s with trees as of the cut: %s is %q, want the cut %s", target, dispatchwire.DispatchAsOfHeader, named, cut)
 	}
-	return decodeAsOfAnswer(t, target, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
+	return decodeAsOfAnswer(t, target, response), absentPointers(response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader))
 }
 
 // elementWhere is the index of the first element of the array list whose member key is value,

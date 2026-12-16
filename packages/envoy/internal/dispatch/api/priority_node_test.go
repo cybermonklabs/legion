@@ -20,9 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -455,7 +458,7 @@ func assertPriorityKeywordID(t *testing.T, keyword, namedTitle string, hashed ma
 }
 
 // TestPriorityTitleAndIDAreBounded reads the two bounds a priority write holds its text to. The
-// title is at most contracts.IssueTitleMax, as an issue title is, on a create and a rename alike.
+// title is at most issueswire.IssueTitleMax, as an issue title is, on a create and a rename alike.
 // The id is at most priorityIDMax: it is a btree key, so an id with no bound reached the insert
 // and failed it as a 500. Each is refused 400 PRIORITY_INPUT naming its bound, and a refused
 // write leaves the store as it was. An id derived from a longer title is cut to the bound, so
@@ -476,18 +479,18 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	}
 
 	// A title at the bound is written, and one past it is refused on a create and a rename.
-	atLimit := strings.Repeat("a", contracts.IssueTitleMax)
+	atLimit := strings.Repeat("a", issueswire.IssueTitleMax)
 	made := createTestPriority(t, handler, map[string]any{"id": "long-title", "title": "  " + atLimit + "  "}, "alice")
 	if made.Title != atLimit {
-		t.Fatalf("the created title is %d characters, want the %d it was sent without its spaces", len(made.Title), contracts.IssueTitleMax)
+		t.Fatalf("the created title is %d characters, want the %d it was sent without its spaces", len(made.Title), issueswire.IssueTitleMax)
 	}
 	overTitle := atLimit + "a"
 	refuse("a create whose title is past the bound", dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
-		map[string]any{"id": "longer-title", "title": overTitle}, "alice"), contracts.IssueTitleMax)
+		map[string]any{"id": "longer-title", "title": overTitle}, "alice"), issueswire.IssueTitleMax)
 	refuse("a rename past the bound", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/long-title",
-		map[string]any{"title": overTitle}, "alice"), contracts.IssueTitleMax)
+		map[string]any{"title": overTitle}, "alice"), issueswire.IssueTitleMax)
 	if got := readTestPriority(t, handler, "long-title"); got.Title != atLimit {
-		t.Fatalf("the refused rename left a title of %d characters, want the %d it had", len(got.Title), contracts.IssueTitleMax)
+		t.Fatalf("the refused rename left a title of %d characters, want the %d it had", len(got.Title), issueswire.IssueTitleMax)
 	}
 
 	// An id at the bound is written. One past it and one far past the btree's own bound are each
@@ -552,9 +555,9 @@ func refuseScopedCredentials(t *testing.T) {
 		"id": "written-by-nobody", "title": "Written by nobody",
 	}))
 	nobodyCode, nobodyText := refusalOf(t, nobody)
-	if nobody.Code != http.StatusForbidden || nobodyCode != contracts.DispatchSignInRequired {
+	if nobody.Code != http.StatusForbidden || nobodyCode != dispatchwire.DispatchSignInRequired {
 		t.Fatalf("a priority write under a token naming a service and no person: status=%d code=%s error=%q, want 403 %s",
-			nobody.Code, nobodyCode, nobodyText, contracts.DispatchSignInRequired)
+			nobody.Code, nobodyCode, nobodyText, dispatchwire.DispatchSignInRequired)
 	}
 	if !strings.Contains(nobodyText, brokerTestService) || !strings.Contains(nobodyText, "agent-secrets login") {
 		t.Fatalf("the refusal %q names neither the service nor the command that signs a person in", nobodyText)

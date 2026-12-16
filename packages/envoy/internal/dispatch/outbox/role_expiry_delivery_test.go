@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -739,7 +741,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 			forward bool
 			failure string
 		}{
-			{"the forward may have reached the holder", true, contracts.KeptForwardUnconfirmedCause},
+			{"the forward may have reached the holder", true, dispatchwire.KeptForwardUnconfirmedCause},
 			{"no forward was claimed", false, "The Envoy listener kept this message for the role, and no session took it before the listener dropped it."},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {

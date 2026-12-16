@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -234,8 +235,8 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 		if got, held := decodeBody[map[string]any](t, response)["pull_request"]; held {
 			t.Errorf("the issue read at the cut carries pull_request %v, want no field", got)
 		}
-		if absent := response.Header().Get(contracts.DispatchAsOfAbsentHeader); !slices.Contains(absentPointers(absent), "/pull_request") {
-			t.Errorf("%s = %q, want it to name /pull_request", contracts.DispatchAsOfAbsentHeader, absent)
+		if absent := response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader); !slices.Contains(absentPointers(absent), "/pull_request") {
+			t.Errorf("%s = %q, want it to name /pull_request", dispatchwire.DispatchAsOfAbsentHeader, absent)
 		}
 		wantPullRequest(t, handler, key, repo, number, "open", url)
 	})

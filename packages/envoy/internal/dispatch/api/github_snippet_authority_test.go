@@ -14,7 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -211,7 +212,7 @@ func TestGitHubSnippetPublicAnswerMakesNoPrivateProof(t *testing.T) {
 		response := rig.response(t, process, "alice", snippetCommit, "main.go")
 		answer, _ := snippetAnswer(t, response)
 		requireLines(t, answer, snippetCommit, 10, 12)
-		if response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get(contracts.GitHubSnippetRepositoryIDHeader) != "3130" || response.Header().Get(contracts.GitHubSnippetValidityMSHeader) == "" {
+		if response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get(githubwire.GitHubSnippetRepositoryIDHeader) != "3130" || response.Header().Get(githubwire.GitHubSnippetValidityMSHeader) == "" {
 			t.Fatalf("missing authority headers: %v", response.Header())
 		}
 	}

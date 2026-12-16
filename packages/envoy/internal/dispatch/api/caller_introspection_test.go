@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -361,9 +362,9 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	mux.Handle(name, handler)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
-	if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) || response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+	if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) || response.Header().Get(dispatchwire.DispatchAsOfHeader) != "" {
 		t.Errorf("%s answered %d %s, handler saw cuts %q, %s header %q; want one handler run with no cut and 204",
 			name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs,
-			contracts.DispatchAsOfHeader, response.Header().Get(contracts.DispatchAsOfHeader))
+			dispatchwire.DispatchAsOfHeader, response.Header().Get(dispatchwire.DispatchAsOfHeader))
 	}
 }

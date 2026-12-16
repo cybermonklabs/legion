@@ -20,10 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
+
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1379,19 +1383,19 @@ func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
 		entry, _ = changed[0].(map[string]any)
 	}
 	parent, hasParent := entry["parent"]
-	if inFlight.Code != http.StatusConflict || body["code"] != contracts.IdempotencyKeyInFlight || len(changed) != 1 ||
+	if inFlight.Code != http.StatusConflict || body["code"] != dispatchwire.IdempotencyKeyInFlight || len(changed) != 1 ||
 		entry["key"] != named || entry["status"] != "todo" || !hasParent || parent != nil {
 		t.Errorf("%s answered %d %s, want %d %s with changed the one entry of %s's own step, at todo with parent null",
-			held, inFlight.Code, inFlight.Body.String(), http.StatusConflict, contracts.IdempotencyKeyInFlight, named)
+			held, inFlight.Code, inFlight.Body.String(), http.StatusConflict, dispatchwire.IdempotencyKeyInFlight, named)
 	}
 	if first := resume(); first.Code != http.StatusOK {
 		t.Fatalf("the first run answered %d %s once it went on, want 200", first.Code, first.Body.String())
 	}
 	other := statusChangeOf(named, map[string]any{"status": "backlog", "include_children": true})
 	requireEmptyChanged(t, other.String()+" under the first call's key", rig.keyedStatusChange(t, other, key),
-		http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused)
+		http.StatusUnprocessableEntity, dispatchwire.IdempotencyKeyReused)
 	requireEmptyChanged(t, write.String()+" under a malformed key", rig.keyedStatusChange(t, write, "not a key!"),
-		http.StatusBadRequest, contracts.IdempotencyKeyInvalid)
+		http.StatusBadRequest, dispatchwire.IdempotencyKeyInvalid)
 }
 
 // TestARefusalBeforeTheKeyedLayerAnswersChanged: a refusal by a layer register puts outside the
@@ -1424,7 +1428,7 @@ func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
 	}
 	pressedByAnother := func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		request := withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson)
-		request.Header.Set(contracts.DispatchLoginHeader, "someone-else@d.example")
+		request.Header.Set(identitywire.DispatchLoginHeader, "someone-else@d.example")
 		return rig.serve(request)
 	}
 	changePath, patchPath := "/api/v1/issues/"+named+"/status-change", "/api/v1/issues/"+named
@@ -1434,9 +1438,9 @@ func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"a read-only token", broker(readOnly), http.StatusForbidden, contracts.DispatchReadOnlyToken},
-		{"a broker token that names no person", broker(serviceOnly), http.StatusForbidden, contracts.DispatchSignInRequired},
-		{"a write pressed by another person", pressedByAnother, http.StatusConflict, contracts.DispatchLoginChanged},
+		{"a read-only token", broker(readOnly), http.StatusForbidden, dispatchwire.DispatchReadOnlyToken},
+		{"a broker token that names no person", broker(serviceOnly), http.StatusForbidden, dispatchwire.DispatchSignInRequired},
+		{"a write pressed by another person", pressedByAnother, http.StatusConflict, dispatchwire.DispatchLoginChanged},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			change := refused.send(t, http.MethodPost, changePath, map[string]any{"status": "done"})
@@ -1527,9 +1531,9 @@ func TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead(t *testing.T) {
 		rig.renewHeldLease(t, key, beforeTake)
 		inFlight := rig.keyedStatusChange(t, write, key)
 		expect(t, write.String()+" again while the first run holds the key", inFlight, http.StatusConflict,
-			wantRefusal(contracts.IdempotencyKeyInFlight, fmt.Sprintf(
+			wantRefusal(dispatchwire.IdempotencyKeyInFlight, fmt.Sprintf(
 				"the first request under %s %q is still running; this one was not run: ask again under the same key",
-				contracts.IdempotencyKeyHeader, key), namedStep))
+				dispatchwire.IdempotencyKeyHeader, key), namedStep))
 		requireNoLabel(t, "the KEY_IN_FLIGHT", inFlight)
 		first := resume()
 		expect(t, write.String(), first, http.StatusOK, want)
@@ -2045,7 +2049,7 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 
 // repeatRig is a status change rig, the rule on, whose keyed calls a test stops as a process that
 // died leaves them: a stopped holder never renews its lease, and the test lapses it itself (lapse).
-// The lease is the product's (contracts.IdempotencyLease, on the database's clock): just before a
+// The lease is the product's (dispatchwire.IdempotencyLease, on the database's clock): just before a
 // repeat that must meet a held run, the test checks the leased_at the run's take wrote against the
 // database's clock before that take (clockBeforeTake) and renews it at now() (renewHeldLease), as
 // TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed does (requestKeyLeasedAt, then
@@ -2371,8 +2375,8 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	if count := fmt.Sprintf("- and %d more, each with a comment of its own", len(all)-listed); lines[listed] != count {
 		t.Errorf("the last line of the list is %q, want %q", lines[listed], count)
 	}
-	if units := itemblocks.Units16(blocks[1].Text); units < contracts.DispatchBlockUnits-200 {
-		t.Errorf("the list is %d units, want it to stop close to the bound of %d", units, contracts.DispatchBlockUnits)
+	if units := itemblocks.Units16(blocks[1].Text); units < blockswire.DispatchBlockUnits-200 {
+		t.Errorf("the list is %d units, want it to stop close to the bound of %d", units, blockswire.DispatchBlockUnits)
 	}
 
 	// A list that holds every move counts none. namedComment is the comment as storedComments
@@ -2526,7 +2530,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		cutOff := make(chan *httptest.ResponseRecorder, 1)
 		go func() { cutOff <- rig.keyedStatusChange(t, write, key) }()
 		testwait.Receive(t, "the run to commit its first step", reached)
-		bound := start.Add(contracts.IdempotencyRunLimit)
+		bound := start.Add(dispatchwire.IdempotencyRunLimit)
 		rig.clock.AwaitArmedAt(t, "the run's bound", bound)
 		rig.clock.Set(bound)
 		if cut := testwait.Receive(t, "the cut-off run's answer", cutOff); cut.Code < http.StatusInternalServerError {
@@ -2626,9 +2630,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if held := rig.keyRow(t, key); held.attempt != 2 || !held.point.Finished {
 			t.Errorf("the key holds attempt %d and the point %+v, want attempt 2, marked", held.attempt, held.point)
 		}
-		if stopped := resume(); stopped.Code != http.StatusConflict || refusalCode(stopped.Body.Bytes()) != contracts.IdempotencyKeyInFlight {
+		if stopped := resume(); stopped.Code != http.StatusConflict || refusalCode(stopped.Body.Bytes()) != dispatchwire.IdempotencyKeyInFlight {
 			t.Errorf("the stopped run went on and answered %d %s, want 409 %s: its mark found the key taken over",
-				stopped.Code, stopped.Body.String(), contracts.IdempotencyKeyInFlight)
+				stopped.Code, stopped.Body.String(), dispatchwire.IdempotencyKeyInFlight)
 		}
 		again := rig.keyedStatusChange(t, write, key)
 		requireStatusChange(t, write.String()+" repeated again", again, http.StatusOK, want)
@@ -2921,8 +2925,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		resume := rig.stopAfterStep(t, write, key, 0)
 		rig.renewHeldLease(t, key, beforeTake)
 		repeat := rig.keyedStatusChange(t, write, key)
-		if repeat.Code != http.StatusConflict || refusalCode(repeat.Body.Bytes()) != contracts.IdempotencyKeyInFlight {
-			t.Errorf("a repeat inside the lease answered %d %s, want 409 %s", repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyInFlight)
+		if repeat.Code != http.StatusConflict || refusalCode(repeat.Body.Bytes()) != dispatchwire.IdempotencyKeyInFlight {
+			t.Errorf("a repeat inside the lease answered %d %s, want 409 %s", repeat.Code, repeat.Body.String(), dispatchwire.IdempotencyKeyInFlight)
 		}
 		if first := resume(); first.Code != http.StatusOK {
 			t.Errorf("the first run answered %d %s once it went on, want 200", first.Code, first.Body.String())
@@ -2948,7 +2952,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			header := http.Header{}
 			header.Set("Content-Type", "application/json")
 			header.Set("X-Dispatch-User", "alice")
-			header.Set(contracts.IdempotencyKeyHeader, key)
+			header.Set(dispatchwire.IdempotencyKeyHeader, key)
 			return sendPartOfBody(t, server.Listener.Addr().String(), write.path, header, len(body), body[:5]), body
 		}
 
@@ -2993,9 +2997,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				t.Fatalf("the first run answered %d %s (%v), want its 409 refusal", first.status, first.body, first.err)
 			}
 			response, got := repeat.finish(body[5:])
-			if response.StatusCode != first.status || string(got) != first.body || response.Header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			if response.StatusCode != first.status || string(got) != first.body || response.Header.Get(dispatchwire.IdempotencyReplayedHeader) != "?1" {
 				t.Errorf("the drained repeat answered %d %s replayed %q, want the stored %d %s replayed",
-					response.StatusCode, got, response.Header.Get(contracts.IdempotencyReplayedHeader), first.status, first.body)
+					response.StatusCode, got, response.Header.Get(dispatchwire.IdempotencyReplayedHeader), first.status, first.body)
 			}
 		})
 
@@ -3012,9 +3016,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			awaitFound(t)
 			rig.lapse(t, key)
 			response, got := repeat.finish(body[5:])
-			if response.StatusCode != http.StatusConflict || refusalCode(got) != contracts.IdempotencyKeyInFlight ||
+			if response.StatusCode != http.StatusConflict || refusalCode(got) != dispatchwire.IdempotencyKeyInFlight ||
 				!strings.Contains(string(got), "ended while this one's body arrived") {
-				t.Errorf("the drained repeat answered %d %s, want 409 %s telling it to ask again", response.StatusCode, got, contracts.IdempotencyKeyInFlight)
+				t.Errorf("the drained repeat answered %d %s, want 409 %s telling it to ask again", response.StatusCode, got, dispatchwire.IdempotencyKeyInFlight)
 			}
 			requireStatusChange(t, write.String()+" retried", rig.keyedStatusChange(t, write, key), http.StatusOK, wantAnswer(
 				wantChange{named, "todo", "", seq[named], seq[named] + 1},

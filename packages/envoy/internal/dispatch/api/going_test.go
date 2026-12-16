@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,11 @@ import (
 	"testing"
 	"time"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,7 +94,7 @@ func (rig goingRig) stage(t *testing.T, requestID string, created, ends time.Tim
 	}
 }
 
-// A run records what was asked and the window it has: ends_at is contracts.GoingRunWindow past
+// A run records what was asked and the window it has: ends_at is goingwire.GoingRunWindow past
 // created_at, written by the POST and not by the process running the answer, and the row reads
 // back to whoever holds the id, on any pod. An id the record does not hold is pgx.ErrNoRows, the
 // absence its caller decides what to answer.
@@ -100,9 +102,9 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	recorded := rig.record(t, "what is going on?")
-	if window := recorded.EndsAt.Sub(recorded.CreatedAt); window != contracts.GoingRunWindow {
+	if window := recorded.EndsAt.Sub(recorded.CreatedAt); window != goingwire.GoingRunWindow {
 		t.Fatalf("the run's window is %v (created_at %v, ends_at %v), want %v",
-			window, recorded.CreatedAt, recorded.EndsAt, contracts.GoingRunWindow)
+			window, recorded.CreatedAt, recorded.EndsAt, goingwire.GoingRunWindow)
 	}
 	read, err := rig.server.readGoingRequest(context.Background(), recorded.ID)
 	if err != nil {
@@ -148,8 +150,8 @@ func TestGoingEventsAppendInSequenceAndReadAfterOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the frames after 2: %v", err)
 	}
-	if len(after) != 2 || after[0].Sequence != 3 || after[0].Event.Name != contracts.GoingEventItem ||
-		after[1].Sequence != 4 || after[1].Event.Name != contracts.GoingEventEnd {
+	if len(after) != 2 || after[0].Sequence != 3 || after[0].Event.Name != goingwire.GoingEventItem ||
+		after[1].Sequence != 4 || after[1].Event.Name != dispatchwire.GoingEventEnd {
 		t.Fatalf("the frames after 2 are %+v, want the item then the end", after)
 	}
 	data, ok := after[0].Event.Data.(json.RawMessage)
@@ -171,8 +173,8 @@ func TestGoingEventsAppendInSequenceAndReadAfterOne(t *testing.T) {
 func TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ first, second going.Event }{
-		"the answer ends, then the deadline": {going.End(12, 2), going.Fault(contracts.GoingErrorAnswerDidNotArrive)},
-		"the deadline ends, then the answer": {going.Fault(contracts.GoingErrorAnswerFailed), going.End(3, 0)},
+		"the answer ends, then the deadline": {going.End(12, 2), going.Fault(goingwire.GoingErrorAnswerDidNotArrive)},
+		"the deadline ends, then the answer": {going.Fault(goingwire.GoingErrorAnswerFailed), going.End(3, 0)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newGoingRig(t)
@@ -224,7 +226,7 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 	rig := newGoingRig(t)
 	ctx := context.Background()
 	run := rig.record(t, "is it over?")
-	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.Fault(contracts.GoingErrorAnswerFailed)); err != nil {
+	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.Fault(goingwire.GoingErrorAnswerFailed)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 	ended := rig.frames(t, run.ID)
@@ -275,7 +277,7 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	if err := sweepGoingRequests(ctx, rig.database.Pool, &cut); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	deadline := fmt.Sprintf(`2 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+	deadline := fmt.Sprintf(`2 %s {"code":%q}`, dispatchwire.GoingEventError, goingwire.GoingErrorAnswerDidNotArrive)
 	swept := rig.frames(t, abandoned.ID)
 	if len(swept) != 2 || swept[1] != deadline {
 		t.Fatalf("the swept run holds %v, want its own frame and %s", swept, deadline)
@@ -326,7 +328,7 @@ func TestTheGoingSweepEndsARunOverdueByMoreThanADay(t *testing.T) {
 	if err := sweepGoingRequests(ctx, rig.database.Pool, nil); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	deadline := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+	deadline := fmt.Sprintf(`1 %s {"code":%q}`, dispatchwire.GoingEventError, goingwire.GoingErrorAnswerDidNotArrive)
 	if frames := rig.frames(t, older.ID); len(frames) != 1 || frames[0] != deadline {
 		t.Fatalf("run %s, past its deadline by %v, holds %v after the sweep, want the deadline's ending %s",
 			older.ID, overdueBy, frames, deadline)
@@ -351,14 +353,14 @@ func TestTheNextFrameReadsTwoIndexProbes(t *testing.T) {
 	rig := newGoingRig(t)
 	ctx := context.Background()
 	run := rig.record(t, "how many frames does this read?")
-	custom := planWithoutSeqScans(t, rig.database, goingNextFrame, run.ID, contracts.GoingEventText, []byte(`{"text":"a"}`))
+	custom := planWithoutSeqScans(t, rig.database, goingNextFrame, run.ID, goingwire.GoingEventText, []byte(`{"text":"a"}`))
 	connection, err := rig.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plan: %v", err)
 	}
 	defer connection.Release()
 	generic := explaintest.GenericPlan(t, ctx, connection, "going_next_frame", goingNextFrame,
-		[]string{"text", "text", "jsonb"}, []string{"'" + run.ID + "'", "'" + contracts.GoingEventText + "'", `'{"text":"a"}'`},
+		[]string{"text", "text", "jsonb"}, []string{"'" + run.ID + "'", "'" + goingwire.GoingEventText + "'", `'{"text":"a"}'`},
 		"set local enable_seqscan = off")
 	for _, planned := range []struct {
 		name string
@@ -401,7 +403,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	if _, state, err := rig.server.readGoingStream(context.Background(), abandoned.ID, 0); err != nil || state.Terminal == 0 {
 		t.Fatalf("after a maintenance pass the abandoned run reads %+v (%v), want it ended", state, err)
 	}
-	deadline := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+	deadline := fmt.Sprintf(`1 %s {"code":%q}`, dispatchwire.GoingEventError, goingwire.GoingErrorAnswerDidNotArrive)
 	if frames := rig.frames(t, abandoned.ID); len(frames) != 1 || frames[0] != deadline {
 		t.Fatalf("the maintenance pass left %v, want %s", frames, deadline)
 	}
@@ -463,7 +465,7 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 		t.Fatal("the sweep did not finish within 30s of the delete committing")
 	}
 
-	ending := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+	ending := fmt.Sprintf(`1 %s {"code":%q}`, dispatchwire.GoingEventError, goingwire.GoingErrorAnswerDidNotArrive)
 	if frames := rig.frames(t, overdue.ID); len(frames) != 1 || frames[0] != ending {
 		t.Fatalf("the run read after the deleted one holds %v, want %s", frames, ending)
 	}
@@ -480,7 +482,7 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 		t.Fatalf("run %s, two hours old, reads its row (%v) after the sweep, want it removed", stale.ID, err)
 	}
 	if values := runFrameValues(t, rig.database, stale.ID); len(values) != 1 || values[0].Sequence != 1 ||
-		values[0].Name != contracts.GoingEventError {
+		values[0].Name != dispatchwire.GoingEventError {
 		t.Fatalf("run %s, two hours old, holds the frame values %+v after the sweep, want its ending at sequence 1 kept", stale.ID, values)
 	}
 
@@ -489,7 +491,7 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	if _, err := appendGoingEvent(ctx, rig.database.Pool, nobodys, going.Text("to nobody")); !errors.Is(err, errGoingRunGone) {
 		t.Fatalf("a frame of a run nobody recorded: %v, want %v", err, errGoingRunGone)
 	}
-	if _, err := endGoingRun(ctx, rig.database.Pool, nobodys, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); !errors.Is(err, errGoingRunGone) {
+	if _, err := endGoingRun(ctx, rig.database.Pool, nobodys, going.Fault(goingwire.GoingErrorAnswerDidNotArrive)); !errors.Is(err, errGoingRunGone) {
 		t.Fatalf("ending a run nobody recorded: %v, want %v", err, errGoingRunGone)
 	}
 	if _, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.database.Pool, graphstore.KindInteraction, nobodys); err != nil || held {

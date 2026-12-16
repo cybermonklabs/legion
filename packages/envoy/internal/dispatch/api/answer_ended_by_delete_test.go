@@ -20,7 +20,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // acceptSuggestion posts, to target, a suggestion on the document slug whose body is body,
@@ -186,7 +186,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			_, etag := commentBodyRead(t, handler, comment.ID)
 			return func(key string) *httptest.ResponseRecorder {
 				request := commentBodyPutRequest(t, comment.ID, "alice", []string{etag}, map[string]any{"body": "A census comment saved over the body read, " + phrase + "."})
-				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 				return response
@@ -225,9 +225,9 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			withdraw(first)
 
 			again := send(key)
-			if again.Code != first.Code || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			if again.Code != first.Code || again.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "?1" {
 				t.Fatalf("the repeat: status=%d %s=%q body=%s, want the first answer's %d, replayed",
-					again.Code, contracts.IdempotencyReplayedHeader, again.Header().Get(contracts.IdempotencyReplayedHeader),
+					again.Code, dispatchwire.IdempotencyReplayedHeader, again.Header().Get(dispatchwire.IdempotencyReplayedHeader),
 					again.Body.String(), first.Code)
 			}
 			if strings.Contains(again.Body.String(), phrase) {
@@ -244,8 +244,8 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				var refusal struct {
 					Code string `json:"code"`
 				}
-				if err := json.Unmarshal(again.Body.Bytes(), &refusal); err != nil || refusal.Code != contracts.IdempotencyAnswerNotKept {
-					t.Fatalf("the repeat answers %s, want %s: the key no longer holds an answer it can give", again.Body.String(), contracts.IdempotencyAnswerNotKept)
+				if err := json.Unmarshal(again.Body.Bytes(), &refusal); err != nil || refusal.Code != dispatchwire.IdempotencyAnswerNotKept {
+					t.Fatalf("the repeat answers %s, want %s: the key no longer holds an answer it can give", again.Body.String(), dispatchwire.IdempotencyAnswerNotKept)
 				}
 				return
 			}
@@ -363,9 +363,9 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 			}
 
 			again := send(key)
-			if again.Code != first.Code || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			if again.Code != first.Code || again.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "?1" {
 				t.Fatalf("the repeat: status=%d %s=%q body=%s, want the first answer's %d, replayed",
-					again.Code, contracts.IdempotencyReplayedHeader, again.Header().Get(contracts.IdempotencyReplayedHeader),
+					again.Code, dispatchwire.IdempotencyReplayedHeader, again.Header().Get(dispatchwire.IdempotencyReplayedHeader),
 					again.Body.String(), first.Code)
 			}
 			if strings.Contains(again.Body.String(), phrase) {
@@ -374,8 +374,8 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 			var refusal struct {
 				Code string `json:"code"`
 			}
-			if err := json.Unmarshal(again.Body.Bytes(), &refusal); err != nil || refusal.Code != contracts.IdempotencyAnswerNotKept {
-				t.Fatalf("the repeat answers %s, want %s: the key no longer holds an answer it can give", again.Body.String(), contracts.IdempotencyAnswerNotKept)
+			if err := json.Unmarshal(again.Body.Bytes(), &refusal); err != nil || refusal.Code != dispatchwire.IdempotencyAnswerNotKept {
+				t.Fatalf("the repeat answers %s, want %s: the key no longer holds an answer it can give", again.Body.String(), dispatchwire.IdempotencyAnswerNotKept)
 			}
 		})
 	}
@@ -716,14 +716,14 @@ func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 
 			again := send(key)
 			code, text := refusalOf(t, again)
-			if again.Code != first.Code || !replayed(again) || code != contracts.IdempotencyAnswerNotKept {
+			if again.Code != first.Code || !replayed(again) || code != dispatchwire.IdempotencyAnswerNotKept {
 				t.Fatalf("the repeat after the delete: status=%d replayed=%t body=%s, want %d %s, replayed",
-					again.Code, replayed(again), again.Body.String(), first.Code, contracts.IdempotencyAnswerNotKept)
+					again.Code, replayed(again), again.Body.String(), first.Code, dispatchwire.IdempotencyAnswerNotKept)
 			}
 			if strings.Contains(again.Body.String(), phrase) {
 				t.Fatalf("the repeat after the delete gives the deleted text %q: %s", phrase, again.Body.String())
 			}
-			ran, wroteNothing := "Dispatch ran this request", "the request wrote nothing, so it may be sent again under a new "+contracts.IdempotencyKeyHeader
+			ran, wroteNothing := "Dispatch ran this request", "the request wrote nothing, so it may be sent again under a new "+dispatchwire.IdempotencyKeyHeader
 			says, never := wroteNothing, ran
 			if row.wrote {
 				says, never = ran, wroteNothing

@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,13 +31,13 @@ import (
 // its time, and pmdoc's linear-time test holds the parser on the same runs. The `)_` ladder is the
 // linear-time comparison, held to the same growth.
 //
-// A comment, a comment edit, a message and a broadcast hold up to contracts.DispatchBlockUnits
+// A comment, a comment edit, a message and a broadcast hold up to blockswire.DispatchBlockUnits
 // characters in one block, 32,000: sixteen times 2,000, a length too short for a ladder to tell a
 // quadratic write from a linear one, since a 2,000-character `a_` comment took 51 ms on the one
 // and 56 ms on the other. That bound is laddered here ("comment a_"), a one-block `a_` comment at
 // it being the longest pathological text a caller can write outside a document; growsLinearly is
 // what holds it, so a write that stops being bounded at the block bound fails this test rather
-// than waiting for a reader to notice. An issue title is capped at 1,000 (contracts.IssueTitleMax),
+// than waiting for a reader to notice. An issue title is capped at 1,000 (issueswire.IssueTitleMax),
 // too short to ladder, so neither a title nor the duplicate check against a stored title is
 // laddered here (TestIssueTitlesAreCappedOnCreateAndRetitle holds the cap). Every one of these
 // texts is indexed through the search_text the document ladders time.
@@ -81,7 +82,7 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	// block bound is a thirty-second of the largest document rung, enough of a span for a ladder.
 	t.Run("comment a_", func(t *testing.T) {
 		const shape = "a_"
-		sizes := []int{contracts.DispatchBlockUnits / 32, contracts.DispatchBlockUnits / 4, contracts.DispatchBlockUnits}
+		sizes := []int{blockswire.DispatchBlockUnits / 32, blockswire.DispatchBlockUnits / 4, blockswire.DispatchBlockUnits}
 		growsLinearly(t, "writing a comment of `"+shape+"`", sizes, func(size int) time.Duration {
 			body := strings.Repeat(shape, size/len(shape))
 			started := time.Now()

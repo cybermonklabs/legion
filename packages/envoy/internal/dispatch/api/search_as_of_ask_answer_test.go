@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // askChangedAfterTheCut is one ask of TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut:
@@ -193,8 +193,8 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 			}
-			if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
-				t.Fatalf("GET %s: %s is %q, want the cut %s: the route answers the present", target, contracts.DispatchAsOfHeader, named, cut)
+			if named := response.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut.String() {
+				t.Fatalf("GET %s: %s is %q, want the cut %s: the route answers the present", target, dispatchwire.DispatchAsOfHeader, named, cut)
 			}
 			doc := decodeAsOfAnswer(t, target, response)
 			objects := askObjects(doc)

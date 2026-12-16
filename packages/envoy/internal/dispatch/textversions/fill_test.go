@@ -817,7 +817,7 @@ func specMarkdown(n, number int) string {
 }
 
 // rotationParagraphs is a post's body of about size bytes about region n: paragraphs of about
-// 10 KB, each a block the create route takes (under contracts.DispatchBlockUnits).
+// 10 KB, each a block the create route takes (under blockswire.DispatchBlockUnits).
 func rotationParagraphs(n, size int) string {
 	var paragraphs []string
 	for total := 0; total < size; {

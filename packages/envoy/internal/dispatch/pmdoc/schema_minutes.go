@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
 )
 
 // An API or markdown write sets or changes a `minutes` attribute only where this build creates the
-// attribute, and then only to a whole number of minutes from 1 to contracts.MinutesAttributeMax
+// attribute, and then only to a whole number of minutes from 1 to blockswire.MinutesAttributeMax
 // (minutesAttributeValue), the one bound the editor's minutes-attribute.ts holds too: a schema's
 // default (validateAttributeSchema), and a value a write sets or changes (refuseSetMinutes), are
 // refused otherwise. A write keeps a value it leaves unchanged, and may remove one. A document may
@@ -19,7 +19,7 @@ import (
 //
 // minutesAttributeRule is what a refusal of a `minutes` value says the value must be, in the words
 // the editor's minutes-attribute.ts refuses one with.
-var minutesAttributeRule = fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax)
+var minutesAttributeRule = fmt.Sprintf("must be a whole number of minutes from 1 to %d", blockswire.MinutesAttributeMax)
 
 // minutesRefusal is the refusal of a `minutes` value of attribute name that the read or the write
 // cannot take.
@@ -28,11 +28,11 @@ func minutesRefusal(name string) error {
 }
 
 // minutesAttributeValue is value as a write may set or change a `minutes` attribute: a whole
-// number of minutes from 1 to contracts.MinutesAttributeMax. coreNumber also reads the numeric
+// number of minutes from 1 to blockswire.MinutesAttributeMax. coreNumber also reads the numeric
 // representations JSON and Yjs give back; none of them changes the count.
 func minutesAttributeValue(value any) (float64, bool) {
 	n, ok := heldMinutesValue(value)
-	return n, ok && n >= 1 && n <= contracts.MinutesAttributeMax
+	return n, ok && n >= 1 && n <= blockswire.MinutesAttributeMax
 }
 
 // maxHeldMinutes is the most minutes a `minutes` attribute a document holds can count: a stored
@@ -42,7 +42,7 @@ const maxHeldMinutes = 9_007_199_254_740_991
 
 // heldMinutesValue is value as a document may hold a `minutes` attribute: a whole number of
 // minutes from 0 to maxHeldMinutes, negative zero read as zero. A count outside
-// 1..contracts.MinutesAttributeMax reads, checks and renders as that count, and a write keeps it
+// 1..blockswire.MinutesAttributeMax reads, checks and renders as that count, and a write keeps it
 // where it leaves it unchanged (refuseSetMinutes); a stored document may hold one
 // (parseStoredTypedAttributeValue).
 func heldMinutesValue(value any) (float64, bool) {
@@ -79,7 +79,7 @@ func minutesDigits(value any) string {
 // the form sets and changes sizes until it reloads. That build, which reads no size written in the
 // plain form, meets none all the same: every rendering writes a value of an attribute this build
 // cannot create as its count followed by one `m` (encodeTypedAttribute). Where this build creates
-// the attribute, a value set or changed outside 1..contracts.MinutesAttributeMax is refused as the
+// the attribute, a value set or changed outside 1..blockswire.MinutesAttributeMax is refused as the
 // parse of a write refuses any other value (parseTypedAttributeValue). whole is whether nodes are
 // the whole document the write stores over held, rather than a fragment it puts into held's
 // document (heldMinutes). held answers nil for a write that starts from nothing, and is called

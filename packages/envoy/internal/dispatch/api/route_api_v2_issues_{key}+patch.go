@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -91,7 +92,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+
-			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"404 ISSUE_NOT_FOUND.", issueswire.IssueTitleMax, issueswire.MaxIssueBlockers, issueswire.MaxIssueBlockers),
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},

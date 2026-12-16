@@ -8,13 +8,15 @@
 package main
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -93,9 +95,9 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 			t.Fatalf("the %s answered whoami %s, want it to name read: a build that resolves the token must read it as read-only", builds.previousName(), asked)
 		}
 		t.Logf("the %s answers the read-only token's whoami 200 naming read: it knows read-only tokens, so the write must answer 403 %s",
-			builds.previousName(), contracts.DispatchReadOnlyToken)
-		if write.status != http.StatusForbidden || write.code() != contracts.DispatchReadOnlyToken {
-			t.Errorf("the %s answered the comment %s, want 403 %s", builds.previousName(), write, contracts.DispatchReadOnlyToken)
+			builds.previousName(), dispatchwire.DispatchReadOnlyToken)
+		if write.status != http.StatusForbidden || write.code() != dispatchwire.DispatchReadOnlyToken {
+			t.Errorf("the %s answered the comment %s, want 403 %s", builds.previousName(), write, dispatchwire.DispatchReadOnlyToken)
 		}
 	default:
 		t.Fatalf("the %s answered the read-only token's whoami %s, want 401 (a build before read-only tokens) or 200 (one that knows them)", builds.previousName(), asked)

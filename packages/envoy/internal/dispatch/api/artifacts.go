@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"bytes"
 	"cmp"
 	"context"
@@ -22,10 +23,13 @@ import (
 	"strings"
 	"sync"
 
+	askswire "github.com/sjawhar/envoy/dispatchwire/asks"
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -311,7 +315,7 @@ func (s *server) replayUpload(buildBody func(context.Context, *http.Request, mod
 
 // errMarkdownDocumentTooLarge is the refusal of text longer than maxDocumentMarkdownBytes that an
 // upload would store as a markdown document (documentTextRefusal).
-var errMarkdownDocumentTooLarge = errorf(apicode.CapExceededTooLarge, "%s", contracts.MarkdownDocumentTooLarge)
+var errMarkdownDocumentTooLarge = errorf(apicode.CapExceededTooLarge, "%s", documentswire.MarkdownDocumentTooLarge)
 
 // documentTextRefusal is the refusal an upload makes, before its write, of the text it would store
 // as a markdown document, for the text alone, or nil: content, a JSON upload's `content` or, with
@@ -613,7 +617,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		return artifactUploadInput{}, false
 	}
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
-	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
+	sources := r.MultipartForm.Value[postswire.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
 		content:      content,
@@ -622,7 +626,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		supplied:     supplied,
 		file:         true,
-		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
+		filePicker:   slices.Equal(sources, []string{dispatchwire.DispatchFilePickerUploadSource}),
 	}, true
 }
 
@@ -1272,7 +1276,7 @@ func (s *server) storeArtifact(
 // project's document by its slug or filename, and an agent's conversation's file by its slug. A
 // retired document (model.Artifact.Retired, which docs.ArtifactColumns reads from
 // artifact_retirements, and at a cut from that table's shadow at the cut) answers as any other,
-// with Dispatch-Document-Retired (contracts.DispatchDocumentRetiredHeader) beside its body: the
+// with Dispatch-Document-Retired (documentswire.DispatchDocumentRetiredHeader) beside its body: the
 // body keeps the shape every client of a release before reads strictly, and no list of its owner's
 // documents names it, so the header is how a reader that named it learns it is retired. A
 // refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders).
@@ -1294,7 +1298,7 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
 	if artifact.Retired {
-		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+		w.Header().Set(documentswire.DispatchDocumentRetiredHeader, documentswire.DispatchDocumentRetiredValue)
 	}
 	WriteJSON(w, http.StatusOK, read)
 }
@@ -1303,7 +1307,7 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/issues/{key}/artifacts/{slug}/text and
 // GET /api/v1/projects/{key}/artifacts/{slug}/text answer, and the text the /api/v2 artifact
 // reads take for include=text (documentText), whose fields each document row carries
-// (artifactRowsV2). For a reader that sent `Dispatch-Asks: 1` (contracts.DispatchAsksHeader),
+// (artifactRowsV2). For a reader that sent `Dispatch-Asks: 1` (askswire.DispatchAsksHeader),
 // Markdown holds no server-owned attribute on any ask block (docs.TextWithAsks); for every other
 // reader it holds the kept form of them (docs.KeptText). Asks answers each ask block of it, in
 // document order: its state and answer, read from the ask. Token is the same for both. Blocks is
@@ -1319,7 +1323,7 @@ type artifactText struct {
 	// for one never deleted: the dashboard reads it with the text it admits a document by, and
 	// puts it on the document socket it opens next, where the server closes a connection that
 	// carries a lower count than the document's with a code of its own
-	// (contracts.DocumentDeletedCloseCode). It is a pointer, set by every text read of this build,
+	// (documentswire.DocumentDeletedCloseCode). It is a pointer, set by every text read of this build,
 	// so the document marks the member optional: the release before this one does not answer it,
 	// two builds serve one database while a release rolls, and a reader that finds none sends
 	// none, which the socket admits as it did before the count. The /api/v2 rows that include the
@@ -1345,7 +1349,7 @@ type artifactText struct {
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
 	// Dispatch hands a reader that sent it the answer written for one that did not.
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	w.Header().Add("Vary", askswire.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1385,7 +1389,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 }
 
 // readsAsks reports whether this request said that it reads the asks member of the text routes'
-// answer: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) and nothing else. Such a reader is
+// answer: `Dispatch-Asks: 1` (askswire.DispatchAsksHeader) and nothing else. Such a reader is
 // served markdown with none of the eight server-owned attributes on any ask block
 // (docs.TextWithAsks), which it uploads back unchanged: every reader of this build that reads asks
 // sends it, `dispatch doc-read` and the dashboard among them. A request without it, which is every
@@ -1393,7 +1397,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 // reader reads which asks are answered or resolved, and by whom (R5). Both forms answer the same
 // token. The /api/v2 artifact reads with include=text read it as the text routes do (documentText).
 func readsAsks(r *http.Request) bool {
-	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
+	return r.Header.Get(askswire.DispatchAsksHeader) == "1"
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with

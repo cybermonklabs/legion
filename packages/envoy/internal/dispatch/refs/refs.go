@@ -486,7 +486,7 @@ func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, h
 // reader falls back only for the kind it was not told about. A hundred entries of the longest
 // kind, a block (its node id, its reference and its document's uuid, about 200 bytes), is some
 // 20 KB, so a full event of four kinds stays under 100 KB: about what an event at
-// contracts.DispatchEventBodyMax already carries, and far under NATS's 1 MiB maximum payload
+// eventswire.DispatchEventBodyMax already carries, and far under NATS's 1 MiB maximum payload
 // that the outbox publishes it through. A body citing more is rare enough that carrying an
 // unbounded array on every event is the wrong trade.
 const CountedChangeLimit = 100

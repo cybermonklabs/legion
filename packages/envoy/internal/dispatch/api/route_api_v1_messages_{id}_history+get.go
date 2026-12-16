@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -17,7 +18,7 @@ var _ = declareRoute(routeDecl{
 		"GET /api/v2/messages/{id}/corrections succeeds this route. It reads the same correction history and "+
 		"uses the same session rule for direct messages. It gives 404 MESSAGE_NOT_FOUND for a missing "+
 		"message.",
-		contracts.PostHistoryPageLimit,
+		postswire.PostHistoryPageLimit,
 	),
 	Handler:   (*server).getMessageHistory,
 	Successor: successorIs(http.MethodGet, "/messages/{id}/corrections"),

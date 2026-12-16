@@ -41,7 +41,7 @@ const (
 	// Each of the two ends the batch at the first event after the first whose count would take
 	// the total past the bound, and the next batch starts at it: the first event is in the batch
 	// whatever its count, so an event that counts more than 2 MB alone is a batch alone. Neither
-	// counts the title an artifact.version's row carries forward, at most contracts.IssueTitleMax
+	// counts the title an artifact.version's row carries forward, at most issueswire.IssueTitleMax
 	// (about 3 KB) a row. The bytes counted bound each statement of the batch (statementTimeout).
 	// A full batch measured 0.6 to 1.3 s.
 	batchEvents = 500

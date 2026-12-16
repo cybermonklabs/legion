@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -37,7 +38,7 @@ func TestAPlainSearchOfThePresentCostsElevenRoundTrips(t *testing.T) {
 		embedder *fakeEmbedder
 		degraded string
 	}{
-		{"keywords, no embedder", nil, contracts.SearchDegradedEmbedderUnavailable},
+		{"keywords, no embedder", nil, searchwire.SearchDegradedEmbedderUnavailable},
 		{"meaning", &fakeEmbedder{vectors: map[string][]float32{"outbox latency": queryVector()}}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

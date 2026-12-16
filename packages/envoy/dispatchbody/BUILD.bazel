@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/dispatchbody",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/dispatchwire/blocks",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",

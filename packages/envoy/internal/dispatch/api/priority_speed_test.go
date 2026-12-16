@@ -61,9 +61,10 @@ import (
 	"testing"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -861,7 +862,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 	}
 	want := 0
 	if readsRelation {
-		want = contracts.MaxIssueAdvances
+		want = issueswire.MaxIssueAdvances
 	}
 	if len(heaviest.Advances) != want {
 		t.Fatalf("%s advances %d priorities on this page, want %d",

@@ -5,7 +5,7 @@ go_library(
     srcs = ["heavybodies.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = ["//packages/envoy/dispatchwire/blocks"],
 )
 
 go_test(

@@ -10,13 +10,13 @@ import (
 )
 
 // ProjectKeyPattern is the contract's PROJECT_KEY_PATTERN
-// (packages/contracts/src/dispatch-tools-constants.ts) character for character. This module cannot import
-// the contract's Go, so the test reads the constant the contract's generator writes from it
-// (packages/contracts/scripts/gen-go.ts) into Envoy's contracts package, ProjectKeyPattern in
-// packages/envoy/internal/contracts/generated.go: a change of the daemon's pattern or of the
-// generated one fails here until the other follows.
+// (packages/contracts/src/dispatch-tools-constants.ts) character for character. The test reads the
+// constant the contract's generator writes from it (packages/contracts/scripts/gen-go.ts) into
+// Dispatch's projects values, ProjectKeyPattern in
+// packages/envoy/dispatchwire/projects/values_generated.go: a change of the daemon's pattern or of
+// the generated one fails here until the other follows.
 func TestTheProjectKeyPatternIsTheContractsOwn(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "envoy", "internal", "contracts", "generated.go")
+	path := filepath.Join("..", "..", "..", "envoy", "dispatchwire", "projects", "values_generated.go")
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("parse the contract's generated Go: %v", err)

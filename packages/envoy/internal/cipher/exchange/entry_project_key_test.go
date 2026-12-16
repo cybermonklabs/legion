@@ -12,7 +12,7 @@ import (
 
 // TestNewSetRefusesAnEntryWhoseProjectIsNoProjectKey: an entry's project is what every token minted
 // under it names, and the exchange stores and reads that list back through oauthwire.ParseProjects,
-// which takes only contracts.ProjectKeyPattern keys. An entry naming anything else — lowercase, one
+// which takes only projectswire.ProjectKeyPattern keys. An entry naming anything else — lowercase, one
 // letter, too long, a hyphen — could never mint: every trade of it fails server_error at
 // projectAccess's ParseProjects, with no log line naming the entry (seen against the real binary at
 // b10331eb0a with BROKER_EXCHANGE_ACCOUNTS=system:serviceaccount:agent-sessions:agent-session=priv=erin@example.com,

@@ -47,7 +47,7 @@ const projectAccessQuestion = "where is the quillwortage kept?"
 //
 // VAULT also holds what a meaning walk that read no project access would spend its limit on:
 // projectAccessCrowd issue vectors labelled VAULT, nearer the query than any issue, more than the
-// issue walk takes ($7, contracts.SearchKindDepth), and VAULT-1's own issue vector with no label,
+// issue walk takes ($7, searchwire.SearchKindDepth), and VAULT-1's own issue vector with no label,
 // as a row the label fill has not reached, which only the arm's test above the walk can hold.
 type projectAccessFixture struct {
 	handler  http.Handler

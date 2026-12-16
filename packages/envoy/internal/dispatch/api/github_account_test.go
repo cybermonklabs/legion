@@ -7,7 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -103,7 +104,7 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 
 	machine := newDispatchRequest(t, http.MethodDelete, v2, nil, "bob")
 	machine.Header.Set("Authorization", "Bearer agent-token")
-	machine.Header.Set(contracts.IdempotencyKeyHeader, "disconnect-2")
+	machine.Header.Set(dispatchwire.IdempotencyKeyHeader, "disconnect-2")
 	refused := httptest.NewRecorder()
 	handler.ServeHTTP(refused, machine)
 	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != apicode.BrowserSignInRequired.Name() {

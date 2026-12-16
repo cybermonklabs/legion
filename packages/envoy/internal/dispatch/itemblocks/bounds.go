@@ -5,12 +5,13 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// CapExceeded is one block of a body over contracts.DispatchBlockUnits. Field is the field the
+// CapExceeded is one block of a body over blockswire.DispatchBlockUnits. Field is the field the
 // body arrived in, Position the block's place in the body counted from 1, Type the block's Proof
 // node type, Units its length in UTF-16 code units and Limit the bound it passed. The refusal's
 // wording lives in Error() and nowhere else; a caller adds only the HTTP status and the code.
@@ -27,7 +28,7 @@ func (e *CapExceeded) Error() string {
 		e.Field, e.Position, e.Type, e.Units-e.Limit, e.Limit, e.Units, e.Limit)
 }
 
-// CountExceeded is a body holding more blocks than contracts.DispatchItemBlocks. Field is the
+// CountExceeded is a body holding more blocks than blockswire.DispatchItemBlocks. Field is the
 // field the body arrived in, Blocks how many blocks it holds and Limit the bound it passed. The
 // refusal's wording lives in Error() and nowhere else, as CapExceeded's does.
 type CountExceeded struct {
@@ -64,8 +65,8 @@ func (e *DecisionBlock) Error() string {
 }
 
 // Check answers the first rule body breaks, or nil when it breaks none: a *CountExceeded when the
-// body holds more than contracts.DispatchItemBlocks blocks, else a *CapExceeded naming the first
-// block over contracts.DispatchBlockUnits, else a *DecisionBlock naming the first top-level block
+// body holds more than blockswire.DispatchItemBlocks blocks, else a *CapExceeded naming the first
+// block over blockswire.DispatchBlockUnits, else a *DecisionBlock naming the first top-level block
 // that holds an ask block. The count is checked first, so a body built to break the indexer is
 // refused for how many blocks it holds rather than for one long block, and both bounds are checked
 // before the ask block, so a body that also breaks a bound keeps the bound's refusal, its
@@ -103,17 +104,17 @@ func (e *DecisionBlock) Error() string {
 // is the one the card stands at.
 func Check(field, body string) error {
 	blocks, doc := split(body)
-	if len(blocks) > contracts.DispatchItemBlocks {
-		return &CountExceeded{Field: field, Blocks: len(blocks), Limit: contracts.DispatchItemBlocks}
+	if len(blocks) > blockswire.DispatchItemBlocks {
+		return &CountExceeded{Field: field, Blocks: len(blocks), Limit: blockswire.DispatchItemBlocks}
 	}
 	for index, block := range blocks {
-		if units := Units16(block.Text); units > contracts.DispatchBlockUnits {
+		if units := Units16(block.Text); units > blockswire.DispatchBlockUnits {
 			return &CapExceeded{
 				Field:    field,
 				Position: index + 1,
 				Type:     block.Type,
 				Units:    units,
-				Limit:    contracts.DispatchBlockUnits,
+				Limit:    blockswire.DispatchBlockUnits,
 			}
 		}
 	}

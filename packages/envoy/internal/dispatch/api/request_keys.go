@@ -23,13 +23,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -166,7 +168,7 @@ const (
 // no person.
 const requestKeyAgentToken = "agent-token"
 
-var requestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
+var requestKeyPattern = regexp.MustCompile(dispatchwire.IdempotencyKeyPattern)
 
 // maskedBoundary stands in a multipart body's digest for every occurrence of its boundary, which a
 // client mints afresh for every attempt of one upload. NUL cannot appear in a boundary.
@@ -176,7 +178,7 @@ var maskedBoundary = []byte("\x00boundary\x00")
 // has taken its key over: the transaction rolls back, so the key's request is made once.
 var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 	"another attempt under this %s took the request over; this attempt was not run: ask again under the same key",
-	contracts.IdempotencyKeyHeader)
+	dispatchwire.IdempotencyKeyHeader)
 
 // keyedReplay answers a repeat of a keyed write whose first run committed recovery
 // (bindRequestKeyRecovery): it puts on its way whatever the write still owes, then answers what the
@@ -517,7 +519,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		// connection and discarded, and the repeat is judged once it has arrived.
 		inFlight, err := s.requestKeyInFlight(r.Context(), login, key)
 		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
+			w.Header().Set(dispatchwire.IdempotencyKeyHeader, key)
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
@@ -537,7 +539,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		case errors.As(err, &spill):
 			// Dispatch's own failure, not the request's: answered as a 5xx under the key, which
 			// nothing has claimed, so the client asks again under it.
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
+			w.Header().Set(dispatchwire.IdempotencyKeyHeader, key)
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		case err != nil:
@@ -546,7 +548,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		replayable, err := body.reader()
 		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
+			w.Header().Set(dispatchwire.IdempotencyKeyHeader, key)
 			s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
 			return
 		}
@@ -561,7 +563,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		// Every answer from here on - run, replayed or refused, stored or not, a 5xx included - names
 		// the key back, so a check can tell a Dispatch that judged its key from one that ignored the
 		// header.
-		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		w.Header().Set(dispatchwire.IdempotencyKeyHeader, key)
 		claim, answered := s.claimRequestKey(w, r, login, key, hex.EncodeToString(digest.Sum(nil)), route)
 		if answered {
 			return
@@ -640,16 +642,16 @@ func (s *server) keyLease() time.Duration {
 	if s.requestKeyLease > 0 {
 		return s.requestKeyLease
 	}
-	return contracts.IdempotencyLease
+	return dispatchwire.IdempotencyLease
 }
 
 // keyedRunLimit is how long a keyed handler runs once its client's cancellation no longer bounds
-// it (contracts.IdempotencyRunLimit; requestKeyRunLimit in a test), on the server's clock.
+// it (dispatchwire.IdempotencyRunLimit; requestKeyRunLimit in a test), on the server's clock.
 func (s *server) keyedRunLimit() time.Duration {
 	if s.requestKeyRunLimit > 0 {
 		return s.requestKeyRunLimit
 	}
-	return contracts.IdempotencyRunLimit
+	return dispatchwire.IdempotencyRunLimit
 }
 
 // renewRequestKeyLease renews claim's lease every keyedLeaseRenewal until the returned stop is
@@ -713,13 +715,13 @@ func (s *server) renewRequestKey(claim requestKeyClaim) bool {
 // is not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-', is
 // 400 IdempotencyKeyInvalid.
 func requestKeyHeader(r *http.Request) (key string, present bool, err error) {
-	values := r.Header.Values(contracts.IdempotencyKeyHeader)
+	values := r.Header.Values(dispatchwire.IdempotencyKeyHeader)
 	if len(values) == 0 {
 		return "", false, nil
 	}
 	invalid := errorf(apicode.KeyInvalid,
 		"%s must be sent once, as 1 to %d letters, digits, '.', '_', ':' or '-', bare or in double quotes",
-		contracts.IdempotencyKeyHeader, contracts.IdempotencyKeyMax)
+		dispatchwire.IdempotencyKeyHeader, dispatchwire.IdempotencyKeyMax)
 	if len(values) != 1 {
 		return "", true, invalid
 	}
@@ -784,14 +786,14 @@ func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern strin
 		digest.Write(length[:binary.PutUvarint(length[:], uint64(len(value)))])
 		io.WriteString(digest, value)
 	}
-	// The run (contracts.GoingRunHeader), so a repeat under the key that names another run, or
+	// The run (goingwire.GoingRunHeader), so a repeat under the key that names another run, or
 	// none, is the key reused (spec R4), spelled as withinGoingRun admits it (goingRunNamed) where
 	// it names one, and as sent, its values joined, where it names none withinGoingRun admits. It
 	// comes first, and only where the request names a run: a request that names none is judged by
 	// exactly the fields it always was, so a key a build before this one claimed still answers its
 	// repeat; and a request naming a run cannot run into one naming none, since that would take a
 	// method equal to a route pattern.
-	if runs := r.Header.Values(contracts.GoingRunHeader); len(runs) > 0 {
+	if runs := r.Header.Values(goingwire.GoingRunHeader); len(runs) > 0 {
 		run, ok := goingRunNamed(runs)
 		if !ok {
 			run = strings.Join(runs, ", ")
@@ -1097,7 +1099,7 @@ func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 		select status is null and coalesce(leased_at >= now() - make_interval(secs => $3), false)
 		from request_keys
 		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
-	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&inFlight)
+	`, login, key, s.keyLease().Seconds(), dispatchwire.IdempotencyKeyTTL.Seconds()).Scan(&inFlight)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -1122,7 +1124,7 @@ func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string)
 		       or committed_at is not null or recovery is not null
 		from request_keys
 		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
-	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&answers)
+	`, login, key, s.keyLease().Seconds(), dispatchwire.IdempotencyKeyTTL.Seconds()).Scan(&answers)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -1139,7 +1141,7 @@ func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string)
 func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWriter, r *http.Request, login, key string) (answers, failed bool) {
 	answers, err := s.requestKeyAnswersItself(ctx, login, key)
 	if err != nil {
-		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		w.Header().Set(dispatchwire.IdempotencyKeyHeader, key)
 		s.writeHandlerError(w, r, err)
 		return false, true
 	}
@@ -1196,7 +1198,7 @@ func (s *server) claimRequestKey(
 			if _, err := pool.Exec(ctx, `
 				delete from request_keys
 				where login = $1 and idempotency_key = $2 and created_at < now() - make_interval(secs => $3)
-			`, login, key, contracts.IdempotencyKeyTTL.Seconds()); err != nil {
+			`, login, key, dispatchwire.IdempotencyKeyTTL.Seconds()); err != nil {
 				s.refuseKeyed(w, r, route, fmt.Errorf("expire an idempotency key: %w", err), nil)
 				return claim, true
 			}
@@ -1247,7 +1249,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
 		       created_at < now() - make_interval(secs => $4)
 		from request_keys where login = $1 and idempotency_key = $2
-	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
+	`, login, key, s.keyLease().Seconds(), dispatchwire.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
 		&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
 	)
@@ -1288,7 +1290,7 @@ func (s *server) answerHeldKey(
 		// Nothing ran under this request, and the row's point is another request's: it names none.
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
 			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
-			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+			dispatchwire.IdempotencyKeyHeader, key, held.method, held.path), nil)
 	case keyRecovered:
 		// A route that resumes answers from its point (replayStatusChange), whose answer holds no
 		// post, so no delete is read for its stored answer: the replay takes from that answer
@@ -1305,7 +1307,7 @@ func (s *server) answerHeldKey(
 				stored = nil
 			}
 		}
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		w.Header().Set(dispatchwire.IdempotencyReplayedHeader, "?1")
 		route.replay(w, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
@@ -1341,7 +1343,7 @@ func (s *server) answerDrainedRepeat(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 ) {
 	if expectsContinue(r) {
-		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		w.Header().Set(dispatchwire.IdempotencyKeyHeader, key)
 		s.writeUnjudgedKeyInFlight(w, r, route, login, key)
 		return
 	}
@@ -1402,7 +1404,7 @@ func (s *server) answerFromKeyAlone(
 	switch {
 	case err != nil:
 		w.Header().Set("Connection", "close")
-		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		w.Header().Set(dispatchwire.IdempotencyKeyHeader, key)
 		unanswered(w, true, nil)
 		return
 	case size > limit:
@@ -1410,7 +1412,7 @@ func (s *server) answerFromKeyAlone(
 		return
 	}
 	lift()
-	w.Header().Set(contracts.IdempotencyKeyHeader, key)
+	w.Header().Set(dispatchwire.IdempotencyKeyHeader, key)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
 	held, found, err := s.readHeldRequestKey(ctx, login, key)
@@ -1440,7 +1442,7 @@ func (s *server) answerFromKeyAlone(
 func (s *server) writeKeyFreed(w http.ResponseWriter, r *http.Request, route keyedRoute, key string, recovery json.RawMessage) {
 	refusal := errorf(apicode.KeyInFlight,
 		"the first request under %s %q ended while this one's body arrived, and this one, whose body was not kept, was not run: ask again under the same key",
-		contracts.IdempotencyKeyHeader, key)
+		dispatchwire.IdempotencyKeyHeader, key)
 	refusal.retryAfter = 1
 	s.refuseKeyed(w, r, route, refusal, recovery)
 }
@@ -1450,7 +1452,7 @@ func (s *server) writeKeyFreed(w http.ResponseWriter, r *http.Request, route key
 func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route keyedRoute, key string, recovery json.RawMessage) {
 	refusal := errorf(apicode.KeyInFlight,
 		"the first request under %s %q is still running; this one was not run: ask again under the same key",
-		contracts.IdempotencyKeyHeader, key)
+		dispatchwire.IdempotencyKeyHeader, key)
 	refusal.retryAfter = 1
 	s.refuseKeyed(w, r, route, refusal, recovery)
 }
@@ -1486,7 +1488,7 @@ func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request
 func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route keyedRoute, key string, held heldRequestKey) {
 	s.refuseKeyed(w, r, route, errorf(apicode.KeyCommitted,
 		"the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote",
-		contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+		dispatchwire.IdempotencyKeyHeader, key, held.method, held.path), nil)
 }
 
 // replayAnswer answers a repeat whose key holds its first request's answer (keyAnswered). A kept
@@ -1495,7 +1497,7 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
 	if route.reread != nil {
 		if id := keyedAnswerPost(held.storedSuccess()); id != "" {
-			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			w.Header().Set(dispatchwire.IdempotencyReplayedHeader, "?1")
 			recordStoredSuccessorValues(r, held.linkValues)
 			maps.Copy(w.Header(), held.headers)
 			route.reread(s, w, r, id, *held.status, held.response)
@@ -1526,7 +1528,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // (answerNotKept, packages/contracts). Each ANSWER_NOT_KEPT is refused through the route's refuse,
 // with the row's point, which is this request's: the key's digest matched.
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	w.Header().Set(dispatchwire.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
 		body := s.refreshWriteRecipients(r.Context(), held.response)
@@ -1548,7 +1550,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		s.refuseAnswerNotKept(w, r, route, held, message)
 		return
 	}
-	message := fmt.Sprintf("Dispatch answered %d to this request, but that answer is not kept, since %s: the request wrote nothing, so it may be sent again under a new %s", *held.status, cause, contracts.IdempotencyKeyHeader)
+	message := fmt.Sprintf("Dispatch answered %d to this request, but that answer is not kept, since %s: the request wrote nothing, so it may be sent again under a new %s", *held.status, cause, dispatchwire.IdempotencyKeyHeader)
 	s.refuseAnswerNotKept(w, r, route, held, message)
 }
 
@@ -1731,7 +1733,7 @@ func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 		return false
 	}
 	var refusal errorBody
-	return json.Unmarshal(body, &refusal) == nil && refusal.Code == contracts.CheckStatesUnsettled
+	return json.Unmarshal(body, &refusal) == nil && refusal.Code == dispatchwire.CheckStatesUnsettled
 }
 
 // settleRequestKey records what claim's handler answered: a stored answer (storedAnswer) finishes
@@ -2097,6 +2099,6 @@ func (a *keyedAnswer) deliver() {
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
 	_, err := pool.Exec(ctx, `
 		delete from request_keys where created_at < now() - make_interval(secs => $1)
-	`, contracts.IdempotencyKeyTTL.Seconds())
+	`, dispatchwire.IdempotencyKeyTTL.Seconds())
 	return err
 }

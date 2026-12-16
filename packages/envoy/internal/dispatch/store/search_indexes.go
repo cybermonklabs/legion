@@ -62,7 +62,7 @@ type SearchIndex struct {
 // conflicts with itself, so a second build on search_items waits for the first.
 //
 // The five over the text of one kind (search_items_bm25_<kind>). The body list holds the best
-// contracts.SearchKindDepth matches of each kind the search asks for. One index over every kind
+// searchwire.SearchKindDepth matches of each kind the search asks for. One index over every kind
 // answers its best matches whatever their kind, and a kind it holds few of among a common word's
 // matches is then filtered out row by row: on a corpus of 74,500 items where every item held the
 // words, reading 100 asks through it read and dropped 72,400 other rows and took 440 ms, where the
@@ -99,16 +99,16 @@ type SearchIndex struct {
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
 // order and stop; they do not count them. The count reads the items whose vector holds a word or
-// meets a phrase of the query through this index, up to contracts.SearchTotalCap, rather than
+// meets a phrase of the query through this index, up to searchwire.SearchTotalCap, rather than
 // through a scan of the whole table. A query of -word conditions alone gives the index nothing to
-// look up, so its count scans search_items and stops at contracts.SearchTotalCap matches.
+// look up, so its count scans search_items and stops at searchwire.SearchTotalCap matches.
 // fastupdate is off, as on search_text_versions_search (20261120021308): a search never scans a
 // pending list beside the index, and no write of the worker's (DrainSearchItemsQueue) pays to empty
 // one.
 //
 // search_items_kind_written_at, a btree of each item's kind, written time, newest first, and id,
 // which the body list of a query of conditions alone reads (api/search_bm25.go,
-// searchBM25NewestSQL): each asked kind's newest contracts.SearchKindDepth items that meet the
+// searchBM25NewestSQL): each asked kind's newest searchwire.SearchKindDepth items that meet the
 // query's conditions, newest first and then by id. A query whose words give BM25 no lexeme to rank
 // by (`the -spec`, !'spec') has no bm25 index to read, and the GIN index answers a query of
 // negations alone only by reading every entry of it; this index reads a kind's items in the

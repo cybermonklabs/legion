@@ -8,10 +8,11 @@ import (
 	"strings"
 	"time"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,8 +80,8 @@ func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
 	if query.Get("order") != "activity" {
 		return nil, invalid("order")
 	}
-	p := &threadPage{limit: contracts.DefaultThreadPageLimit, author: query.Get("author"), person: query.Get("person")}
-	if limit, present, valid := parseQueryInt(query, "limit", 1, contracts.MaxThreadPageLimit); present {
+	p := &threadPage{limit: postswire.DefaultThreadPageLimit, author: query.Get("author"), person: query.Get("person")}
+	if limit, present, valid := parseQueryInt(query, "limit", 1, postswire.MaxThreadPageLimit); present {
 		if !valid {
 			return nil, invalid("limit")
 		}
@@ -110,7 +111,7 @@ func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
 // names them. They are the same on every route, so they are written once.
 var threadPageFixedValues = map[string]string{
 	"order":  "activity",
-	"limit":  fmt.Sprintf("one integer from 1 to %d", contracts.MaxThreadPageLimit),
+	"limit":  fmt.Sprintf("one integer from 1 to %d", postswire.MaxThreadPageLimit),
 	"before": "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID",
 	"author": "one non-empty login or session ID",
 }

@@ -3,7 +3,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -38,8 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			NoETag: "Every answer requires current authority and carries its remaining lifetime.",
 			Headers: map[string]string{
 				"Cache-Control": "private, no-store",
-				contracts.GitHubSnippetRepositoryIDHeader: "Present with lines. The numeric GitHub repository id as a decimal string.",
-				contracts.GitHubSnippetValidityMSHeader:   "Present with lines. Remaining authority in milliseconds, rounded down. Measure from request start, not response arrival.",
+				githubwire.GitHubSnippetRepositoryIDHeader: "Present with lines. The numeric GitHub repository id as a decimal string.",
+				githubwire.GitHubSnippetValidityMSHeader:   "Present with lines. Remaining authority in milliseconds, rounded down. Measure from request start, not response arrival.",
 			},
 		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, repositoryPathInvalidRefusal},

@@ -35,11 +35,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -1110,14 +1111,14 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 		return nil
 	}
 	var problems []string
-	switch named := asOf.header.Get(contracts.DispatchAsOfHeader); named {
+	switch named := asOf.header.Get(dispatchwire.DispatchAsOfHeader); named {
 	case c.cut.String():
 	case "":
-		problems = append(problems, "route answers the present: its answer carries no "+contracts.DispatchAsOfHeader+" header")
+		problems = append(problems, "route answers the present: its answer carries no "+dispatchwire.DispatchAsOfHeader+" header")
 	default:
-		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, c.cut))
+		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", dispatchwire.DispatchAsOfHeader, named, c.cut))
 	}
-	absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader))
+	absent := absentPointers(asOf.header.Get(dispatchwire.DispatchAsOfAbsentHeader))
 	if err := asof.ValidAbsent(c.route, absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
@@ -1383,7 +1384,7 @@ func (c asOfComparison) deletedPosts(then, asOf any, absent []string) []string {
 			problems = append(problems, fmt.Sprintf("%s is post %s, deleted after the cut, and gives a body as of the cut", orRoot(path), id))
 		case !holdsBody && !named(path):
 			problems = append(problems, fmt.Sprintf("%s is post %s, deleted after the cut, and leaves out its body without naming %s in %s",
-				orRoot(path), id, pointerJoin(path, "body"), contracts.DispatchAsOfAbsentHeader))
+				orRoot(path), id, pointerJoin(path, "body"), dispatchwire.DispatchAsOfAbsentHeader))
 		}
 	}, func(path string, payload map[string]any, id string) {
 		if c.world.deleted[id] == "" {
@@ -1395,7 +1396,7 @@ func (c asOfComparison) deletedPosts(then, asOf any, absent []string) []string {
 			problems = append(problems, fmt.Sprintf("%s is an event of post %s, deleted after the cut, and reads as of the cut with its body or without its deleted_at", orRoot(path), id))
 		case !named(pointerJoin(path, "payload")):
 			problems = append(problems, fmt.Sprintf("%s is an event of post %s, deleted after the cut, and leaves out its body without naming %s in %s",
-				orRoot(path), id, pointerJoin(pointerJoin(path, "payload"), "body"), contracts.DispatchAsOfAbsentHeader))
+				orRoot(path), id, pointerJoin(pointerJoin(path, "payload"), "body"), dispatchwire.DispatchAsOfAbsentHeader))
 		}
 	})
 	for _, doc := range []any{then, asOf} {
@@ -1670,9 +1671,9 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	read := func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, target, cut), nil, "alice")
-		if response.Code == http.StatusOK && response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+		if response.Code == http.StatusOK && response.Header().Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 			t.Errorf("GET %s answered 200 with %s %q, want the cut %s: the route answers the present",
-				target, contracts.DispatchAsOfHeader, response.Header().Get(contracts.DispatchAsOfHeader), cut)
+				target, dispatchwire.DispatchAsOfHeader, response.Header().Get(dispatchwire.DispatchAsOfHeader), cut)
 		}
 		return response
 	}
@@ -1787,9 +1788,9 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 			past := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, target, cut), nil, "alice")
 			var refusal refusalAnswer
 			_ = json.Unmarshal(past.Body.Bytes(), &refusal)
-			if past.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.Contains(refusal.Error, filter.parameter) {
+			if past.Code != http.StatusBadRequest || refusal.Code != dispatchwire.DispatchAsOfNotServed || !strings.Contains(refusal.Error, filter.parameter) {
 				t.Errorf("%s as of the cut: status=%d body=%s, want 400 %s naming %s",
-					target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, filter.parameter)
+					target, past.Code, past.Body.String(), dispatchwire.DispatchAsOfNotServed, filter.parameter)
 			}
 		})
 	}
@@ -1837,9 +1838,9 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 				counted := counter.take()
 				var refusal refusalAnswer
 				_ = json.Unmarshal(past.Body.Bytes(), &refusal)
-				if past.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "order: ") {
+				if past.Code != http.StatusBadRequest || refusal.Code != dispatchwire.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "order: ") {
 					t.Errorf("%s as of the cut: status=%d body=%s, want 400 %s naming order",
-						target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed)
+						target, past.Code, past.Body.String(), dispatchwire.DispatchAsOfNotServed)
 				}
 				ran := slices.DeleteFunc(counted, func(statement string) bool { return strings.TrimSpace(statement) == "select now()" })
 				if len(ran) > 0 {

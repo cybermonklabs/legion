@@ -3,7 +3,9 @@ package api
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -177,9 +179,9 @@ func asOfDescription(name string, entry readEntry) string {
 // asOfAnswersDescription is what every row of kind answers says of as_of and of a read-only token
 // that carries a cut (asOfGate, serveAtCut).
 const asOfAnswersDescription = "as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. " +
-	"A malformed as_of, a cut later than the database's present time, and a second as_of are 400 " + contracts.DispatchInvalidAsOf + ". " +
+	"A malformed as_of, a cut later than the database's present time, and a second as_of are 400 " + dispatchwire.DispatchInvalidAsOf + ". " +
 	"A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. " +
-	"An answer at a cut names the cut in the " + contracts.DispatchAsOfHeader + " header, in UTC with six fractional digits."
+	"An answer at a cut names the cut in the " + dispatchwire.DispatchAsOfHeader + " header, in UTC with six fractional digits."
 
 // asOfCutErrorDescription is the error of every cut: a row at a cut reads each record by the time
 // its transaction began (events.created_at is the transaction's now()), and nothing records when
@@ -203,19 +205,19 @@ func asOfAbsentDescription(name string) string {
 		pointers[index] = field.Pointer
 	}
 	return "At a cut the answer can leave out these members, because the records at the cut do not give them: " +
-		strings.Join(pointers, ", ") + ". The answer names each member that it leaves out in the " + contracts.DispatchAsOfAbsentHeader +
+		strings.Join(pointers, ", ") + ". The answer names each member that it leaves out in the " + dispatchwire.DispatchAsOfAbsentHeader +
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
 // asOfCallerDescription is what the two reads of kind asOfCaller say of as_of and of a
 // read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
-	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
+	"It refuses as_of with 400 " + dispatchwire.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
 	"A route that answers as_of answers such a token as of its cut. " +
 	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
 	"The reads of several records pass that token to each single read named. " +
-	"Other GET reads that hold no history, except caller-introspection routes, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
+	"Other GET reads that hold no history, except caller-introspection routes, refuse it with 403 " + dispatchwire.DispatchAsOfTokenNotServed + ". " +
 	"GET /ws/live also returns that refusal."
 
 // asOfMemberReadsDescription is what the reads of several records say of as_of and of a
@@ -223,20 +225,20 @@ const asOfCallerDescription = "This route describes the caller now and keeps no 
 // undeclared key (apiRoute.decoded).
 const asOfMemberReadsDescription = "This route keeps no history of its own and answers no as_of; it refuses as_of with 400 QUERY_KEY_UNKNOWN. " +
 	"A read-only token that carries a cut reaches each single read named, which answers it as its own route answers that token: " +
-	"at the cut where that route answers as_of, otherwise 403 " + contracts.DispatchAsOfTokenNotServed + " in that member's body."
+	"at the cut where that route answers as_of, otherwise 403 " + dispatchwire.DispatchAsOfTokenNotServed + " in that member's body."
 
 // asOfNoHistoryDescription is what a read (readWritesNothing) that holds no history
 // (asOfNoHistory) says of as_of and of a read-only token that carries a cut (asOfGate,
 // refuseLimitedToken).
 const asOfNoHistoryDescription = "This route keeps no history and answers the present only. " +
-	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", and a read-only token that carries a cut with 403 " +
-	contracts.DispatchAsOfTokenNotServed + "."
+	"It refuses as_of with 400 " + dispatchwire.DispatchAsOfNotServed + ", and a read-only token that carries a cut with 403 " +
+	dispatchwire.DispatchAsOfTokenNotServed + "."
 
 // asOfNoHistoryWriteDescription is what a GET that writes (readWritesState), which holds no
 // history (asOfNoHistory), says of as_of and of a read-only token (asOfGate, refuseLimitedToken).
 const asOfNoHistoryWriteDescription = "This route keeps no history and answers the present only. " +
-	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ". " +
-	"As a GET that writes, it refuses every read-only token with 403 " + contracts.DispatchReadOnlyToken + ", a token that carries a cut too."
+	"It refuses as_of with 400 " + dispatchwire.DispatchAsOfNotServed + ". " +
+	"As a GET that writes, it refuses every read-only token with 403 " + dispatchwire.DispatchReadOnlyToken + ", a token that carries a cut too."
 
 // asOfSearchAtACut is what both search rows answer at a cut (search.go, the past-time legs).
 const asOfSearchAtACut = "At a cut the search reads the text that each item had at the cut: the keyword legs read the keyword table of past text, " +
@@ -244,8 +246,8 @@ const asOfSearchAtACut = "At a cut the search reads the text that each item had 
 	"The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +
 	"Its keyword legs match what websearch_to_tsquery matches, so a keyword hit holds each plain word of a query that writes no OR, and its meaning legs hold their hits to none of the query's words; total counts every match, with no cap and no total_capped. " +
-	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +
-	"Its " + contracts.DispatchAsOfFilledThroughHeader + " header names the time that the fill reached, where the fill reached a time."
+	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + dispatchwire.DispatchAsOfSearchNotFilled + ". " +
+	"Its " + dispatchwire.DispatchAsOfFilledThroughHeader + " header names the time that the fill reached, where the fill reached a time."
 
 // asOfEventLogAtACut is what the three event logs answer at a cut beside their own sentence.
 const asOfEventLogAtACut = "A post deleted after the cut answers its own events with no body, as it does now. " +
@@ -256,9 +258,9 @@ const asOfEventLogAtACut = "A post deleted after the cut answers its own events 
 // read gives it, and the body that the present read gives empty is left out and named absent.
 const (
 	asOfDeletedCommentAtACut = "A comment deleted after the cut reads as deleted, with its deleted_at, and the answer leaves out its body and names it in " +
-		contracts.DispatchAsOfAbsentHeader + "."
+		dispatchwire.DispatchAsOfAbsentHeader + "."
 	asOfDeletedMessageAtACut = "A message deleted after the cut reads as deleted, with its deleted_at, and the answer leaves out its body and names it in " +
-		contracts.DispatchAsOfAbsentHeader + "."
+		dispatchwire.DispatchAsOfAbsentHeader + "."
 )
 
 // asOfRemovedDocumentAtACut is what a read of one document or file answers at a cut for one that
@@ -274,12 +276,12 @@ const asOfRemovedDocumentNotListed = "A document deleted at the cut is not liste
 
 // asOfDocumentAtACut is what a read of one document answers at a cut.
 const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then, its approval at the cut, and " +
-	contracts.DispatchDocumentRetiredHeader + " only where it was retired by then. " + asOfRemovedDocumentAtACut
+	documentswire.DispatchDocumentRetiredHeader + " only where it was retired by then. " + asOfRemovedDocumentAtACut
 
 // documentRetiredText is what a read of one document answers for a retired one (getArtifact), on
 // each route that reads one document.
-const documentRetiredText = "A retired document answers as any other, with " + contracts.DispatchDocumentRetiredHeader + ": " +
-	contracts.DispatchDocumentRetiredValue + " beside the same body, read from its retirement record: no list of its owner's documents names it, " +
+const documentRetiredText = "A retired document answers as any other, with " + documentswire.DispatchDocumentRetiredHeader + ": " +
+	documentswire.DispatchDocumentRetiredValue + " beside the same body, read from its retirement record: no list of its owner's documents names it, " +
 	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."
 
 // asOfTypelessVersionAtACut is the published text of versionAtTheCut's refusal.
@@ -304,7 +306,7 @@ const asOfCommentListAtACut = "At a cut the route lists the comments that existe
 // asOfThreadPageAtACut is what the three issue thread lists (GET /api/v1/issues/{key}/asks,
 // /comments and /messages) say of ?order=activity at a cut: a page of threads is answered at the
 // present only, and refuseThreadPageAtCut refuses it at a cut before the list reads anything.
-const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400 " + contracts.DispatchAsOfNotServed + " whatever its value, because a page of threads is answered at the present only."
+const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400 " + dispatchwire.DispatchAsOfNotServed + " whatever its value, because a page of threads is answered at the present only."
 
 // read_classes.go holds what a read class is: the two classes, what each means, and the note a
 // class carries, and the as_of kinds, with what each says in a GET route's description

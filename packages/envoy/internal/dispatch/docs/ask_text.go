@@ -38,7 +38,7 @@ type AskedText struct {
 // TextWithAsks is the document an agent of this build reads through the text routes (GET
 // /api/v1/artifacts/{id}/text and its issue and project slug variants, and so `dispatch read` and
 // `doc-read`), which a reader that reads the asks member asks for with `Dispatch-Asks: 1`
-// (contracts.DispatchAsksHeader; every other reader is served KeptText): its canonical markdown and
+// (askswire.DispatchAsksHeader; every other reader is served KeptText): its canonical markdown and
 // its whole-document token, with its blocks beside them
 // when withBlocks, rendered from its tree with the server-owned attributes of every ask block
 // taken off first, whatever the tree holds: the roll window keeps them

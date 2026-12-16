@@ -16,8 +16,9 @@ import (
 	"testing"
 	"time"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -199,7 +200,7 @@ func (r *writersRig) request(t *testing.T, method, target string, body any, logi
 	return r.requestForRun(t, "", method, target, body, login, want)
 }
 
-// requestForRun is request made for run, which it names in contracts.GoingRunHeader as a write
+// requestForRun is request made for run, which it names in goingwire.GoingRunHeader as a write
 // made for that run sends it (api's GoingCaller.Do); with no run it names none.
 func (r *writersRig) requestForRun(t *testing.T, run, method, target string, body any, login string, want int) []byte {
 	t.Helper()
@@ -215,7 +216,7 @@ func (r *writersRig) requestForRun(t *testing.T, run, method, target string, bod
 		request.Header.Set("Authorization", "Bearer agent-token")
 	}
 	if run != "" {
-		request.Header.Set(contracts.GoingRunHeader, run)
+		request.Header.Set(goingwire.GoingRunHeader, run)
 	}
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, request)
@@ -228,7 +229,7 @@ func (r *writersRig) requestForRun(t *testing.T, run, method, target string, bod
 // askRun asks a question of the command bar as alice under the issue's project and answers the
 // run's id once the run's one frame has landed: the rig holds no model, so the answer the POST
 // starts stores the no-model error as the run's terminal frame, after the POST has answered. The
-// run is live for contracts.GoingRunWindow from its POST, the window a write made for it has.
+// run is live for goingwire.GoingRunWindow from its POST, the window a write made for it has.
 func (r *writersRig) askRun(t *testing.T, words string) string {
 	t.Helper()
 	run := decoded[struct {

@@ -12,11 +12,12 @@ import (
 	"sync"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -880,7 +881,7 @@ func (s *server) relatedSearch(
 		lexemes[index], weights[index] = term.Lexeme, term.IDF
 	}
 	args := []any{picked.TSQuery, project, suggestionSearchDepth, snippetTerm, headlineOptions,
-		0, contracts.SearchKindDepth, searchFusionK}
+		0, searchwire.SearchKindDepth, searchFusionK}
 	args = append(append(args, meaning...), lexemes, weights)
 	query := statement.plain
 	if len(excluded) > 0 {

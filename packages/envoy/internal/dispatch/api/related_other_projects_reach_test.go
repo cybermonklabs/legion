@@ -5,9 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -80,8 +81,8 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 		return n
 	}
 	want, got := countAsks(exactSettings), countAsks(walkSettings)
-	if want != contracts.SearchKindDepth || got != want {
-		t.Errorf("cross-project leg reaches %d asks, want exact sort's %d (depth %d)", got, want, contracts.SearchKindDepth)
+	if want != searchwire.SearchKindDepth || got != want {
+		t.Errorf("cross-project leg reaches %d asks, want exact sort's %d (depth %d)", got, want, searchwire.SearchKindDepth)
 	}
 	t.Logf("cross-project candidates: %d/%d; asks: %d/%d", gotCandidates, wantCandidates, got, want)
 }

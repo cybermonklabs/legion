@@ -254,7 +254,7 @@ declare -A minted=()
 # `cookie:<login>`, the session cookie sign_in left in $work/jar.<login>, with the server's origin,
 # which the server requires of every write a cookie authenticates (enforceCookieOrigin); or
 # `token:<login>`, the personal token mint_token left in $work/auth.<login>. RUN names a run of the
-# command bar in the Dispatch-Going-Run header (contracts.GoingRunHeader). A request is given up
+# command bar in the Dispatch-Going-Run header (dispatchwire/going.GoingRunHeader). A request is given up
 # after $max_time seconds, 60 unless the caller sets fewer.
 # shellcheck disable=SC2034 # $content_type is this function's answer, read by its caller
 request() {

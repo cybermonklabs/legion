@@ -15,11 +15,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
+
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -74,7 +76,7 @@ const (
 	// most maxJSONRequestBytes (publishAgentStreamFrame); json.Marshal writes at most six bytes
 	// for each byte of it (a control character's \u00XX). The cursor can expand by the same
 	// factor. The rest of the call's fields fit in the kilobyte beside them.
-	testHookMaxCallBytes = 6*(maxJSONRequestBytes+contracts.AgentStreamHistoryCursorBytes) + 1024
+	testHookMaxCallBytes = 6*(maxJSONRequestBytes+agentswire.AgentStreamHistoryCursorBytes) + 1024
 	// testHookMaxParts is the most parts a call can be split into: every part but the last
 	// carries at least testHookPartBytes-3 bytes, since splitTestHookCall moves a cut back to a
 	// character boundary, at most three bytes. A notification naming more is no call any
@@ -483,7 +485,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 	case hookDisconnectSockets:
 		s.shutAllLiveSockets(gws.CloseServiceRestart, "")
 	case hookRotateSockets:
-		s.shutAllLiveSockets(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+		s.shutAllLiveSockets(livewire.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
 	case hookQuiesceDocuments:
 		if err := s.deps.Docs.Quiesce(ctx); err != nil {
 			answer := &errorAnswer{header: http.Header{}}

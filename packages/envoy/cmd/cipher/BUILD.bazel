@@ -82,6 +82,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/cipher/helper",
@@ -95,7 +96,6 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",

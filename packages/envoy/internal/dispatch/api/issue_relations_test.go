@@ -10,9 +10,10 @@ import (
 	"testing"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -335,7 +336,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	requireRefusal(t, "legacy missing target", missingLegacy, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found")
 	missingNeeds := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"needs": []string{"SPELL-999"}}, "alice")
 	requireRefusal(t, "needs missing target", missingNeeds, "NEEDS_INPUT", "needs issue SPELL-999 not found")
-	tooMany := make([]string, contracts.MaxIssueBlockers+1)
+	tooMany := make([]string, issueswire.MaxIssueBlockers+1)
 	for i := range tooMany {
 		tooMany[i] = fmt.Sprintf("SPELL-%d", i+1000)
 	}

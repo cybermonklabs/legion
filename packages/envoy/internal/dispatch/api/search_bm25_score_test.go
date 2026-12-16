@@ -9,10 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -433,7 +434,7 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'RIDXT-' || n, 'RIDXT', n, 'Other ' || n,
 		       '{"kind":"user","id":"alice"}', 'U' || n
-		  from generate_series(2, $1::int + 1) n`, contracts.SearchKindDepth); err != nil {
+		  from generate_series(2, $1::int + 1) n`, searchwire.SearchKindDepth); err != nil {
 		t.Fatalf("write competing issues: %v", err)
 	}
 	drainSearchItems(t, ctx, database)

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"phase=<phase>&sort=-version&limit=1&include=body reads the phase's latest handoff, as GET "+
 			"/api/v1/issues/{key}/handoffs/{phase}/latest does). %s {items, total, limit, offset}. 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist.",
-			contracts.HandoffPhasePattern, includedPageLimitText(v2HandoffList, issueHandoffsV2Query{})),
+			legionwire.HandoffPhasePattern, includedPageLimitText(v2HandoffList, issueHandoffsV2Query{})),
 		Handler:  s.listIssueHandoffsV2,
 		Resource: "handoffs", Kind: kindCollection, Key: "{id}",
 		Query:    issueHandoffsV2Query{},

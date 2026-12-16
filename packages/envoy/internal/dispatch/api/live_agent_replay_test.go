@@ -7,11 +7,12 @@ import (
 	"testing"
 	"time"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -40,7 +41,7 @@ type replaySession struct {
 func startReplaySession(t *testing.T, url string) *replaySession {
 	t.Helper()
 	session := &replaySession{conn: testnats.Connect(t, url), asked: make(chan struct{}, 16)}
-	control, err := session.conn.Subscribe(contracts.AgentStreamControlSubject(plannerSessionID), func(request *natsgo.Msg) {
+	control, err := session.conn.Subscribe(agentswire.AgentStreamControlSubject(plannerSessionID), func(request *natsgo.Msg) {
 		var body struct {
 			Type string `json:"type"`
 		}
@@ -95,7 +96,7 @@ func (s *replaySession) leave(t *testing.T) {
 // publish publishes frame as the session's own, and returns once the server has it.
 func (s *replaySession) publish(t *testing.T, frame agentstream.Frame) {
 	t.Helper()
-	if err := s.conn.Publish(contracts.AgentStreamFramesSubject(plannerSessionID), frame); err != nil {
+	if err := s.conn.Publish(agentswire.AgentStreamFramesSubject(plannerSessionID), frame); err != nil {
 		t.Fatalf("publish the session's frame: %v", err)
 	}
 	if err := s.conn.Flush(); err != nil {

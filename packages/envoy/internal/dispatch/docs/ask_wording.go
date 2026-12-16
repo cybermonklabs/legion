@@ -3,7 +3,8 @@ package docs
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -68,14 +69,14 @@ func AskWordingUnits(question string, options []model.AskOption) int {
 	return units
 }
 
-// askWordingTooLong is why block's wording passes contracts.DispatchEventBodyMax, nil where it
+// askWordingTooLong is why block's wording passes eventswire.DispatchEventBodyMax, nil where it
 // stands inside it. An ask block opens an ask like any other, and its ask.answered event
 // carries the same wording, so a document writes none a route would refuse.
 func askWordingTooLong(block askBlock) error {
 	units := AskWordingUnits(block.question, block.options)
-	if units <= contracts.DispatchEventBodyMax {
+	if units <= eventswire.DispatchEventBodyMax {
 		return nil
 	}
 	return fmt.Errorf("ask block %q is %d characters over the %d-character limit on its question and options (%d/%d)",
-		block.id, units-contracts.DispatchEventBodyMax, contracts.DispatchEventBodyMax, units, contracts.DispatchEventBodyMax)
+		block.id, units-eventswire.DispatchEventBodyMax, eventswire.DispatchEventBodyMax, units, eventswire.DispatchEventBodyMax)
 }

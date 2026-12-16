@@ -22,9 +22,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -45,12 +46,12 @@ var ErrNoBuild = errors.New("no build: the web dist holds no index.html")
 
 var (
 	scriptSource = regexp.MustCompile(`(?i)<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>`)
-	entryChunk   = regexp.MustCompile(contracts.DashboardEntryChunkPattern)
+	entryChunk   = regexp.MustCompile(dispatchwire.DashboardEntryChunkPattern)
 )
 
 // BuildID returns the build id of the web dist at distDir — routes.DashboardBuild's name for it,
 // the one each process records in the registry of live server processes — and the entry chunk
-// its page names (`/assets/index-*.js`, contracts.DashboardEntryChunkPattern: the path a tab
+// its page names (`/assets/index-*.js`, dispatchwire.DashboardEntryChunkPattern: the path a tab
 // compares to tell builds apart and names its build by, as web/src/api/build.ts reads it), or an
 // empty entry when the page names none. It returns ErrNoBuild when there is no index.html.
 func BuildID(distDir string) (build, entry string, err error) {

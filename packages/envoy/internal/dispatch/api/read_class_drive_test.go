@@ -14,7 +14,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -910,8 +911,8 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		answered := w.rig.serve(oracle)
 		w.tracer.settle(t, "after "+writer.who+" on "+target)
 		if drive.readOnlyRefused {
-			if why := notTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
-				t.Errorf("%s: %s, want 403 %s", what, why, contracts.DispatchReadOnlyToken)
+			if why := notTheGatesRefusal(answer, dispatchwire.DispatchReadOnlyToken, ""); why != "" {
+				t.Errorf("%s: %s, want 403 %s", what, why, dispatchwire.DispatchReadOnlyToken)
 			}
 			if answered.Code != status {
 				t.Errorf("%s: writer answered %d %s, want %d", what, answered.Code, cutBody(answered.Body.String()), status)
@@ -921,7 +922,7 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		if answer.Code != status {
 			t.Errorf("%s: answered %d %s, want %d", what, answer.Code, cutBody(answer.Body.String()), status)
 		}
-		if refusal := gateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
+		if refusal := gateRefusalOf(answer).Code; refusal == dispatchwire.DispatchReadOnlyToken || refusal == dispatchwire.DispatchAsOfTokenNotServed {
 			t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
 		}
 		if difference := answerDifference(answer, answered, drive.volatile, drive.credential); difference != "" {

@@ -17,10 +17,11 @@ import (
 	"testing"
 	"time"
 
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
+
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -113,7 +114,7 @@ func (rig *liveSocketRig) open(t *testing.T, dialer *gws.Dialer, header http.Hea
 	return openLiveSocketAt(t, dialer, rig.url, header).servedBy(rig.database)
 }
 
-// openBuild dials the socket naming build in contracts.LiveSocketWebBuildParam, failing the test
+// openBuild dials the socket naming build in dispatchwire.LiveSocketWebBuildParam, failing the test
 // unless the upgrade succeeds; it reads nothing until read.
 func (rig *liveSocketRig) openBuild(t *testing.T, dialer *gws.Dialer, build string, header http.Header) *socketClient {
 	t.Helper()
@@ -227,7 +228,7 @@ func (rig *liveSocketRig) dial(t *testing.T, header http.Header) *socketClient {
 	return rig.open(t, gws.DefaultDialer, header).read()
 }
 
-// dialBuild opens the socket naming build in contracts.LiveSocketWebBuildParam and reads it.
+// dialBuild opens the socket naming build in dispatchwire.LiveSocketWebBuildParam and reads it.
 func (rig *liveSocketRig) dialBuild(t *testing.T, build string, header http.Header) *socketClient {
 	t.Helper()
 	return rig.openBuild(t, gws.DefaultDialer, build, header).read()
@@ -239,7 +240,7 @@ func (rig *liveSocketRig) refused(t *testing.T, header http.Header) int {
 	return rig.refusedBuild(t, "", header)
 }
 
-// refusedBuild dials the socket naming build in contracts.LiveSocketWebBuildParam and answers the
+// refusedBuild dials the socket naming build in dispatchwire.LiveSocketWebBuildParam and answers the
 // status Dispatch refused the upgrade with.
 func (rig *liveSocketRig) refusedBuild(t *testing.T, build string, header http.Header) int {
 	t.Helper()
@@ -1140,7 +1141,7 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 func TestASocketPastItsAgeClosesWithMaxAge(t *testing.T) {
 	t.Parallel()
 	// The least age production draws (randomLiveSocketAge).
-	const age = contracts.LiveSocketMinAge
+	const age = livewire.LiveSocketMinAge
 	serverClock := clocktest.New(time.Now())
 	rig := newLiveSocketRig(t, testServerOptions{clock: serverClock, liveSocketAge: func() time.Duration { return age }}, nil)
 	expiry := serverClock.Now().Add(age)
@@ -1155,8 +1156,8 @@ func TestASocketPastItsAgeClosesWithMaxAge(t *testing.T) {
 	rig.sockets(t, 1)
 	serverClock.Set(expiry)
 	closed := client.closeError(t)
-	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != "max age" {
-		t.Fatalf("the socket past its age closed with %d %q, want %d \"max age\", which a page answers by reopening at once", closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose)
+	if closed.Code != livewire.LiveSocketMaxAgeClose || closed.Text != "max age" {
+		t.Fatalf("the socket past its age closed with %d %q, want %d \"max age\", which a page answers by reopening at once", closed.Code, closed.Text, livewire.LiveSocketMaxAgeClose)
 	}
 	rig.sockets(t, 0)
 }
@@ -1167,8 +1168,8 @@ func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 	drawn := map[time.Duration]struct{}{}
 	for range 1000 {
 		age := served.liveSocketAge()
-		if age < contracts.LiveSocketMinAge || age >= contracts.LiveSocketMaxAge {
-			t.Fatalf("a socket's age %s is outside [%s, %s)", age, contracts.LiveSocketMinAge, contracts.LiveSocketMaxAge)
+		if age < livewire.LiveSocketMinAge || age >= livewire.LiveSocketMaxAge {
+			t.Fatalf("a socket's age %s is outside [%s, %s)", age, livewire.LiveSocketMinAge, livewire.LiveSocketMaxAge)
 		}
 		drawn[age] = struct{}{}
 	}
@@ -1207,7 +1208,7 @@ func requireTheHookClosesEverySocket(t *testing.T, hook string, code int, reason
 
 func TestTheRotateHookClosesEverySocketWithMaxAge(t *testing.T) {
 	t.Parallel()
-	requireTheHookClosesEverySocket(t, "/api/v1/live/_test/rotate", contracts.LiveSocketMaxAgeClose, "max age")
+	requireTheHookClosesEverySocket(t, "/api/v1/live/_test/rotate", livewire.LiveSocketMaxAgeClose, "max age")
 }
 
 func TestTheDisconnectHookClosesEverySocketWithServiceRestart(t *testing.T) {

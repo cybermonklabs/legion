@@ -11,9 +11,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -109,7 +110,7 @@ func reportsWriteRecipients(route apiRoute) bool {
 
 func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		capture := &writeEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
+		capture := &writeEventCapture{complete: w.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
 			// A replay names the audience from the events its first answer named, and an audience
 			// that answer called unknown stays unknown: those events are not all the write reached
@@ -164,7 +165,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		return
 	}
 	ids := w.capture.finish()
-	if w.Header().Get(contracts.IdempotencyReplayedHeader) == "?1" {
+	if w.Header().Get(dispatchwire.IdempotencyReplayedHeader) == "?1" {
 		var hydrated struct {
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}

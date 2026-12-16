@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -23,7 +25,6 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -512,8 +513,8 @@ func requireRevokedClose(t *testing.T, connection *gws.Conn, what string) {
 			continue
 		}
 		var closed *gws.CloseError
-		if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
-			t.Fatalf("%s ended with %v, want a close with %d", what, err, contracts.DocumentAdmissionRevokedCloseCode)
+		if !errors.As(err, &closed) || closed.Code != documentswire.DocumentAdmissionRevokedCloseCode {
+			t.Fatalf("%s ended with %v, want a close with %d", what, err, documentswire.DocumentAdmissionRevokedCloseCode)
 		}
 		return
 	}
@@ -694,9 +695,9 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		_, message, err := reader.ReadMessage()
 		if err != nil {
 			var closed *gws.CloseError
-			if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
+			if !errors.As(err, &closed) || closed.Code != documentswire.DocumentAdmissionRevokedCloseCode {
 				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d once the frame in flight at the revoke is out, which ygo waits up to %v for and the page began taking %v after the revoke",
-					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode, ygoCloseFrameTimeout, revokedPageReadsAfter)
+					err, documentFrames, documentswire.DocumentAdmissionRevokedCloseCode, ygoCloseFrameTimeout, revokedPageReadsAfter)
 			}
 			break
 		}
@@ -1027,7 +1028,7 @@ func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAt time.T
 				return false
 			}
 			code, ok := closeFrameCode(write.bytes)
-			return ok && !write.startedAt.Before(revokedAt) && code == contracts.DocumentAdmissionRevokedCloseCode
+			return ok && !write.startedAt.Before(revokedAt) && code == documentswire.DocumentAdmissionRevokedCloseCode
 		}) {
 			return
 		}
@@ -1107,7 +1108,7 @@ func requireTheRevokesCloseFrame(t *testing.T, writes []socketWrite, revokedAt, 
 func revokesCloseBeganBeforeTheEnd(writes []socketWrite, revokedAt, closedAt time.Time) bool {
 	for _, write := range writes {
 		code, isClose := closeFrameCode(write.asked)
-		if isClose && code == contracts.DocumentAdmissionRevokedCloseCode &&
+		if isClose && code == documentswire.DocumentAdmissionRevokedCloseCode &&
 			write.startedAt.After(revokedAt) && write.startedAt.Before(closedAt) {
 			return true
 		}
@@ -1121,7 +1122,7 @@ func revokesCloseBeganBeforeTheEnd(writes []socketWrite, revokedAt, closedAt tim
 func TestOnlyARevokedCloseAttemptedBeforeTheEndIsTheRevokesEnd(t *testing.T) {
 	t.Parallel()
 	at := func(ms int) time.Time { return time.Unix(0, 0).Add(time.Duration(ms) * time.Millisecond) }
-	revokedClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
+	revokedClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, uint16(documentswire.DocumentAdmissionRevokedCloseCode)))
 	otherClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, 1001))
 	attempt := func(ms int, frame []byte) []socketWrite {
 		return []socketWrite{{startedAt: at(ms), asked: frame, returnedAt: at(ms)}}
@@ -1192,9 +1193,9 @@ func requireNothingAfterTheRevoke(t *testing.T, writes []socketWrite, stream []b
 		if i >= framesBefore {
 			switch {
 			case frame.opcode == opcodeClose && len(frame.payload) >= 2:
-				if code := int(binary.BigEndian.Uint16(frame.payload)); code != contracts.DocumentAdmissionRevokedCloseCode {
+				if code := int(binary.BigEndian.Uint16(frame.payload)); code != documentswire.DocumentAdmissionRevokedCloseCode {
 					t.Fatalf("frame %d of the revoked page's stream, after the revoke, closes with code %d, want the admission-revoked %d, which the provider reconnects on",
-						i+1, code, contracts.DocumentAdmissionRevokedCloseCode)
+						i+1, code, documentswire.DocumentAdmissionRevokedCloseCode)
 				}
 				if closes++; closes > 1 {
 					t.Fatalf("the server wrote %d close frames to the revoked page's socket after the revoke, want at most one", closes)
@@ -1332,7 +1333,7 @@ func (credentialExpiredStandIn) Error() string {
 }
 
 func (credentialExpiredStandIn) CloseCode() (int, string) {
-	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
+	return documentswire.DocumentAdmissionRevokedCloseCode, documentswire.DocumentAdmissionRevokedCloseReason
 }
 
 // An update that reaches the room once its socket's request context has ended is refused
@@ -1345,7 +1346,7 @@ func (credentialExpiredStandIn) CloseCode() (int, string) {
 // refusal itself, and an update on a live socket is not refused.
 func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *testing.T) {
 	t.Parallel()
-	revoked := &websocket.PeerClose{Code: contracts.DocumentAdmissionRevokedCloseCode, Reason: contracts.DocumentAdmissionRevokedCloseReason}
+	revoked := &websocket.PeerClose{Code: documentswire.DocumentAdmissionRevokedCloseCode, Reason: documentswire.DocumentAdmissionRevokedCloseReason}
 	for _, row := range []struct {
 		name string
 		// live leaves the socket's context live; otherwise the context is cancelled with cause,
@@ -1359,7 +1360,7 @@ func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *tes
 		{
 			name:  "schemaSwitchClose",
 			cause: schemaSwitchClose{reason: "the schema this process serves moved"},
-			want:  &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: contracts.DocumentSchemaCloseReason},
+			want:  &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: documentswire.DocumentSchemaCloseReason},
 		},
 		{
 			name:  "api.errCredentialExpired wrapped once",

@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1048,7 +1049,7 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 		t.Fatalf("offered %v, want %s, which stands behind two asks the leg must not offer", ids, offered)
 	}
 	t.Logf("measured: the unanswered ask (cosine 0.95) and the ask answered with no text (0.94) both stand above %s (0.40), "+
-		"which the leg still offers; the statement asks for %d rows (contracts.SearchKindDepth) and filters those two "+
+		"which the leg still offers; the statement asks for %d rows (searchwire.SearchKindDepth) and filters those two "+
 		"inside its candidate window rather than paging past them",
-		offered, contracts.SearchKindDepth)
+		offered, searchwire.SearchKindDepth)
 }

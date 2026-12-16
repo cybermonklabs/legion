@@ -14,8 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
@@ -54,7 +55,7 @@ type callResult struct {
 	code string
 	// etag is the answer's ETag header, empty when it carries none.
 	etag string
-	// replayed is whether the answer carried contracts.IdempotencyReplayedHeader: Dispatch
+	// replayed is whether the answer carried dispatchwire.IdempotencyReplayedHeader: Dispatch
 	// answered it from the first request under its key rather than running it again.
 	replayed bool
 	// attachment is whether the answer's Content-Disposition gives the disposition type attachment
@@ -114,16 +115,16 @@ func (r callResult) errorCode() string {
 
 // landed says the keyed write this answers ran and Dispatch gives no copy of its answer: a 409
 // KEY_COMMITTED (it landed before its answer was lost) or a replayed 2xx whose body reads
-// ANSWER_NOT_KEPT (contracts.IdempotencyKeyCommitted, IdempotencyAnswerNotKept). What it made is
+// ANSWER_NOT_KEPT (dispatchwire.IdempotencyKeyCommitted, IdempotencyAnswerNotKept). What it made is
 // there, and is read back for anything its caller needs of it; it is no refusal.
 func (r callResult) landed() bool {
 	if r.err != nil {
 		return false
 	}
 	if r.status == http.StatusConflict {
-		return errorCode(r.body) == contracts.IdempotencyKeyCommitted
+		return errorCode(r.body) == dispatchwire.IdempotencyKeyCommitted
 	}
-	return r.replayed && r.status/100 == 2 && errorCode(r.body) == contracts.IdempotencyAnswerNotKept
+	return r.replayed && r.status/100 == 2 && errorCode(r.body) == dispatchwire.IdempotencyAnswerNotKept
 }
 
 // transient is a failure worth retrying: a transport error or an outage status
@@ -256,7 +257,7 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 	return a.callKeyed(ctx, method, path, w, body, "")
 }
 
-// callKeyed is call under an idempotency key (contracts.IdempotencyKeyHeader): Dispatch runs the
+// callKeyed is call under an idempotency key (dispatchwire.IdempotencyKeyHeader): Dispatch runs the
 // write of a key once and replays its stored answer to every later request under that key, so a
 // retry of a write whose answer was lost adds no second version. An empty key sends none, which
 // is what every unkeyed caller does.
@@ -319,14 +320,14 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	if key != "" {
-		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		req.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 	}
 	res := callResult{start: time.Now().UnixNano()}
 	resp, err := a.client.Do(req)
 	if err == nil {
 		res.status = resp.StatusCode
 		res.etag = resp.Header.Get("ETag")
-		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
+		res.replayed = resp.Header.Get(dispatchwire.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
 		res.body, err = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
@@ -377,7 +378,7 @@ func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, bo
 	for attempt := 0; ; attempt++ {
 		res := a.callKeyed(ctx, method, path, w, body, key)
 		transient := res.transient() ||
-			(key != "" && res.status == http.StatusConflict && errorCode(res.body) == contracts.IdempotencyKeyInFlight)
+			(key != "" && res.status == http.StatusConflict && errorCode(res.body) == dispatchwire.IdempotencyKeyInFlight)
 		if res.ok() || !transient || attempt >= 6 || ctx.Err() != nil {
 			return res
 		}

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -580,7 +582,7 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 }
 
 // TestAGoingCallerNamesItsRunOnEveryWriteItMakes: a caller acting for a run sends the run in
-// contracts.GoingRunHeader on every request Do makes, whichever row the action takes, so the
+// goingwire.GoingRunHeader on every request Do makes, whichever row the action takes, so the
 // server can name each node the write changes as changed by that run. A caller acting for no run
 // sends no such header.
 func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
@@ -608,8 +610,8 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 		t.Fatalf("the caller sent %d request(s), want one for each of its 3 actions", len(doer.requests))
 	}
 	for _, sent := range doer.requests {
-		if named := sent.Header.Values(contracts.GoingRunHeader); len(named) != 1 || named[0] != run {
-			t.Errorf("the caller's %s %s names the run %v in %s, want %s once", sent.Method, sent.URL.Path, named, contracts.GoingRunHeader, run)
+		if named := sent.Header.Values(goingwire.GoingRunHeader); len(named) != 1 || named[0] != run {
+			t.Errorf("the caller's %s %s names the run %v in %s, want %s once", sent.Method, sent.URL.Path, named, goingwire.GoingRunHeader, run)
 		}
 	}
 
@@ -618,8 +620,8 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	if _, err := caller.Do(context.Background(), "dispatch_issue", map[string]any{"project": "ACME", "title": "A new issue"}); err != nil {
 		t.Fatalf("perform dispatch_issue for no run: %v", err)
 	}
-	if named := doer.requests[0].Header.Values(contracts.GoingRunHeader); len(named) != 0 {
-		t.Fatalf("a caller acting for no run sent %s %v, want none", contracts.GoingRunHeader, named)
+	if named := doer.requests[0].Header.Values(goingwire.GoingRunHeader); len(named) != 0 {
+		t.Fatalf("a caller acting for no run sent %s %v, want none", goingwire.GoingRunHeader, named)
 	}
 }
 

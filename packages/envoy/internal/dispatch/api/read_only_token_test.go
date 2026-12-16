@@ -29,11 +29,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -73,7 +74,7 @@ func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, me
 func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route apiRoute) *http.Request {
 	t.Helper()
 	request := token.presenting(t, caller, route.Method, readOnlyProbePath(route.Pattern), json.RawMessage(routeProbeBody(route)))
-	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
+	request.Header.Set(dispatchwire.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
 
@@ -104,9 +105,9 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 		return "answered " + http.StatusText(response.Code) + " " + strings.TrimSpace(response.Body.String())
 	case response.Header().Get("WWW-Authenticate") != "":
 		return "carries the challenge " + response.Header().Get("WWW-Authenticate")
-	case code == contracts.DispatchReadOnlyToken && refusal.Error != theReadOnlyRefusal:
+	case code == dispatchwire.DispatchReadOnlyToken && refusal.Error != theReadOnlyRefusal:
 		return fmt.Sprintf("refused with the message %q, want %q", refusal.Error, theReadOnlyRefusal)
-	case code == contracts.DispatchAsOfTokenNotServed && !strings.Contains(refusal.Error, cut):
+	case code == dispatchwire.DispatchAsOfTokenNotServed && !strings.Contains(refusal.Error, cut):
 		return fmt.Sprintf("refused with the message %q, which does not name the cut %s", refusal.Error, cut)
 	}
 	return ""
@@ -227,18 +228,18 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	if !route.CallerIntrospection {
 		if route.Method != http.MethodGet {
-			return contracts.DispatchReadOnlyToken
+			return dispatchwire.DispatchReadOnlyToken
 		}
 		name := route.Method + " " + route.Pattern
 		read := declaredClass(route)
 		switch {
 		case read.Writes != readWritesNothing:
-			return contracts.DispatchReadOnlyToken
+			return dispatchwire.DispatchReadOnlyToken
 		case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row &&
 			name != asOfMemberReadsRow && name != asOfMemberReadsV2Row:
-			return contracts.DispatchAsOfTokenNotServed
+			return dispatchwire.DispatchAsOfTokenNotServed
 		case read.RefuseReadOnly:
-			return contracts.DispatchReadOnlyToken
+			return dispatchwire.DispatchReadOnlyToken
 		}
 	}
 	for _, scope := range route.OAuthScopes {
@@ -294,9 +295,9 @@ var declaredRowReads = sync.OnceValue(func() map[string]readEntry {
 // that carries a cut, since the cut is read first, and READ_ONLY_TOKEN for every other.
 func liveSocketAnswer(token readOnlyWalkToken) string {
 	if token.cut != "" {
-		return contracts.DispatchAsOfTokenNotServed
+		return dispatchwire.DispatchAsOfTokenNotServed
 	}
-	return contracts.DispatchReadOnlyToken
+	return dispatchwire.DispatchReadOnlyToken
 }
 
 // readOnlyTally counts what one token's walk met, for its log line.
@@ -308,9 +309,9 @@ type readOnlyTally struct {
 func (tally *readOnlyTally) count(want string) {
 	tally.walked++
 	switch want {
-	case contracts.DispatchReadOnlyToken:
+	case dispatchwire.DispatchReadOnlyToken:
 		tally.readOnly++
-	case contracts.DispatchAsOfTokenNotServed:
+	case dispatchwire.DispatchAsOfTokenNotServed:
 		tally.cut++
 	case readWalkScopeCode:
 		tally.scopes++
@@ -390,8 +391,8 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
 		t.Logf("%s: walked %d of the table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d ran their handler; GET %s refused %s",
-			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			token.name, tally.walked, mounted, tally.readOnly, dispatchwire.DispatchReadOnlyToken,
+			tally.cut, dispatchwire.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
 	}
 	t.Logf("walked the table's %d rows and GET %s with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }
@@ -425,7 +426,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			switch want {
 			case "":
 				if refusal := gateRefusalOf(response); response.Code == http.StatusUnauthorized ||
-					refusal.Code == contracts.DispatchReadOnlyToken || refusal.Code == contracts.DispatchAsOfTokenNotServed {
+					refusal.Code == dispatchwire.DispatchReadOnlyToken || refusal.Code == dispatchwire.DispatchAsOfTokenNotServed {
 					t.Errorf("%s: %s is a read and answered %d %s, want its handler's own answer", token.name, name, response.Code, response.Body.String())
 				}
 			case readWalkScopeCode:
@@ -469,8 +470,8 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
 		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
-			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			token.name, tally.walked, mounted, tally.readOnly, dispatchwire.DispatchReadOnlyToken,
+			tally.cut, dispatchwire.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
 	}
 	t.Logf("walked the mounted table's %d rows, GET %s and GET /ws/doc/{room} with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }
@@ -497,11 +498,11 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 		if opened != 0 {
 			t.Fatalf("%s: GET %s opened the socket %d times, want none", token.name, liveSocketPattern, opened)
 		}
-		if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
-			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+		if why := notTheGatesRefusal(response, dispatchwire.DispatchReadOnlyToken, ""); why != "" {
+			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, dispatchwire.DispatchReadOnlyToken)
 		}
-		if why := notTheGatesRefusal(rig.serve(token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil)), contracts.DispatchReadOnlyToken, ""); why != "" {
-			t.Errorf("%s: GET %s on the mounted server %s, want 403 %s", token.name, liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+		if why := notTheGatesRefusal(rig.serve(token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil)), dispatchwire.DispatchReadOnlyToken, ""); why != "" {
+			t.Errorf("%s: GET %s on the mounted server %s, want 403 %s", token.name, liveSocketPattern, why, dispatchwire.DispatchReadOnlyToken)
 		}
 	}
 
@@ -643,20 +644,20 @@ func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
 	comment := map[string]any{"body": body}
 	post := func(request *http.Request, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 		return rig.serve(request)
 	}
 
 	for _, token := range tokens {
-		if why := notTheGatesRefusal(post(token.presenting(t, caller, http.MethodPost, path, comment), key), contracts.DispatchReadOnlyToken, token.cut); why != "" {
-			t.Fatalf("%s: a comment under a key %s, want 403 %s", token.name, why, contracts.DispatchReadOnlyToken)
+		if why := notTheGatesRefusal(post(token.presenting(t, caller, http.MethodPost, path, comment), key), dispatchwire.DispatchReadOnlyToken, token.cut); why != "" {
+			t.Fatalf("%s: a comment under a key %s, want 403 %s", token.name, why, dispatchwire.DispatchReadOnlyToken)
 		}
 		if held := countRequestKeys(t, rig.database); held != 0 {
 			t.Fatalf("%s: the refused request left %d request keys, want none", token.name, held)
 		}
-		if why := notTheGatesRefusal(post(token.presenting(t, caller, http.MethodPost, path, comment), "not a key"), contracts.DispatchReadOnlyToken, token.cut); why != "" {
+		if why := notTheGatesRefusal(post(token.presenting(t, caller, http.MethodPost, path, comment), "not a key"), dispatchwire.DispatchReadOnlyToken, token.cut); why != "" {
 			t.Fatalf("%s: a comment under a malformed key %s, want 403 %s and not the key layer's %s",
-				token.name, why, contracts.DispatchReadOnlyToken, contracts.IdempotencyKeyInvalid)
+				token.name, why, dispatchwire.DispatchReadOnlyToken, dispatchwire.IdempotencyKeyInvalid)
 		}
 		if held := countRequestKeys(t, rig.database); held != 0 {
 			t.Fatalf("%s: the refused request left %d request keys, want none", token.name, held)
@@ -759,7 +760,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 			request.Header.Set("Authorization", "Bearer "+bearer.token)
 			if row.body != "" {
 				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(contracts.IdempotencyKeyHeader, "an-unresolved-bearer-creates-nothing")
+				request.Header.Set(dispatchwire.IdempotencyKeyHeader, "an-unresolved-bearer-creates-nothing")
 			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)

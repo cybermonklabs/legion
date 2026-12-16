@@ -15,6 +15,8 @@ import (
 	"strings"
 	"unicode"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -700,10 +702,10 @@ func Dispatch(machineID string) Permissions {
 		)
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
-	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
+	publish = append(publish, agentswire.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, agentswire.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }
@@ -711,16 +713,16 @@ func Dispatch(machineID string) Permissions {
 // session is the grant of the session sessionID names, which SessionPattern fills with * and
 // Session with one session's id. Publish: replies (the receipt of each relay frame, the answer to
 // the listener's connection probe and to Dispatch's agent stream replay), on the subjects replies
-// names, then the session's agent stream frames (contracts.AgentStreamFramesSubject). Subscribe:
+// names, then the session's agent stream frames (agentswire.AgentStreamFramesSubject). Subscribe:
 // its relay subject (bus.DeliverSubject), the subject the listener that owns the session publishes
 // every message of the session's consumer (bus.SessionConsumerName) on, then its agent stream's
-// control subject (contracts.AgentStreamControlSubject), and no other subject.
+// control subject (agentswire.AgentStreamControlSubject), and no other subject.
 func session(sessionID, replies string) Permissions {
 	return Permissions{
-		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Publish: []string{replies, agentswire.AgentStreamFramesSubject(sessionID)},
 		Subscribe: []string{
 			bus.DeliverSubject(sessionID),
-			contracts.AgentStreamControlSubject(sessionID),
+			agentswire.AgentStreamControlSubject(sessionID),
 		},
 	}
 }

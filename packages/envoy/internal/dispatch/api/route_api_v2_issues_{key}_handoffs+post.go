@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and records nothing, an answer an Idempotency-Key keeps. Another phase waits for nothing and answers no "+
 			"check_states_serial. Answers 201 "+
 			"and appends handoff.recorded, "+
-			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax,
+			"which never carries the body. 404 ISSUE_NOT_FOUND.", legionwire.HandoffPhasePattern, legionwire.DispatchHandoffBodyMax,
 			checkStatesProduction.fenceWait),
 		Handler:  s.createIssueHandoffV2,
 		Resource: "handoffs", Kind: kindCollection, Key: "{id}",

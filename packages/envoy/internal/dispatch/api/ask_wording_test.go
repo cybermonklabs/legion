@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -40,18 +41,18 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 
 	// The edit sends options alone, so what it is held to is the question already stored plus
 	// the options it sends: one unit past the bound between them.
-	room := contracts.DispatchEventBodyMax + 1 - itemblocks.Units16(ask.Question)
+	room := eventswire.DispatchEventBodyMax + 1 - itemblocks.Units16(ask.Question)
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
 		"options": []map[string]string{{"label": "Ship", "description": strings.Repeat("c", room-len("Ship"))}},
 		"actor":   sessionActor(),
 	})
 	assertCapExceeded(t, "an edit sending options alone", edited, "question and options",
-		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
+		eventswire.DispatchEventBodyMax+1, eventswire.DispatchEventBodyMax, "")
 
 	// An ask block is an ask the document writes, so the same bound refuses the document's
 	// save and nothing of it is stored.
 	block := ":::ask{#big urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
-		strings.Repeat("q", contracts.DispatchEventBodyMax) + "\n\n- Ship: Release it\n:::\n"
+		strings.Repeat("q", eventswire.DispatchEventBodyMax) + "\n\n- Ship: Release it\n:::\n"
 	refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
@@ -71,7 +72,7 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 }
 
 // An answer's text, a resolution's reason and a review's reason each ride an event whole, so
-// each takes contracts.DispatchEventBodyMax on its own and is refused naming its own field. A
+// each takes eventswire.DispatchEventBodyMax on its own and is refused naming its own field. A
 // review's reason is held before the open approval request is looked for, so the refusal is the
 // same whether one is open or not, and nothing is written either way.
 func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
@@ -83,7 +84,7 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "EVT", "Event bounds", "A spec")
-	over := strings.Repeat("a", contracts.DispatchEventBodyMax+1)
+	over := strings.Repeat("a", eventswire.DispatchEventBodyMax+1)
 	openAsk := func(question string) string {
 		created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 			"question": question, "actor": sessionActor(),
@@ -100,13 +101,13 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 		"text": over, "expected_edited_at": nil,
 	}, "alice")
 	assertCapExceeded(t, "an answer's text", answered, "text",
-		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
+		eventswire.DispatchEventBodyMax+1, eventswire.DispatchEventBodyMax, "")
 
 	resolved := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+openAsk("Resolve?")+"/resolve", map[string]any{
 		"kind": "resolved", "reason": over, "actor": sessionActor(),
 	})
 	assertCapExceeded(t, "a resolution's reason", resolved, "reason",
-		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
+		eventswire.DispatchEventBodyMax+1, eventswire.DispatchEventBodyMax, "")
 
 	review := func(step string) {
 		t.Helper()
@@ -114,7 +115,7 @@ func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 			"state": "changes_requested", "reason": over,
 		}, "alice")
 		assertCapExceeded(t, step, response, "reason",
-			contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
+			eventswire.DispatchEventBodyMax+1, eventswire.DispatchEventBodyMax, "")
 	}
 	review("a review's reason with no approval request open")
 	if requested := sessionRequest(t, handler, http.MethodPost,

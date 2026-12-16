@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,7 +21,7 @@ var _ = declareRoute(routeDecl{
 		"invalid project key returns 400 INVALID_PROJECT. An unknown project returns 404 PROJECT_NOT_FOUND. "+
 		"The v2 successor is POST /api/v2/projects/{key}/related-searches. It takes the same fields in its "+
 		"JSON body.",
-		maxJSONRequestBytes>>20, contracts.IssueTitleMax, routeDescriptionNumbers.Sprintf("%d", contracts.IssueTitleMax),
+		maxJSONRequestBytes>>20, issueswire.IssueTitleMax, routeDescriptionNumbers.Sprintf("%d", issueswire.IssueTitleMax),
 	),
 	Handler:   (*server).postRelated,
 	Successor: successorIs(http.MethodPost, "/projects/{key}/related-searches"),

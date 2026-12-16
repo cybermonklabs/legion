@@ -16,8 +16,9 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -85,7 +86,7 @@ func (rig *approveOnlyRig) send(t *testing.T, token, method, path string, body a
 // says nothing of who refused or why that a code does not, and it reads any answer, a list or an
 // empty one among them, without failing on its shape.
 func refusedAsApproveOnly(response *httptest.ResponseRecorder) bool {
-	return response.Code == http.StatusForbidden && gateRefusalOf(response).Code == contracts.DispatchApproveOnlyToken
+	return response.Code == http.StatusForbidden && gateRefusalOf(response).Code == dispatchwire.DispatchApproveOnlyToken
 }
 
 // TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse: Dispatch's registered server answers
@@ -142,7 +143,7 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 			} {
 				response := rig.send(t, rig.approveOnly, write.method, write.path, write.body)
 				if !refusedAsApproveOnly(response) {
-					t.Errorf("%s %s under the approve-only token = %d %s; want 403 %s", write.method, write.path, response.Code, response.Body.String(), contracts.DispatchApproveOnlyToken)
+					t.Errorf("%s %s under the approve-only token = %d %s; want 403 %s", write.method, write.path, response.Code, response.Body.String(), dispatchwire.DispatchApproveOnlyToken)
 				}
 			}
 			var comments, tokens int
@@ -244,7 +245,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		case route.ApproveOnly && refused:
 			t.Errorf("%s is on the approve list and refused the approve-only token %s", name, response.Body.String())
 		case !route.ApproveOnly && !refused:
-			t.Errorf("%s is not on the approve list and answered the approve-only token %d %s; want 403 %s", name, response.Code, response.Body.String(), contracts.DispatchApproveOnlyToken)
+			t.Errorf("%s is not on the approve list and answered the approve-only token %d %s; want 403 %s", name, response.Code, response.Body.String(), dispatchwire.DispatchApproveOnlyToken)
 		}
 		if route.ApproveOnly {
 			listed++
@@ -255,7 +256,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	}
 	live := rig.send(t, rig.approveOnly, http.MethodGet, liveSocketPattern, nil)
 	if !refusedAsApproveOnly(live) {
-		t.Errorf("GET %s under the approve-only token = %d %s; want 403 %s", liveSocketPattern, live.Code, live.Body.String(), contracts.DispatchApproveOnlyToken)
+		t.Errorf("GET %s under the approve-only token = %d %s; want 403 %s", liveSocketPattern, live.Code, live.Body.String(), dispatchwire.DispatchApproveOnlyToken)
 	}
 	if walked == 0 || listed == 0 {
 		t.Fatalf("walked %d rows, %d of them on the approve list; want both above zero", walked, listed)
@@ -285,7 +286,7 @@ func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 			allowed := slices.Contains(route.ApproveStates, state)
 			request := rig.caller.presenting(t, route.Method, path, rig.approveOnly, unionArmBody(t, route, state))
 			if !allowed {
-				request.Header.Set(contracts.IdempotencyKeyHeader, keys+strconv.Itoa(left))
+				request.Header.Set(dispatchwire.IdempotencyKeyHeader, keys+strconv.Itoa(left))
 			}
 			response := rig.serve(request)
 			if refusedAsApproveOnly(response) == allowed {

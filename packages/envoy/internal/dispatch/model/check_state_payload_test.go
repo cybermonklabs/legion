@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	checkswire "github.com/sjawhar/envoy/dispatchwire/checks"
 )
 
 // checkStateChangedFixturePath is the file the contracts' Bun test reads: the bytes Go writes for
@@ -139,16 +139,16 @@ var (
 )
 
 // The CI case is a closed list: "" for a check no CI job runs, each case of
-// CHECK_CI_CASES_ENDED in packages/contracts, and each case of contracts.CheckCICasesNotEnded,
+// CHECK_CI_CASES_ENDED in packages/contracts, and each case of checkswire.CheckCICasesNotEnded,
 // the lists @legion/contracts' schema closes `ci_case` to and the Legion daemon reads. The
 // payload's enum tag names exactly those lists, in their order, so the struct never names a case
 // the schema or the daemon refuses. The cicase package's test holds the ended list to
 // cievidence's table, which Go reads the ended conclusions from.
 func TestTheCICaseTagIsContractsList(t *testing.T) {
 	field, _ := reflect.TypeFor[CheckStateChangedEventPayload]().FieldByName("CICase")
-	want := "," + strings.Join(append(contractsEndedCases(t), contracts.CheckCICasesNotEnded...), ",")
+	want := "," + strings.Join(append(contractsEndedCases(t), checkswire.CheckCICasesNotEnded...), ",")
 	if got := field.Tag.Get("enum"); got != want {
-		t.Fatalf("CheckStateChangedEventPayload.CICase names the enum %q, want %q: CHECK_CI_CASES_ENDED of %s, then contracts.CheckCICasesNotEnded",
+		t.Fatalf("CheckStateChangedEventPayload.CICase names the enum %q, want %q: CHECK_CI_CASES_ENDED of %s, then checkswire.CheckCICasesNotEnded",
 			got, want, contractsIssuesPath)
 	}
 }

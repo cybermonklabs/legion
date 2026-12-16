@@ -1,6 +1,8 @@
 package model
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import (
+	"github.com/sjawhar/envoy/dispatchwire"
+)
 
 // keptDeliveryExpiredText is the error an attempt of Dispatch's delivery of a post to a role's
 // first holder is settled failed with when the copy the listener kept of it ended with no session
@@ -17,12 +19,12 @@ const keptDeliveryExpiredText = "The Envoy listener kept this message for the ro
 // settleDeliveryAttempt), word the failure by it, so one sentence is declared once for each case.
 //
 // A copy whose forward the listener began and never confirmed, which the stream may hold, so the
-// role's holder may already have the message, is settled with contracts.KeptForwardUnconfirmedCause.
+// role's holder may already have the message, is settled with dispatchwire.KeptForwardUnconfirmedCause.
 // It is the CAUSE only: the dashboard gives it the receipt timeout's possible-second-delivery
 // wording (POSSIBLY_DELIVERED_CAUSES), keyed on this exact string, so both sides read one literal.
 func KeptDeliveryExpiredError(forwardUnconfirmed bool) string {
 	if forwardUnconfirmed {
-		return contracts.KeptForwardUnconfirmedCause
+		return dispatchwire.KeptForwardUnconfirmedCause
 	}
 	return keptDeliveryExpiredText
 }

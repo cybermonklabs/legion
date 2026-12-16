@@ -10,11 +10,12 @@ import (
 	"sync"
 	"time"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -235,8 +236,8 @@ func validateCommentMentions(input commentInput, body []text.Located) (string, [
 		}
 		return "", nil, nil
 	}
-	if len(parties.targets) > contracts.MaxCommentMentions {
-		return "", nil, errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
+	if len(parties.targets) > postswire.MaxCommentMentions {
+		return "", nil, errorf(apicode.MentionInput, "mentions allow at most %d targets", postswire.MaxCommentMentions)
 	}
 	delivery := "steer"
 	if input.Delivery != nil {
@@ -701,7 +702,7 @@ type commentWrite struct {
 // with no such route commits at once, and its mentions' senders wait out the take-over under the
 // attempts the commit made durable, resolving the mention again. Every lookup runs at once, so a
 // comment waits about one take-over window however many mentions it carries, up to
-// contracts.MaxCommentMentions.
+// postswire.MaxCommentMentions.
 // The lookups share the request's tracking mark because they call only the listener and never
 // take a pooled connection; one that read the database would need a mark of its own, as each
 // send on the mention sender's lanes takes (store.WithTransactionTracking in sendCommentMention).

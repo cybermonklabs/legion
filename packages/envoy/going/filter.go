@@ -6,7 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
 )
 
 // heldByteMax bounds the span the filter holds undecided: a [ whose ] never arrives, or a < that
@@ -94,7 +94,7 @@ type answerFilter struct {
 	named   map[string]bool
 	dropped int
 
-	// cut says the answer reached contracts.GoingAnswerWordMax, past which nothing is emitted.
+	// cut says the answer reached goingwire.GoingAnswerWordMax, past which nothing is emitted.
 	cut bool
 }
 
@@ -283,7 +283,7 @@ func (f *answerFilter) add(text []byte) {
 // reader will see, joined across every tag dropped and every link reduced inside it - and emits
 // it or drops it whole. A word GFM would link on its own is dropped and counted once, however
 // many pieces of the model's text it was built from; every other word is counted and escaped,
-// and the word past contracts.GoingAnswerWordMax cuts the answer where it begins rather than
+// and the word past goingwire.GoingAnswerWordMax cuts the answer where it begins rather than
 // reaching a reader. It is what whitespace, Close and the word's own bound each end a word
 // with, and the one place the answer's words are counted: a word is what this emits, so there
 // is nothing else to count them from.
@@ -295,7 +295,7 @@ func (f *answerFilter) complete() error {
 	switch {
 	case f.wordDropped || linkifiable(f.word):
 		f.dropped++
-	case f.words == contracts.GoingAnswerWordMax:
+	case f.words == goingwire.GoingAnswerWordMax:
 		// The cut falls where this word begins, so no byte of it is escaped or emitted and
 		// the words before it have gone out already.
 		f.cut = true

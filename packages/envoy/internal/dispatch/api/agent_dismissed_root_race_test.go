@@ -5,9 +5,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,7 +98,7 @@ func startOwnAgentReplyOn(t *testing.T, handler http.Handler, parent, block stri
 		input["in_reply_to_block"] = block
 	}
 	request := newDispatchRequest(t, http.MethodPost, "/api/v1/agents/s1/messages", input, "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	request.Header.Set(dispatchwire.IdempotencyKeyHeader, uuid.NewString())
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()

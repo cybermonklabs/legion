@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -522,7 +523,7 @@ func TestSearchKeyWithoutHyphen(t *testing.T) {
 	}
 }
 
-// Each kind lists only its best contracts.SearchKindDepth matches: total counts every match and
+// Each kind lists only its best searchwire.SearchKindDepth matches: total counts every match and
 // reachable the rows the pages can return. Consecutive offsets walk those rows in one order, and
 // an offset past them answers no rows with the same counts.
 //
@@ -539,7 +540,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+	seeded := seedSearchMessages(t, database, issue.Key, searchwire.SearchKindDepth+1)
 	var noded int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_nodes where kind = $1 and id = any($2)
@@ -553,11 +554,11 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()
 		body := searchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
-		if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
+		if body.Total != searchwire.SearchKindDepth+1 || body.Reachable != searchwire.SearchKindDepth ||
 			body.Limit != 50 || body.Offset != offset {
 			t.Fatalf("offset %d: total=%d reachable=%d limit=%d offset=%d, want %d, %d, 50, %d",
 				offset, body.Total, body.Reachable, body.Limit, body.Offset,
-				contracts.SearchKindDepth+1, contracts.SearchKindDepth, offset)
+				searchwire.SearchKindDepth+1, searchwire.SearchKindDepth, offset)
 		}
 		return body
 	}
@@ -584,8 +585,8 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 		}
 		seen[id] = true
 	}
-	if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
-		t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
+	if past := page(searchwire.SearchKindDepth); len(past.Results) != 0 {
+		t.Fatalf("offset %d results = %#v, want none", searchwire.SearchKindDepth, past.Results)
 	}
 }
 
@@ -898,7 +899,7 @@ func TestSearchRejectsInvalidQueries(t *testing.T) {
 	}
 }
 
-// `dispatch search` refuses a query over contracts.SearchQueryMax UTF-16 units before sending it;
+// `dispatch search` refuses a query over searchwire.SearchQueryMax UTF-16 units before sending it;
 // the server holds the same line in the same unit, so a query the command accepts is never refused
 // here, and a longer one from any other client is refused by name.
 func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
@@ -909,13 +910,13 @@ func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
 	}
 
 	// 1,000 two-byte characters: at the limit in UTF-16 units, twice it in bytes.
-	if atLimit := search(strings.Repeat("é", contracts.SearchQueryMax)); atLimit.Code != http.StatusOK {
+	if atLimit := search(strings.Repeat("é", searchwire.SearchQueryMax)); atLimit.Code != http.StatusOK {
 		t.Fatalf("query at the limit: status=%d body=%s", atLimit.Code, atLimit.Body.String())
 	}
 
-	for name, test := range overCapCases(contracts.SearchQueryMax) {
+	for name, test := range overCapCases(searchwire.SearchQueryMax) {
 		t.Run(name, func(t *testing.T) {
-			assertCapExceeded(t, "search", search(test.text), "q", test.length, contracts.SearchQueryMax, contracts.SearchQueryHint)
+			assertCapExceeded(t, "search", search(test.text), "q", test.length, searchwire.SearchQueryMax, searchwire.SearchQueryHint)
 		})
 	}
 }

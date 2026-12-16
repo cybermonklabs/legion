@@ -17,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -275,9 +277,9 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 		"markdown": overDocument,
 	}, "alice")
 	if code, message := refusalOf(t, over); over.Code != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" ||
-		message != contracts.MarkdownDocumentTooLarge {
+		message != documentswire.MarkdownDocumentTooLarge {
 		t.Fatalf("the round trip of text past a document's bound: status=%d body=%.300s, want 413 CAP_EXCEEDED %q",
-			over.Code, over.Body.String(), contracts.MarkdownDocumentTooLarge)
+			over.Code, over.Body.String(), documentswire.MarkdownDocumentTooLarge)
 	}
 
 	// The limit is still a limit: a body past it is this route's own refusal, the text is never
@@ -526,7 +528,7 @@ func roundTripRefusals(t *testing.T) []roundTripRefusal {
 
 	constants := map[string]string{}
 	for _, name := range pastBytesRows {
-		constants[name] = contracts.MarkdownDocumentTooLarge
+		constants[name] = documentswire.MarkdownDocumentTooLarge
 	}
 	for _, rule := range ciCheckBreaks {
 		constants["a check proved by CI with "+rule.name] = ciCheckRefusal("c2", rule.rule)
@@ -635,7 +637,7 @@ func roundTripOf(t *testing.T, handler http.Handler, kind, text string, newDocum
 // each text of roundTripRefusals is refused with the status, code and words the upload of a new
 // document refuses it with, inline (the markdown round trip against a JSON upload's content) and
 // as a file (the file round trip against a multipart upload's file part), and carries the mark of
-// a refusal of the text (contracts.TextRefusalHeader, valued textRefusalMark). `dispatch artifact`
+// a refusal of the text (dispatchwire.TextRefusalHeader, valued textRefusalMark). `dispatch artifact`
 // and its dry run take a marked answer as the call's refusal, so they refuse it as the upload does.
 //
 // Each text is asked without new_document too, as a client asks that does not ask for a new
@@ -678,8 +680,8 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 						t.Fatalf("the round trip of the %s: status=%d body=%.300s, want %d %s naming %q",
 							kind, roundTrip.Code, roundTrip.Body.String(), test.status, test.code, test.words)
 					}
-					if mark := roundTrip.Header().Get(contracts.TextRefusalHeader); mark != textRefusalMark {
-						t.Fatalf("the round trip's refusal of the %s carries %s %q, want %q", kind, contracts.TextRefusalHeader, mark, textRefusalMark)
+					if mark := roundTrip.Header().Get(dispatchwire.TextRefusalHeader); mark != textRefusalMark {
+						t.Fatalf("the round trip's refusal of the %s carries %s %q, want %q", kind, dispatchwire.TextRefusalHeader, mark, textRefusalMark)
 					}
 					uploadCode, uploadMessage := refusalOf(t, uploaded)
 					if uploaded.Code != roundTrip.Code || uploadCode != code || uploadMessage != message {
@@ -700,9 +702,9 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 			for _, body := range []map[string]any{{}, {"new_document": true}} {
 				empty := dispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
 				if stored := decodeBody[markdownRoundTripResponse](t, empty).Markdown; empty.Code != http.StatusOK || stored != "" ||
-					empty.Header().Get(contracts.TextRefusalHeader) != "" {
+					empty.Header().Get(dispatchwire.TextRefusalHeader) != "" {
 					t.Fatalf("%s with %v: status=%d headers=%v body=%.300s, want 200, the empty markdown and no %s",
-						pattern, body, empty.Code, empty.Header(), empty.Body.String(), contracts.TextRefusalHeader)
+						pattern, body, empty.Code, empty.Header(), empty.Body.String(), dispatchwire.TextRefusalHeader)
 				}
 			}
 		}
@@ -765,26 +767,26 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 // where main answered the text itself.
 func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, stored func() string, asked, unasked *httptest.ResponseRecorder) {
 	t.Helper()
-	mark := unasked.Header().Get(contracts.TextRefusalHeader)
+	mark := unasked.Header().Get(dispatchwire.TextRefusalHeader)
 	code, message := refusalOf(t, unasked)
 	switch {
 	case test.scope == uploadScope:
 		askedCode, askedMessage := refusalOf(t, asked)
 		if unasked.Code != asked.Code || code != askedCode || message != askedMessage || mark != textRefusalMark {
 			t.Fatalf("the round trip of the %s without new_document: status=%d %s=%q body=%.300s, want the refusal with it, %d %s %.200q, marked %q",
-				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String(), asked.Code, askedCode, askedMessage, textRefusalMark)
+				kind, unasked.Code, dispatchwire.TextRefusalHeader, mark, unasked.Body.String(), asked.Code, askedCode, askedMessage, textRefusalMark)
 		}
 	case test.replaced.status != 0:
 		if unasked.Code != test.replaced.status || code != test.replaced.code || !strings.Contains(message, test.replaced.words) ||
 			mark != textRefusalMark {
 			t.Fatalf("the round trip of the %s without new_document: status=%d %s=%q body=%.300s, want %d %s naming %q, marked %q",
-				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String(),
+				kind, unasked.Code, dispatchwire.TextRefusalHeader, mark, unasked.Body.String(),
 				test.replaced.status, test.replaced.code, test.replaced.words, textRefusalMark)
 		}
 	default:
 		if unasked.Code != http.StatusOK || mark != "" {
 			t.Fatalf("the round trip of the %s without new_document: status=%d %s=%q body=%.300s, want 200 and no mark",
-				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String())
+				kind, unasked.Code, dispatchwire.TextRefusalHeader, mark, unasked.Body.String())
 		}
 		answered, want := decodeBody[markdownRoundTripResponse](t, unasked).Markdown, test.replaced.rendering
 		if want != "" {
@@ -842,9 +844,9 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 	asked := roundTripOf(t, handler, "inline", replacement, true)
 	code, message := refusalOf(t, asked)
 	if asked.Code != http.StatusBadRequest || code != "INVALID_ASK_BLOCK" || !strings.Contains(message, "holds a paragraph after its options") ||
-		asked.Header().Get(contracts.TextRefusalHeader) != textRefusalMark {
+		asked.Header().Get(dispatchwire.TextRefusalHeader) != textRefusalMark {
 		t.Fatalf("the round trip of the replacement with new_document: status=%d %s=%q body=%.300s, want 400 INVALID_ASK_BLOCK marked %q",
-			asked.Code, contracts.TextRefusalHeader, asked.Header().Get(contracts.TextRefusalHeader), asked.Body.String(), textRefusalMark)
+			asked.Code, dispatchwire.TextRefusalHeader, asked.Header().Get(dispatchwire.TextRefusalHeader), asked.Body.String(), textRefusalMark)
 	}
 	asNew := postUpload(t, handler, issue.Key, map[string]any{"name": "other.md", "content": replacement})
 	if newCode, newMessage := refusalOf(t, asNew); asNew.Code != asked.Code || newCode != code || newMessage != message {
@@ -853,7 +855,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 	}
 
 	unasked := roundTripOf(t, handler, "inline", replacement, false)
-	if unasked.Code != http.StatusOK || unasked.Header().Get(contracts.TextRefusalHeader) != "" {
+	if unasked.Code != http.StatusOK || unasked.Header().Get(dispatchwire.TextRefusalHeader) != "" {
 		t.Fatalf("the round trip of the replacement without new_document: status=%d headers=%v body=%.300s, want 200 and no mark",
 			unasked.Code, unasked.Header(), unasked.Body.String())
 	}
@@ -911,9 +913,9 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 	unasked := roundTripOf(t, handler, "inline", misread, false)
 	code, message := refusalOf(t, unasked)
 	if unasked.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.Contains(message, "cannot be read back") ||
-		unasked.Header().Get(contracts.TextRefusalHeader) != textRefusalMark {
+		unasked.Header().Get(dispatchwire.TextRefusalHeader) != textRefusalMark {
 		t.Fatalf("the round trip of the repeat beside a rendering no reader reads back, without new_document: status=%d %s=%q body=%.300s, want 400 INVALID_MARKDOWN naming the read-back, marked %q",
-			unasked.Code, contracts.TextRefusalHeader, unasked.Header().Get(contracts.TextRefusalHeader), unasked.Body.String(), textRefusalMark)
+			unasked.Code, dispatchwire.TextRefusalHeader, unasked.Header().Get(dispatchwire.TextRefusalHeader), unasked.Body.String(), textRefusalMark)
 	}
 	// A replacement's refusal of its parse is the round trip's, in the round trip's own words
 	// (ReplaceText).
@@ -925,7 +927,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 	}
 
 	unasked = roundTripOf(t, handler, "inline", repeatedCheckID, false)
-	if unasked.Code != http.StatusOK || unasked.Header().Get(contracts.TextRefusalHeader) != "" {
+	if unasked.Code != http.StatusOK || unasked.Header().Get(dispatchwire.TextRefusalHeader) != "" {
 		t.Fatalf("the round trip of the repeat without new_document: status=%d headers=%v body=%.300s, want 200 and no mark",
 			unasked.Code, unasked.Header(), unasked.Body.String())
 	}
@@ -982,9 +984,9 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 			asked := roundTripOf(t, handler, "inline", test.text, true)
 			code, message := refusalOf(t, asked)
 			if asked.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.Contains(message, "cannot write it yet") ||
-				asked.Header().Get(contracts.TextRefusalHeader) != textRefusalMark {
+				asked.Header().Get(dispatchwire.TextRefusalHeader) != textRefusalMark {
 				t.Fatalf("the round trip with new_document: status=%d %s=%q body=%.300s, want 400 INVALID_MARKDOWN naming the staged block, marked %q",
-					asked.Code, contracts.TextRefusalHeader, asked.Header().Get(contracts.TextRefusalHeader), asked.Body.String(), textRefusalMark)
+					asked.Code, dispatchwire.TextRefusalHeader, asked.Header().Get(dispatchwire.TextRefusalHeader), asked.Body.String(), textRefusalMark)
 			}
 			asNew := postUpload(t, handler, issue.Key, map[string]any{"name": fmt.Sprintf("new-%d.md", index), "content": test.text})
 			if newCode, newMessage := refusalOf(t, asNew); asNew.Code != asked.Code || newCode != code || newMessage != message {
@@ -993,7 +995,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 			}
 
 			unasked := roundTripOf(t, handler, "inline", test.text, false)
-			if unasked.Code != http.StatusOK || unasked.Header().Get(contracts.TextRefusalHeader) != "" {
+			if unasked.Code != http.StatusOK || unasked.Header().Get(dispatchwire.TextRefusalHeader) != "" {
 				t.Fatalf("the round trip without new_document: status=%d headers=%v body=%.300s, want 200 and no mark",
 					unasked.Code, unasked.Header(), unasked.Body.String())
 			}

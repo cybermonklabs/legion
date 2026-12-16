@@ -37,7 +37,7 @@ type specCheckResultInput struct {
 	Check string `json:"check" required:"true"`
 	// Verdict is pass, fail or could_not_run.
 	Verdict string `json:"verdict" required:"true"`
-	// Observed is what the job observed; the result keeps contracts.SpecCheckObservedMax runes of
+	// Observed is what the job observed; the result keeps checkswire.SpecCheckObservedMax runes of
 	// it (specresults.CutObserved).
 	Observed string `json:"observed"`
 }

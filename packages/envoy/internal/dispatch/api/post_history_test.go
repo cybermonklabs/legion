@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -119,7 +120,7 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	}
 }
 
-// One answer holds the newest contracts.PostHistoryPageLimit rows, the page `dispatch read
+// One answer holds the newest postswire.PostHistoryPageLimit rows, the page `dispatch read
 // --history` takes as full (POST_HISTORY_PAGE_LIMIT, the declaration this constant is generated
 // from); the one row past it is the page after, ?before= the oldest row the first page gave.
 func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing.T) {
@@ -129,7 +130,7 @@ func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "the body today"}, "alice")
 	// Body n was replaced n minutes ago: body 1 is the newest, and the last, one past the page,
 	// is the oldest.
-	kept := contracts.PostHistoryPageLimit + 1
+	kept := postswire.PostHistoryPageLimit + 1
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into post_body_history (comment_id, body, edited_by, edited_at)
 		select $1::uuid, 'body ' || n, '{"kind":"user","id":"alice"}'::jsonb, now() - make_interval(mins => n)
@@ -139,12 +140,12 @@ func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing
 	}
 
 	page := readPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history")
-	if len(page.Entries) != contracts.PostHistoryPageLimit {
-		t.Fatalf("the first page holds %d rows, want contracts.PostHistoryPageLimit, %d",
-			len(page.Entries), contracts.PostHistoryPageLimit)
+	if len(page.Entries) != postswire.PostHistoryPageLimit {
+		t.Fatalf("the first page holds %d rows, want postswire.PostHistoryPageLimit, %d",
+			len(page.Entries), postswire.PostHistoryPageLimit)
 	}
 	oldest := page.Entries[len(page.Entries)-1]
-	if newest, want := page.Entries[0].Body, fmt.Sprintf("body %d", contracts.PostHistoryPageLimit); newest != "body 1" || oldest.Body != want {
+	if newest, want := page.Entries[0].Body, fmt.Sprintf("body %d", postswire.PostHistoryPageLimit); newest != "body 1" || oldest.Body != want {
 		t.Fatalf("the first page runs from %q to %q, want \"body 1\" to %q: the newest rows", newest, oldest.Body, want)
 	}
 	after := readPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history?before="+

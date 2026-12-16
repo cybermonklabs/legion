@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -289,7 +290,7 @@ func TestSearchReadsABareNumberInThePageProjectWithoutNarrowingToIt(t *testing.T
 // An ask searched for by its own words is the answer to that search, whatever else the corpus
 // says about those words and however many of them there are. ORing an ask's own thirty words under
 // ts_rank_cd lets every neighbouring ask that holds most of them outrank it, and with each leg read
-// only contracts.SearchKindDepth deep the ask a person asked for leaves the page altogether (3,424
+// only searchwire.SearchKindDepth deep the ask a person asked for leaves the page altogether (3,424
 // asks, 36,059 comments and 3,710 issues matched such an OR for a query whose AND matched one ask).
 // A search of the present ranks by BM25, where any word may match: the ask that holds every word
 // of the question, the rare one among them, is first, above decoys that hold the others twice.
@@ -375,7 +376,7 @@ func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing
 	excluded := searchComment(t, handler, issue.Key, "alice", "Controller restarts deploy once the pool is drained.")
 	less := searchResponse(t, handler,
 		url.Values{"q": {"controller restarts deploy -drained"}}.Encode())
-	if !slices.Equal(less.Query.Operators, []string{contracts.SearchOperatorExclude}) {
+	if !slices.Equal(less.Query.Operators, []string{searchwire.SearchOperatorExclude}) {
 		t.Fatalf("query reading = %#v, want a query read as excluding a word", less.Query)
 	}
 	if searchResultOf(less, "comment", excluded) != nil {
@@ -797,26 +798,26 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 }
 
 // A filter narrows every leg of the search, not the page it is cut to: bob's comment is the
-// weakest match of its kind, behind every one of the contracts.SearchKindDepth comments the kind
+// weakest match of its kind, behind every one of the searchwire.SearchKindDepth comments the kind
 // is read to, so a filter applied to the rows the search had already chosen could never reach it.
 func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")
 	weakest := searchComment(t, handler, issue.Key, "bob", "A quiet astrolabe.")
-	for range contracts.SearchKindDepth {
+	for range searchwire.SearchKindDepth {
 		searchComment(t, handler, issue.Key, "alice", "The astrolabe astrolabe astrolabe.")
 	}
 
 	// The control: unfiltered, bob's comment is past the depth its kind is read to, so no page
 	// of the answer holds it.
-	for offset := 0; offset <= contracts.SearchKindDepth; offset += searchMaxLimit {
+	for offset := 0; offset <= searchwire.SearchKindDepth; offset += searchMaxLimit {
 		page := searchResponse(t, handler, url.Values{
 			"q": {"astrolabe"}, "limit": {"50"}, "offset": {strconv.Itoa(offset)},
 		}.Encode())
-		if page.Reachable != contracts.SearchKindDepth+1 {
+		if page.Reachable != searchwire.SearchKindDepth+1 {
 			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its kind is read to",
-				page.Reachable, contracts.SearchKindDepth+1)
+				page.Reachable, searchwire.SearchKindDepth+1)
 		}
 		if searchResultOf(page, "comment", weakest) != nil {
 			t.Fatalf("unfiltered page at offset %d holds bob's comment %s, so the filter below proves nothing",
@@ -879,7 +880,7 @@ func TestSearchAnswersHowItReadTheWordsAndWhatItNarrowed(t *testing.T) {
 	createInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")
 
 	read := searchResponse(t, handler, url.Values{"q": {`"navigation instruments" OR astrolabe -sextant`}}.Encode())
-	want := []string{contracts.SearchOperatorPhrase, contracts.SearchOperatorOr, contracts.SearchOperatorExclude}
+	want := []string{searchwire.SearchOperatorPhrase, searchwire.SearchOperatorOr, searchwire.SearchOperatorExclude}
 	if !slices.Equal(read.Query.Operators, want) {
 		t.Fatalf("query operators = %v, want %v", read.Query.Operators, want)
 	}

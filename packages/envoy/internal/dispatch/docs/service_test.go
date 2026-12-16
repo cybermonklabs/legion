@@ -19,13 +19,14 @@ import (
 	"time"
 	"unicode"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -3771,7 +3772,7 @@ func TestSettlementMarksADecisionOverTheWordingBoundInvalid(t *testing.T) {
 	options := []model.AskOption{{Label: "Ship", Description: "Release it"}, {Label: "Hold", Description: "Wait for review"}}
 	// The options the seed wrote spend their own units of the bound; the question fills the
 	// rest of it and one unit more.
-	question := strings.Repeat("a", contracts.DispatchEventBodyMax+1-AskWordingUnits("", options))
+	question := strings.Repeat("a", eventswire.DispatchEventBodyMax+1-AskWordingUnits("", options))
 	service, artifactID := seedIndexedShipAsk(t, blockID)
 	setQuestion := func(text string) {
 		t.Helper()
@@ -3785,7 +3786,7 @@ func TestSettlementMarksADecisionOverTheWordingBoundInvalid(t *testing.T) {
 
 	setQuestion(question)
 	reason := fmt.Sprintf("ask block %q is 1 characters over the %d-character limit on its question and options (%d/%d)",
-		blockID, contracts.DispatchEventBodyMax, contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax)
+		blockID, eventswire.DispatchEventBodyMax, eventswire.DispatchEventBodyMax+1, eventswire.DispatchEventBodyMax)
 	assertAskMarkedInvalidAndKept(t, service, artifactID, blockID, reason)
 
 	setQuestion(question[:len(question)-1])

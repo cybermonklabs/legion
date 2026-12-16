@@ -10,7 +10,8 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -242,7 +243,7 @@ func TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie(t *testing.T) {
 func TestEveryRouteRefusesABadProjectKeyInOneWording(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	rule := contracts.ProjectKeyRule
+	rule := projectswire.ProjectKeyRule
 	for _, probe := range []struct {
 		name, method, target, code string
 		body                       any
@@ -269,7 +270,7 @@ func TestAnInvalidProjectIsRefusedForABearerAndAPerson(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	badKey := func(key string) string {
-		return fmt.Sprintf(`key \"%s\" is not a project key: %s`, key, contracts.ProjectKeyRule)
+		return fmt.Sprintf(`key \"%s\" is not a project key: %s`, key, projectswire.ProjectKeyRule)
 	}
 	for _, input := range []struct{ name, key, projectName, says string }{
 		{"lowercase key", "agent", "Agent project", badKey("agent")},
@@ -415,11 +416,11 @@ func TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson(t *testing.T) {
 			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", body, "alice")
 		}},
 	} {
-		for name, test := range overCapCases(contracts.ProjectNameMax) {
+		for name, test := range overCapCases(projectswire.ProjectNameMax) {
 			refused := caller.send(map[string]any{"key": caller.key, "name": "  " + test.text + "  "})
-			assertCapExceeded(t, caller.name+" "+name, refused, "name", test.length, contracts.ProjectNameMax, "")
+			assertCapExceeded(t, caller.name+" "+name, refused, "name", test.length, projectswire.ProjectNameMax, "")
 		}
-		atCap := "  " + strings.Repeat("n", contracts.ProjectNameMax) + "  "
+		atCap := "  " + strings.Repeat("n", projectswire.ProjectNameMax) + "  "
 		if created := caller.send(map[string]any{"key": caller.key, "name": atCap}); created.Code != http.StatusCreated {
 			t.Fatalf("a %s's name at the cap: status=%d body=%s, want 201", caller.name, created.Code, created.Body.String())
 		}

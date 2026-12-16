@@ -309,10 +309,11 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],
     deps = [
+        "//packages/envoy/dispatchwire/legion",
+        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",

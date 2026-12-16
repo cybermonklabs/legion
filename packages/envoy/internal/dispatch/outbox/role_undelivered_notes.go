@@ -8,10 +8,11 @@ import (
 	"strings"
 	"time"
 
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -282,7 +283,7 @@ func (w undeliveredWindow) eventIDs() []int64 {
 
 // A window's events are named in lists of at most undeliveredMessageListItems events and
 // undeliveredMessageListUnits UTF-16 units. The issue message writer refuses a body with a block
-// over contracts.DispatchBlockUnits (32,000 units; itemblocks.Check), and a Markdown list is one
+// over blockswire.DispatchBlockUnits (32,000 units; itemblocks.Check), and a Markdown list is one
 // block however many items it holds, so the events of a long window go in several lists, each led
 // by a paragraph that ends the list before it. An item names one reference, and a document's can
 // run to a few thousand units (its slug is as long as its name), so a list is bounded by its
@@ -297,7 +298,7 @@ func (w undeliveredWindow) eventIDs() []int64 {
 // block bound.
 const (
 	undeliveredMessageListItems = 50
-	undeliveredMessageListUnits = contracts.DispatchBlockUnits / 2
+	undeliveredMessageListUnits = blockswire.DispatchBlockUnits / 2
 	undeliveredReferenceUnits   = 4096
 )
 

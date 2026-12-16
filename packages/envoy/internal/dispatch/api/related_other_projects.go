@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -44,11 +45,11 @@ import (
 // The candidate CTE takes searchWindowCandidates windows, as the same-project ask arm does: one
 // ask holds more than one window. The rows at or above searchMeaningFloor are then folded to the
 // best window of each ask (distinct on), ordered by the score and cut to the depth every other
-// leg is read to (contracts.SearchKindDepth).
+// leg is read to (searchwire.SearchKindDepth).
 //
 // Parameters: $1 the question's embedding (a vector literal), $2 the project that asks, $3 the
 // embedder's identity (embed.Embedder.Identity), $4 searchMeaningFloor, $5
-// contracts.SearchKindDepth, $6 the acting credential (refs.VisibilityArg), $7 the caller's viewer
+// searchwire.SearchKindDepth, $6 the acting credential (refs.VisibilityArg), $7 the caller's viewer
 // (access.VisibilityArgument).
 //
 // Columns: the owner (an issue's key, title and status, or an owning project document's id, slug
@@ -93,7 +94,7 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 // relatedOtherProjectsArguments binds the same credential and viewer as the check's other reads.
 // The check has no credential proving its writer is the author of a reserved question.
 func relatedOtherProjectsArguments(vector []float32, project, identity string, viewer model.Viewer) []any {
-	return []any{embed.Literal(vector), project, identity, searchMeaningFloor, contracts.SearchKindDepth,
+	return []any{embed.Literal(vector), project, identity, searchMeaningFloor, searchwire.SearchKindDepth,
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
 }
 

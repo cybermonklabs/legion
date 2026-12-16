@@ -38,16 +38,16 @@ export const ASK_URGENCIES = ["low", "med", "high", "blocking"] as const;
 /**
  * Longest one block of a comment, comment edit, message, broadcast or ask part may be, in UTF-16
  * code units as the Dispatch server counts them. Generated into Go as
- * `contracts.DispatchBlockUnits`, which the server enforces and names in its refusal, and which
- * it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
+ * `dispatchwire/blocks.DispatchBlockUnits`, which the server enforces and names in its refusal, and
+ * which it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
  */
 export const DISPATCH_BLOCK_UNITS = 32000;
 
 /**
  * Longest body an event carries whole, in UTF-16 code units, and the bound the Dispatch server
  * holds an ask's question and its options to together. Generated into Go as
- * `contracts.DispatchEventBodyMax`, which the server enforces and names in its refusal, and
- * which it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
+ * `dispatchwire/events.DispatchEventBodyMax`, which the server enforces and names in its refusal,
+ * and which it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
  */
 export const DISPATCH_EVENT_BODY_MAX = 32000;
 
@@ -57,7 +57,7 @@ export const MAX_COMMENT_MENTIONS = 10;
 
 /**
  * Longest `dispatch_search` query (`GET /api/v1/search`'s `q`, trimmed), in UTF-16 units.
- * Generated into Go as `contracts.SearchQueryMax`, which the server enforces.
+ * Generated into Go as `dispatchwire/search.SearchQueryMax`, which the server enforces.
  *
  * The URL budget: `dispatch search` sends its query and filters in the URL (`q` beside `kind`,
  * `project`, `limit` and `offset`), and the load balancer in front of Dispatch answers a path and
@@ -98,10 +98,11 @@ export const SEARCH_KINDS = SEARCH_RESULT_KINDS satisfies readonly SearchKindPar
  * have vector indexes of their own: the most document vectors, and apart from them the most comment
  * vectors, one search reads to rank its keyword-matched documents and comments with the meaning of
  * their own windows, and the most windows the reader may see it counts of each kind, but one, to
- * decide which of them fit. Generated into Go as `contracts.SearchOwnWindowDocumentWindows` and
- * `contracts.SearchOwnWindowCommentWindows`, where the server walks each kind's candidates
- * (`searchOwnWindowLegs` in packages/envoy/internal/dispatch/api/search.go); the `dispatch_search`
- * and `dispatch_related` descriptions name them.
+ * decide which of them fit. Generated into Go as
+ * `dispatchwire/search.SearchOwnWindowDocumentWindows` and
+ * `dispatchwire/search.SearchOwnWindowCommentWindows`, where the server walks each kind's
+ * candidates (`searchOwnWindowLegs` in packages/envoy/internal/dispatch/api/search.go); the
+ * `dispatch_search` and `dispatch_related` descriptions name them.
  */
 export const SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS = 250;
 export const SEARCH_OWN_WINDOW_COMMENT_WINDOWS = 50;
@@ -126,7 +127,7 @@ export function isIssueStatus(value: string): value is IssueStatus {
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 /** A whole project key, as the Dispatch server creates them, generated into Go as
- *  `contracts.ProjectKeyPattern` (and held by the `projects.key` check constraint). */
+ *  `dispatchwire/projects.ProjectKeyPattern` (and held by the `projects.key` check constraint). */
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
 
 /**
@@ -296,32 +297,37 @@ export function pathKeepsBytesOf(name: string): boolean {
  *
  *  The kinds of a run: a step a plan names, at its place from 1, and the retro and the merge,
  *  acts of Legion that no plan names, at the place 0. Generated into Go as
- *  `contracts.StepKindStep`, `contracts.StepKindRetro` and `contracts.StepKindMerge`. */
+ *  `dispatchwire.StepKindStep`, `dispatchwire.StepKindRetro` and
+ *  `dispatchwire.StepKindMerge`. */
 export const STEP_KINDS = ["step", "retro", "merge"] as const;
 
-/** The results of a run that ended: generated into Go as `contracts.StepResultPassed`,
- *  `contracts.StepResultFailed` and `contracts.StepResultStopped`. A run that still runs has none. */
+/** The results of a run that ended: generated into Go as `dispatchwire.StepResultPassed`,
+ *  `dispatchwire.StepResultFailed` and `dispatchwire.StepResultStopped`. A run that
+ *  still runs has none. */
 export const STEP_RESULTS = ["passed", "failed", "stopped"] as const;
 
 /** Where a step of an issue's plan stands in the steps read (`PlannedStep.state`), from the records
  *  of the plan's own run of the issue: not started before any run of it, running while its newest
  *  run has no end, then that run's result (`STEP_RESULTS`). Generated into Go as
- *  `contracts.PlannedStepNotStarted` and `contracts.PlannedStepRunning`, which Dispatch's steps read
- *  writes; the OpenAPI document names them as the state's enum, which the web client switches on. */
+ *  `dispatchwire/legion.PlannedStepNotStarted` and `dispatchwire/legion.PlannedStepRunning`, which
+ *  Dispatch's steps read writes; the OpenAPI document names them as the state's enum, which the web
+ *  client switches on. */
 export const PLANNED_STEP_STATES = ["not started", "running", ...STEP_RESULTS] as const;
 
 /** The codes of the step write's refusals that no retry changes: a value outside its form, a writer
  *  that is not the daemon's session, and an id whose record is a run of another issue. Generated
- *  into Go as `contracts.StepInputCode`, `contracts.StepWriterCode` and
- *  `contracts.StepOtherIssueCode`, which the route answers and the daemon ends a row on. */
+ *  into Go as `dispatchwire.StepInputCode`, `dispatchwire.StepWriterCode` and
+ *  `dispatchwire.StepOtherIssueCode`, which the route answers and the daemon ends a row
+ *  on. */
 export const STEP_INPUT_CODE = "STEP_INPUT";
 export const STEP_WRITER_CODE = "STEP_WRITER";
 export const STEP_OTHER_ISSUE_CODE = "STEP_OTHER_ISSUE";
 
 /** The codes of the plan write's refusals that no retry changes: a value outside its form, and an
  *  id whose plan is the plan of another issue. A writer that is not the daemon's session is refused
- *  `STEP_WRITER`, as a step write is. Generated into Go as `contracts.PlanInputCode` and
- *  `contracts.PlanOtherIssueCode`, which the route answers and the daemon ends a row on. */
+ *  `STEP_WRITER`, as a step write is. Generated into Go as `dispatchwire.PlanInputCode` and
+ *  `dispatchwire.PlanOtherIssueCode`, which the route answers and the daemon ends a row
+ *  on. */
 export const PLAN_INPUT_CODE = "PLAN_INPUT";
 export const PLAN_OTHER_ISSUE_CODE = "PLAN_OTHER_ISSUE";
 
@@ -329,26 +335,26 @@ export const PLAN_OTHER_ISSUE_CODE = "PLAN_OTHER_ISSUE";
  *  space, from 1 to 128 characters. The session and the model come from the agent's own frames,
  *  and `dispatch steps` joins a record's fields with spaces, so a space or a control character in
  *  one would shift its columns or forge a line. Generated into Go as
- *  `contracts.StepAgentTextPattern`: Dispatch refuses a step write that names text outside it,
- *  and the Legion daemon leaves such text out of the record it writes. */
+ *  `dispatchwire/graph.StepAgentTextPattern`: Dispatch refuses a step write that names text outside
+ *  it, and the Legion daemon leaves such text out of the record it writes. */
 export const STEP_AGENT_TEXT_PATTERN = /^[!-~]{1,128}$/;
 
 /** STEP_AGENT_TEXT_PATTERN's rule in words, which Dispatch's refusal gives: generated into Go as
- *  `contracts.StepAgentTextRule`. */
+ *  `dispatchwire/graph.StepAgentTextRule`. */
 export const STEP_AGENT_TEXT_RULE_WORDS = "printable ASCII with no space, from 1 to 128 characters";
 
 /** The most bytes the id of a task a step record names holds. A task id is ASCII, so its bytes and
- *  its characters are one count. Generated into Go as `contracts.StepTaskMax`. */
+ *  its characters are one count. Generated into Go as `dispatchwire/graph.StepTaskMax`. */
 export const STEP_TASK_MAX = 64;
 
 /** The form of the id of a task a step record names, which is also the id of a `plan_task` block
  *  of an owner's plan: lowercase letters, digits and hyphens, the first a letter or a digit, at
- *  most `STEP_TASK_MAX` bytes. Generated into Go as `contracts.StepTaskPattern`: Dispatch refuses
- *  a step write and a plan write that names a task outside it, and the Legion daemon, through
- *  `github.com/sjawhar/envoy/steprecord`, refuses a plan whose task block has such an id, whose
- *  steps Dispatch could record none of. */
+ *  most `STEP_TASK_MAX` bytes. Generated into Go as `dispatchwire/graph.StepTaskPattern`: Dispatch
+ *  refuses a step write and a plan write that names a task outside it, and the Legion daemon,
+ *  through `github.com/sjawhar/envoy/steprecord`, refuses a plan whose task block has such an id,
+ *  whose steps Dispatch could record none of. */
 export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MAX - 1}}$`);
 
 /** STEP_TASK_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
- *  `contracts.StepTaskRule`. */
+ *  `dispatchwire/graph.StepTaskRule`. */
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;

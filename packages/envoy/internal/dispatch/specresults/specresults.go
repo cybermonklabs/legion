@@ -27,11 +27,12 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	checkswire "github.com/sjawhar/envoy/dispatchwire/checks"
+
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -618,8 +619,8 @@ func YAMLValue(node *yaml.Node) *yaml.Node {
 
 // CutObserved is what a result keeps of what a job observed: the text with line feeds alone
 // (pmdoc.LineFeeds), as every text a write stores is, then whole when it is
-// contracts.SpecCheckObservedMax runes or fewer, else its first contracts.SpecCheckObservedStart
-// runes, contracts.SpecCheckObservedCutNote and its last contracts.SpecCheckObservedEnd runes,
+// checkswire.SpecCheckObservedMax runes or fewer, else its first checkswire.SpecCheckObservedStart
+// runes, checkswire.SpecCheckObservedCutNote and its last checkswire.SpecCheckObservedEnd runes,
 // that many runes in all, so the stored text keeps the test's name at its start and why it failed
 // at its end, and says that the middle was cut. Both writers of a result, the results route and
 // Dispatch's read of a CI-results run, cut through it, so neither stores a carriage return of a
@@ -629,11 +630,11 @@ func YAMLValue(node *yaml.Node) *yaml.Node {
 func CutObserved(text string) string {
 	text = pmdoc.LineFeeds(text)
 	runes := utf8.RuneCountInString(text)
-	if runes <= contracts.SpecCheckObservedMax {
+	if runes <= checkswire.SpecCheckObservedMax {
 		return text
 	}
-	return text[:runeOffset(text, contracts.SpecCheckObservedStart)] + contracts.SpecCheckObservedCutNote +
-		text[runeOffset(text, runes-contracts.SpecCheckObservedEnd):]
+	return text[:runeOffset(text, checkswire.SpecCheckObservedStart)] + checkswire.SpecCheckObservedCutNote +
+		text[runeOffset(text, runes-checkswire.SpecCheckObservedEnd):]
 }
 
 // runeOffset is the byte offset in text of its rune numbered n, counted from 0, and len(text)

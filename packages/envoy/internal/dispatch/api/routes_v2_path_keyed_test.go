@@ -6,9 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -42,7 +43,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+key+"/artifacts", strings.NewReader(unreadable))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("X-Dispatch-User", "alice")
-			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			request.Header.Set(dispatchwire.IdempotencyKeyHeader, uuid.NewString())
 			response := httptest.NewRecorder()
 			tour.handler.ServeHTTP(response, request)
 			return response

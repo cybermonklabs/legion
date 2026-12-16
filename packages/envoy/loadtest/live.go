@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/gorilla/websocket"
 )
 
 // liveSub is the one subscription a dashboard socket holds: the events view, the event feed a
@@ -153,7 +153,7 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 // The load generator authenticates its dashboard viewers through the trusted identity header as
 // signed-in pages do, so its socket names web_build=dev.
 func liveSocketURL(dispatch string) (string, error) {
-	query := "?" + contracts.LiveSocketWebBuildParam + "=dev"
+	query := "?" + dispatchwire.LiveSocketWebBuildParam + "=dev"
 	if rest, ok := strings.CutPrefix(dispatch, "http://"); ok {
 		return "ws://" + rest + "/ws/live" + query, nil
 	}

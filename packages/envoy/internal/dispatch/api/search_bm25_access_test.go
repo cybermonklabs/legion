@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -88,7 +89,7 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	if publicComment == "" {
 		t.Fatal("fixture has no public comment")
 	}
-	for i := range contracts.SearchKindDepth + 1 {
+	for i := range searchwire.SearchKindDepth + 1 {
 		searchComment(t, f.handler, "VAULT-1", "alice", fmt.Sprintf("%s%d", strings.Repeat(projectAccessWord+" ", 20), i))
 	}
 	viewer, err := access.Resolve(ctx, f.database.Pool, model.BrowserActor("bob"))

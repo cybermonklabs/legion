@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,9 +43,9 @@ func TestACutCommentBodyIsRebuiltFromItsFirstRevision(t *testing.T) {
 	broker := events.NewBroker()
 
 	first := longCommentBody()
-	if units := itemblocks.Units16(first); units <= contracts.DispatchEventBodyMax {
+	if units := itemblocks.Units16(first); units <= eventswire.DispatchEventBodyMax {
 		t.Fatalf("the comment's body is %d UTF-16 units, which an event carries whole; it must be over %d",
-			units, contracts.DispatchEventBodyMax)
+			units, eventswire.DispatchEventBodyMax)
 	}
 	comment := writeComment(t, database, broker, first, true)
 	edited := "A new opening paragraph, written before the others once the rotation was planned.\n\n" + first
@@ -617,10 +618,10 @@ func createIssue(t *testing.T, database *store.Store, broker *events.Broker, n i
 	return event
 }
 
-// longCommentBody is a body over contracts.DispatchEventBodyMax UTF-16 units: three paragraphs of
+// longCommentBody is a body over eventswire.DispatchEventBodyMax UTF-16 units: three paragraphs of
 // about 10,500 units each, which together fit in an event, and a list after them, which does not,
 // so its event carries the three paragraphs alone. Each block is under
-// contracts.DispatchBlockUnits, so the create route would take it.
+// blockswire.DispatchBlockUnits, so the create route would take it.
 func longCommentBody() string {
 	paragraph := func(topic string) string {
 		var b strings.Builder

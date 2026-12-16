@@ -6,7 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -24,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
 			"search_id its answer carried), searched_at, source, the caller as the request's access-log line names " +
 			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
-			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
+			"request's), the words (their first " + strconv.Itoa(searchwire.SearchQueryMax) + " UTF-16 units) and " +
 			"words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, " +
 			"page_limit and page_offset, total " +
 			"(null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, " +
@@ -63,7 +65,7 @@ var _ = declareRow(func(s *server) routeRow {
 			searchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
 			"should end that window at least the search's own time plus that long before now." +
 			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
-			contracts.DispatchAsOfTokenNotServed + ".",
+			dispatchwire.DispatchAsOfTokenNotServed + ".",
 		Handler:  s.listSearchRecords,
 		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},

@@ -11,20 +11,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // refusalCodes are the codes of the step write's and the plan write's refusals that no retry
 // changes. Each is stated once, in packages/contracts (the STEP_*_CODE and PLAN_*_CODE constants of
-// src/dispatch-tools-constants.ts), and generated into internal/contracts: Dispatch's routes answer
+// src/dispatch-tools-constants.ts), and generated into dispatchwire: Dispatch's routes answer
 // them from there, and the Legion daemon, a Go module of its own, reads them through
 // github.com/sjawhar/envoy/steprecord and ends an outbox row on them.
 var refusalCodes = []string{
-	contracts.StepInputCode,
-	contracts.StepWriterCode,
-	contracts.StepOtherIssueCode,
-	contracts.PlanInputCode,
-	contracts.PlanOtherIssueCode,
+	dispatchwire.StepInputCode,
+	dispatchwire.StepWriterCode,
+	dispatchwire.StepOtherIssueCode,
+	dispatchwire.PlanInputCode,
+	dispatchwire.PlanOtherIssueCode,
 }
 
 // refusalCodeRoots are the Go modules that answer or read the codes, from this directory: the
@@ -32,12 +32,12 @@ var refusalCodes = []string{
 var refusalCodeRoots = []string{"../..", "../../../daemon"}
 
 // generatedContracts is the one Go file that holds the codes as values, from this directory.
-const generatedContracts = "../contracts/generated.go"
+const generatedContracts = "../../dispatchwire/values_generated.go"
 
 // No Go file of those modules holds one of the codes as a value but the generated one: a copy of
 // its own drifts from the code Dispatch answers, and the daemon then retries for ever a write that
 // Dispatch refuses for good, or a stand-in answers a code no Dispatch sends. Name the generated
-// constant instead (contracts.* in the envoy module, steprecord.* in the daemon's).
+// constant instead (dispatchwire.* in the envoy module, steprecord.* in the daemon's).
 func TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -50,7 +50,7 @@ func TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem(t *
 	}
 	if len(offences) > 0 {
 		t.Fatalf("%d Go string literals hold a refusal code that packages/contracts generates:\n\t%s\n"+
-			"name the generated constant instead: contracts.* in packages/envoy, steprecord.* in packages/daemon",
+			"name the generated constant instead: dispatchwire.* in packages/envoy, steprecord.* in packages/daemon",
 			len(offences), strings.Join(offences, "\n\t"))
 	}
 }
@@ -65,12 +65,12 @@ func TestTheRefusalCodeCheckSeesWhatItGuards(t *testing.T) {
 	planted := strings.Join([]string{
 		"package planted",
 		"",
-		"// A comment that names " + contracts.PlanInputCode + " is prose.",
-		"var whole = " + strconv.Quote(contracts.PlanInputCode),
-		"var raw = `" + contracts.StepWriterCode + "`",
-		"var answer = `{\"code\":" + strconv.Quote(contracts.PlanOtherIssueCode) + ",\"error\":\"a plan of another issue\"}`",
-		"var sentence = \"want 400 " + contracts.StepInputCode + ", the input refused\"",
-		"var longer = \"" + contracts.PlanInputCode + "_TOO\"",
+		"// A comment that names " + dispatchwire.PlanInputCode + " is prose.",
+		"var whole = " + strconv.Quote(dispatchwire.PlanInputCode),
+		"var raw = `" + dispatchwire.StepWriterCode + "`",
+		"var answer = `{\"code\":" + strconv.Quote(dispatchwire.PlanOtherIssueCode) + ",\"error\":\"a plan of another issue\"}`",
+		"var sentence = \"want 400 " + dispatchwire.StepInputCode + ", the input refused\"",
+		"var longer = \"" + dispatchwire.PlanInputCode + "_TOO\"",
 		"",
 	}, "\n")
 	plantedPath := filepath.Join(root, "planted.go")
@@ -78,7 +78,7 @@ func TestTheRefusalCodeCheckSeesWhatItGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	generated := filepath.Join(root, "generated.go")
-	if err := os.WriteFile(generated, []byte("package contracts\n\nconst PlanInputCode = "+strconv.Quote(contracts.PlanInputCode)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(generated, []byte("package contracts\n\nconst PlanInputCode = "+strconv.Quote(dispatchwire.PlanInputCode)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, read := refusalCodeCopies(t, root, generated, refusalCodes)
@@ -87,9 +87,9 @@ func TestTheRefusalCodeCheckSeesWhatItGuards(t *testing.T) {
 	}
 	at := filepath.ToSlash(plantedPath)
 	want := []string{
-		at + ":4: " + contracts.PlanInputCode,
-		at + ":5: " + contracts.StepWriterCode,
-		at + ":6: " + contracts.PlanOtherIssueCode,
+		at + ":4: " + dispatchwire.PlanInputCode,
+		at + ":5: " + dispatchwire.StepWriterCode,
+		at + ":6: " + dispatchwire.PlanOtherIssueCode,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the check found\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))

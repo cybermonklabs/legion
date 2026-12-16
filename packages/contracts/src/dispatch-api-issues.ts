@@ -443,9 +443,9 @@ export type CheckResultRetractedEventPayload = z.output<
  *  ended at the head: a conclusion GitHub wrote (`success` is a pass; `neutral`, `skipped` and
  *  `cancelled` prove nothing; the rest are a fail), or `job_recorded`, a run beside which the job
  *  recorded a result of its own for the check. Go generates `job_recorded` alone, as
- *  `contracts.CheckCICaseJobRecorded`, and reads the conclusions from Envoy's one table of them
- *  (`cievidence.Conclusion.Ended`); `github.com/sjawhar/envoy/cicase` says whether a case is one
- *  of these, and a test there holds this list to that table. */
+ *  `dispatchwire/checks.CheckCICaseJobRecorded`, and reads the conclusions from Envoy's one table
+ *  of them (`cievidence.Conclusion.Ended`); `github.com/sjawhar/envoy/cicase` says whether a case
+ *  is one of these, and a test there holds this list to that table. */
 export const CHECK_CI_CASES_ENDED = [
   "success",
   "failure",
@@ -463,7 +463,7 @@ export const CHECK_CI_CASES_ENDED = [
  *  its run has not concluded, no run of its name is on the head, no head is held to read at,
  *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
  *  read had not started when its batch's bound ended. Generated into Go as
- *  `contracts.CheckCICasesNotEnded`. */
+ *  `dispatchwire/checks.CheckCICasesNotEnded`. */
 export const CHECK_CI_CASES_NOT_ENDED = [
   "not_completed",
   "absent",

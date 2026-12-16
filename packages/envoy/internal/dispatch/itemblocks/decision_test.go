@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -139,7 +140,7 @@ func TestCheckStoresABodyTheReaderDrawsNoCardFor(t *testing.T) {
 // A body that holds an ask block and breaks a bound as well is refused for the bound, in the
 // bound's own words and under the bound's own code: the ask block is read after both bounds.
 func TestCheckRefusesABodyOverABoundForTheBound(t *testing.T) {
-	overTheBlock := theAsk + "\n\n" + strings.Repeat("x", contracts.DispatchBlockUnits+1)
+	overTheBlock := theAsk + "\n\n" + strings.Repeat("x", blockswire.DispatchBlockUnits+1)
 	err := requireRefusal(t, "an ask block beside a block one character over", overTheBlock,
 		"body block 2 (paragraph) is 1 characters over the 32000-character block limit (32001/32000)")
 	var capExceeded *CapExceeded
@@ -156,7 +157,7 @@ func TestCheckRefusesABodyOverABoundForTheBound(t *testing.T) {
 	// for, and the count is still what the body is refused for, since both bounds are answered
 	// before the card is looked for at all.
 	overTheCount := ":::ask{urgency=\"med\"}\nWhich transport should we expose?\n:::\n\n" +
-		paragraphBody(contracts.DispatchItemBlocks, 1)
+		paragraphBody(blockswire.DispatchItemBlocks, 1)
 	err = requireRefusal(t, "an ask block beside one block too many", overTheCount,
 		"body is 1 blocks over the 32768-block limit (32769/32768)")
 	var countExceeded *CountExceeded

@@ -5,8 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -143,7 +144,7 @@ func TestGoingItemTextAnswersEachKindsOwnText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedGoingItemText(t, database)
-	texts, err := goingItemText(context.Background(), database.Pool, seeded.hits, contracts.GoingHitRuneMax)
+	texts, err := goingItemText(context.Background(), database.Pool, seeded.hits, goingwire.GoingHitRuneMax)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}

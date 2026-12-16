@@ -6,6 +6,25 @@ load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
+    "//packages/envoy/dispatchwire:reads_contracts",
+    "//packages/envoy/dispatchwire/agents:reads_contracts",
+    "//packages/envoy/dispatchwire/asks:reads_contracts",
+    "//packages/envoy/dispatchwire/blocks:reads_contracts",
+    "//packages/envoy/dispatchwire/checks:reads_contracts",
+    "//packages/envoy/dispatchwire/deploys:reads_contracts",
+    "//packages/envoy/dispatchwire/documents:reads_contracts",
+    "//packages/envoy/dispatchwire/events:reads_contracts",
+    "//packages/envoy/dispatchwire/github:reads_contracts",
+    "//packages/envoy/dispatchwire/going:reads_contracts",
+    "//packages/envoy/dispatchwire/graph:reads_contracts",
+    "//packages/envoy/dispatchwire/identity:reads_contracts",
+    "//packages/envoy/dispatchwire/issues:reads_contracts",
+    "//packages/envoy/dispatchwire/legion:reads_contracts",
+    "//packages/envoy/dispatchwire/live:reads_contracts",
+    "//packages/envoy/dispatchwire/posts:reads_contracts",
+    "//packages/envoy/dispatchwire/priorities:reads_contracts",
+    "//packages/envoy/dispatchwire/projects:reads_contracts",
+    "//packages/envoy/dispatchwire/search:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
     "//packages/envoy/internal/dispatch/api:reads_contracts",
     "//packages/envoy/internal/dispatch/delivery:reads_contracts",
@@ -446,12 +465,20 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/daemon-api/plan-rating-cases.json",
         "fixtures/dedupe-keys.json",
         "fixtures/dispatch-frame-verdicts.json",
     ],
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
+    ],
+)
+
+# The rating cases the step record rules' test reads (plan_rating_test.go), named in its data.
+# keep
+exports_files(
+    ["fixtures/daemon-api/plan-rating-cases.json"],
+    visibility = [
+        "//packages/envoy/dispatchwire/graph:__pkg__",
     ],
 )
 

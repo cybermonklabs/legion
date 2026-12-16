@@ -13,9 +13,10 @@ import (
 	"time"
 	"unicode"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -1261,13 +1262,13 @@ func normalizeIssueLabels(values []string) ([]string, error) {
 }
 
 // labelLimit is what one label is held to, by its lower-cased key: the most UTF-16 units it may
-// run to, with no bound where that is 0, and whether it counts toward contracts.MaxIssueLabels.
+// run to, with no bound where that is 0, and whether it counts toward issueswire.MaxIssueLabels.
 type labelLimit func(key string) (units int, counted bool)
 
-// callerLabelLimit is a caller's limits: every label counts, and runs to contracts.IssueLabelMax
+// callerLabelLimit is a caller's limits: every label counts, and runs to issueswire.IssueLabelMax
 // units.
 func callerLabelLimit(string) (int, bool) {
-	return contracts.IssueLabelMax, true
+	return issueswire.IssueLabelMax, true
 }
 
 // labelFilterLimit holds a `label` filter value to a caller's limits, except one that names a
@@ -1278,12 +1279,12 @@ func labelFilterLimit(key string) (int, bool) {
 	if strings.HasPrefix(key, repoLabelPrefix) {
 		return maxRepoLabel16, true
 	}
-	return contracts.IssueLabelMax, true
+	return issueswire.IssueLabelMax, true
 }
 
 // normalizeLabels trims values and folds them case-insensitively, keeping each label's first
 // spelling. It refuses a blank label, one past the units its limit gives it, and more than
-// contracts.MaxIssueLabels values that their limits count, counted before the fold as they always
+// issueswire.MaxIssueLabels values that their limits count, counted before the fold as they always
 // were.
 func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	counted := 0
@@ -1292,8 +1293,8 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 			counted++
 		}
 	}
-	if counted > contracts.MaxIssueLabels {
-		return nil, countExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+	if counted > issueswire.MaxIssueLabels {
+		return nil, countExceededError(apicode.LabelsInput, "labels", counted, issueswire.MaxIssueLabels)
 	}
 	labels := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))

@@ -3,7 +3,10 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -15,13 +18,13 @@ func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, model.DispatchLimits{
-		BlockUnits:     contracts.DispatchBlockUnits,
-		ItemBlocks:     contracts.DispatchItemBlocks,
+		BlockUnits:     blockswire.DispatchBlockUnits,
+		ItemBlocks:     blockswire.DispatchItemBlocks,
 		AskOptions:     maxAskOptions,
-		AskUnits:       contracts.DispatchEventBodyMax,
-		EventBodyUnits: contracts.DispatchEventBodyMax,
+		AskUnits:       eventswire.DispatchEventBodyMax,
+		EventBodyUnits: eventswire.DispatchEventBodyMax,
 		RequestBytes:   maxJSONRequestBytes,
 		DocumentBytes:  maxDocumentMarkdownBytes,
-		HandoffBytes:   contracts.DispatchHandoffBodyMax,
+		HandoffBytes:   legionwire.DispatchHandoffBodyMax,
 	})
 }

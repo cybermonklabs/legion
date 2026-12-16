@@ -14,9 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -245,7 +246,7 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/projects", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 		return request
 	}
 	ctx, closeClient := context.WithCancel(context.Background())
@@ -289,9 +290,9 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 
 	repeat := httptest.NewRecorder()
 	handler.ServeHTTP(repeat, keyedCreate(context.Background()))
-	if repeat.Code != http.StatusCreated || repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || repeat.Body.String() != response.Body.String() {
+	if repeat.Code != http.StatusCreated || repeat.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "?1" || repeat.Body.String() != response.Body.String() {
 		t.Fatalf("the repeat under the key answered %d %s (%s: %q), want the stored 201 replayed",
-			repeat.Code, repeat.Body.String(), contracts.IdempotencyReplayedHeader, repeat.Header().Get(contracts.IdempotencyReplayedHeader))
+			repeat.Code, repeat.Body.String(), dispatchwire.IdempotencyReplayedHeader, repeat.Header().Get(dispatchwire.IdempotencyReplayedHeader))
 	}
 }
 
@@ -415,7 +416,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("X-Dispatch-User", "alice")
 			if sent.key != "" {
-				request.Header.Set(contracts.IdempotencyKeyHeader, sent.key)
+				request.Header.Set(dispatchwire.IdempotencyKeyHeader, sent.key)
 			}
 			response := httptest.NewRecorder()
 			alone.ServeHTTP(response, request)

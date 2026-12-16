@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listMessageCorrectionsV2,
 		Resource: "corrections", Kind: kindLog, Position: correctionPosition,
 		Query:    postCorrectionsV2Query{},
-		List:     listBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
+		List:     listBounds{Default: postswire.PostHistoryPageLimit, Max: postswire.PostHistoryPageLimit},
 		Shape:    routeShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
 		IDs:      v2MessageIDs(),
 		Refusals: listRefusals(positionRefusal, messageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal),

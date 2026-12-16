@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // writeRefsSeedFile writes a seed.json with the keys the seed makes: Dispatch numbers each
@@ -163,7 +163,7 @@ func TestRefSeedTakesALandedWriteAsMade(t *testing.T) {
 			_, _ = io.WriteString(w, `{"token":"t"}`)
 			return
 		}
-		key := r.Header.Get(contracts.IdempotencyKeyHeader)
+		key := r.Header.Get(dispatchwire.IdempotencyKeyHeader)
 		mu.Lock()
 		if key != "" {
 			keys = append(keys, key)
@@ -173,7 +173,7 @@ func TestRefSeedTakesALandedWriteAsMade(t *testing.T) {
 		switch {
 		case landed[key]:
 			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": contracts.IdempotencyKeyCommitted})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": dispatchwire.IdempotencyKeyCommitted})
 		case refuse:
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "closed", "code": "ISSUE_CLOSED"})
@@ -232,13 +232,13 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 			}
 			return
 		}
-		key := r.Header.Get(contracts.IdempotencyKeyHeader)
+		key := r.Header.Get(dispatchwire.IdempotencyKeyHeader)
 		mu.Lock()
 		writes = append(writes, key)
 		mu.Unlock()
 		if landed[key] {
 			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": contracts.IdempotencyKeyCommitted})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": dispatchwire.IdempotencyKeyCommitted})
 			return
 		}
 		w.WriteHeader(http.StatusCreated)

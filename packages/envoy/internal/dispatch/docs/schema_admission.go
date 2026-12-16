@@ -7,7 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -190,7 +191,7 @@ func (s *Service) RunSchemaAdmission(ctx context.Context) {
 }
 
 // recheckSchemaAdmissions is one pass of RunSchemaAdmission. A socket it closes gets
-// contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects, and the
+// documentswire.DocumentAdmissionRevokedCloseCode, on which the provider reconnects, and the
 // reconnect's admission decides again: read-only, unless a process that admits the page serves it.
 // A pass that cannot read the live processes closes nothing.
 func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
@@ -222,5 +223,5 @@ func (schemaRevoked) Error() string {
 // CloseCode is the close frame ygo sends the peer: the Dispatch code on which the provider
 // reconnects, and the reconnect is admitted again.
 func (schemaRevoked) CloseCode() (int, string) {
-	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
+	return documentswire.DocumentAdmissionRevokedCloseCode, documentswire.DocumentAdmissionRevokedCloseReason
 }

@@ -20,9 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -72,7 +73,7 @@ func cutTokenRefusal(cut asof.Cut, name string) string {
 func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut, name string) string {
 	refusal := gateRefusalOf(response)
 	switch {
-	case response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchAsOfTokenNotServed:
+	case response.Code != http.StatusForbidden || refusal.Code != dispatchwire.DispatchAsOfTokenNotServed:
 		return "answered " + http.StatusText(response.Code) + " " + strings.TrimSpace(response.Body.String())
 	case response.Header().Get("WWW-Authenticate") != "":
 		return "carries the challenge " + response.Header().Get("WWW-Authenticate")
@@ -173,8 +174,8 @@ func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
 		}
 	case want.status != http.StatusOK:
 		return fmt.Sprintf("answered %d %s, want 200", want.status, abbreviateAnswer(want.body))
-	case want.header.Get(contracts.DispatchAsOfHeader) != cut.String():
-		return fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, want.header.Get(contracts.DispatchAsOfHeader), cut)
+	case want.header.Get(dispatchwire.DispatchAsOfHeader) != cut.String():
+		return fmt.Sprintf("its %s header is %q, want the cut %s", dispatchwire.DispatchAsOfHeader, want.header.Get(dispatchwire.DispatchAsOfHeader), cut)
 	}
 	return ""
 }
@@ -188,7 +189,7 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 	if got.status != want.status {
 		return fmt.Sprintf("answered %d %s, and as_of at the cut answered %d", got.status, abbreviateAnswer(got.body), want.status)
 	}
-	for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader} {
+	for _, header := range []string{dispatchwire.DispatchAsOfHeader, dispatchwire.DispatchAsOfAbsentHeader} {
 		if gotValue, wantValue := got.header.Get(header), want.header.Get(header); gotValue != wantValue {
 			return fmt.Sprintf("its %s header is %q, and as_of at the cut's is %q", header, gotValue, wantValue)
 		}
@@ -279,7 +280,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					}
 				}
 				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern)+query, token, json.RawMessage(routeProbeBody(route)))
-				request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
+				request.Header.Set(dispatchwire.IdempotencyKeyHeader, readOnlyProbeKey)
 				response := httptest.NewRecorder()
 				rig.served.routeHandler(route).ServeHTTP(response, request)
 
@@ -294,8 +295,8 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					if len(recorder.runs) != 0 {
 						t.Errorf("%s is no read, and its handler ran %d times, want none", name, len(recorder.runs))
 					}
-					if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
-						t.Errorf("%s %s, want 403 %s", name, why, contracts.DispatchReadOnlyToken)
+					if why := notTheGatesRefusal(response, dispatchwire.DispatchReadOnlyToken, ""); why != "" {
+						t.Errorf("%s %s, want 403 %s", name, why, dispatchwire.DispatchReadOnlyToken)
 					}
 					readOnly++
 				case entry.AsOf == asOfAnswers && missingScope != "":
@@ -309,8 +310,8 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and answered %d %s with its handler's runs seeing the cuts %q, want one run under the token's cut %s",
 							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs, cut)
 					}
-					if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
-						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
+					if named := response.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut.String() {
+						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, dispatchwire.DispatchAsOfHeader, named, cut)
 					}
 					answered++
 				case (route.CallerIntrospection || name == asOfCallerV2Row || memberReadsRow) && pass.asOf != "":
@@ -322,10 +323,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					undeclared++
 				case route.CallerIntrospection || memberReadsRow:
 					if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) ||
-						response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+						response.Header().Get(dispatchwire.DispatchAsOfHeader) != "" {
 						t.Errorf("%s answered %d %s with its handler's runs seeing the cuts %q and %s header %q, want one run with no cut or header and 204",
 							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs,
-							contracts.DispatchAsOfHeader, response.Header().Get(contracts.DispatchAsOfHeader))
+							dispatchwire.DispatchAsOfHeader, response.Header().Get(dispatchwire.DispatchAsOfHeader))
 					}
 					present++
 				case callerRow:
@@ -343,7 +344,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s holds no past answer, and its handler ran %d times, want none", name, len(recorder.runs))
 					}
 					if why := cutTokenRefusalDifference(response, cut, name); why != "" {
-						t.Errorf("%s %s, want 403 %s %q", name, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
+						t.Errorf("%s %s, want 403 %s %q", name, why, dispatchwire.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
 					}
 					refused++
 				}
@@ -353,7 +354,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 			}
 			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
-				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
+				walked, answered, cut, present, refused, dispatchwire.DispatchAsOfTokenNotServed, readOnly, dispatchwire.DispatchReadOnlyToken, scopes, undeclared)
 		})
 	}
 }
@@ -385,10 +386,10 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 		t.Fatalf("GET %s under a token cut at %s opened the socket %d times, want none", liveSocketPattern, cut, opened)
 	}
 	if why := cutTokenRefusalDifference(response, cut, name); why != "" {
-		t.Errorf("GET %s under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
+		t.Errorf("GET %s under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, dispatchwire.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
 	}
 	if why := cutTokenRefusalDifference(rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil)), cut, name); why != "" {
-		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
+		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, dispatchwire.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
 	}
 
 	const uncut = "the-same-token-with-no-cut-at-the-live-socket"
@@ -403,8 +404,8 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	if opened != 0 {
 		t.Fatalf("GET %s under the token with no cut opened the socket %d times, want none", liveSocketPattern, opened)
 	}
-	if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
-		t.Errorf("GET %s under the token with no cut %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+	if why := notTheGatesRefusal(response, dispatchwire.DispatchReadOnlyToken, ""); why != "" {
+		t.Errorf("GET %s under the token with no cut %s, want 403 %s", liveSocketPattern, why, dispatchwire.DispatchReadOnlyToken)
 	}
 }
 

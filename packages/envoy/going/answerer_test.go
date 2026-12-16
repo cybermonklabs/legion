@@ -1,6 +1,7 @@
 package going_test
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"errors"
 	"fmt"
@@ -14,9 +15,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -221,7 +223,7 @@ func testAnswerer(t *testing.T, model *goingtest.Model, cfg going.AnswererConfig
 func searchCall(id, q string) goingtest.Reply {
 	return goingtest.Reply{ToolCalls: []going.ToolCall{{
 		ID:        id,
-		Name:      contracts.GoingSearchTool,
+		Name:      goingwire.GoingSearchTool,
 		Arguments: fmt.Sprintf(`{"q":%q}`, q),
 	}}}
 }
@@ -260,8 +262,8 @@ func TestRunKeepsALinkToAnItemItWasGiven(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.terminal(t).Name; got != contracts.GoingEventEnd {
-		t.Fatalf("stream ended with %s, want %s: %v", got, contracts.GoingEventEnd, stream.names())
+	if got := stream.terminal(t).Name; got != dispatchwire.GoingEventEnd {
+		t.Fatalf("stream ended with %s, want %s: %v", got, dispatchwire.GoingEventEnd, stream.names())
 	}
 	if got := stream.text(); !strings.Contains(got, routeHit.Title) {
 		t.Errorf("answer = %q, want it to hold the link's own text %q", got, routeHit.Title)
@@ -269,14 +271,14 @@ func TestRunKeepsALinkToAnItemItWasGiven(t *testing.T) {
 	if got := stream.text(); strings.Contains(got, routeHit.Href) || strings.Contains(got, "](") {
 		t.Errorf("answer = %q, want no link syntax in a text frame: the item frame is the link", got)
 	}
-	if got := stream.count(contracts.GoingEventItem); got != 1 {
+	if got := stream.count(goingwire.GoingEventItem); got != 1 {
 		t.Fatalf("stream holds %d item events, want 1: %v", got, stream.names())
 	}
-	item, ok := stream.first(t, contracts.GoingEventItem).Data.(going.ItemData)
+	item, ok := stream.first(t, goingwire.GoingEventItem).Data.(going.ItemData)
 	if !ok || item.Href != routeHit.Href || item.ID != routeHit.ID {
 		t.Errorf("item = %+v, want the hit the answer linked (%s %s)", item, routeHit.ID, routeHit.Href)
 	}
-	if got := stream.count(contracts.GoingEventChanged) + stream.count(contracts.GoingEventNone); got != 0 {
+	if got := stream.count(goingwire.GoingEventChanged) + stream.count(goingwire.GoingEventNone); got != 0 {
 		t.Errorf("stream holds %d changed or none events, want none: %v", got, stream.names())
 	}
 	if len(search.queries) != 1 || search.queries[0] != "who owns the broadcast order" {
@@ -285,7 +287,7 @@ func TestRunKeepsALinkToAnItemItWasGiven(t *testing.T) {
 }
 
 // TestRunCutsAReplyPastTheWordCap: a reply far past the cap is cut at
-// contracts.GoingAnswerWordMax, cut says so with that count, and end still follows - a cut answer
+// goingwire.GoingAnswerWordMax, cut says so with that count, and end still follows - a cut answer
 // is an answer.
 func TestRunCutsAReplyPastTheWordCap(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{Text: answerWords(300), Chunk: 7})
@@ -296,15 +298,15 @@ func TestRunCutsAReplyPastTheWordCap(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.terminal(t).Name; got != contracts.GoingEventEnd {
-		t.Fatalf("stream ended with %s, want %s: %v", got, contracts.GoingEventEnd, stream.names())
+	if got := stream.terminal(t).Name; got != dispatchwire.GoingEventEnd {
+		t.Fatalf("stream ended with %s, want %s: %v", got, dispatchwire.GoingEventEnd, stream.names())
 	}
-	cut, ok := stream.first(t, contracts.GoingEventCut).Data.(going.CutData)
-	if !ok || cut.Words != contracts.GoingAnswerWordMax {
-		t.Errorf("cut = %+v, want the answer cut at %d words", cut, contracts.GoingAnswerWordMax)
+	cut, ok := stream.first(t, goingwire.GoingEventCut).Data.(going.CutData)
+	if !ok || cut.Words != goingwire.GoingAnswerWordMax {
+		t.Errorf("cut = %+v, want the answer cut at %d words", cut, goingwire.GoingAnswerWordMax)
 	}
-	if got := len(strings.Fields(stream.text())); got != contracts.GoingAnswerWordMax {
-		t.Errorf("answer carries %d words, want %d", got, contracts.GoingAnswerWordMax)
+	if got := len(strings.Fields(stream.text())); got != goingwire.GoingAnswerWordMax {
+		t.Errorf("answer carries %d words, want %d", got, goingwire.GoingAnswerWordMax)
 	}
 }
 
@@ -323,17 +325,17 @@ func TestRunNeverEmitsALinkOutsideTheCitationSet(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.terminal(t).Name; got != contracts.GoingEventEnd {
-		t.Fatalf("stream ended with %s, want %s: %v", got, contracts.GoingEventEnd, stream.names())
+	if got := stream.terminal(t).Name; got != dispatchwire.GoingEventEnd {
+		t.Fatalf("stream ended with %s, want %s: %v", got, dispatchwire.GoingEventEnd, stream.names())
 	}
-	changed, ok := stream.first(t, contracts.GoingEventChanged).Data.(going.ChangedData)
+	changed, ok := stream.first(t, goingwire.GoingEventChanged).Data.(going.ChangedData)
 	if !ok || changed.Dropped != 1 {
 		t.Errorf("changed = %+v, want one dropped link", changed)
 	}
 	if got := stream.text(); strings.Contains(got, outsideAnswerHref) || strings.Contains(got, "](") {
 		t.Errorf("answer = %q, want no target and no link syntax of the link the server dropped", got)
 	}
-	if got := stream.count(contracts.GoingEventItem); got != 0 {
+	if got := stream.count(goingwire.GoingEventItem); got != 0 {
 		t.Errorf("stream holds %d item events, want none for an answer that cited nothing", got)
 	}
 }
@@ -368,18 +370,18 @@ func TestRunSaysNoneWhenTheModelWroteNothing(t *testing.T) {
 			if tc.none {
 				want = 1
 			}
-			if got := stream.count(contracts.GoingEventNone); got != want {
+			if got := stream.count(goingwire.GoingEventNone); got != want {
 				t.Errorf("stream holds %d none events, want %d: %v", got, want, stream.names())
 			}
-			if tc.none && stream.names()[len(stream.names())-2] != contracts.GoingEventNone {
-				t.Errorf("stream ends %v, want %s before its end", stream.names(), contracts.GoingEventNone)
+			if tc.none && stream.names()[len(stream.names())-2] != goingwire.GoingEventNone {
+				t.Errorf("stream ends %v, want %s before its end", stream.names(), goingwire.GoingEventNone)
 			}
 		})
 	}
 }
 
 // TestRunCountsTheSeedingSearchAsTheFirst: the server's own search is the first of
-// contracts.GoingSearchMax, so a model that calls the tool twice is served twice and its third
+// goingwire.GoingSearchMax, so a model that calls the tool twice is served twice and its third
 // call comes back as a refusal it can act on, with the run still ending in an answer.
 func TestRunCountsTheSeedingSearchAsTheFirst(t *testing.T) {
 	model := goingtest.NewModel(t,
@@ -396,12 +398,12 @@ func TestRunCountsTheSeedingSearchAsTheFirst(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.terminal(t).Name; got != contracts.GoingEventEnd {
-		t.Fatalf("stream ended with %s, want %s: %v", got, contracts.GoingEventEnd, stream.names())
+	if got := stream.terminal(t).Name; got != dispatchwire.GoingEventEnd {
+		t.Fatalf("stream ended with %s, want %s: %v", got, dispatchwire.GoingEventEnd, stream.names())
 	}
 	want := []string{"who owns the broadcast order", "the broadcast order", "who owns it"}
-	if len(search.queries) != contracts.GoingSearchMax || !reflect.DeepEqual(search.queries, want) {
-		t.Errorf("searches = %q, want the %d of %v", search.queries, contracts.GoingSearchMax, want)
+	if len(search.queries) != goingwire.GoingSearchMax || !reflect.DeepEqual(search.queries, want) {
+		t.Errorf("searches = %q, want the %d of %v", search.queries, goingwire.GoingSearchMax, want)
 	}
 	if got := model.Calls(); got != 4 {
 		t.Fatalf("model served %d calls, want the three tool turns and the answer", got)
@@ -410,7 +412,7 @@ func TestRunCountsTheSeedingSearchAsTheFirst(t *testing.T) {
 	if !strings.Contains(refusal, "No search is left") {
 		t.Errorf("the third tool call was answered %q, want a refusal the model can act on", refusal)
 	}
-	if got := stream.count(contracts.GoingEventItem); got != 1 {
+	if got := stream.count(goingwire.GoingEventItem); got != 1 {
 		t.Errorf("stream holds %d item events, want the one the answer linked", got)
 	}
 }
@@ -436,7 +438,7 @@ func TestRunTellsTheModelACallFailedInTheResultsOwnText(t *testing.T) {
 	model := goingtest.NewModel(t,
 		goingtest.Reply{ToolCalls: []going.ToolCall{{
 			ID:        "call_1",
-			Name:      contracts.GoingSearchTool,
+			Name:      goingwire.GoingSearchTool,
 			Arguments: `{"not-the-field":"the broadcast order"}`,
 		}}},
 		goingtest.Reply{Text: fmt.Sprintf("It is on [%s](%s).", routeHit.Title, routeHit.Href)},
@@ -449,9 +451,9 @@ func TestRunTellsTheModelACallFailedInTheResultsOwnText(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.terminal(t).Name; got != contracts.GoingEventEnd {
+	if got := stream.terminal(t).Name; got != dispatchwire.GoingEventEnd {
 		t.Fatalf("stream ended with %s, want %s: the run goes on past a refused call: %v",
-			got, contracts.GoingEventEnd, stream.names())
+			got, dispatchwire.GoingEventEnd, stream.names())
 	}
 	if got := model.Calls(); got != 2 {
 		t.Fatalf("model served %d calls, want the refused tool turn and the answer", got)
@@ -473,7 +475,7 @@ func TestRunTellsTheModelACallFailedInTheResultsOwnText(t *testing.T) {
 // time its caller gave it: the model's call is sent under the caller's own deadline, with no
 // shorter bound of the run's or of the client's put on it, and the run is still waiting once the
 // model holds the call. The caller's deadline lies inside the run's own window
-// (contracts.GoingRunWindow), which the run and the client each put on the context
+// (goingwire.GoingRunWindow), which the run and the client each put on the context
 // (runLoop, HTTPClient.Chat), so a run that keeps it sends the call with exactly that deadline.
 // The test ends the context itself once the model holds the call, so no clock decides the verdict.
 func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
@@ -518,8 +520,8 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
+	if got := stream.code(t); got != goingwire.GoingErrorAnswerDidNotArrive {
+		t.Errorf("error code = %s, want %s", got, goingwire.GoingErrorAnswerDidNotArrive)
 	}
 }
 
@@ -564,8 +566,8 @@ func TestRunEndsWithTheDeadlineWhenTheQuotaCannotPaceTheCall(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
+	if got := stream.code(t); got != goingwire.GoingErrorAnswerDidNotArrive {
+		t.Errorf("error code = %s, want %s", got, goingwire.GoingErrorAnswerDidNotArrive)
 	}
 	if got := model.Calls(); got != 0 {
 		t.Errorf("model served %d calls, want none: the quota could pace none of them", got)
@@ -607,8 +609,8 @@ func TestNoCallFitsAQuotaOfTheLeastACallIsCharged(t *testing.T) {
 	if shortest <= least {
 		t.Fatalf("the shortest call is charged %d, not more than the least %d", shortest, least)
 	}
-	if model, stream := run(least); model.Calls() != 0 || stream.code(t) != contracts.GoingErrorAnswerDidNotArrive {
-		t.Errorf("a quota of the least charge %d: %d calls, code %s, want none and %s", least, model.Calls(), stream.code(t), contracts.GoingErrorAnswerDidNotArrive)
+	if model, stream := run(least); model.Calls() != 0 || stream.code(t) != goingwire.GoingErrorAnswerDidNotArrive {
+		t.Errorf("a quota of the least charge %d: %d calls, code %s, want none and %s", least, model.Calls(), stream.code(t), goingwire.GoingErrorAnswerDidNotArrive)
 	}
 	if model, _ := run(shortest); model.Calls() != 1 {
 		t.Errorf("a quota of the shortest call's charge %d: %d calls, want one", shortest, model.Calls())
@@ -626,8 +628,8 @@ func TestRunFailsWhenTheModelRefusesTheCall(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.code(t); got != contracts.GoingErrorAnswerFailed {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerFailed)
+	if got := stream.code(t); got != goingwire.GoingErrorAnswerFailed {
+		t.Errorf("error code = %s, want %s", got, goingwire.GoingErrorAnswerFailed)
 	}
 }
 
@@ -644,8 +646,8 @@ func TestRunFailsWhenTheStoreCannotBeRead(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.code(t); got != contracts.GoingErrorAnswerFailed {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerFailed)
+	if got := stream.code(t); got != goingwire.GoingErrorAnswerFailed {
+		t.Errorf("error code = %s, want %s", got, goingwire.GoingErrorAnswerFailed)
 	}
 	if got := model.Calls(); got != 0 {
 		t.Errorf("model served %d calls, want none: there was nothing to show it", got)
@@ -671,13 +673,13 @@ func TestRunEndsWhenAToolsSearchCannotBeRead(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.code(t); got != contracts.GoingErrorAnswerFailed {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerFailed)
+	if got := stream.code(t); got != goingwire.GoingErrorAnswerFailed {
+		t.Errorf("error code = %s, want %s", got, goingwire.GoingErrorAnswerFailed)
 	}
 	if got := model.Calls(); got != 1 {
 		t.Errorf("model served %d calls, want the one turn that called the tool: the run ended on that search", got)
 	}
-	if got := stream.count(contracts.GoingEventText); got != 0 {
+	if got := stream.count(goingwire.GoingEventText); got != 0 {
 		t.Errorf("stream holds %d text events, want none: the run ended before any answer was written", got)
 	}
 }
@@ -693,8 +695,8 @@ func TestRunEndsOnTheFirstFailedReadOfATurnsCalls(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	model := goingtest.NewModel(t,
 		goingtest.Reply{ToolCalls: []going.ToolCall{
-			{ID: "call_1", Name: contracts.GoingSearchTool, Arguments: `{"q":"who owns it"}`},
-			{ID: "call_2", Name: contracts.GoingSearchTool, Arguments: `{"q":"and who answers it"}`},
+			{ID: "call_1", Name: goingwire.GoingSearchTool, Arguments: `{"q":"who owns it"}`},
+			{ID: "call_2", Name: goingwire.GoingSearchTool, Arguments: `{"q":"and who answers it"}`},
 		}},
 		goingtest.Reply{Text: "An answer nobody should ever be written."},
 	)
@@ -709,8 +711,8 @@ func TestRunEndsOnTheFirstFailedReadOfATurnsCalls(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.code(t); got != contracts.GoingErrorAnswerFailed {
-		t.Errorf("error code = %s, want %s: the store failed, the run did not run out of time", got, contracts.GoingErrorAnswerFailed)
+	if got := stream.code(t); got != goingwire.GoingErrorAnswerFailed {
+		t.Errorf("error code = %s, want %s: the store failed, the run did not run out of time", got, goingwire.GoingErrorAnswerFailed)
 	}
 	if len(search.queries) != 2 {
 		t.Errorf("searches = %q, want the seeding search and the first of the turn's two calls", search.queries)
@@ -724,13 +726,13 @@ func TestRunEndsOnTheFirstFailedReadOfATurnsCalls(t *testing.T) {
 }
 
 // TestRunGivesAHitPastTheRuneBudgetNoBody: the bodies are spent in rank order against the run's
-// one budget of contracts.GoingRequestRuneMax runes, and the hit past it still reaches the model
+// one budget of goingwire.GoingRequestRuneMax runes, and the hit past it still reaches the model
 // with its kind, its id and its title - what the model received is what the test asserts.
 func TestRunGivesAHitPastTheRuneBudgetNoBody(t *testing.T) {
 	const marker = "marker-of-item-"
 	// One hit more than the budget has room for, each body cut to the per-hit cap as the caller
 	// hands them over.
-	count := contracts.GoingRequestRuneMax/contracts.GoingHitRuneMax + 1
+	count := goingwire.GoingRequestRuneMax/goingwire.GoingHitRuneMax + 1
 	search := &reads{bodies: make(map[string]string, count)}
 	for i := range count {
 		hit := going.Hit{
@@ -741,7 +743,7 @@ func TestRunGivesAHitPastTheRuneBudgetNoBody(t *testing.T) {
 		}
 		search.hits = append(search.hits, hit)
 		body := fmt.Sprintf("%s%d.", marker, i)
-		search.bodies[hit.Key()] = body + strings.Repeat("x", contracts.GoingHitRuneMax-len(body))
+		search.bodies[hit.Key()] = body + strings.Repeat("x", goingwire.GoingHitRuneMax-len(body))
 	}
 	model := goingtest.NewModel(t, goingtest.Reply{Text: "Dispatch holds no answer to that question."})
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
@@ -782,7 +784,7 @@ func TestRunHandsBackTheStreamWritersFailure(t *testing.T) {
 		stream *answerStream
 	}{
 		{"on the first frame", &answerStream{failAt: 1}},
-		{"on the terminal frame", &answerStream{failName: contracts.GoingEventEnd}},
+		{"on the terminal frame", &answerStream{failName: dispatchwire.GoingEventEnd}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := goingtest.NewModel(t, goingtest.Reply{

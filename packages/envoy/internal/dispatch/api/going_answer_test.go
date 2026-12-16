@@ -12,9 +12,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -244,7 +246,7 @@ func answerText(t *testing.T, frames []liveGoingFrame) string {
 	t.Helper()
 	var out strings.Builder
 	for _, frame := range frames {
-		if frame.name != contracts.GoingEventText {
+		if frame.name != goingwire.GoingEventText {
 			continue
 		}
 		var data struct {
@@ -344,17 +346,17 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	// only once the reply had ended would send no text here, and this read would wait until the
 	// test binary's deadline.
 	stream := openLiveGoingStream(t, server, run.ID, "alice")
-	stream.until(t, contracts.GoingEventText, "the answer's first text frame, while the model holds the rest of its reply")
+	stream.until(t, goingwire.GoingEventText, "the answer's first text frame, while the model holds the rest of its reply")
 	release()
 	frames := stream.rest(t)
 	ended := frames[len(frames)-1]
-	if ended.name != contracts.GoingEventEnd {
-		t.Fatalf("the stream ended with %s %s, want %s: %v", ended.name, ended.data, contracts.GoingEventEnd, goingFrameNames(frames))
+	if ended.name != dispatchwire.GoingEventEnd {
+		t.Fatalf("the stream ended with %s %s, want %s: %v", ended.name, ended.data, dispatchwire.GoingEventEnd, goingFrameNames(frames))
 	}
 
 	// What the answer says, and what it links: the item frame names the issue search found, and
 	// the markdown of the link reaches the reader whole.
-	item := firstGoingFrame(t, frames, contracts.GoingEventItem)
+	item := firstGoingFrame(t, frames, goingwire.GoingEventItem)
 	var cited struct {
 		ID    string `json:"id"`
 		Href  string `json:"href"`
@@ -375,7 +377,7 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	if strings.Contains(answer, href) || strings.Contains(answer, "](") {
 		t.Errorf("the answer reads %q, want no target and no link syntax: the item frame is the link", answer)
 	}
-	for _, unwanted := range []string{contracts.GoingEventChanged, contracts.GoingEventError, contracts.GoingEventNone} {
+	for _, unwanted := range []string{goingwire.GoingEventChanged, dispatchwire.GoingEventError, goingwire.GoingEventNone} {
 		for _, frame := range frames {
 			if frame.name == unwanted {
 				t.Errorf("the stream holds a %s frame (%s), want the answer kept as the model wrote it", unwanted, frame.data)
@@ -399,7 +401,7 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		t.Fatalf("the model was asked %q, want the question and the hit's href", asked)
 	}
 	stored, err := goingItemText(context.Background(),
-		rig.database.Pool, []going.Hit{{Kind: "issue", ID: issueKey}}, contracts.GoingHitRuneMax)
+		rig.database.Pool, []going.Hit{{Kind: "issue", ID: issueKey}}, goingwire.GoingHitRuneMax)
 	if err != nil {
 		t.Fatalf("read the issue's stored text: %v", err)
 	}
@@ -457,14 +459,14 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 	// The key answers the run and nothing of the answer: the frames are the stream's, which is a
 	// GET of its own, and both answers of the POST carry the run row alone.
 	for _, body := range []string{first.Body.String(), repeat.Body.String()} {
-		if strings.Contains(body, "Once, ") || strings.Contains(body, contracts.GoingEventText) {
+		if strings.Contains(body, "Once, ") || strings.Contains(body, goingwire.GoingEventText) {
 			t.Errorf("the POST answered %s, want the run row with no part of the answer in it", body)
 		}
 	}
-	if code := repeat.Header().Get(contracts.IdempotencyKeyHeader); code != key {
-		t.Errorf("the repeat echoed %s = %q, want the key it was judged under", contracts.IdempotencyKeyHeader, key)
+	if code := repeat.Header().Get(dispatchwire.IdempotencyKeyHeader); code != key {
+		t.Errorf("the repeat echoed %s = %q, want the key it was judged under", dispatchwire.IdempotencyKeyHeader, key)
 	}
-	if strings.Contains(repeat.Body.String(), contracts.IdempotencyAnswerNotKept) {
+	if strings.Contains(repeat.Body.String(), dispatchwire.IdempotencyAnswerNotKept) {
 		t.Errorf("the repeat answered %s, want the kept answer: this POST's own is a few hundred bytes", repeat.Body.String())
 	}
 	want := []string{

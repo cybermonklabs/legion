@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,7 +41,7 @@ var closedClientSenders = []closedClientSender{
 		keyedOnly: true,
 		sign: func(request *http.Request, row int) {
 			request.Header.Set("Authorization", "Bearer agent-token")
-			request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("client-closed-probe-%d", row))
+			request.Header.Set(dispatchwire.IdempotencyKeyHeader, fmt.Sprintf("client-closed-probe-%d", row))
 		},
 	},
 }

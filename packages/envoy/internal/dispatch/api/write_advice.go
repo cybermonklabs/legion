@@ -11,9 +11,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -106,7 +107,7 @@ var sessionWriteTypes = []string{"message.created", "comment.created", "ask.open
 
 // sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
 // the issue ($1) since the issue's newest event by a person, up to
-// contracts.SessionWritesSinceHumanMax, the number at which the `dispatch` command's cadence line
+// legionwire.SessionWritesSinceHumanMax, the number at which the `dispatch` command's cadence line
 // says "or more". That event's id is one walk back through events_issue_person_events (migration
 // 20261210003351), and the writes after it one walk back through events_issue_session_writes
 // (20261210003352), newest first, that stops after the cap's number of live writes. The cap
@@ -129,7 +130,7 @@ var sessionWritesSinceHumanQuery = `
 			where issue_key = $1 and actor->>'kind' = 'user'
 		  )
 		order by id desc
-		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `
+		limit ` + strconv.Itoa(legionwire.SessionWritesSinceHumanMax) + `
 	) writes
 `
 
@@ -190,7 +191,7 @@ func (s *server) computeWriteAdvice(
 	// write appends no human event, so the count it would have read after the append is one more,
 	// up to the cap.
 	if slices.Contains(sessionWriteTypes, appending) {
-		advice.SessionWritesSinceHuman = min(advice.SessionWritesSinceHuman+1, contracts.SessionWritesSinceHumanMax)
+		advice.SessionWritesSinceHuman = min(advice.SessionWritesSinceHuman+1, legionwire.SessionWritesSinceHumanMax)
 	}
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}

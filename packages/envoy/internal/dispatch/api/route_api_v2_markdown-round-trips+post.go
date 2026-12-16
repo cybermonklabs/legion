@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -35,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"header is there. No other answer of the route carries it, its 413 REQUEST_TOO_LARGE for a body past %d "+
 			"bytes, as much as a document's text written as a JSON string, included. Text of whitespace alone that "+
 			"none of these refuses is answered with the empty markdown.",
-			contracts.TextRefusalHeader, textRefusalMark, markdownRoundTripLimit),
+			dispatchwire.TextRefusalHeader, textRefusalMark, markdownRoundTripLimit),
 		Handler:  s.postMarkdownRoundTripV2,
 		Resource: "markdown-round-trips", Kind: kindComputation,
 		Body:      requestBody{Kind: bodyJSON, Type: markdownRoundTripInput{}, TextChecked: true},

@@ -10,13 +10,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// An answer holds at most contracts.DispatchEventBodyMax UTF-16 units (INFRA-370), so what
+// An answer holds at most eventswire.DispatchEventBodyMax UTF-16 units (INFRA-370), so what
 // settlement's weighing of a returning answer turns on is the document it returns to rather
 // than the answer: boundedAnswer is an answer at that bound, and roomForOneAnswer a spec long
 // enough that the document has room for one such answer and not for two. The headroom covers
@@ -25,11 +26,11 @@ import (
 const answerRoomHeadroom = 2000
 
 func boundedAnswer() string {
-	return strings.Repeat("word ", contracts.DispatchEventBodyMax/len("word "))
+	return strings.Repeat("word ", eventswire.DispatchEventBodyMax/len("word "))
 }
 
 func roomForOneAnswer() string {
-	return strings.Repeat("word ", (pmdoc.MaxDocumentBytes-contracts.DispatchEventBodyMax-2*answerRoomHeadroom)/len("word "))
+	return strings.Repeat("word ", (pmdoc.MaxDocumentBytes-eventswire.DispatchEventBodyMax-2*answerRoomHeadroom)/len("word "))
 }
 
 // Writes add up, so a write may not leave a document's markdown past what one upload may hold, by
@@ -188,7 +189,7 @@ func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	// The description takes the ask bound less its question and its label, since an edit is
 	// held to the ask's whole wording (validateAskWording) before the document weighs it.
-	prose := strings.Repeat("word ", (contracts.DispatchEventBodyMax-len("Question 0?")-len("A"))/len("word "))
+	prose := strings.Repeat("word ", (eventswire.DispatchEventBodyMax-len("Question 0?")-len("A"))/len("word "))
 	handler, _ := blockAskHandler(t)
 	const asks = 3
 	issue := createInteractionIssue(t, handler, "TEST", "Ask growth", openAsksSpecWithRoomForOne(asks))
@@ -232,7 +233,7 @@ func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 // elements than one write may make is refused before it is rendered, and the refusal allocates a
 // fraction of what rendering it took. A 920 KB description of `)_` held 417 MiB before its edit
 // was weighed, 400 KB of it was taken, and one of 330,000 lines did not finish its edit in
-// twenty minutes. The ask's whole wording now holds at most contracts.DispatchEventBodyMax
+// twenty minutes. The ask's whole wording now holds at most eventswire.DispatchEventBodyMax
 // units, which refuses each of these sooner and as cheaply, naming the field. A description at
 // that bound is taken.
 func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
@@ -244,7 +245,7 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 	askID := blockAskID(t, handler, issue.Key, "ask-0")
 	// An accepted description stands at the ask bound less the question and the label, which
 	// validateAskWording counts beside it.
-	room := contracts.DispatchEventBodyMax - len("Question 0?") - len("A")
+	room := eventswire.DispatchEventBodyMax - len("Question 0?") - len("A")
 	edit := func(description string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
 			"options": []map[string]string{{"label": "A", "description": description}},
@@ -260,7 +261,7 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 		response := edit(description.text)
 		runtime.ReadMemStats(&after)
 		assertCapExceeded(t, "an option description of "+description.name, response, "question and options",
-			itemblocks.Units16(description.text)+len("Question 0?")+len("A"), contracts.DispatchEventBodyMax, "")
+			itemblocks.Units16(description.text)+len("Question 0?")+len("A"), eventswire.DispatchEventBodyMax, "")
 		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 160<<20 {
 			t.Errorf("refusing an option description of %s allocated %d MiB, want at most 160 MiB", description.name, allocated>>20)
 		}
@@ -320,7 +321,7 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *t
 		// wording as a route is (validateWrittenAskBlocks). Each ">" renders escaped as seven
 		// bytes, so the choice alone weighs some 224 KB in the block, which the prose before
 		// the ask leaves the document no room for.
-		label := "a" + strings.Repeat(">", contracts.DispatchEventBodyMax-len("Which?")-1)
+		label := "a" + strings.Repeat(">", eventswire.DispatchEventBodyMax-len("Which?")-1)
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "TEST project"}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 		}
@@ -356,7 +357,7 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *t
 
 // A document uploaded whole is held to the same bound on a decision's wording as the ask routes
 // hold one to, so no spec carries in a decision nobody may answer: a spec whose block's question
-// and options total one unit past contracts.DispatchEventBodyMax is refused 400
+// and options total one unit past eventswire.DispatchEventBodyMax is refused 400
 // INVALID_ASK_BLOCK naming the block, and no issue is written; the same spec at the bound is
 // taken, and it is the project's first issue.
 func TestAnUploadedDecisionBlockIsHeldToTheSameBoundAsAnAskRoute(t *testing.T) {
@@ -375,14 +376,14 @@ func TestAnUploadedDecisionBlockIsHeldToTheSameBoundAsAnAskRoute(t *testing.T) {
 			"project": "TEST", "title": title, "spec": text,
 		})
 	}
-	refused := upload("One unit over", spec(contracts.DispatchEventBodyMax+1))
+	refused := upload("One unit over", spec(eventswire.DispatchEventBodyMax+1))
 	body := refused.Body.String()
 	want := fmt.Sprintf(`ask block \"ask-0\" is 1 characters over the %d-character limit on its question and options (%d/%d)`,
-		contracts.DispatchEventBodyMax, contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax)
+		eventswire.DispatchEventBodyMax, eventswire.DispatchEventBodyMax+1, eventswire.DispatchEventBodyMax)
 	if refused.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"INVALID_ASK_BLOCK"`) || !strings.Contains(body, want) {
 		t.Fatalf("a spec one unit over the ask bound: status=%d body=%.400s, want 400 INVALID_ASK_BLOCK %q", refused.Code, body, want)
 	}
-	accepted := upload("At the bound", spec(contracts.DispatchEventBodyMax))
+	accepted := upload("At the bound", spec(eventswire.DispatchEventBodyMax))
 	if accepted.Code != http.StatusCreated {
 		t.Fatalf("a spec at the ask bound: status=%d body=%.400s", accepted.Code, accepted.Body.String())
 	}
@@ -406,7 +407,7 @@ func openAsksSpec(asks int) string {
 
 // openAsksSpecWithRoomForOne is openAsksSpec with prose enough that the document has room for
 // one text at the ask bound and not for two: an ask's words are at most
-// contracts.DispatchEventBodyMax units (INFRA-370), so what a write of one weighs against is the
+// eventswire.DispatchEventBodyMax units (INFRA-370), so what a write of one weighs against is the
 // document it joins rather than its own length.
 func openAsksSpecWithRoomForOne(asks int) string {
 	return roomForOneAnswer() + "\n" + openAsksSpec(asks)

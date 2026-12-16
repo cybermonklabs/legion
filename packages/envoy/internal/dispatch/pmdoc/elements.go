@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // MaxDocumentElements is how many elements one document's markdown may make, and the markdown one
@@ -289,9 +291,9 @@ var weights = func() string {
 
 // MaxDocumentBytes is the most bytes of markdown one document may hold: what one upload of a
 // markdown document may send, and what a write may grow a stored document's rendering to. It is
-// the contract's bound (contracts.MarkdownDocumentMaxBytes), which `dispatch artifact` holds
+// the contract's bound (dispatchwire.MarkdownDocumentMaxBytes), which `dispatch artifact` holds
 // inline text to before it sends.
-const MaxDocumentBytes = contracts.MarkdownDocumentMaxBytes
+const MaxDocumentBytes = dispatchwire.MarkdownDocumentMaxBytes
 
 type DocumentSize struct {
 	Bytes int

@@ -5,7 +5,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	checkswire "github.com/sjawhar/envoy/dispatchwire/checks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
@@ -20,12 +21,12 @@ func TestTheSetBoundFitsTheChecksCache(t *testing.T) {
 }
 
 // TestCutObservedCountsItsBoundAfterLineFeeds: CutObserved writes each CR LF and each lone CR as
-// a line feed before it counts the text against contracts.SpecCheckObservedMax, so a job's output
+// a line feed before it counts the text against checkswire.SpecCheckObservedMax, so a job's output
 // that fits the bound once its line endings are line feeds is kept whole, and a text cut past the
 // bound keeps a line-fed start and end and holds no carriage return.
 func TestCutObservedCountsItsBoundAfterLineFeeds(t *testing.T) {
 	t.Parallel()
-	const max, start = contracts.SpecCheckObservedMax, contracts.SpecCheckObservedStart
+	const max, start = checkswire.SpecCheckObservedMax, checkswire.SpecCheckObservedStart
 	for _, row := range []struct{ name, sent, kept string }{
 		{"a CR LF that takes the text one past the bound", strings.Repeat("a", max-1) + "\r\n", strings.Repeat("a", max-1) + "\n"},
 		{"lines that each end in CR LF", strings.Repeat("x\r\n", max/2), strings.Repeat("x\n", max/2)},
@@ -33,7 +34,7 @@ func TestCutObservedCountsItsBoundAfterLineFeeds(t *testing.T) {
 	} {
 		if got := CutObserved(row.sent); got != row.kept {
 			t.Errorf("%s: CutObserved kept %d runes, cut=%v; want the text whole with line feeds (%d runes)",
-				row.name, utf8.RuneCountInString(got), strings.Contains(got, contracts.SpecCheckObservedCutNote), utf8.RuneCountInString(row.kept))
+				row.name, utf8.RuneCountInString(got), strings.Contains(got, checkswire.SpecCheckObservedCutNote), utf8.RuneCountInString(row.kept))
 		}
 	}
 	cut := CutObserved(strings.Repeat("s\r", start) + strings.Repeat("m", 3*max) + strings.Repeat("e\r\n", start))

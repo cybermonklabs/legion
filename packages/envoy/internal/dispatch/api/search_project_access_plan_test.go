@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -174,7 +175,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
-		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
+		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, searchwire.SearchKindDepth, searchFusionK}
 		if meaning {
 			arguments = append(arguments, embed.Literal(queryVector()), searchMeaningFloor, identity)
 		}

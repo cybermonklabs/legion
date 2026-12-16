@@ -109,8 +109,11 @@ RUN go mod download
 # internal/smoke, deploy, infra (the envoy-infra module) and the changelog fragments.
 COPY packages/envoy ./
 # The Go contracts files are generated from packages/contracts/schemas; never
-# trust the copy checked into the tree over a fresh regeneration.
+# trust the copy checked into the tree over a fresh regeneration. The web stage copies no Go of
+# packages/envoy, so its dispatchwire tree holds only the values gen:go wrote, one
+# values_generated.go in each package, and copying it whole replaces exactly those.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
+COPY --from=web /repo/packages/envoy/dispatchwire ./dispatchwire
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of

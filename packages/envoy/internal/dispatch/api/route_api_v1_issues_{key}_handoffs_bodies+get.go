@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 		"With Dispatch-Trees: 1, entries can include field_trees as a single handoff read does. The trees "+
 		"count toward the response limit. If the first entry's body and trees exceed it, Dispatch sends the "+
 		"body without trees for the client to parse.",
-		contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes,
+		legionwire.HandoffBodiesMaxIDs, legionwire.HandoffBodiesMaxBytes,
 	),
 	Handler: (*server).getHandoffBodies,
 	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},

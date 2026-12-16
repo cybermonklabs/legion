@@ -21,7 +21,10 @@ Run each from this directory.
 Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
-  envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
+  envelope), `internal/contracts/generated.go` (its aliases and the constants of the envelope,
+  the subjects and the sessions), `dispatchwire/values_generated.go` and one
+  `dispatchwire/<module>/values_generated.go` for each Dispatch module that reads Dispatch's other
+  values (the module note under `.dispatch/architecture` that claims the package owns them),
   `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),

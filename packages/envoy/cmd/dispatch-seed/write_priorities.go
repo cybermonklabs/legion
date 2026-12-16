@@ -6,9 +6,10 @@ import (
 	"strings"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
@@ -35,7 +36,7 @@ const priorityDescriptionBytes = 400
 // advancesPerIssue is how many priorities each issue that states a relation of its own advances.
 // Two rather than one, because a deployment holds work that serves more than one goal and the
 // reads are written for it: a parked issue's row carries every priority it advances, and the
-// issue read answers them as a list. It is far below contracts.MaxIssueAdvances, the most one
+// issue read answers them as a list. It is far below issueswire.MaxIssueAdvances, the most one
 // issue may state, which advancesLinks holds every issue to.
 const advancesPerIssue = 2
 
@@ -190,7 +191,7 @@ func (r *seedRun) priorityPlans() []priorityPlan {
 
 // advancesLinks is every (issue, priority) pair the seed states, in the order it states them: the
 // index of an issue and the index of the priority it advances. The pairs are distinct and no
-// issue holds more than contracts.MaxIssueAdvances of them, which is what a write of the relation
+// issue holds more than issueswire.MaxIssueAdvances of them, which is what a write of the relation
 // allows, so the corpus holds nothing a route would have refused.
 //
 // The heavily linked issue comes first, so the widest tree in the corpus hangs under a priority
@@ -208,7 +209,7 @@ func (p *seedPlan) advancesLinks(priorities int) [][2]int {
 	held := make([]int, len(p.issues))
 	add := func(issue, priority int) {
 		if len(links) >= total || issue < 0 || issue >= len(p.issues) ||
-			held[issue] >= contracts.MaxIssueAdvances {
+			held[issue] >= issueswire.MaxIssueAdvances {
 			return
 		}
 		pair := [2]int{issue, priority}

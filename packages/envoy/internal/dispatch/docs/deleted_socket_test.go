@@ -10,10 +10,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -47,8 +48,8 @@ func requireClosedWithTheDeletedCode(t *testing.T, connection *gws.Conn) {
 	connection.SetReadDeadline(socketDeadline(t))
 	_, message, err := connection.ReadMessage()
 	var closed *gws.CloseError
-	if !errors.As(err, &closed) || closed.Code != documentDeletedCloseCode || closed.Text != contracts.DocumentDeletedCloseReason {
-		t.Fatalf("first frame = %q (%v), want the close %d %q before any sync", message, err, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason)
+	if !errors.As(err, &closed) || closed.Code != documentDeletedCloseCode || closed.Text != documentswire.DocumentDeletedCloseReason {
+		t.Fatalf("first frame = %q (%v), want the close %d %q before any sync", message, err, documentDeletedCloseCode, documentswire.DocumentDeletedCloseReason)
 	}
 }
 

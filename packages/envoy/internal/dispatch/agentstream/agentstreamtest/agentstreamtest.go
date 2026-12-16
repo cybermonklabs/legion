@@ -9,9 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -83,7 +84,7 @@ func StandIn(t *testing.T, uri, seed, sessionID, running string) {
 		seq++
 		return turnFrame{Version: 1, Kind: "turn", Seq: seq, Running: running != "", Stoppable: true, TurnID: running}
 	}
-	if _, err := conn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(msg *nats.Msg) {
+	if _, err := conn.Subscribe(agentswire.AgentStreamControlSubject(sessionID), func(msg *nats.Msg) {
 		var input struct {
 			Version int    `json:"v"`
 			Type    string `json:"type"`
@@ -99,7 +100,7 @@ func StandIn(t *testing.T, uri, seed, sessionID, running string) {
 		var payload any
 		switch input.Type {
 		case "watch":
-			subject = contracts.AgentStreamFramesSubject(sessionID)
+			subject = agentswire.AgentStreamFramesSubject(sessionID)
 			payload = nextTurn()
 		case "replay":
 			payload = struct {

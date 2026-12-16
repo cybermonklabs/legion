@@ -14,7 +14,7 @@ import (
 //
 // It is written in full and then each member the version's records cannot give is taken out of
 // the encoded answer (asof.OmitAbsent) and named, by its concrete RFC 6901 pointer, in
-// Dispatch-As-Of-Absent (contracts.DispatchAsOfAbsentHeader): `/nodes/2/rank`, never a pointer
+// Dispatch-As-Of-Absent (dispatchwire.DispatchAsOfAbsentHeader): `/nodes/2/rank`, never a pointer
 // with `*`. Each member of every object below has one of the classes HISTORICAL_TREE_MEMBER_CLASSES
 // in packages/contracts defines (contracts.HistoricalTreeMember*).
 //
@@ -105,7 +105,7 @@ type HistoricalTreeEnd struct {
 // HistoricalTreeNode is one node of an answer at a version.
 //
 // ID is the node's store id, or, for a block whose saved id does not name it alone, the
-// projection-only identity docs.BuildLegacySourceView gives it (contracts.HistoryIdentityRule,
+// projection-only identity docs.BuildLegacySourceView gives it (documentswire.HistoryIdentityRule,
 // the document, the version and the block's path), which holds no `#` and names no node a write
 // can reach; BlockID is the block's id within its version, apart from ID. Issue names the issue a
 // node belongs to where that is not the issue read, and ReadOnly marks such a node of an issue

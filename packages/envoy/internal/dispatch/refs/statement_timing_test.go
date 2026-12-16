@@ -11,9 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -90,7 +91,7 @@ import (
 //     loader theirs, 10,581, 1,145 and 22 ids at --scale 1, and its in read of the root message
 //     with the most replies passes the message loader 2. Each is measured at 1 id, the first of
 //     that list, as refs.Node passes one; at 256 ids, the most refs.TargetNames passes
-//     (contracts.ReferenceTargetsMax), the list first and then the rows of the loader's table in
+//     (dispatchwire.ReferenceTargetsMax), the list first and then the rows of the loader's table in
 //     md5 order of their ids; and at the whole list. The comment loader is measured at the first
 //     1,000 ids of its list too, where main read about 32 ms against the head's 9.4 ms, so that
 //     pair with its sides swapped fails and shows the measurement tells the two apart. A longer
@@ -579,7 +580,7 @@ func (list loaderList) measure(t *testing.T, runner *benchtime.Runner) {
 	t.Helper()
 	list.pair(t, runner, "the first of "+list.read, list.ids[:1])
 	list.pair(t, runner, list.read+" first, then "+list.loader.table+" in md5 order",
-		list.filled(t, runner, contracts.ReferenceTargetsMax))
+		list.filled(t, runner, dispatchwire.ReferenceTargetsMax))
 	list.pair(t, runner, list.read, list.ids)
 }
 

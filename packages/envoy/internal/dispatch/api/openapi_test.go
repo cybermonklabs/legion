@@ -15,7 +15,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
@@ -450,7 +451,7 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 				name, asOfParameter)
 		case kind != asOfAnswers && declared:
 			t.Errorf("%s refuses as_of 400 %s, and its operation declares the query parameter %s",
-				name, contracts.DispatchAsOfNotServed, asOfParameter)
+				name, dispatchwire.DispatchAsOfNotServed, asOfParameter)
 		}
 	}
 	if answers == 0 {

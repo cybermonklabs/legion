@@ -47,10 +47,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -256,11 +257,11 @@ func (rec *recorder) startResponse(status int) {
 		return
 	}
 	header := rec.Header()
-	if len(header.Values(contracts.IdempotencyReplayedHeader)) > 0 {
+	if len(header.Values(dispatchwire.IdempotencyReplayedHeader)) > 0 {
 		return
 	}
 	rec.browserTimingID = uuid.NewString()
-	header.Set(contracts.DispatchTimingIDHeader, rec.browserTimingID)
+	header.Set(dispatchwire.DispatchTimingIDHeader, rec.browserTimingID)
 }
 
 func (rec *recorder) Write(body []byte) (int, error) {
@@ -944,12 +945,12 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {
-			attrs = append(attrs, "upload_source", contracts.DispatchFilePickerUploadSource, "artifact_id", uploadArtifactID, "artifact_version", uploadArtifactVersion)
+			attrs = append(attrs, "upload_source", dispatchwire.DispatchFilePickerUploadSource, "artifact_id", uploadArtifactID, "artifact_version", uploadArtifactVersion)
 		}
 		if directMessageID != "" {
 			attrs = append(attrs, "dispatch_message_id", directMessageID)
 			if liveViewMessage {
-				attrs = append(attrs, "message_source", contracts.DispatchLiveViewMessageSource)
+				attrs = append(attrs, "message_source", dispatchwire.DispatchLiveViewMessageSource)
 			}
 		}
 	}
@@ -982,11 +983,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 // wantsBrowserTiming accepts only the fixed opt-in on the routes the dashboard can time.
 // No caller-supplied value becomes part of the ID.
 func wantsBrowserTiming(r *http.Request, route string) bool {
-	values := r.Header.Values(contracts.DispatchTimingHeader)
+	values := r.Header.Values(dispatchwire.DispatchTimingHeader)
 	if len(values) != 1 || values[0] != "1" {
 		return false
 	}
-	return contracts.AllowsDispatchTiming(r.Method, route)
+	return dispatchwire.AllowsDispatchTiming(r.Method, route)
 }
 
 // peerAddress is the connection's own address without its port: the hop that reached Dispatch,
@@ -1003,10 +1004,10 @@ func peerAddress(r *http.Request) string {
 // A request that names neither, an agent's or a CLI's among them, names none, and no other route's
 // query is parsed for it.
 func pageBuild(route string, r *http.Request) string {
-	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
+	if build := r.Header.Get(dispatchwire.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
 		return build
 	}
-	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	return r.URL.Query().Get(dispatchwire.LiveSocketWebBuildParam)
 }
 
 // Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's

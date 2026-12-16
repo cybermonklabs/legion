@@ -55,8 +55,8 @@ import { outage } from "./http-status";
  *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
  *  `issue-create` where its person approved it too, and so does a project controller's own token
  *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The
- *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
- *  approves no credential. The approve-only token calls the approve list's routes and
+ *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates
+ *  and approves no credential. The approve-only token calls the approve list's routes and
  *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
  *  No shared or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0", "issue-create"] as const;
@@ -70,7 +70,7 @@ export const DISPATCH_SCOPES = ["person", "approve", "p0", "issue-create"] as co
  *  sign-in holds it only where its person ticks it. `approve` is never among them, since it
  *  settles what only the person settles. The broker (`oauthwire.ConsentableScopes`), the clients
  *  and the machine-login page each read this list; `scripts/gen-go.ts` emits it as
- *  `contracts.DispatchSignInScopes`. */
+ *  `dispatchwire/identity.DispatchSignInScopes`. */
 export const DISPATCH_SIGN_IN_SCOPES = [
   "person",
   "p0",
@@ -100,8 +100,8 @@ export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "issue-create",
  * Twenty minutes is four times the listener's live window (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
  * well inside its gone horizon (`ENVOY_SESSION_GONE_HORIZON`, 1h), so a session that is merely
  * slow keeps its work while a box that really lost one frees it long before the horizon.
- * `scripts/gen-go.ts` emits it as `contracts.IssueClaimUnresponsiveGrace`, so the refusal the
- * server writes and the wait a client predicts are one number.
+ * `scripts/gen-go.ts` emits it as `dispatchwire/issues.IssueClaimUnresponsiveGrace`, so the refusal
+ * the server writes and the wait a client predicts are one number.
  */
 export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
 
@@ -111,8 +111,8 @@ export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
  * title was 326 characters when this was set. It bounds the duplicate-title check, which compares
  * the new title with every title's lexemes in the project on each creation, and the
  * `POSSIBLE_DUPLICATE` message, which quotes a candidate's whole title. Generated into Go as
- * `contracts.IssueTitleMax`, which the server enforces, and the dashboard's title fields take it as
- * their `maxLength`, so the two agree.
+ * `dispatchwire/issues.IssueTitleMax`, which the server enforces, and the dashboard's title fields
+ * take it as their `maxLength`, so the two agree.
  */
 export const ISSUE_TITLE_MAX = 1000;
 
@@ -124,8 +124,8 @@ export const MAX_ISSUE_BLOCKERS = 20;
  * priorities one issue states it advances. It counts the issue's own relations alone, never what
  * a child inherits from the issues above it, which is read-side: an issue five deep would
  * otherwise pass the cap without writing anything. Generated into Go as
- * `contracts.MaxIssueAdvances`, which `POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`
- * enforce as `400 ADVANCES_INPUT` naming the limit.
+ * `dispatchwire/issues.MaxIssueAdvances`, which `POST /api/v1/issues` and `PATCH
+ * /api/v1/issues/{key}` enforce as `400 ADVANCES_INPUT` naming the limit.
  */
 export const MAX_ISSUE_ADVANCES = 20;
 
@@ -133,26 +133,26 @@ export const MAX_ISSUE_ADVANCES = 20;
  * The most labels one issue holds, and so the most one `labels` or `labels_add` input names,
  * before duplicates, which differ in case alone, are removed. `labels_add` is held to it twice:
  * the input alone, and the issue's labels with the input added. Generated into Go as
- * `contracts.MaxIssueLabels`, which `POST /api/v1/issues`, `PATCH /api/v1/issues/{key}` and the
- * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit, and the
- * issue tools' `labels` and `labels_add` take it as their bound.
+ * `dispatchwire/issues.MaxIssueLabels`, which `POST /api/v1/issues`, `PATCH /api/v1/issues/{key}`
+ * and the `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit,
+ * and the issue tools' `labels` and `labels_add` take it as their bound.
  */
 export const MAX_ISSUE_LABELS = 20;
 
 /**
  * The longest label, in UTF-16 units, counted after the trim the issue routes apply; a blank or
- * longer one is `400 LABELS_INPUT`. Generated into Go as `contracts.IssueLabelMax`, which those
- * routes enforce, and which the label the dashboard gives an issue it files from a person's typed
- * words (`DISPATCH_NEW_ISSUE_LABEL`) is held to at boot; the issue tools' labels take it as each
- * item's bound.
+ * longer one is `400 LABELS_INPUT`. Generated into Go as `dispatchwire/issues.IssueLabelMax`, which
+ * those routes enforce, and which the label the dashboard gives an issue it files from a person's
+ * typed words (`DISPATCH_NEW_ISSUE_LABEL`) is held to at boot; the issue tools' labels take it as
+ * each item's bound.
  */
 export const ISSUE_LABEL_MAX = 40;
 
 /**
  * The most component ids one `components` input of mode `explicit` names, before duplicates are
- * removed. Generated into Go as `contracts.MaxIssueComponents`, which `POST /api/v1/issues` and
- * `PATCH /api/v1/issues/{key}` enforce as `400 COMPONENTS_INPUT` naming the limit, and the issue
- * tools' `components.ids` take it as its bound.
+ * removed. Generated into Go as `dispatchwire/issues.MaxIssueComponents`, which `POST
+ * /api/v1/issues` and `PATCH /api/v1/issues/{key}` enforce as `400 COMPONENTS_INPUT` naming the
+ * limit, and the issue tools' `components.ids` take it as its bound.
  */
 export const MAX_ISSUE_COMPONENTS = 50;
 
@@ -161,7 +161,7 @@ export const MAX_ISSUE_COMPONENTS = 50;
  * what one upload of a markdown document may send, and what a write may grow a stored document's
  * rendering to. An upload past it is `413 CAP_EXCEEDED` with MARKDOWN_DOCUMENT_TOO_LARGE, up to the
  * server's 25 MiB file cap; past that cap the server answers `artifact blob exceeds 25 MB` instead.
- * Generated into Go as `contracts.MarkdownDocumentMaxBytes`, which is the server's
+ * Generated into Go as `dispatchwire.MarkdownDocumentMaxBytes`, which is the server's
  * `pmdoc.MaxDocumentBytes`. `dispatch artifact` and its dry run refuse a text past it, given
  * inline, in `--content-file`, on stdin or in a Markdown `--path` file, before they ask the round
  * trip or upload, and the call before it reads whether the owner holds the name.
@@ -170,10 +170,10 @@ export const MARKDOWN_DOCUMENT_MAX_BYTES = 1 << 20;
 
 /**
  * What the `413 CAP_EXCEEDED` of an upload whose markdown is past MARKDOWN_DOCUMENT_MAX_BYTES says.
- * Generated into Go as `contracts.MarkdownDocumentTooLarge`, which the upload route answers, and
- * `dispatch artifact` prints it after `CAP_EXCEEDED: ` for a text past that bound, however it is
- * given, so its own refusal and the server's are one text for an upload within the server's 25 MiB
- * file cap.
+ * Generated into Go as `dispatchwire/documents.MarkdownDocumentTooLarge`, which the upload route
+ * answers, and `dispatch artifact` prints it after `CAP_EXCEEDED: ` for a text past that bound,
+ * however it is given, so its own refusal and the server's are one text for an upload within the
+ * server's 25 MiB file cap.
  */
 export const MARKDOWN_DOCUMENT_TOO_LARGE = `a markdown document is at most ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB; a larger file is stored as a binary artifact under another content type`;
 
@@ -184,8 +184,8 @@ export const MARKDOWN_DOCUMENT_TOO_LARGE = `a markdown document is at most ${MAR
  * text, so a client reads only that the header is there. The routes make the checks an upload
  * makes of the text alone, in the order, status, code and words of that upload, and make a new
  * document's only for a request that asks for them (`new_document`). Generated into Go as
- * `contracts.TextRefusalHeader`. `dispatch artifact` asks for a new document's refusals only where
- * the call makes a new document, so it reads an answer carrying the header as the call's own
+ * `dispatchwire.TextRefusalHeader`. `dispatch artifact` asks for a new document's refusals only
+ * where the call makes a new document, so it reads an answer carrying the header as the call's own
  * refusal, and any other failure of the round trip as no answer at all, so a check of the text
  * Dispatch adds to that upload, at any status, reaches the call and its dry run with no change to
  * the client.
@@ -194,14 +194,15 @@ export const TEXT_REFUSAL_HEADER = "Dispatch-Text-Refusal";
 
 /**
  * The most issues one page of `GET /api/v1/issues` holds: `limit` is 1 to this. Generated into Go
- * as `contracts.MaxIssuePageLimit`, which the server enforces, and the `dispatch_issues` tool's
- * `limit` takes the same bound, so the two ends agree.
+ * as `dispatchwire/issues.MaxIssuePageLimit`, which the server enforces, and the `dispatch_issues`
+ * tool's `limit` takes the same bound, so the two ends agree.
  */
 export const MAX_ISSUE_PAGE_LIMIT = 250;
 
 /**
  * The page size of `GET /api/v1/issues` when a caller pages with `offset` alone, and of
- * `dispatch_issues` when it names no `limit`. Generated into Go as `contracts.DefaultIssuePageLimit`.
+ * `dispatch_issues` when it names no `limit`. Generated into Go as
+ * `dispatchwire/issues.DefaultIssuePageLimit`.
  */
 export const DEFAULT_ISSUE_PAGE_LIMIT = 50;
 
@@ -209,14 +210,14 @@ export const DEFAULT_ISSUE_PAGE_LIMIT = 50;
  * The most threads one page of an issue's threads holds: `limit` is 1 to this on
  * `GET /api/v1/issues/{key}/comments`, `GET /api/v1/issues/{key}/messages` and
  * `GET /api/v1/issues/{key}/asks` under `order=activity`. Generated into Go as
- * `contracts.MaxThreadPageLimit`, which the server enforces.
+ * `dispatchwire/posts.MaxThreadPageLimit`, which the server enforces.
  */
 export const MAX_THREAD_PAGE_LIMIT = 100;
 
 /**
  * The page size of `GET /api/v1/issues/{key}/comments`, `GET /api/v1/issues/{key}/messages` and
  * `GET /api/v1/issues/{key}/asks` under `order=activity` when a caller names no `limit`.
- * Generated into Go as `contracts.DefaultThreadPageLimit`.
+ * Generated into Go as `dispatchwire/posts.DefaultThreadPageLimit`.
  */
 export const DEFAULT_THREAD_PAGE_LIMIT = 20;
 
@@ -230,8 +231,9 @@ export const DEFAULT_ISSUE_READ_EVENTS = 10;
  * The most rows one answer of a post's history holds, newest first: `GET
  * /api/v1/comments/{id}/history` and `GET /api/v1/messages/{id}/history`, whose `?before=` the
  * oldest row's `edited_at` answers the page after. Generated into Go as
- * `contracts.PostHistoryPageLimit`, the page the server reads, and `dispatch read --history`
- * takes a page of exactly this many rows as one that may have older rows, so the two ends agree.
+ * `dispatchwire/posts.PostHistoryPageLimit`, the page the server reads, and `dispatch read
+ * --history` takes a page of exactly this many rows as one that may have older rows, so the two
+ * ends agree.
  */
 export const POST_HISTORY_PAGE_LIMIT = 200;
 
@@ -243,7 +245,7 @@ export const POST_HISTORY_PAGE_LIMIT = 200;
  * characters whole; it cuts a longer one to its longest start that fits and ends at the end of a
  * word, or to its first this many characters when its first word is longer.
  * `fixtures/priority-ids.json` holds the cases of that rule, and its `description` names the
- * tests that read them. Generated into Go as `contracts.PriorityIDMax`.
+ * tests that read them. Generated into Go as `dispatchwire/priorities.PriorityIDMax`.
  */
 export const PRIORITY_ID_MAX = 200;
 
@@ -252,8 +254,9 @@ export const PRIORITY_ID_MAX = 200;
  * applies; a longer one is `400 CAP_EXCEEDED`. A name shows beside its key in the sidebar's
  * 20rem rail and in every project picker's `KEY · Name` option, any bearer may write one, and no
  * route renames a project, so it is held to about two lines of that rail; production's longest name
- * was 25 characters when this was set. Generated into Go as `contracts.ProjectNameMax`, which the
- * server enforces, and the Settings name field and `dispatch project` take it as their maximum.
+ * was 25 characters when this was set. Generated into Go as `dispatchwire/projects.ProjectNameMax`,
+ * which the server enforces, and the Settings name field and `dispatch project` take it as their
+ * maximum.
  */
 export const PROJECT_NAME_MAX = 80;
 
@@ -262,7 +265,7 @@ export const PROJECT_NAME_MAX = 80;
  * has a limit of its own (a handoff write and the two markdown round trips). The server reads a
  * body through a `MaxBytesReader` of this many bytes before it decodes it, and answers one past it
  * `413 REQUEST_TOO_LARGE`, whatever it holds; `GET /api/v1/limits` answers it as `request_bytes`.
- * Generated into Go as `contracts.JSONRequestMaxBytes`, which is the server's
+ * Generated into Go as `dispatchwire.JSONRequestMaxBytes`, which is the server's
  * `maxJSONRequestBytes`. The dashboard holds a write of a priority's text within it: the write
  * names only as many of the texts it may go over as its body has room for.
  */
@@ -391,8 +394,8 @@ export type SettledDeliveryState = (typeof SETTLED_DELIVERY_STATES)[number];
  * The most sessions one broadcast sends to (`POST /api/v1/broadcasts`'s `session_ids`, after the
  * duplicates are dropped). A runaway guard, not a product limit: selection is a human ticking
  * boxes, but select-all makes a large send one click. Generated into Go as
- * `contracts.MaxBroadcastRecipients`, which the server enforces, so the dashboard's refusal and
- * the server's are one number.
+ * `dispatchwire/posts.MaxBroadcastRecipients`, which the server enforces, so the dashboard's
+ * refusal and the server's are one number.
  */
 export const MAX_BROADCAST_RECIPIENTS = 100;
 
@@ -412,7 +415,7 @@ export const KNOWN_SESSIONS_MAX = 100;
  * on and its four largest documents. The issue page read its chips with one
  * `GET /api/v1/references` each, 14 on its heaviest tab, measured on 2026-11-05. So the count
  * does not split such a load into a second request, while the client's own budget for the
- * request line can. Generated into Go as `contracts.ReferenceTargetsMax`, which the server
+ * request line can. Generated into Go as `dispatchwire.ReferenceTargetsMax`, which the server
  * enforces, so the server's refusal and the client's batches are one number.
  */
 export const REFERENCE_TARGETS_MAX = 256;
@@ -503,7 +506,7 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  * repeat under that key is answered it again (with `IDEMPOTENCY_REPLAYED_HEADER`) and never writes
  * the handoff once the states settle later. The caller writes the handoff again under a new key.
  * Generated into Go as
- * `contracts.CheckStatesUnsettled`, which the server answers.
+ * `dispatchwire.CheckStatesUnsettled`, which the server answers.
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
@@ -576,17 +579,17 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new
  * process. pi-envoy and claude-envoy, from the releases that carry
- * `@legion/envoy-client/delivery-ledger`, also keep a ledger of the frames their session was handed (pi-envoy in the session's
- * transcript, claude-envoy in a file per session id) and drop a repeat it holds after a restart,
- * for 72 hours and up to 20,000 frames; only a crash between the hand-over and the ledger write
- * still lets that Retry through. Older plugins still forget, and the dashboard cannot tell which
- * one a session runs. The stream stores a re-send of an attempt the session answered with an
- * error no more than any other repeat, so a session the listener pushes to never receives it, and
- * its attempt reads as a duplicate. The dashboard therefore offers no same-mode Retry for such an
- * attempt and points at a mode change, which is a new key for a targeted message - a comment
- * mention's mode change repeats the mention's one key, so it delivers nothing once an attempt of
- * that mention reached the session; sending that Retry under a new key is
- * LEGION-431. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
+ * `@legion/envoy-client/delivery-ledger`, also keep a ledger of the frames their session was handed
+ * (pi-envoy in the session's transcript, claude-envoy in a file per session id) and drop a repeat
+ * it holds after a restart, for 72 hours and up to 20,000 frames; only a crash between the
+ * hand-over and the ledger write still lets that Retry through. Older plugins still forget, and the
+ * dashboard cannot tell which one a session runs. The stream stores a re-send of an attempt the
+ * session answered with an error no more than any other repeat, so a session the listener pushes to
+ * never receives it, and its attempt reads as a duplicate. The dashboard therefore offers no
+ * same-mode Retry for such an attempt and points at a mode change, which is a new key for a
+ * targeted message - a comment mention's mode change repeats the mention's one key, so it delivers
+ * nothing once an attempt of that mention reached the session; sending that Retry under a new key
+ * is LEGION-431. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
  * past it, so a re-send of a key it was handed before that many later ones reaches the agent
  * again. The limit is two and a half times what the whole stream stored in
  * one window when it was set, so a host reaches it only once traffic grows past that or a
@@ -616,8 +619,8 @@ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_
  * publishes before it answers, so a send whose answer missed the window may already have reached
  * the recipient — which is what makes re-sending in another mode a genuine second delivery, and
  * what the dashboard keys that wording on (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
- * `contracts.ReceiptTimeoutCause`, so the string the server writes and the string the dashboard
- * recognises are one literal.
+ * `dispatchwire/deploys.ReceiptTimeoutCause`, so the string the server writes and the string the
+ * dashboard recognises are one literal.
  *
  * It is the CAUSE only: the advice that follows from it expires with
  * `DELIVERY_DUPLICATE_WINDOW_MS`, so it is composed at render time and never stored.
@@ -629,7 +632,7 @@ export const RECEIPT_TIMEOUT_CAUSE =
  * The error a delete settles each send of its post still pending with: the post's delete ended
  * the attempt, and nothing more - not whether its frame had already reached the session. Each
  * such attempt also gets a failed receipt carrying it. Generated into Go as
- * `contracts.DeletedPostDeliveryError`, so the string the server writes and the string the
+ * `dispatchwire/posts.DeletedPostDeliveryError`, so the string the server writes and the string the
  * dashboard reads a delete's receipts and attempts by are one literal.
  */
 export const DELETED_POST_DELIVERY_ERROR = "ended by the post's delete";
@@ -641,7 +644,7 @@ export const DELETED_POST_DELIVERY_ERROR = "ended by the post's delete";
  * timeout may. It is a cause of its own so the attempt's record names what happened - the listener
  * answered, and could not confirm the store - and the dashboard words it as such while giving it
  * the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated
- * into Go as `contracts.StoreUnconfirmedCause`.
+ * into Go as `dispatchwire/deploys.StoreUnconfirmedCause`.
  *
  * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
  */
@@ -656,7 +659,7 @@ export const STORE_UNCONFIRMED_CAUSE =
  * attempt `failed` with it (`model.KeptDeliveryExpiredError` in
  * packages/envoy/internal/dispatch/model), and the dashboard gives it the receipt timeout's
  * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
- * `contracts.KeptForwardUnconfirmedCause`.
+ * `dispatchwire.KeptForwardUnconfirmedCause`.
  *
  * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
  */
@@ -697,8 +700,9 @@ export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
- *  into Go as `contracts.SearchOperatorPhrase`, `SearchOperatorOr` and `SearchOperatorExclude`,
- *  so the string Dispatch answers and the string a client reads it by cannot drift apart. */
+ *  into Go as `dispatchwire/search.SearchOperatorPhrase`, `SearchOperatorOr` and
+ *  `SearchOperatorExclude`, so the string Dispatch answers and the string a client reads it by
+ *  cannot drift apart. */
 export const SEARCH_OPERATOR_PHRASE = "phrase";
 
 export const SEARCH_OPERATOR_OR = "or";
@@ -791,7 +795,8 @@ export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
  * connects again. The websocket also closes with this code, with the reason "the document was
  * rebuilt after this page loaded it", a read-write browser whose update hands back the history a
  * rebuild of the document replaced, which needs that same fresh copy; a change to how the
- * dashboard reads this code keeps that. Generated into Go as `contracts.DocumentSchemaCloseCode`.
+ * dashboard reads this code keeps that. Generated into Go as
+ * `dispatchwire/documents.DocumentSchemaCloseCode`.
  */
 export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
 
@@ -804,13 +809,13 @@ export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
  * (2.15) stops reconnecting only on 4401 and 1009 (`HocuspocusProviderWebsocket.ts` `onClose`), so
  * it reconnects on this code with its backoff, and a later attempt can reach a build that reads the
  * document. 425 is HTTP's "Too Early". Generated into Go as
- * `contracts.DocumentNewerContentCloseCode`.
+ * `dispatchwire/documents.DocumentNewerContentCloseCode`.
  */
 export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 
 /** The reason the document websocket closes with `DOCUMENT_NEWER_CONTENT_CLOSE_CODE`: the code reads
  *  of that document answer (`409 DOC_NEWER_CONTENT`). Generated into Go as
- *  `contracts.DocumentNewerContentCloseReason`. */
+ *  `dispatchwire/documents.DocumentNewerContentCloseReason`. */
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
@@ -826,12 +831,12 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * unless a live process admits it. 412 is HTTP's "Precondition Failed", which the admission the
  * fleet withdrew is. The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
- * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * is judged again. Generated into Go as `dispatchwire/documents.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 
 /** The reason the document websocket closes with `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`.
- *  Generated into Go as `contracts.DocumentAdmissionRevokedCloseReason`. */
+ *  Generated into Go as `dispatchwire/documents.DocumentAdmissionRevokedCloseReason`. */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 
 /**
@@ -839,7 +844,7 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
  * page address, a `dispatch://` reference or a dashboard address in text, or a route that takes
  * an id in its path (INFRA-869). `candidates` then lists the items it names, at most ten, in id
  * order, for the caller to write more of the id or to choose one. Generated into Go as
- * `contracts.IDAmbiguous`.
+ * `dispatchwire.IDAmbiguous`.
  */
 export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
 

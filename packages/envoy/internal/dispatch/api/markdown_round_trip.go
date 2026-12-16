@@ -4,7 +4,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
@@ -80,7 +81,7 @@ const (
 //
 // A megabyte would refuse text the upload itself takes, since JSON adds a byte for every
 // newline, quote, backslash and tab of a document already at the cap. This route's refusal of a
-// body past its limit carries no contracts.TextRefusalHeader, so `dispatch artifact` reads it as a
+// body past its limit carries no dispatchwire.TextRefusalHeader, so `dispatch artifact` reads it as a
 // round trip that did not answer: the call refuses an upload of inline text that is not blank
 // until the round trip answers, and its dry run passes with a warning, so such a writer would be
 // refused an inline text the store takes.
@@ -90,7 +91,7 @@ const markdownRoundTripLimit = 6*maxDocumentMarkdownBytes + 1<<10
 // file an upload stores as a markdown document, maxDocumentMarkdownBytes, as base64, four bytes for
 // every three, and a kilobyte for the object around them. A file a little past that size is
 // refused as the upload refuses it (documentTextRefusal); one far past it is refused for its body,
-// with no contracts.TextRefusalHeader, and `dispatch artifact` asks about no such file, since it
+// with no dispatchwire.TextRefusalHeader, and `dispatch artifact` asks about no such file, since it
 // refuses a file past the bytes one document holds before it asks.
 const fileRoundTripLimit = 4*((maxDocumentMarkdownBytes+2)/3) + 1<<10
 
@@ -155,7 +156,7 @@ type markdownRoundTripResponse struct {
 // that breaks two rules with the first.
 // A body without it is answered with the rendering the most permissive replacement stores, or
 // with the first refusal every upload makes of the text. Each refusal, whatever its status,
-// carries contracts.TextRefusalHeader, valued textRefusalMark. No other answer of either route
+// carries dispatchwire.TextRefusalHeader, valued textRefusalMark. No other answer of either route
 // carries it. `dispatch artifact` and its dry run ask for a new document's refusals where the call
 // makes a new document, without --force, and take an answer carrying the header as the call's
 // refusal, so they refuse such text as the upload would, inline or from a markdown file, and a
@@ -232,14 +233,14 @@ func (s *server) writeRoundTrip(w http.ResponseWriter, r *http.Request, stored s
 	WriteJSON(w, http.StatusOK, markdownRoundTripResponse{Markdown: stored})
 }
 
-// textRefusalMark is the one value of contracts.TextRefusalHeader: the header marks a round trip's
+// textRefusalMark is the one value of dispatchwire.TextRefusalHeader: the header marks a round trip's
 // answer as the refusal of the text, and a client reads only that the header is there.
 const textRefusalMark = "text"
 
 // writeTextRefusal writes refusal, an upload's refusal of a text for the text alone, marked as
-// such (contracts.TextRefusalHeader). Every error a round trip answers after its body is read is
+// such (dispatchwire.TextRefusalHeader). Every error a round trip answers after its body is read is
 // one: its checks read the text and nothing else.
 func (s *server) writeTextRefusal(w http.ResponseWriter, r *http.Request, refusal error) {
-	w.Header().Set(contracts.TextRefusalHeader, textRefusalMark)
+	w.Header().Set(dispatchwire.TextRefusalHeader, textRefusalMark)
 	s.writeHandlerError(w, r, refusal)
 }

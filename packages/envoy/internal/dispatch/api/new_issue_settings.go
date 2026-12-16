@@ -4,7 +4,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,7 +32,7 @@ type newIssueSettings struct {
 // states its own refusal, because a startup error and a 400 are read by different people.
 func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	set := newIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
-	if itemblocks.Units16(set.Label) > contracts.IssueLabelMax {
+	if itemblocks.Units16(set.Label) > issueswire.IssueLabelMax {
 		return set, "label"
 	}
 	if set.Session != "" {

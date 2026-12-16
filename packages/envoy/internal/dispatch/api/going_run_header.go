@@ -5,15 +5,16 @@ import (
 	"errors"
 	"net/http"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // withinGoingRun runs a write route's handler for the run of the command bar its request names in
-// contracts.GoingRunHeader, where it names one (spec requirement r-interaction). It is
+// goingwire.GoingRunHeader, where it names one (spec requirement r-interaction). It is
 // the one reader of that header, once per request: register wraps every POST, PATCH, PUT and
 // DELETE route in it, and the run it admits rides on the request's context (store.WithRun), where
 // every write phase built for that context carries it (store.NewWriteBatch) and the graph store's
@@ -58,7 +59,7 @@ import (
 // one that names another run, or none, is the key reused.
 func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		named := r.Header.Values(contracts.GoingRunHeader)
+		named := r.Header.Values(goingwire.GoingRunHeader)
 		if len(named) == 0 {
 			handler(w, r)
 			return
@@ -112,7 +113,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 	}
 }
 
-// goingRunNamed is the run named, the values of a request's contracts.GoingRunHeader, as
+// goingRunNamed is the run named, the values of a request's goingwire.GoingRunHeader, as
 // withinGoingRun admits it and writeRequestFields digests it: the parsed uuid's own spelling, where
 // the request names exactly one value and it parses. It is decided before any read, as the stream
 // decides it: readLiveGoingRun casts $1::uuid, so an id that is not a uuid would come back as a

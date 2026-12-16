@@ -10,10 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// requestForRun is dispatchRequest with the run named in contracts.GoingRunHeader, as a write
+// requestForRun is dispatchRequest with the run named in goingwire.GoingRunHeader, as a write
 // made for that run sends it (GoingCaller.Do). A nil body sends none, as dispatchRequest sends
 // none for a DELETE or a follow.
 func requestForRun(t *testing.T, handler http.Handler, method, target string, body any, login, run string) *httptest.ResponseRecorder {
@@ -36,7 +38,7 @@ func requestForRun(t *testing.T, handler http.Handler, method, target string, bo
 	request := httptest.NewRequest(method, target, bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", login)
-	request.Header.Set(contracts.GoingRunHeader, run)
+	request.Header.Set(goingwire.GoingRunHeader, run)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -502,9 +504,9 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue+"/comments", bytes.NewReader(data))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 		if run != "" {
-			request.Header.Set(contracts.GoingRunHeader, run)
+			request.Header.Set(goingwire.GoingRunHeader, run)
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -544,8 +546,8 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/test/a/writes", http.NoBody)
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		request.Header.Set(contracts.GoingRunHeader, run)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
+		request.Header.Set(goingwire.GoingRunHeader, run)
 		if refused {
 			request = request.WithContext(context.WithValue(request.Context(), goingRunRefusedKey{}, goingRunRefused{login: "alice", key: key}))
 		}
@@ -578,7 +580,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send("held", false) }()
 	<-running
-	refusedAs("a refused run under a key whose first request still runs", send("held", true), http.StatusConflict, contracts.IdempotencyKeyInFlight)
+	refusedAs("a refused run under a key whose first request still runs", send("held", true), http.StatusConflict, dispatchwire.IdempotencyKeyInFlight)
 	if _, err := rig.database.Pool.Exec(context.Background(), `update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
 		t.Fatalf("lapse the lease: %v", err)
 	}

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // The seed's landed write after main's #3000 (dispatch://INFRA-1523, test round at 869d340e). A
@@ -35,13 +35,13 @@ func TestRefSeedGoesOnPastALandedVersionToTheDocumentItAlreadyKnows(t *testing.T
 			_, _ = io.WriteString(w, `{"token":"t"}`)
 			return
 		}
-		key := r.Header.Get(contracts.IdempotencyKeyHeader)
+		key := r.Header.Get(dispatchwire.IdempotencyKeyHeader)
 		mu.Lock()
 		writes = append(writes, key)
 		mu.Unlock()
 		if landed[key] {
 			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": contracts.IdempotencyKeyCommitted})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": dispatchwire.IdempotencyKeyCommitted})
 			return
 		}
 		w.WriteHeader(http.StatusCreated)

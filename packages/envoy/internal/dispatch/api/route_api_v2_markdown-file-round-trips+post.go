@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"file holding U+0000 and 400 INVALID_UTF8 for one holding a byte that is not UTF-8. The body may hold %d "+
 			"bytes, the largest file one document holds as base64; past that it is 413 REQUEST_TOO_LARGE, which "+
 			"carries no such header.",
-			contracts.TextRefusalHeader, fileRoundTripLimit),
+			dispatchwire.TextRefusalHeader, fileRoundTripLimit),
 		Handler:  s.postFileRoundTripV2,
 		Resource: "markdown-file-round-trips", Kind: kindComputation,
 		Body:      requestBody{Kind: bodyJSON, Type: fileRoundTripInput{}, TextChecked: true},

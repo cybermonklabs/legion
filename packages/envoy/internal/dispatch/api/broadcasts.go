@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
@@ -301,11 +303,11 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	if len(requested) == 0 {
 		return nil, errorf(apicode.BroadcastInput, "session_ids must name at least one session")
 	}
-	// contracts.MaxBroadcastRecipients bounds one send, and the dashboard refuses the same number
+	// postswire.MaxBroadcastRecipients bounds one send, and the dashboard refuses the same number
 	// before it asks. A runaway guard rather than a product limit.
-	if len(requested) > contracts.MaxBroadcastRecipients {
+	if len(requested) > postswire.MaxBroadcastRecipients {
 		return nil, errorf(apicode.BroadcastInput,
-			"a broadcast reaches at most %d sessions (%d selected)", contracts.MaxBroadcastRecipients, len(requested))
+			"a broadcast reaches at most %d sessions (%d selected)", postswire.MaxBroadcastRecipients, len(requested))
 	}
 	return requested, nil
 }
@@ -360,7 +362,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 //
 // The reads run broadcastResolveConcurrency at a time under one budget taken from the
 // request's context (broadcastResolveAllowance) on the server's clock, and those two together
-// are what keep a send's resolution short: one request may name contracts.MaxBroadcastRecipients
+// are what keep a send's resolution short: one request may name postswire.MaxBroadcastRecipients
 // sessions, so a hundred reads that each wait out a five-second listener timeout, run one after
 // another, would hold the request for the better part of ten minutes. Bounded at eight in flight
 // and cut off at five seconds altogether, the resolution costs a send five seconds at worst,

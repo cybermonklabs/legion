@@ -13,9 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -104,7 +105,7 @@ func handoffBodySentAs(t *testing.T, label string, size int) string {
 	return body
 }
 
-// denseMarkdownHandoff is a handoff body of exactly contracts.DispatchHandoffBodyMax bytes, one
+// denseMarkdownHandoff is a handoff body of exactly legionwire.DispatchHandoffBodyMax bytes, one
 // JSON object with one string field, `text`, of markdown as dense as a handoff holds it: list
 // items, each a link and a code span. Its tree is many times the size of its text, which is the
 // worst single entry for the route, since it builds the trees to learn whether they pass the
@@ -116,17 +117,17 @@ func denseMarkdownHandoff(t *testing.T) (body, markdown string) {
 	for line := 0; ; line++ {
 		item := fmt.Sprintf("- [step %d](https://example.com/runs/%d) ran `go test ./step%d/...`\n", line, line, line)
 		itemSize := len(encodedForTest(t, item)) - len(`""`)
-		if size+itemSize > contracts.DispatchHandoffBodyMax {
+		if size+itemSize > legionwire.DispatchHandoffBodyMax {
 			break
 		}
 		text.WriteString(item)
 		size += itemSize
 	}
-	text.WriteString(strings.Repeat("x", contracts.DispatchHandoffBodyMax-size))
+	text.WriteString(strings.Repeat("x", legionwire.DispatchHandoffBodyMax-size))
 	markdown = text.String()
 	body = string(encodedForTest(t, map[string]string{"text": markdown}))
-	if len(body) != contracts.DispatchHandoffBodyMax {
-		t.Fatalf("the dense handoff is %d bytes, want %d", len(body), contracts.DispatchHandoffBodyMax)
+	if len(body) != legionwire.DispatchHandoffBodyMax {
+		t.Fatalf("the dense handoff is %d bytes, want %d", len(body), legionwire.DispatchHandoffBodyMax)
 	}
 	return body, markdown
 }
@@ -169,37 +170,37 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 	})
 
 	t.Run("five bodies of 250,000 bytes as sent: four answered, the fifth left", func(t *testing.T) {
-		if 4*largeSize > contracts.HandoffBodiesMaxBytes || 5*largeSize <= contracts.HandoffBodiesMaxBytes {
-			t.Fatalf("four bodies of %d bytes pass the limit of %d, or five do not: the case proves nothing", largeSize, contracts.HandoffBodiesMaxBytes)
+		if 4*largeSize > legionwire.HandoffBodiesMaxBytes || 5*largeSize <= legionwire.HandoffBodiesMaxBytes {
+			t.Fatalf("four bodies of %d bytes pass the limit of %d, or five do not: the case proves nothing", largeSize, legionwire.HandoffBodiesMaxBytes)
 		}
 		requireBodies(t, decodeHandoffBodies(t, read(largeIDs...)), large[:4], largeIDs[4:])
 	})
 
 	t.Run("a first body of 262,144 bytes of < is answered alone, and the rest are left", func(t *testing.T) {
-		escaped := `{"text":"` + strings.Repeat("<", contracts.DispatchHandoffBodyMax-len(`{"text":""}`)) + `"}`
-		if len(escaped) != contracts.DispatchHandoffBodyMax {
-			t.Fatalf("the body is %d bytes, want %d", len(escaped), contracts.DispatchHandoffBodyMax)
+		escaped := `{"text":"` + strings.Repeat("<", legionwire.DispatchHandoffBodyMax-len(`{"text":""}`)) + `"}`
+		if len(escaped) != legionwire.DispatchHandoffBodyMax {
+			t.Fatalf("the body is %d bytes, want %d", len(escaped), legionwire.DispatchHandoffBodyMax)
 		}
-		if sent := len(encodedForTest(t, escaped)); sent <= contracts.HandoffBodiesMaxBytes {
-			t.Fatalf("the body is sent as %d bytes, within the limit of %d: the case proves nothing", sent, contracts.HandoffBodiesMaxBytes)
+		if sent := len(encodedForTest(t, escaped)); sent <= legionwire.HandoffBodiesMaxBytes {
+			t.Fatalf("the body is sent as %d bytes, within the limit of %d: the case proves nothing", sent, legionwire.HandoffBodiesMaxBytes)
 		}
 		first := recordedHandoff(t, handler, issue.Key, "escaped", escaped)
 		response := read(first.ID, planned.ID, reviewed.ID)
 		requireBodies(t, decodeHandoffBodies(t, response), []wireHandoffBody{stored(first.ID, escaped)},
 			[]string{planned.ID, reviewed.ID})
-		if response.Body.Len() <= contracts.HandoffBodiesMaxBytes {
+		if response.Body.Len() <= legionwire.HandoffBodiesMaxBytes {
 			t.Errorf("the answer is %d bytes, want the first body sent whole past the limit", response.Body.Len())
 		}
 	})
 
 	t.Run("21 ids are refused", func(t *testing.T) {
-		ids := make([]string, contracts.HandoffBodiesMaxIDs+1)
+		ids := make([]string, legionwire.HandoffBodiesMaxIDs+1)
 		for index := range ids {
 			ids[index] = uuid.NewString()
 		}
 		refused := read(ids...)
 		requireRefused(t, refused, http.StatusBadRequest, "INVALID_QUERY")
-		if limit := strconv.Itoa(contracts.HandoffBodiesMaxIDs); !strings.Contains(refused.Body.String(), limit) {
+		if limit := strconv.Itoa(legionwire.HandoffBodiesMaxIDs); !strings.Contains(refused.Body.String(), limit) {
 			t.Errorf("the refusal of %d ids does not name the limit %s: %s", len(ids), limit, refused.Body.String())
 		}
 		// The count is refused before the form of each id is read.
@@ -318,18 +319,18 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 			}
 			total += entry.sentSize(t)
 		}
-		if size := counted.Bodies[0].sentSize(t); total > contracts.HandoffBodiesMaxBytes || total+size <= contracts.HandoffBodiesMaxBytes {
+		if size := counted.Bodies[0].sentSize(t); total > legionwire.HandoffBodiesMaxBytes || total+size <= legionwire.HandoffBodiesMaxBytes {
 			t.Errorf("the %d answered entries come to %d bytes with their trees, and the next would have come to %d: want the answer to stop before the entry that passes %d",
-				answered, total, total+size, contracts.HandoffBodiesMaxBytes)
+				answered, total, total+size, legionwire.HandoffBodiesMaxBytes)
 		}
 	})
 
 	t.Run("with the trees header a first body whose trees pass the limit is sent without them", func(t *testing.T) {
 		body, markdown := denseMarkdownHandoff(t)
 		sent := len(encodedForTest(t, body))
-		if trees := len(pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest)); sent > contracts.HandoffBodiesMaxBytes || sent+trees <= contracts.HandoffBodiesMaxBytes {
+		if trees := len(pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest)); sent > legionwire.HandoffBodiesMaxBytes || sent+trees <= legionwire.HandoffBodiesMaxBytes {
 			t.Fatalf("the body is sent as %d bytes and its tree is %d: the case needs a body within the limit of %d whose tree takes it past",
-				sent, trees, contracts.HandoffBodiesMaxBytes)
+				sent, trees, legionwire.HandoffBodiesMaxBytes)
 		}
 		dense := recordedHandoff(t, handler, issue.Key, "dense", body)
 		answer := decodeHandoffBodies(t, treesRequest(t, handler, asking(dense.ID, planned.ID), true))

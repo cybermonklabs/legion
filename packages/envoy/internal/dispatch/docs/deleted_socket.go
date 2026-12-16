@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/jackc/pgx/v5"
 )
 
 // documentDeletedCloseCode closes a document websocket whose page carries a lower count of deletes
@@ -20,7 +20,7 @@ import (
 // connection takes, and that connection's sweep drops the edits its browser kept at a lower count.
 // The pinned @hocuspocus/provider 2.15 reconnects on every code but 4401, 4403 and 1009, so the
 // page's own stop is what ends the reconnect with the stale count.
-const documentDeletedCloseCode = contracts.DocumentDeletedCloseCode
+const documentDeletedCloseCode = documentswire.DocumentDeletedCloseCode
 
 // deleteCountParameter is the query parameter of a document socket's URL that carries the count of
 // the document's deletes (artifact_deletions.delete_count) the page read with the document's text
@@ -30,7 +30,7 @@ const deleteCountParameter = "delete_count"
 // documentAdmissionRevokedCloseCode closes a document websocket the server will not let join the
 // room that is resident for its document (DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE in
 // packages/contracts): the provider reconnects on it, and the reconnect is admitted again.
-const documentAdmissionRevokedCloseCode = contracts.DocumentAdmissionRevokedCloseCode
+const documentAdmissionRevokedCloseCode = documentswire.DocumentAdmissionRevokedCloseCode
 
 // admitDeleteFence is the part of a document socket's admission that holds the socket to the
 // document's count of deletes (artifact_deletions.delete_count): the page's, and the room's it would join.
@@ -117,7 +117,7 @@ type deleteFence struct {
 func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Request, room string, carried, deletes int64) {
 	s.log().Info("dispatch: refuse a document socket whose page read the document before a delete; the page reads it again",
 		"room", room, "carried_deletes", carried, "deletes", deletes)
-	closeRefusedSocket(w, r, documentDeletedCloseCode, contracts.DocumentDeletedCloseReason, s.srv.CloseFrameTimeout)
+	closeRefusedSocket(w, r, documentDeletedCloseCode, documentswire.DocumentDeletedCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // refuseStaleRoom completes the upgrade only to close it with documentAdmissionRevokedCloseCode
@@ -128,7 +128,7 @@ func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Reques
 func (s *Service) refuseStaleRoom(w http.ResponseWriter, r *http.Request, room string, deletes int64) {
 	s.log().Info("dispatch: refuse a document socket whose room is behind the document's deletes or has dropped an update; the page connects again to a room loaded from the store",
 		"room", room, "deletes", deletes)
-	closeRefusedSocket(w, r, documentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason, s.srv.CloseFrameTimeout)
+	closeRefusedSocket(w, r, documentAdmissionRevokedCloseCode, documentswire.DocumentAdmissionRevokedCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // closeSocketBehindRoom closes connection's socket, whose token has just arrived, when the room it
@@ -201,7 +201,7 @@ func (deletedSinceOpened) Error() string {
 // CloseCode is the close frame ygo sends the peer: the code on which the dashboard reads the
 // document again.
 func (deletedSinceOpened) CloseCode() (int, string) {
-	return documentDeletedCloseCode, contracts.DocumentDeletedCloseReason
+	return documentDeletedCloseCode, documentswire.DocumentDeletedCloseReason
 }
 
 // tokenLockWait is how long a socket's token step waits for the document's advisory lock, which a
@@ -289,5 +289,5 @@ func (tokenFenceUnavailable) Error() string {
 // CloseCode is the close frame ygo sends the peer: the code on which the provider reconnects and
 // the reconnect is admitted again.
 func (tokenFenceUnavailable) CloseCode() (int, string) {
-	return documentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
+	return documentAdmissionRevokedCloseCode, documentswire.DocumentAdmissionRevokedCloseReason
 }

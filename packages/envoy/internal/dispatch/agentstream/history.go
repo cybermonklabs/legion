@@ -6,12 +6,12 @@ import (
 	"errors"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
 )
 
 // ValidHistoryCursor applies the wire limit without interpreting or normalizing the cursor.
 func ValidHistoryCursor(cursor string) bool {
-	return len(cursor) > 0 && len(cursor) <= contracts.AgentStreamHistoryCursorBytes && utf8.ValidString(cursor)
+	return len(cursor) > 0 && len(cursor) <= agentswire.AgentStreamHistoryCursorBytes && utf8.ValidString(cursor)
 }
 
 // ValidHistoryPage checks the envelope and its bounds. It does not decode individual frames.
@@ -27,7 +27,7 @@ func ValidHistoryPage(frame Frame, sessionID string) bool {
 		Frames    historyFrames `json:"frames"`
 		Earlier   historyCursor `json:"earlier"`
 	}
-	return jsonv2.Unmarshal(frame, &page) == nil && page.Version == contracts.AgentStreamProtocol &&
+	return jsonv2.Unmarshal(frame, &page) == nil && page.Version == agentswire.AgentStreamProtocol &&
 		page.Kind == "history" && page.SessionID == sessionID && bool(page.Frames)
 }
 
@@ -52,7 +52,7 @@ func (frames *historyFrameArray) UnmarshalJSONFrom(dec *jsontext.Decoder) error 
 	}
 	start := dec.InputOffset() - 1
 	for count := 0; dec.PeekKind() != ']'; count++ {
-		if count == contracts.AgentStreamHistoryMessages {
+		if count == agentswire.AgentStreamHistoryMessages {
 			return errHistoryFrames
 		}
 		if err := dec.SkipValue(); err != nil {
@@ -62,7 +62,7 @@ func (frames *historyFrameArray) UnmarshalJSONFrom(dec *jsontext.Decoder) error 
 	if _, err := dec.ReadToken(); err != nil {
 		return err
 	}
-	if dec.InputOffset()-start > contracts.AgentStreamHistoryBytes {
+	if dec.InputOffset()-start > agentswire.AgentStreamHistoryBytes {
 		return errHistoryFrames
 	}
 	*frames = true

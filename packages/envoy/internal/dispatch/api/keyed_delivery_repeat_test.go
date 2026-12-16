@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -235,7 +236,7 @@ func TestAReplayKeepsTheFirstAnswersShape(t *testing.T) {
 	if got := decodeBody[model.Comment](t, again).Body; got != "Edited since." {
 		t.Fatalf("the replay answered %q, want the comment as it stands", got)
 	}
-	if code := again.Header().Get(contracts.IdempotencyKeyHeader); code != "shape-1" {
+	if code := again.Header().Get(dispatchwire.IdempotencyKeyHeader); code != "shape-1" {
 		t.Fatalf("the replay's key header = %q, want shape-1", code)
 	}
 }

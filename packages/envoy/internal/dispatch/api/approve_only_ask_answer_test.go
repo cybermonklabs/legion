@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // approveOnlyAsks are the asks of one issue the approve-only token's answer tests send
@@ -91,7 +91,7 @@ func TestAnApproveOnlyTokenAnswersAnApprovalAskAndNoOtherAsk(t *testing.T) {
 			const written = "free text written by the approve-only token"
 			answered := rig.serve(version.answering(t, rig, rig.approveOnly, asks.question, []string{"Yes"}, written))
 			if !refusedAsApproveOnly(answered) {
-				t.Errorf("the approve-only token's answer of a question ask = %d %s; want 403 %s", answered.Code, answered.Body.String(), contracts.DispatchApproveOnlyToken)
+				t.Errorf("the approve-only token's answer of a question ask = %d %s; want 403 %s", answered.Code, answered.Body.String(), dispatchwire.DispatchApproveOnlyToken)
 			}
 			read := readAskAsPerson(t, rig, asks.question)
 			if read.Code != http.StatusOK || strings.Contains(read.Body.String(), written) {
@@ -128,7 +128,7 @@ func TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2(t *testi
 		t.Fatalf("the person-scoped token's repeat of its answer = %d %s; want 200, the answer as it stands", again.Code, again.Body.String())
 	}
 	if repeat := answer(rig.approveOnly); !refusedAsApproveOnly(repeat) {
-		t.Errorf("the approve-only token's repeat of the person's answer of a question ask = %d %s; want 403 %s", repeat.Code, repeat.Body.String(), contracts.DispatchApproveOnlyToken)
+		t.Errorf("the approve-only token's repeat of the person's answer of a question ask = %d %s; want 403 %s", repeat.Code, repeat.Body.String(), dispatchwire.DispatchApproveOnlyToken)
 	}
 }
 
@@ -148,7 +148,7 @@ func TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered(t *testing.T) {
 		} {
 			refused := rig.send(t, rig.approveOnly, http.MethodPut, approveV2.prefix+"/asks/"+ask+"/state", body)
 			if !refusedAsApproveOnly(refused) {
-				t.Errorf("the approve-only token's state %v of ask %s = %d %s; want 403 %s", body["state"], ask, refused.Code, refused.Body.String(), contracts.DispatchApproveOnlyToken)
+				t.Errorf("the approve-only token's state %v of ask %s = %d %s; want 403 %s", body["state"], ask, refused.Code, refused.Body.String(), dispatchwire.DispatchApproveOnlyToken)
 			}
 		}
 	}
@@ -178,7 +178,7 @@ func TestAnApproveOnlyTokenIsRefusedAKeyedAnswerOfAnAskThatIsNoApprovalRequest(t
 			asks := openApproveOnlyAsks(t, rig, version)
 			keyed := func(token, ask, key string, selected []string) *httptest.ResponseRecorder {
 				request := version.answering(t, rig, token, ask, selected, "")
-				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 				return rig.serve(request)
 			}
 			claims := func(key string) int {
@@ -200,12 +200,12 @@ func TestAnApproveOnlyTokenIsRefusedAKeyedAnswerOfAnAskThatIsNoApprovalRequest(t
 			stolen := keyed(rig.approveOnly, asks.question, saved, []string{"No"})
 			if !refusedAsApproveOnly(stolen) || replayed(stolen) {
 				t.Errorf("the approve-only token's request under the person's saved key = %d %s (replayed %v); want 403 %s, not replayed",
-					stolen.Code, stolen.Body.String(), replayed(stolen), contracts.DispatchApproveOnlyToken)
+					stolen.Code, stolen.Body.String(), replayed(stolen), dispatchwire.DispatchApproveOnlyToken)
 			}
 			claimed := keyed(rig.approveOnly, asks.question, fresh, []string{"Yes"})
 			if !refusedAsApproveOnly(claimed) || replayed(claimed) {
 				t.Errorf("the approve-only token's keyed answer of the question = %d %s (replayed %v); want 403 %s, not replayed",
-					claimed.Code, claimed.Body.String(), replayed(claimed), contracts.DispatchApproveOnlyToken)
+					claimed.Code, claimed.Body.String(), replayed(claimed), dispatchwire.DispatchApproveOnlyToken)
 			}
 			if held := claims(fresh); held != 0 {
 				t.Errorf("the refused keyed answer claimed %d keys; want none", held)

@@ -309,7 +309,7 @@ type issueListQuery struct {
 	RouteStatus string `query:"route_status"`
 	// Open, `true`, lists open issues alone.
 	Open bool `query:"open"`
-	// Limit is the page size, 1 to contracts.MaxIssuePageLimit; with Offset it makes the
+	// Limit is the page size, 1 to issueswire.MaxIssuePageLimit; with Offset it makes the
 	// answer a page rather than an array.
 	Limit int `query:"limit"`
 	// Offset is where the page starts, 0 or more; alone it pages at the default limit.
@@ -501,7 +501,7 @@ type myRepliesQuery struct {
 // not name as_of, for the same reason: the handler reads a cut on this route too (asOfGate), and
 // a caller sends a search at a cut to GET /api/v1/search/results.
 type searchRouteQuery struct {
-	// Q is the text searched for, at least 2 characters and at most contracts.SearchQueryMax.
+	// Q is the text searched for, at least 2 characters and at most searchwire.SearchQueryMax.
 	Q string `query:"q"`
 	// Project searches within one project; empty searches every project. It narrows every leg
 	// of the search rather than striking rows out of the page it answers.
@@ -518,7 +518,7 @@ type searchRouteQuery struct {
 // emitter reads a query struct's own fields and refuses one carrying no query tag (openapi.go,
 // queryParameters).
 type searchResultsRouteQuery struct {
-	// Q is the text searched for, at least 2 characters and at most contracts.SearchQueryMax.
+	// Q is the text searched for, at least 2 characters and at most searchwire.SearchQueryMax.
 	Q string `query:"q"`
 	// Project searches within one project; empty searches every project. It narrows every leg
 	// of the search rather than striking rows out of the page it answers.
@@ -600,7 +600,7 @@ type knownSessionsQuery struct {
 // handoffBodiesQuery is GET /api/v1/issues/{key}/handoffs/bodies's query.
 type handoffBodiesQuery struct {
 	// IDs is the handoffs whose bodies to read, once, separated by commas: 1 to
-	// contracts.HandoffBodiesMaxIDs whole uuids, each named once (parseHandoffBodyIDs).
+	// legionwire.HandoffBodiesMaxIDs whole uuids, each named once (parseHandoffBodyIDs).
 	IDs string `query:"ids"`
 }
 

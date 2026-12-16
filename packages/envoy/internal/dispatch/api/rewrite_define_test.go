@@ -18,10 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1773,7 +1774,7 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 
 // A Define whose write the database holds past its bound ends at that bound on the server's
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
-// reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
+// reaches the bound, far short of the keyed layer's own (dispatchwire.IdempotencyRunLimit, ten
 // minutes), and the definition and its Define use never commit, once the hold has ended too. The
 // bound is DefineBound, or the shorter one a test process sets (Deps.DefineBound,
 // DISPATCH_TEST_DEFINE_BOUND), and the Define is armed at the one in force. The server runs on a
@@ -1812,7 +1813,7 @@ func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 				t.Fatalf("take the lock each definition's insert waits for: %v", err)
 			}
 			request := newDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
-			request.Header.Set(contracts.IdempotencyKeyHeader, "define-held")
+			request.Header.Set(dispatchwire.IdempotencyKeyHeader, "define-held")
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				response := httptest.NewRecorder()

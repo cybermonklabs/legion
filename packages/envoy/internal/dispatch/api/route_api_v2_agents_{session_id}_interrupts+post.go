@@ -4,7 +4,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -25,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"\n\n" +
 			"The route requires a session UUID and the turn_id from the live view. Dispatch sends the stop " +
 			"request for that turn on the session's core NATS control subject. It waits up to " +
-			countInWords(wholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
+			countInWords(wholeDurationUnits(time.Duration(agentswire.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
 			" for a reply on a subject scoped to that session, even if an unkeyed client disconnects. A stop " +
 			"that Dispatch admitted keeps that reply window during a graceful shutdown. Stop and replay do not " +
 			"wait for the NATS connection lock or for the cleanup of the reply subscription past their own " +
@@ -38,7 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +
 			"answer deadline of " +
-			countInWords(wholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
+			countInWords(wholeDurationUnits(time.Duration(agentswire.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
 			", Dispatch answers 500 and records no withdrawal; for a late reply it records nothing and logs " +
 			"record_error. Dispatch commits these writes before it answers " +
 			"200, also during a graceful shutdown. The receipt reaches the browser feed, and Dispatch does not " +

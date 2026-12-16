@@ -3,7 +3,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -16,7 +17,7 @@ var _ = declareRoute(routeDecl{
 		" The body can contain note and actor. Both are optional. A personal token can use actor to identify " +
 		"an acting session that the credential does not prove. Dispatch trims note and measures it in UTF-16 " +
 		routeDescriptionNumbers.Sprintf("units. A note longer than the %d-unit ask.resolved event body limit returns 400 CAP_EXCEEDED and ",
-			contracts.DispatchEventBodyMax) +
+			eventswire.DispatchEventBodyMax) +
 		"writes nothing. See GET /api/v1/limits. reason contains only the person’s note. dispatch_words " +
 		"contains Dispatch’s instructions to the asking agent: decide without an answer, ask again only if " +
 		"the facts change and record any assumptions. A decline note can start with the phrase reserved for " +

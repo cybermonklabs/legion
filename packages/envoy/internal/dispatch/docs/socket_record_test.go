@@ -16,11 +16,12 @@ import (
 	"testing"
 	"time"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -455,8 +456,8 @@ func readServerStream(stream []byte) (serverStream, error) {
 			if len(frame.payload) < 2 {
 				return serverStream{}, fmt.Errorf("the close frame %d bytes in carries %d bytes, too few for a code", offset, len(frame.payload))
 			}
-			if code := int(binary.BigEndian.Uint16(frame.payload)); code != contracts.DocumentAdmissionRevokedCloseCode {
-				return serverStream{}, fmt.Errorf("the close frame %d bytes in carries code %d, want the admission-revoked %d", offset, code, contracts.DocumentAdmissionRevokedCloseCode)
+			if code := int(binary.BigEndian.Uint16(frame.payload)); code != documentswire.DocumentAdmissionRevokedCloseCode {
+				return serverStream{}, fmt.Errorf("the close frame %d bytes in carries code %d, want the admission-revoked %d", offset, code, documentswire.DocumentAdmissionRevokedCloseCode)
 			}
 			if len(after) > 0 {
 				return serverStream{}, fmt.Errorf("%d bytes follow the close frame %d bytes in", len(after), offset)
@@ -542,7 +543,7 @@ func TestTheServerStreamReaderTellsARevokedPagesEndsApart(t *testing.T) {
 		encoder.WriteVarUint(2) // Authenticated.
 		encoder.WriteVarString("read-write")
 	}))
-	revokedClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
+	revokedClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, uint16(documentswire.DocumentAdmissionRevokedCloseCode)))
 	stream := func(parts ...[]byte) []byte {
 		return bytes.Join(append([][]byte{[]byte(head)}, parts...), nil)
 	}

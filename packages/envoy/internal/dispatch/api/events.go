@@ -13,9 +13,10 @@ import (
 	"strings"
 	"time"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1042,7 +1043,7 @@ func parseEventIDs(raw string) ([]int64, error) {
 }
 
 // parseEventExcludeTypes reads an event list's exclude_types: at most 50 comma-separated event
-// types, each one Dispatch writes (contracts.DispatchEventTypes), which the page leaves out. A
+// types, each one Dispatch writes (eventswire.DispatchEventTypes), which the page leaves out. A
 // blank value leaves out none; an empty item or a type Dispatch does not write is refused 400
 // INVALID_QUERY. The types come back sorted with no repeat, so every spelling of one set is read,
 // and hashed into the feed's ETag, as the same list.
@@ -1060,8 +1061,8 @@ func parseEventExcludeTypes(raw string) ([]string, error) {
 		if kind == "" {
 			return nil, errorf(apicode.InvalidQuery, "exclude_types must not hold an empty value")
 		}
-		// contracts.DispatchEventTypes is sorted, which a binary search needs.
-		if _, known := slices.BinarySearch(contracts.DispatchEventTypes, kind); !known {
+		// eventswire.DispatchEventTypes is sorted, which a binary search needs.
+		if _, known := slices.BinarySearch(eventswire.DispatchEventTypes, kind); !known {
 			return nil, errorf(apicode.InvalidQuery, "exclude_types must be event types Dispatch writes: %q is not one", kind)
 		}
 		kinds[index] = kind

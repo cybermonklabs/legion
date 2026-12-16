@@ -26,11 +26,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -663,7 +664,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	upsertPR(t, database, hubPR(1, pipelineFixtureTime(32, 10, 0)))
 	socketServer := httptest.NewServer(handler)
 	testcleanup.Add(t, socketServer.Close)
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live?"+dispatchwire.LiveSocketWebBuildParam+"=dev", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
 	runsRead := false
 	for _, kind := range listed.Live {
 		view, held := views[kind]

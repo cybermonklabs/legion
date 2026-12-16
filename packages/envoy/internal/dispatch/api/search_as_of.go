@@ -8,9 +8,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -218,7 +219,7 @@ var searchAsOfPosts = `text_posts as materialized (
 // (searchParameters.ranksFirstAtACut): one that narrows by no status, author or time and whose
 // query has a word to rank by. It reads a post's present row and its issue at the cut only for the
 // posts that can take one of their kind's places. ranked orders each kind's rows by own, r,
-// updated_at and id, and only its first $7 (contracts.SearchKindDepth) reach legs
+// updated_at and id, and only its first $7 (searchwire.SearchKindDepth) reach legs
 // (searchQueryBodyReading, searchMeaningRankedPage, where the keyword rows of a kind are a list of
 // their own). Every comment, ask and message row has own false, and updated_at, which the issue at
 // the cut gives, orders only rows of equal r. So a row whose r is below the r of its kind's $7-th
@@ -1507,7 +1508,7 @@ func writeSearchNotFilled(w http.ResponseWriter, r *http.Request, cut asof.Cut, 
 		return
 	}
 	reach := asof.CutAt(refusal.Reach).String()
-	w.Header().Set(contracts.DispatchAsOfFilledThroughHeader, reach)
+	w.Header().Set(dispatchwire.DispatchAsOfFilledThroughHeader, reach)
 	writeError(w, r, apicode.AsOfSearchNotFilled,
 		"as_of: a search at "+cut.String()+" reads the keyword index of past text, and its fill has reached "+reach+
 			" only; search at "+reach+" or before, or search again later")

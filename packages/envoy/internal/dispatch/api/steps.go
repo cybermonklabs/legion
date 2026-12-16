@@ -1,6 +1,7 @@
 package api
 
 import (
+	graphwire "github.com/sjawhar/envoy/dispatchwire/graph"
 	"cmp"
 	"errors"
 	"fmt"
@@ -9,10 +10,11 @@ import (
 	"strings"
 	"time"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -220,7 +222,7 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	if input.Rating == nil {
 		writeError(w, r, apicode.StepInput, fmt.Sprintf(
-			"rating is required: the rating route writes a retro's rating, %d to %d, with its rating_reason", contracts.PlanRatingLeast, contracts.PlanRatingMost))
+			"rating is required: the rating route writes a retro's rating, %d to %d, with its rating_reason", graphwire.PlanRatingLeast, graphwire.PlanRatingMost))
 		return
 	}
 	write := input.write()
@@ -498,9 +500,9 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 				for _, name := range workflowstore.JoinedSteps(word) {
 					place := len(planned.Planned) + 1
 					role, _, _ := strings.Cut(name, ":")
-					state := contracts.PlannedStepNotStarted
+					state := legionwire.PlannedStepNotStarted
 					if result, ran := newest[stepOf{task.ID, place, role}]; ran {
-						state = cmp.Or(result, contracts.PlannedStepRunning)
+						state = cmp.Or(result, legionwire.PlannedStepRunning)
 					}
 					planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})
 				}

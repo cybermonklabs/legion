@@ -7,7 +7,8 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -18,7 +19,7 @@ var mintedBlockID = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // POST /api/v2/markdown-file-round-trips, the successors of the /api/v1 round trips, to what
 // those answer for every text of the refusal corpus (roundTripRefusals): the same status, the same
 // words, the code /api/v2 names the /api/v1 code by (413 CAP_EXCEEDED is REQUEST_TOO_LARGE there),
-// and the mark of a refusal of the text (contracts.TextRefusalHeader), asked for a new document's
+// and the mark of a refusal of the text (dispatchwire.TextRefusalHeader), asked for a new document's
 // refusals and without them. A text holding U+0000 is among them: the v2 decoder leaves its refusal
 // to the handler (requestBody.TextChecked), which makes it in the upload's words, marked, as the
 // /api/v1 route does. A text the store takes is answered the markdown the /api/v1 route answers, a
@@ -72,9 +73,9 @@ func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 							t.Fatalf("the v2 round trip of the %s, new_document %v: %d %s %.200q, want /api/v1's %d %s %.200q as /api/v2 names it",
 								kind, newDocument, v2.Code, code, message, v1.Code, v1Code, v1Message)
 						}
-						if mark, v1Mark := v2.Header().Get(contracts.TextRefusalHeader), v1.Header().Get(contracts.TextRefusalHeader); mark != v1Mark {
+						if mark, v1Mark := v2.Header().Get(dispatchwire.TextRefusalHeader), v1.Header().Get(dispatchwire.TextRefusalHeader); mark != v1Mark {
 							t.Fatalf("the v2 round trip's refusal of the %s, new_document %v, carries %s %q, want /api/v1's %q",
-								kind, newDocument, contracts.TextRefusalHeader, mark, v1Mark)
+								kind, newDocument, dispatchwire.TextRefusalHeader, mark, v1Mark)
 						}
 					})
 				}

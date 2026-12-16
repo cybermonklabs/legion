@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 )
 
 // projectKeyPattern is a whole project key, the one rule Dispatch creates keys by.
-var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
+var projectKeyPattern = regexp.MustCompile(projectswire.ProjectKeyPattern)
 
 // PrivateProjects is the set of Dispatch projects the operator declares private, as
 // BROKER_PRIVATE_PROJECTS lists them. Its zero value is no private project, which is what a
@@ -24,7 +24,7 @@ type PrivateProjects struct {
 
 // ParsePrivateProjects reads setting as BROKER_PRIVATE_PROJECTS spells it: project keys separated
 // by white space. An empty or blank setting is no private project. A key that is no project key
-// (contracts.ProjectKeyPattern) and a key named twice are refused, naming the key, so a list that
+// (projectswire.ProjectKeyPattern) and a key named twice are refused, naming the key, so a list that
 // is not one is never read as some part of it. Unlike a token's list (oauthwire.ParseProjects),
 // the set has no bound on its size: it is the operator's declaration, not what one token names.
 func ParsePrivateProjects(setting string) (PrivateProjects, error) {
@@ -34,7 +34,7 @@ func ParsePrivateProjects(setting string) (PrivateProjects, error) {
 	}
 	for _, key := range keys {
 		if !projectKeyPattern.MatchString(key) {
-			return PrivateProjects{}, fmt.Errorf("%q is not a project key: %s", key, contracts.ProjectKeyRule)
+			return PrivateProjects{}, fmt.Errorf("%q is not a project key: %s", key, projectswire.ProjectKeyRule)
 		}
 	}
 	slices.Sort(keys)

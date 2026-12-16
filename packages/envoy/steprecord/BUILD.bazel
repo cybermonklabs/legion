@@ -5,7 +5,10 @@ go_library(
     srcs = ["steprecord.go"],
     importpath = "github.com/sjawhar/envoy/steprecord",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/graph",
+    ],
 )
 
 go_test(

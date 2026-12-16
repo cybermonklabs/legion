@@ -1,11 +1,13 @@
 package going_test
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"encoding/json"
 	"testing"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError checks each constructor against the
@@ -19,20 +21,20 @@ func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 		wantData string
 		terminal bool
 	}{
-		{going.Text("half an "), contracts.GoingEventText, `{"text":"half an "}`, false},
+		{going.Text("half an "), goingwire.GoingEventText, `{"text":"half an "}`, false},
 		{
 			going.Item(hit),
-			contracts.GoingEventItem,
+			goingwire.GoingEventItem,
 			`{"kind":"issue","id":"INFRA-1279","href":"/issues/INFRA-1279","title":"Answer a question"}`,
 			false,
 		},
-		{going.Cut(120), contracts.GoingEventCut, `{"words":120}`, false},
-		{going.Changed(3), contracts.GoingEventChanged, `{"dropped":3}`, false},
-		{going.None(), contracts.GoingEventNone, `{}`, false},
-		{going.End(42, 2), contracts.GoingEventEnd, `{"words":42,"items":2}`, true},
+		{going.Cut(120), goingwire.GoingEventCut, `{"words":120}`, false},
+		{going.Changed(3), goingwire.GoingEventChanged, `{"dropped":3}`, false},
+		{going.None(), goingwire.GoingEventNone, `{}`, false},
+		{going.End(42, 2), dispatchwire.GoingEventEnd, `{"words":42,"items":2}`, true},
 		{
-			going.Fault(contracts.GoingErrorAnswerFailed),
-			contracts.GoingEventError,
+			going.Fault(goingwire.GoingErrorAnswerFailed),
+			dispatchwire.GoingEventError,
 			`{"code":"ANSWER_FAILED"}`,
 			true,
 		},

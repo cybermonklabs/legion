@@ -106,6 +106,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -241,6 +242,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock/clocktest",

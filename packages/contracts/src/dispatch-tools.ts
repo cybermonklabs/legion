@@ -834,8 +834,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
 /**
  * Most blocks one body may hold: a body splits into paragraphs, lists, quotes, tables and code
  * blocks, and the Dispatch server refuses one holding more. Generated into Go as
- * `contracts.DispatchItemBlocks`, which the server enforces and names in its refusal, and which
- * it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
+ * `dispatchwire/blocks.DispatchItemBlocks`, which the server enforces and names in its refusal, and
+ * which it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
  */
 export const DISPATCH_ITEM_BLOCKS = 32768;
 
@@ -934,22 +934,25 @@ const ASK_BOUND_RULE =
  * `POST /api/v1/issues/{key}/handoffs/{phase}`, in UTF-8 bytes: the text of one JSON object,
  * stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read
  * back byte for byte as stored. Generated into Go as
- * `contracts.DispatchHandoffBodyMax`, which the server enforces as `413 CAP_EXCEEDED` naming it.
+ * `dispatchwire/legion.DispatchHandoffBodyMax`, which the server enforces as `413 CAP_EXCEEDED`
+ * naming it.
  */
 export const DISPATCH_HANDOFF_BODY_MAX = 262144;
 
 /** The most models a step record's `answers` names, each with its count of calls. Generated into
- *  Go as `contracts.StepAnswersMax`: Dispatch refuses a step write that names more, and the
- *  Legion daemon writes no more. Its shim counts up to four times as many for one launch. */
+ *  Go as `dispatchwire/graph.StepAnswersMax`: Dispatch refuses a step write that names more, and
+ *  the Legion daemon writes no more. Its shim counts up to four times as many for one launch. */
 export const STEP_ANSWERS_MAX = 16;
 
 /** A handoff's phase, the `{phase}` segment of the handoff routes: a lowercase slug. Legion writes
- *  `plan`, `implement`, `test` and `review`. Generated into Go as `contracts.HandoffPhasePattern`,
- *  which the server compiles; the `handoffs.phase` check constraint holds the same rule. */
+ *  `plan`, `implement`, `test` and `review`. Generated into Go as
+ *  `dispatchwire/legion.HandoffPhasePattern`, which the server compiles; the `handoffs.phase` check
+ *  constraint holds the same rule. */
 export const HANDOFF_PHASE_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** HANDOFF_PHASE_PATTERN's rule in words. Every refusal of a phase that is not a handoff phase
- *  gives it, the tool's and the server's alike: generated into Go as `contracts.HandoffPhaseRule`. */
+ *  gives it, the tool's and the server's alike: generated into Go as
+ *  `dispatchwire/legion.HandoffPhaseRule`. */
 export const HANDOFF_PHASE_RULE_WORDS =
   "a lowercase letter, then up to 31 lowercase letters, digits or hyphens, such as implement";
 
@@ -1211,14 +1214,14 @@ function resultsProblem(value: unknown): string | undefined {
 }
 
 /** What a refusal over `SEARCH_QUERY_MAX` tells the caller to send instead; generated into Go
- *  as `contracts.SearchQueryHint`, so the tool and the server word it once. */
+ *  as `dispatchwire/search.SearchQueryHint`, so the tool and the server word it once. */
 export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not a passage";
 
 /**
  * How many of its best matches each kind of content (issues, documents, asks, comments and
  * messages) lists before `GET /api/v1/search` merges the kinds into one order. A kind's later
  * matches count in the answer's `total` and no offset returns them. Generated into Go as
- * `contracts.SearchKindDepth`, where the server cuts each kind's list.
+ * `dispatchwire/search.SearchKindDepth`, where the server cuts each kind's list.
  */
 export const SEARCH_KIND_DEPTH = 100;
 
@@ -1230,13 +1233,14 @@ export const SEARCH_KIND_DEPTH = 100;
  * `total_capped` is true. `total` is that count, at most this cap, and the reachable hits it leaves
  * out (an issue named by key, a meaning hit), so it may exceed the cap; `dispatch search` shows a
  * capped total with a `+`, as `1034+`. A count reads each match's row, and a reader past this many
- * needs a narrower query, not a larger number. Generated into Go as `contracts.SearchTotalCap`,
- * where the server stops its count.
+ * needs a narrower query, not a larger number. Generated into Go as
+ * `dispatchwire/search.SearchTotalCap`, where the server stops its count.
  */
 export const SEARCH_TOTAL_CAP = 1000;
 
 /** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
- *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
+ *  it, the tool's and the server's alike: generated into Go as
+ *  `dispatchwire/projects.ProjectKeyRule`. */
 export const PROJECT_KEY_RULE =
   "an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE";
 

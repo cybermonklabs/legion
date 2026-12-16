@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -20,7 +21,7 @@ func paragraphBody(count, width int) string {
 // A body is held to one bound on each of its blocks and a count of its blocks, never to a bound
 // on the whole of it: a comment of six 20,000-unit paragraphs - 120,010 units, far past the
 // single cap of 32,000 that stood before - is accepted, read back byte for byte and listed as
-// its six blocks. A comment whose second paragraph alone passes contracts.DispatchBlockUnits is
+// its six blocks. A comment whose second paragraph alone passes blockswire.DispatchBlockUnits is
 // refused naming that block, and the issue's comments are as they were.
 func TestACommentIsBoundedBlockByBlockRatherThanAsAWhole(t *testing.T) {
 	t.Parallel()
@@ -39,10 +40,10 @@ func TestACommentIsBoundedBlockByBlockRatherThanAsAWhole(t *testing.T) {
 	}
 
 	before := countCommentRows(t, handler, issue.Key)
-	overInBlockTwo := strings.Repeat("a", 10) + "\n\n" + strings.Repeat("b", contracts.DispatchBlockUnits+1)
+	overInBlockTwo := strings.Repeat("a", 10) + "\n\n" + strings.Repeat("b", blockswire.DispatchBlockUnits+1)
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": overInBlockTwo}, "alice")
-	assertBlockCapExceeded(t, "a second paragraph one unit over", refused, "body", 2, "paragraph", contracts.DispatchBlockUnits+1)
+	assertBlockCapExceeded(t, "a second paragraph one unit over", refused, "body", 2, "paragraph", blockswire.DispatchBlockUnits+1)
 	if after := countCommentRows(t, handler, issue.Key); after != before {
 		t.Fatalf("the issue holds %d comments after the refusal, want the %d it held", after, before)
 	}
@@ -50,8 +51,8 @@ func TestACommentIsBoundedBlockByBlockRatherThanAsAWhole(t *testing.T) {
 
 // Every route that stores a body holds it to the same two bounds, by the same wording: a body of
 // two 20,000-unit paragraphs is accepted and written back whole, one paragraph of
-// contracts.DispatchBlockUnits+1 units is refused naming the block, and a body of one block more
-// than contracts.DispatchItemBlocks is refused for how many blocks it holds (INFRA-370).
+// blockswire.DispatchBlockUnits+1 units is refused naming the block, and a body of one block more
+// than blockswire.DispatchItemBlocks is refused for how many blocks it holds (INFRA-370).
 func TestBodiesAreBoundedOnEveryWriteRoute(t *testing.T) {
 	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)
@@ -59,8 +60,8 @@ func TestBodiesAreBoundedOnEveryWriteRoute(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "CAP", "Body bounds", "before")
 	edited := createThreadComment(t, handler, issue.Key, map[string]any{"body": "before the edit"}, "alice")
 	accepted := paragraphBody(2, 20_000)
-	overCap := overCapCases(contracts.DispatchBlockUnits)
-	tooManyBlocks := paragraphBody(contracts.DispatchItemBlocks+1, 1)
+	overCap := overCapCases(blockswire.DispatchBlockUnits)
+	tooManyBlocks := paragraphBody(blockswire.DispatchItemBlocks+1, 1)
 
 	for name, route := range map[string]struct {
 		accepted int
@@ -108,7 +109,7 @@ func TestBodiesAreBoundedOnEveryWriteRoute(t *testing.T) {
 				})
 			}
 			t.Run("one block over the count", func(t *testing.T) {
-				assertBlockCountExceeded(t, name, route.send(tooManyBlocks), "body", contracts.DispatchItemBlocks+1)
+				assertBlockCountExceeded(t, name, route.send(tooManyBlocks), "body", blockswire.DispatchItemBlocks+1)
 			})
 		})
 	}

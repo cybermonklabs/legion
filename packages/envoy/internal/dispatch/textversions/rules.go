@@ -61,7 +61,7 @@ var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
 
 // versionRules holds the rule of each event type that can start a version (rules version 2).
 // Every other type is in unchangingTypes: TestEveryEventTypeIsSortedForTheKeywordFill holds each
-// member of contracts.DispatchEventTypes in exactly one of the two.
+// member of eventswire.DispatchEventTypes in exactly one of the two.
 //
 // An issue's version holds its title and the version of its primary document its vector reads:
 // issue.created starts the first, with version 1 of the primary document, which the create

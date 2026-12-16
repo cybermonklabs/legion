@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 )
 
 var _ = declareRoute(routeDecl{
@@ -66,7 +66,7 @@ var _ = declareRoute(routeDecl{
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
 		"settlement saves them, moves the request and carries the approval instead.",
-		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
+		issueswire.IssueTitleMax, issueswire.MaxIssueBlockers, issueswire.MaxIssueBlockers, issueswire.MaxIssueAdvances,
 	),
 	Handler:    (*server).patchIssue,
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),

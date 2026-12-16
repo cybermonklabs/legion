@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -175,8 +176,8 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 	// budget, armed before the reads began, and the window of each held read.
 	clock.AwaitArmed(t, "the first send's resolution budget and the windows of its two held reads", 3)
 	retry := send()
-	if code, _ := refusalOf(t, retry); retry.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
-		t.Fatalf("a retry while the first runs: status=%d body=%s, want 409 %s", retry.Code, retry.Body.String(), contracts.IdempotencyKeyInFlight)
+	if code, _ := refusalOf(t, retry); retry.Code != http.StatusConflict || code != dispatchwire.IdempotencyKeyInFlight {
+		t.Fatalf("a retry while the first runs: status=%d body=%s, want 409 %s", retry.Code, retry.Body.String(), dispatchwire.IdempotencyKeyInFlight)
 	}
 	releaseReads()
 	first := awaitResponse(t, answered)

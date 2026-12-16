@@ -12,9 +12,10 @@ import (
 	"time"
 	"unicode"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -298,7 +299,7 @@ func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]str
 func searchQueryBase(parameters searchParameters) []any {
 	return []any{parameters.text, parameters.projectArgument(), parameters.limit,
 		parameters.queryReading().firstTerm(), headlineOptions, parameters.offset,
-		contracts.SearchKindDepth, searchFusionK}
+		searchwire.SearchKindDepth, searchFusionK}
 }
 
 // searchQOpenerArguments is searchQOpener's own four, which both statements end with: the issues

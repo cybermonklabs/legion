@@ -6,7 +6,8 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -157,11 +158,11 @@ func resolveIssueWaits(input issueWaitsInput) (issueWaitsInput, error) {
 }
 
 // boundedIssueKeys holds keys, the issue keys of the body member field, to
-// contracts.MaxIssueBlockers, counted before repeats are removed, and refuses more with code. It
+// issueswire.MaxIssueBlockers, counted before repeats are removed, and refuses more with code. It
 // answers them sorted without repeats, in keys' own array.
 func boundedIssueKeys(code apicode.Code, field string, keys []string) ([]string, error) {
-	if len(keys) > contracts.MaxIssueBlockers {
-		return nil, countExceededError(code, field, len(keys), contracts.MaxIssueBlockers)
+	if len(keys) > issueswire.MaxIssueBlockers {
+		return nil, countExceededError(code, field, len(keys), issueswire.MaxIssueBlockers)
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys), nil

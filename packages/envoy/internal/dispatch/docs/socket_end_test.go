@@ -11,9 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -63,7 +64,7 @@ func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testi
 	continuation := serverFrame(continuationFrame, []byte("a continuation decided after the end"))
 	update := serverFrame(gws.BinaryMessage, []byte("a room update after the end"))
 	ping := serverFrame(gws.PingMessage, nil)
-	closing := serverFrame(gws.CloseMessage, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
+	closing := serverFrame(gws.CloseMessage, binary.BigEndian.AppendUint16(nil, uint16(documentswire.DocumentAdmissionRevokedCloseCode)))
 	for _, row := range []struct {
 		name, assertion string
 		before, after   [][]byte

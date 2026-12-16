@@ -13,9 +13,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -315,10 +316,10 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 		}
 		for _, read := range row.reads(world) {
 			single := rig.read(t, token, read.target, false)
-			if single.status != http.StatusOK || single.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+			if single.status != http.StatusOK || single.header.Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 				t.Fatalf("%s alone answered the cut token %d %s with %s %q, want 200 naming the cut %s",
-					read.target, single.status, abbreviateAnswer(single.body), contracts.DispatchAsOfHeader,
-					single.header.Get(contracts.DispatchAsOfHeader), cut)
+					read.target, single.status, abbreviateAnswer(single.body), dispatchwire.DispatchAsOfHeader,
+					single.header.Get(dispatchwire.DispatchAsOfHeader), cut)
 			}
 			if now := rig.read(t, present, read.target, false); compactJSON(t, now.body) != compactJSON(t, single.body) {
 				changed++
@@ -331,9 +332,9 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	}
 	summary := "/api/v1/issues/" + world.parent + "/summary"
 	if single := rig.read(t, token, summary, false); single.status != http.StatusForbidden ||
-		!strings.Contains(string(single.body), contracts.DispatchAsOfTokenNotServed) {
+		!strings.Contains(string(single.body), dispatchwire.DispatchAsOfTokenNotServed) {
 		t.Fatalf("%s alone answered the cut token %d %s, want 403 %s", summary, single.status, abbreviateAnswer(single.body),
-			contracts.DispatchAsOfTokenNotServed)
+			dispatchwire.DispatchAsOfTokenNotServed)
 	}
 	reads = append(reads, summary)
 

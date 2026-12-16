@@ -13,8 +13,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/contracts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -1072,7 +1074,7 @@ func sendNamedUpload(t *testing.T, handler http.Handler, path, key, name, conten
 	request.Header.Set("Content-Type", bodyType)
 	request.Header.Set("X-Dispatch-User", "alice")
 	if key != "" {
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -1222,9 +1224,9 @@ func TestARepeatOfAStoredUploadWhoseAnswerWasLostIsAnsweredWithItsVersion(t *tes
 			t.Run("different body", func(t *testing.T) {
 				other := pngBytes("different upload")
 				repeat := sendNamedUpload(t, handler, path, key, row.filename, "image/png", other)
-				if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+				if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusUnprocessableEntity || code != dispatchwire.IdempotencyKeyReused {
 					t.Fatalf("another file under the same key: status=%d body=%s, want 422 %s",
-						repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyReused)
+						repeat.Code, repeat.Body.String(), dispatchwire.IdempotencyKeyReused)
 				}
 				if memory.MIME(files.SHA256(other)) != "" {
 					t.Fatal("the file store holds the refused upload")
@@ -1297,10 +1299,10 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 	// temporary directory.
 	unspooled(t, func() {
 		repeat := sendBigUpload(t, handler, issue.Key, "running-upload")
-		if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight ||
+		if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusConflict || code != dispatchwire.IdempotencyKeyInFlight ||
 			repeat.Header().Get("Retry-After") != "1" || !repeat.readWhole {
 			t.Fatalf("a repeat while the first upload runs on a closed issue: status=%d body=%s read whole=%v, want 409 %s with Retry-After: 1, unspooled, its body read to the end",
-				repeat.Code, repeat.Body.String(), repeat.readWhole, contracts.IdempotencyKeyInFlight)
+				repeat.Code, repeat.Body.String(), repeat.readWhole, dispatchwire.IdempotencyKeyInFlight)
 		}
 	})
 
@@ -1338,12 +1340,12 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 		code      string
 		unspooled bool
 	}{
-		{name: "in flight, its upload committed", set: unansweredUploadKey + `, leased_at = now()`, code: contracts.IdempotencyKeyInFlight, unspooled: true},
+		{name: "in flight, its upload committed", set: unansweredUploadKey + `, leased_at = now()`, code: dispatchwire.IdempotencyKeyInFlight, unspooled: true},
 		{name: "lapsed after committing its upload", set: unansweredUploadKey + `, leased_at = null`},
 		{name: "abandoned with nothing committed", set: unansweredUploadKey + `, leased_at = null, committed_at = null, recovery = null`, code: "ISSUE_CLOSED", unspooled: true},
 		{
 			name: "past its window", set: `created_at = now() - make_interval(secs => $1) - interval '1 minute'`,
-			args: []any{contracts.IdempotencyKeyTTL.Seconds()}, code: "ISSUE_CLOSED", unspooled: true,
+			args: []any{dispatchwire.IdempotencyKeyTTL.Seconds()}, code: "ISSUE_CLOSED", unspooled: true,
 		},
 	} {
 		t.Run(state.name, func(t *testing.T) {

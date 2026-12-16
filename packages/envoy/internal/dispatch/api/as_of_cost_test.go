@@ -21,10 +21,11 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -219,9 +220,9 @@ func (r *asOfCostRig) timeRuns(t *testing.T, statement, cut, target string, boun
 		case response.Code != http.StatusOK:
 			t.Logf("%s at %s: run %d of GET %s answered %d: %.600s", statement, cut, len(runs), target, response.Code,
 				response.Body.String())
-		case cut != "present" && response.Header().Get(contracts.DispatchAsOfHeader) == "":
+		case cut != "present" && response.Header().Get(dispatchwire.DispatchAsOfHeader) == "":
 			t.Fatalf("%s at %s: GET %s answered with no %s header, so it did not answer as of the cut",
-				statement, cut, target, contracts.DispatchAsOfHeader)
+				statement, cut, target, dispatchwire.DispatchAsOfHeader)
 		}
 		if bound > 0 && elapsed > bound {
 			break

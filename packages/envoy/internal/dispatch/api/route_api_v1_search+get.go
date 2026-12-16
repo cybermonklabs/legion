@@ -5,7 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -18,7 +19,7 @@ var _ = declareRoute(routeDecl{
 		"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +
 		fmt.Sprintf("took_ms, and search_id. limit is %d to %d and defaults to %d. offset is non-negative and defaults to "+
 			"0. At the present time total counts matches up to %d, plus reachable hits the count leaves out; total_capped says when the count stopped at its cap. At a past time total counts every match. reachable counts the results available to pages from up to the best %d ",
-			searchMinLimit, searchMaxLimit, searchDefaultLimit, contracts.SearchTotalCap, contracts.SearchKindDepth) +
+			searchMinLimit, searchMaxLimit, searchDefaultLimit, searchwire.SearchTotalCap, searchwire.SearchKindDepth) +
 		"candidates per kind on each search leg. search_id identifies the search record. The command bar uses " +
 		"it to report an opened hit. Builds without search records omit search_id. An ask hit includes ask " +
 		"with its search-time state. For open it gives {state: \"open\"}. For answered it gives {state: " +
@@ -32,7 +33,7 @@ var _ = declareRoute(routeDecl{
 		"ranks, such as a present-time comment or document hit beyond its kind's budget. A query with only stop " +
 		"words returns 200 with no results. " +
 		routeDescriptionNumbers.Sprintf("The server measures q after trimming. It returns 400 CAP_EXCEEDED over %d UTF-16 code units ",
-			contracts.SearchQueryMax) +
+			searchwire.SearchQueryMax) +
 		"because q travels in the URL. A malformed project key returns 400 INVALID_PROJECT. If no project is " +
 		"given, search spans the projects the caller can read. Invalid paging values return 400 INVALID_LIMIT " +
 		"or 400 INVALID_OFFSET. " + searchTimingDescription() +

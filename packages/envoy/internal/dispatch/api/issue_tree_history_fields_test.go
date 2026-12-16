@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -129,7 +131,7 @@ func historicalTreeReflected(t *testing.T) map[string]historicalReflectedShape {
 				member.shape = held.Name()
 			}
 			members[field.name] = member
-			if held != nil && historicalTreeShapes[typ.Name()].members[field.name].class != contracts.HistoricalTreeMemberExcluded {
+			if held != nil && historicalTreeShapes[typ.Name()].members[field.name].class != issueswire.HistoricalTreeMemberExcluded {
 				visit(held)
 			}
 		}
@@ -180,8 +182,8 @@ const (
 // membership is complete.
 func historicalComplete(content string) displaymodel.HistoricalTreeHistory {
 	return displaymodel.HistoricalTreeHistory{
-		Content: content, Boundary: contracts.HistoricalTreeBoundaryRecordingEvent,
-		Membership: contracts.HistoricalTreeMembershipComplete, Incomplete: []displaymodel.HistoricalTreeIncomplete{},
+		Content: content, Boundary: issueswire.HistoricalTreeBoundaryRecordingEvent,
+		Membership: issueswire.HistoricalTreeMembershipComplete, Incomplete: []displaymodel.HistoricalTreeIncomplete{},
 	}
 }
 
@@ -235,7 +237,7 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
 	spec := displaymodel.HistoricalIssueTreeRead{
-		Issue: "HIST-1", View: "spec", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentMarkdown),
+		Issue: "HIST-1", View: "spec", Version: 1, History: historicalComplete(issueswire.HistoricalTreeContentMarkdown),
 		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(docstest.HistoryA1)}, Tuples: []displaymodel.HistoricalTreeTuple{},
 	}
 	nodes, specAbsent := historicalBlockNodes(t, docs.LegacyVersion{ArtifactID: a1, Number: 1, RefKey: docstest.HistoryA1RefKey, Markdown: docstest.HistoryA1Markdown}, "spec", 0)
@@ -254,10 +256,10 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	eventless := displaymodel.HistoricalIssueTreeRead{
 		Issue: "HIST-8", View: "spec", Version: 2,
 		History: displaymodel.HistoricalTreeHistory{
-			Content: contracts.HistoricalTreeContentMarkdown, Boundary: contracts.HistoricalTreeBoundaryNone, Membership: contracts.HistoricalTreeMembershipIncomplete,
+			Content: issueswire.HistoricalTreeContentMarkdown, Boundary: issueswire.HistoricalTreeBoundaryNone, Membership: issueswire.HistoricalTreeMembershipIncomplete,
 			Incomplete: []displaymodel.HistoricalTreeIncomplete{
-				{Part: contracts.HistoricalTreePartComments, Reason: contracts.HistoricalTreeReasonNoRecordingEvent},
-				{Part: contracts.HistoricalTreePartContext, Reason: contracts.HistoricalTreeReasonNoRecordingEvent},
+				{Part: issueswire.HistoricalTreePartComments, Reason: issueswire.HistoricalTreeReasonNoRecordingEvent},
+				{Part: issueswire.HistoricalTreePartContext, Reason: issueswire.HistoricalTreeReasonNoRecordingEvent},
 			},
 		},
 		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyA8)}, Cursor: new("page 2 of HIST-8 spec at version 2"),
@@ -267,11 +269,11 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	eventlessAbsent = append(eventlessAbsent, "/view_of", "/tuples", "/remaining", "/comments_before")
 
 	file := displaymodel.HistoricalIssueTreeRead{
-		Issue: "HIST-9", View: "plan", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentFile),
+		Issue: "HIST-9", View: "plan", Version: 1, History: historicalComplete(issueswire.HistoricalTreeContentFile),
 		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyS9)}, Nodes: []displaymodel.HistoricalTreeNode{},
 	}
 	missing := displaymodel.HistoricalIssueTreeRead{
-		Issue: "HIST-10", View: "spec", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentMissing),
+		Issue: "HIST-10", View: "spec", Version: 1, History: historicalComplete(issueswire.HistoricalTreeContentMissing),
 		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyA10)}, Nodes: []displaymodel.HistoricalTreeNode{},
 	}
 
@@ -435,7 +437,7 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 	leaveOut(9, "text")
 
 	return displaymodel.HistoricalIssueTreeRead{
-		Issue: "HIST-4", View: "decisions", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentMarkdown),
+		Issue: "HIST-4", View: "decisions", Version: 1, History: historicalComplete(issueswire.HistoricalTreeContentMarkdown),
 		Documents: &displaymodel.HistoricalTreeDocuments{Spec: new(historyA4)},
 		Nodes:     []displaymodel.HistoricalTreeNode{decision, answered, declined, result, check, task, issue, orphaned, deleted, session},
 		Tuples: []displaymodel.HistoricalTreeTuple{{
@@ -481,27 +483,27 @@ func TestHistoricalTreeFieldInventory(t *testing.T) {
 				case "":
 					t.Errorf("%s writes %s, which the inventory does not name: say whether a stored version records it", name, member)
 					continue
-				case contracts.HistoricalTreeMemberRequired, contracts.HistoricalTreeMemberUnknown, contracts.HistoricalTreeMemberInapplicable,
-					contracts.HistoricalTreeMemberUnknownOrInapplicable, contracts.HistoricalTreeMemberExcluded:
+				case issueswire.HistoricalTreeMemberRequired, issueswire.HistoricalTreeMemberUnknown, issueswire.HistoricalTreeMemberInapplicable,
+					issueswire.HistoricalTreeMemberUnknownOrInapplicable, issueswire.HistoricalTreeMemberExcluded:
 				default:
 					t.Errorf("%s.%s has the class %q, which packages/contracts does not name", name, member, rule.class)
 				}
-				if rule.class != contracts.HistoricalTreeMemberExcluded && (rule.shape != field.shape || rule.list != field.list) {
+				if rule.class != issueswire.HistoricalTreeMemberExcluded && (rule.shape != field.shape || rule.list != field.list) {
 					t.Errorf("%s.%s holds the object %q (a list: %t), and the inventory says %q (a list: %t)", name, member, field.shape, field.list, rule.shape, rule.list)
 				}
 				omittable := historicalTreeOmittable(field.field)
 				switch rule.class {
-				case contracts.HistoricalTreeMemberRequired:
+				case issueswire.HistoricalTreeMemberRequired:
 					if omittable {
 						t.Errorf("%s.%s is always written, and its Go field can be left out", name, member)
 					}
-				case contracts.HistoricalTreeMemberInapplicable, contracts.HistoricalTreeMemberUnknownOrInapplicable, contracts.HistoricalTreeMemberExcluded:
+				case issueswire.HistoricalTreeMemberInapplicable, issueswire.HistoricalTreeMemberUnknownOrInapplicable, issueswire.HistoricalTreeMemberExcluded:
 					if !omittable {
 						t.Errorf("%s.%s is left out where it does not apply, and its Go field cannot be (omitempty, omitzero or an embedded pointer)", name, member)
 					}
 				}
-				givesReason := rule.class == contracts.HistoricalTreeMemberUnknown || rule.class == contracts.HistoricalTreeMemberUnknownOrInapplicable ||
-					rule.class == contracts.HistoricalTreeMemberExcluded
+				givesReason := rule.class == issueswire.HistoricalTreeMemberUnknown || rule.class == issueswire.HistoricalTreeMemberUnknownOrInapplicable ||
+					rule.class == issueswire.HistoricalTreeMemberExcluded
 				if givesReason != (rule.reason != "") {
 					t.Errorf("%s.%s, of class %s, has the reason %q: a member that can be unknown, or is excluded, says why, and no other does", name, member, rule.class, rule.reason)
 				}
@@ -541,7 +543,7 @@ func TestHistoricalTreeFieldInventory(t *testing.T) {
 	})
 
 	t.Run("projection ids name no mutable node", func(t *testing.T) {
-		projection := regexp.MustCompile(contracts.HistoryProjectionIDPattern)
+		projection := regexp.MustCompile(documentswire.HistoryProjectionIDPattern)
 		projected, addressed := 0, 0
 		for _, example := range examples {
 			for _, node := range example.answer.Nodes {

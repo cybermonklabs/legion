@@ -8,10 +8,11 @@ import (
 	"net/http"
 	"time"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -38,9 +39,9 @@ type agentInterruptNoAnswerResponse struct {
 
 // stopAnswerWait is how long a Stop waits for the session's answer: its answer deadline is this
 // long after the request passes its checks.
-const stopAnswerWait = time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond
+const stopAnswerWait = time.Duration(agentswire.AgentStreamInterruptAnswerMS) * time.Millisecond
 
-const lateStopAnswerWindow = time.Duration(contracts.AgentStreamInterruptLateAnswerMS) * time.Millisecond
+const lateStopAnswerWindow = time.Duration(agentswire.AgentStreamInterruptLateAnswerMS) * time.Millisecond
 
 // stopPressTimeQuery reads the moment a person pressed Stop from the database's clock.
 const stopPressTimeQuery = `select clock_timestamp()`
@@ -111,7 +112,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	input := v2Body[agentInterruptInput](r)
 	if !agentstream.ValidTurnID(input.TurnID) {
-		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
+		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", agentswire.AgentStreamTurnIDChars))
 		return
 	}
 	warnOfALoneCR(r, "turn_id", input.TurnID)

@@ -19,9 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -576,7 +577,7 @@ func ownDismissAgentReplyAt(t *testing.T, handler http.Handler, path, inReplyTo,
 		request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, uuid.NewString())
 		response = httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 	}

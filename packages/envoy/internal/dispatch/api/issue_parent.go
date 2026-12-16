@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/contracts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -723,7 +725,7 @@ func (change issueNeedsChange) moved() bool {
 // normalizeNeedsChange answers them, into held, the issue's blocked-by links as the write reads
 // them under its locks: the links after the write are held and adds, less removes. It answers the
 // keys the merge adds and removes, and refuses a merge that leaves the issue more than
-// contracts.MaxIssueBlockers links with 400 BLOCKED_BY_INPUT, naming the count after the merge. A
+// issueswire.MaxIssueBlockers links with 400 BLOCKED_BY_INPUT, naming the count after the merge. A
 // key of adds that held names, and a key of removes it does not, changes nothing.
 func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 	change := issueNeedsChange{Added: []string{}, Removed: []string{}}
@@ -737,8 +739,8 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 			change.Removed = append(change.Removed, key)
 		}
 	}
-	if count := len(held) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
-		return issueNeedsChange{}, countExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
+	if count := len(held) + len(change.Added) - len(change.Removed); count > issueswire.MaxIssueBlockers {
+		return issueNeedsChange{}, countExceededError(apicode.BlockedByInput, "blocked_by", count, issueswire.MaxIssueBlockers)
 	}
 	return change, nil
 }

@@ -12,12 +12,13 @@ import (
 	"slices"
 	"time"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,7 +88,7 @@ func (s *Service) takePreload(room string) (persistence.LoadResult, admissionRen
 // reads the document again before it reconnects. It also closes a browser that hands back the
 // history a rebuild of its document replaced (refuseRetiredClients), which needs exactly that: a
 // fresh copy of the rebuilt document.
-const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
+const documentSchemaCloseCode = documentswire.DocumentSchemaCloseCode
 
 // documentNewerContentCloseCode closes a document websocket whose room holds an element this
 // build does not know (DOCUMENT_NEWER_CONTENT_CLOSE_CODE in packages/contracts). A newer build
@@ -98,21 +99,21 @@ const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
 // it returns before it reconnects unless the provider is quiet. A socket closed before any message
 // rejects its connection attempt, which the provider retries with its backoff (:265-288). So it
 // reconnects on this code, and a later attempt can reach a build that reads the document.
-const documentNewerContentCloseCode = contracts.DocumentNewerContentCloseCode
+const documentNewerContentCloseCode = documentswire.DocumentNewerContentCloseCode
 
 // refuseOutsideSchema completes the upgrade only to close it with documentSchemaCloseCode before
 // anything of the document is sent: a browser reads a close code, never the status of a refused
 // upgrade. The refusal is logged to the service's logger (s.log).
 func (s *Service) refuseOutsideSchema(w http.ResponseWriter, r *http.Request, room string, cause error) {
 	s.log().Warn("dispatch: refuse a document socket outside Proof schema; a replacement from markdown repairs it", "room", room, "error", LoggedError(cause))
-	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
+	closeRefusedSocket(w, r, documentSchemaCloseCode, documentswire.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // refuseNewerContent completes the upgrade only to close it with documentNewerContentCloseCode
 // before anything of the document is sent, and logs the refusal to the service's logger (s.log).
 func (s *Service) refuseNewerContent(w http.ResponseWriter, r *http.Request, room string, cause error) {
 	s.log().Warn("dispatch: refuse a document socket holding an element this build cannot read; the provider reconnects", "room", room, "error", LoggedError(cause))
-	closeRefusedSocket(w, r, documentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, s.srv.CloseFrameTimeout)
+	closeRefusedSocket(w, r, documentNewerContentCloseCode, documentswire.DocumentNewerContentCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // refusedCloseTimeout is how long a refused socket's close, and the read of the client's close in
@@ -160,7 +161,7 @@ type schemaSwitchClose struct{ reason string }
 func (c schemaSwitchClose) Error() string { return c.reason }
 
 func (c schemaSwitchClose) CloseCode() (int, string) {
-	return documentSchemaCloseCode, contracts.DocumentSchemaCloseReason
+	return documentSchemaCloseCode, documentswire.DocumentSchemaCloseReason
 }
 
 // holdDocumentSocket records a live document socket, so the schema switch can close it, and
@@ -180,7 +181,7 @@ func (s *Service) holdDocumentSocket(close context.CancelCauseFunc) (release fun
 // the service's logger (s.log).
 func (s *Service) refuseSwitchedAdmission(w http.ResponseWriter, r *http.Request, room string) {
 	s.log().Info("dispatch: close a document socket whose admission a schema switch overtook; the provider reconnects", "room", room)
-	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
+	closeRefusedSocket(w, r, documentSchemaCloseCode, documentswire.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // CloseDocumentSockets closes every document socket this process holds, with the close code the

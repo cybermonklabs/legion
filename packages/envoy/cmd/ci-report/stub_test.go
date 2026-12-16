@@ -12,7 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -48,7 +49,7 @@ grant-ended-unknown) echo '{"write_outcome_unknown":"GRANT_NOT_LIVE"}'; exit 1 ;
 tunnel-unknown) echo '{"write_outcome_unknown":"AIRLOCK_TUNNEL_REFUSED"}'; exit 1 ;;
 tunnel-503) printf '%s\n' ` + shellWord(airlockLine(503, "GRANT_UNREADABLE", tunnelRefused503Line)) + `; exit 1 ;;
 tunnel-407-other) printf '%s\n' ` + shellWord(airlockLine(407, "PROXY_CREDENTIAL", tunnelRefused407Line)) + `; exit 1 ;;
-landed) echo '{"landed_without_answer":"` + contracts.IdempotencyKeyCommitted + `"}'; exit 0 ;;
+landed) echo '{"landed_without_answer":"` + dispatchwire.IdempotencyKeyCommitted + `"}'; exit 0 ;;
 answer-lost) echo '{"landed_without_answer":"` + answerLost + `"}'; exit 0 ;;
 no-id) echo '{"landed_without_answer":""}'; exit 0 ;;
 unknown) echo '{"write_outcome_unknown":"ECONNRESET"}'; exit 1 ;;

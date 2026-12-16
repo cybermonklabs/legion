@@ -15,10 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -275,7 +276,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				}
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("X-Dispatch-User", "alice")
-				request.Header.Set(contracts.IdempotencyKeyHeader, "swept")
+				request.Header.Set(dispatchwire.IdempotencyKeyHeader, "swept")
 				response, err := http.DefaultClient.Do(request)
 				if err != nil {
 					answered <- 0
@@ -970,7 +971,7 @@ func TestTheSweepsKeyedSendReadUsesItsPartialIndex(t *testing.T) {
 		}
 		return plans[0].Plan
 	}
-	lease, ttl := served.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()
+	lease, ttl := served.keyLease().Seconds(), dispatchwire.IdempotencyKeyTTL.Seconds()
 	if custom := explain(owedKeyedSendsQuery, lease, ttl, deliverySweepBatch); !planReadsIndex(t, custom, "request_keys_owed_sends") {
 		t.Errorf("the custom plan reads no request_keys_owed_sends:\n%s", custom)
 	}

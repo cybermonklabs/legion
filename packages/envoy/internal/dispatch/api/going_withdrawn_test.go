@@ -9,6 +9,7 @@ package api
 // answers the frames the stream answers, before the delete and after it (refs' interactionFrames).
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,10 +23,11 @@ import (
 	"sync"
 	"testing"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,7 +39,7 @@ import (
 // sequence: the withdrawal alone, under that id.
 func withdrawnGoingStream(sequence int) string {
 	return fmt.Sprintf("id: %d\nevent: %s\ndata: {\"code\":%q}\n\n",
-		sequence, contracts.GoingEventError, contracts.GoingErrorAnswerWithdrawn)
+		sequence, dispatchwire.GoingEventError, dispatchwire.GoingErrorAnswerWithdrawn)
 }
 
 // quotingFrames are the frames of an answer that quotes phrase and cites the post it was read
@@ -218,10 +220,10 @@ type heldAnswerer struct {
 func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
 	hits, err := request.Search(ctx, h.searches)
 	if err != nil {
-		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+		return emit(going.Fault(goingwire.GoingErrorAnswerFailed))
 	}
 	if _, err := request.Bodies(ctx, hits); err != nil {
-		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+		return emit(going.Fault(goingwire.GoingErrorAnswerFailed))
 	}
 	if err := emit(h.first); err != nil {
 		return err

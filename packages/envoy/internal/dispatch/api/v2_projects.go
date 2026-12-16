@@ -19,10 +19,11 @@ import (
 	"strings"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -533,8 +534,8 @@ func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := v2Body[relatedRequest](r)
-	if length := itemblocks.Units16(request.Title); length > contracts.IssueTitleMax {
-		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
+	if length := itemblocks.Units16(request.Title); length > issueswire.IssueTitleMax {
+		capExceeded(w, r, "title", length, issueswire.IssueTitleMax)
 		return
 	}
 	s.answerRelated(w, r, request, slices.Contains(v2Query[relatedSearchV2Query](r).Include, "other_projects"))

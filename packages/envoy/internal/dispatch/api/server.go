@@ -19,6 +19,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
@@ -67,7 +73,7 @@ import (
 const issueKeyShape = `[A-Z][A-Z0-9]{1,9}-[0-9]+`
 
 var (
-	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
+	projectKeyPattern = regexp.MustCompile(projectswire.ProjectKeyPattern)
 	issueKeyPattern   = regexp.MustCompile(`^` + issueKeyShape + `$`)
 )
 
@@ -75,7 +81,7 @@ var (
 // came in and the rule, worded once in contracts (PROJECT_KEY_RULE) so the dispatch command and
 // the server say the same thing.
 func projectKeyProblem(field, value string) string {
-	return fmt.Sprintf("%s %q is not a project key: %s", field, value, contracts.ProjectKeyRule)
+	return fmt.Sprintf("%s %q is not a project key: %s", field, value, projectswire.ProjectKeyRule)
 }
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token.
@@ -146,7 +152,7 @@ type Deps struct {
 	Embedder embed.Embedder
 	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
-	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
+	// its stream carries the error frame goingwire.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
@@ -267,8 +273,8 @@ type Deps struct {
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
-	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
-	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
+	// drawn as it opens. Nil draws it uniformly from [livewire.LiveSocketMinAge,
+	// livewire.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
 	// together; a test returns a fixed age.
 	LiveSocketAge func() time.Duration
 	// LiveSocketClock is what a GET /ws/live socket's read deadlines run on: the pong deadline, two
@@ -591,7 +597,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
 	switch problem {
 	case "label":
-		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_LABEL %q (at most %d characters)", newIssue.Label, contracts.IssueLabelMax)
+		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_LABEL %q (at most %d characters)", newIssue.Label, issueswire.IssueLabelMax)
 	case "session":
 		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_SESSION %q (expected a session id)", newIssue.Session)
 	}
@@ -1551,9 +1557,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // IAP's key set verifies it and its person is still admitted. The first heartbeat check that
 // observes this error cancels the context with errCredentialExpired to rotate the socket.
 //
-// The live socket closes with contracts.LiveSocketMaxAgeClose (4001, reason "credential expired",
+// The live socket closes with livewire.LiveSocketMaxAgeClose (4001, reason "credential expired",
 // liveSocket.write), on which the page reopens it at once and shows nothing. The document socket
-// closes with the frame ygo sends for that cause: contracts.DocumentAdmissionRevokedCloseCode
+// closes with the frame ygo sends for that cause: documentswire.DocumentAdmissionRevokedCloseCode
 // (4412, DOC_ADMISSION_REVOKED), on which the provider reconnects. The reopened socket's upgrade
 // carries a fresh assertion, judged again as any upgrade is. An expired assertion cannot admit
 // the reopened socket, and the rotation does not treat its person as no longer admitted.
@@ -1612,9 +1618,9 @@ func (credentialExpired) Error() string {
 
 // CloseCode is the close frame ygo sends the document socket's peer: the document socket's code
 // for a socket whose admission no longer stands, on which the provider reconnects and the
-// reconnect is admitted again (contracts.DocumentAdmissionRevokedCloseCode).
+// reconnect is admitted again (documentswire.DocumentAdmissionRevokedCloseCode).
 func (credentialExpired) CloseCode() (int, string) {
-	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
+	return documentswire.DocumentAdmissionRevokedCloseCode, documentswire.DocumentAdmissionRevokedCloseReason
 }
 
 // signInStillResolves answers whether the browser credential a document socket was admitted with
@@ -1731,7 +1737,7 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // is not checked. Logins are compared as model.CanonicalLogin compares them.
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		pressed := r.Header.Values(contracts.DispatchLoginHeader)
+		pressed := r.Header.Values(identitywire.DispatchLoginHeader)
 		if len(pressed) == 0 {
 			handler(w, r)
 			return
@@ -2735,9 +2741,9 @@ func idPathProblem(kind string) string {
 }
 
 // maxJSONRequestBytes is the most bytes of a JSON body a route reads when its body has no limit of
-// its own (routeBody): the contract's bound, contracts.JSONRequestMaxBytes, which the dashboard
+// its own (routeBody): the contract's bound, dispatchwire.JSONRequestMaxBytes, which the dashboard
 // holds a write of a priority's text within, as the int64 http.MaxBytesReader takes.
-const maxJSONRequestBytes int64 = contracts.JSONRequestMaxBytes
+const maxJSONRequestBytes int64 = dispatchwire.JSONRequestMaxBytes
 
 type maxBytesDiscarder struct{}
 

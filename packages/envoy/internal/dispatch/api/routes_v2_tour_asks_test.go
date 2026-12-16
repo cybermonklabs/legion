@@ -7,9 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -286,9 +287,9 @@ func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 	seedExec(t, database, "the trigger dropped", `drop trigger dispatch_test_unreadable_ask_author on asks`)
 	for _, create := range creates {
 		retried := keyedRequest(t, handler, http.MethodPost, create.route, map[string]any{"question": create.question}, "alice", create.key)
-		if retried.Code != http.StatusCreated || retried.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+		if retried.Code != http.StatusCreated || retried.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "" {
 			t.Fatalf("the retry of %s under its key: %d (replayed %q) %s, want the ask opened afresh, 201", create.name,
-				retried.Code, retried.Header().Get(contracts.IdempotencyReplayedHeader), retried.Body.String())
+				retried.Code, retried.Header().Get(dispatchwire.IdempotencyReplayedHeader), retried.Body.String())
 		}
 		if count := stored(t, create.question); count != 1 {
 			t.Fatalf("the retry of %s left %d asks, want one", create.name, count)
@@ -354,9 +355,9 @@ func TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing(t *testing.T) {
 
 	seedExec(t, database, "the trigger dropped", `drop trigger dispatch_test_unreadable_ask_options on asks`)
 	retried := keyedRequest(t, handler, http.MethodPut, route, resolve, "alice", key)
-	if retried.Code != http.StatusOK || retried.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+	if retried.Code != http.StatusOK || retried.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "" {
 		t.Fatalf("the retry under the failed write's key: %d (replayed %q) %s, want the ask resolved afresh, 200",
-			retried.Code, retried.Header().Get(contracts.IdempotencyReplayedHeader), retried.Body.String())
+			retried.Code, retried.Header().Get(dispatchwire.IdempotencyReplayedHeader), retried.Body.String())
 	}
 	if state, resolutions := held(t); state != "resolved" || resolutions != 2 {
 		t.Fatalf("the retry left the ask %s and the issue %d ask.resolved events, want resolved and two (the control's and its own)", state, resolutions)
@@ -406,9 +407,9 @@ func TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 
 	seedExec(t, database, "the trigger dropped", `drop trigger dispatch_test_unreadable_new_ask_options on asks`)
 	retried := keyedRequest(t, handler, http.MethodPost, route, body, "alice", key)
-	if retried.Code != http.StatusCreated || retried.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+	if retried.Code != http.StatusCreated || retried.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "" {
 		t.Fatalf("the retry under the failed request's key: %d (replayed %q) %s, want the request opened afresh, 201",
-			retried.Code, retried.Header().Get(contracts.IdempotencyReplayedHeader), retried.Body.String())
+			retried.Code, retried.Header().Get(dispatchwire.IdempotencyReplayedHeader), retried.Body.String())
 	}
 	if count := requests(t, issue.Key); count != 1 {
 		t.Fatalf("the retry left %d approval asks, want one", count)

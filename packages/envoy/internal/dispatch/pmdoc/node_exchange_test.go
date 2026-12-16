@@ -14,9 +14,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/reearth/ygo/crdt"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/reearth/ygo/crdt"
 )
 
 // The tests of the exchange form (ExchangeFormat). Two kinds of document go through it: every
@@ -256,7 +256,7 @@ func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []
 		}
 		return []any{[]string{}, []string{"dispatch://CORE-1/spec#b-r1", "dispatch://CORE-1/artifact/plan-md#b-t1"}}
 	case BlockAttributeMinutes:
-		return []any{float64(1), float64(90), float64(contracts.MinutesAttributeMax)}
+		return []any{float64(1), float64(90), float64(blockswire.MinutesAttributeMax)}
 	case BlockAttributeAsk:
 		return []any{"dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"}
 	case BlockAttributeIssue:

@@ -19,10 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -47,7 +48,7 @@ func keyedRequest(t *testing.T, handler http.Handler, method, target string, bod
 		request.Header.Set("X-Dispatch-User", login)
 	}
 	if key != "" {
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -119,7 +120,7 @@ func answerRun(run int32, w http.ResponseWriter, _ *http.Request) {
 }
 
 func replayed(response *httptest.ResponseRecorder) bool {
-	return response.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"
+	return response.Header().Get(dispatchwire.IdempotencyReplayedHeader) == "?1"
 }
 
 // refusalOf reads a refusal's code and text.
@@ -212,9 +213,9 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			response := keyedRequest(t, rig.handler, http.MethodPost, request.target, request.body, "alice", "reused")
 			code, text := refusalOf(t, response)
-			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused ||
+			if response.Code != http.StatusUnprocessableEntity || code != dispatchwire.IdempotencyKeyReused ||
 				!strings.Contains(text, "POST /test/a/writes") || !strings.Contains(text, "this request was not run") {
-				t.Fatalf("status=%d code=%s error=%q, want 422 %s naming POST /test/a/writes", response.Code, code, text, contracts.IdempotencyKeyReused)
+				t.Fatalf("status=%d code=%s error=%q, want 422 %s naming POST /test/a/writes", response.Code, code, text, dispatchwire.IdempotencyKeyReused)
 			}
 		})
 	}
@@ -242,10 +243,10 @@ func TestARepeatWhileTheFirstRunsIsInFlight(t *testing.T) {
 	testwait.Receive(t, "the held keyed handler to run", running)
 
 	repeat := rig.send(t, "a", map[string]any{"n": 1}, "alice", "slow")
-	if code, _ := refusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight ||
+	if code, _ := refusalOf(t, repeat); repeat.Code != http.StatusConflict || code != dispatchwire.IdempotencyKeyInFlight ||
 		repeat.Header().Get("Retry-After") != "1" {
 		t.Fatalf("a repeat in flight: status=%d code=%s retry-after=%q, want 409 %s with Retry-After: 1",
-			repeat.Code, code, repeat.Header().Get("Retry-After"), contracts.IdempotencyKeyInFlight)
+			repeat.Code, code, repeat.Header().Get("Retry-After"), dispatchwire.IdempotencyKeyInFlight)
 	}
 	releaseOnce()
 	first := awaitResponse(t, answered)
@@ -288,8 +289,8 @@ func TestConcurrentAttemptsUnderOneKeyRunOnce(t *testing.T) {
 			fresh++
 		case response.Code == http.StatusCreated && replayed(response):
 		case response.Code == http.StatusConflict:
-			if code, _ := refusalOf(t, response); code != contracts.IdempotencyKeyInFlight {
-				t.Errorf("409 %s, want %s", code, contracts.IdempotencyKeyInFlight)
+			if code, _ := refusalOf(t, response); code != dispatchwire.IdempotencyKeyInFlight {
+				t.Errorf("409 %s, want %s", code, dispatchwire.IdempotencyKeyInFlight)
 			}
 		default:
 			t.Errorf("status=%d body=%s", response.Code, response.Body.String())
@@ -392,7 +393,7 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 	}
 	request := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
-	request.Header.Set(contracts.IdempotencyKeyHeader, "shared")
+	request.Header.Set(dispatchwire.IdempotencyKeyHeader, "shared")
 	agent := httptest.NewRecorder()
 	rig.handler.ServeHTTP(agent, request)
 	if agent.Code != http.StatusCreated || replayed(agent) {
@@ -470,8 +471,8 @@ func TestAWriteWithoutAKeyRunsEachTime(t *testing.T) {
 	rig := newKeyedRig(t, answerRun)
 	for range 2 {
 		response := rig.send(t, "a", map[string]any{"n": 1}, "alice", "")
-		if response.Code != http.StatusCreated || replayed(response) || response.Header().Get(contracts.IdempotencyKeyHeader) != "" {
-			t.Fatalf("a keyless write: status=%d replayed=%v key=%q", response.Code, replayed(response), response.Header().Get(contracts.IdempotencyKeyHeader))
+		if response.Code != http.StatusCreated || replayed(response) || response.Header().Get(dispatchwire.IdempotencyKeyHeader) != "" {
+			t.Fatalf("a keyless write: status=%d replayed=%v key=%q", response.Code, replayed(response), response.Header().Get(dispatchwire.IdempotencyKeyHeader))
 		}
 	}
 	if runs, rows := rig.runs.Load(), rig.rows(t); runs != 2 || rows != 0 {
@@ -511,8 +512,8 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	})
 	names := func(name string, response *httptest.ResponseRecorder, status int, key string) {
 		t.Helper()
-		if response.Code != status || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
-			t.Errorf("%s: status=%d key=%q, want %d naming %q", name, response.Code, response.Header().Get(contracts.IdempotencyKeyHeader), status, key)
+		if response.Code != status || response.Header().Get(dispatchwire.IdempotencyKeyHeader) != key {
+			t.Errorf("%s: status=%d key=%q, want %d naming %q", name, response.Code, response.Header().Get(dispatchwire.IdempotencyKeyHeader), status, key)
 		}
 	}
 	names("a run", rig.send(t, "a", nil, "alice", "echo-1"), http.StatusCreated, "echo-1")
@@ -539,7 +540,7 @@ func TestAMalformedKeyIsRefusedBeforeAnythingRuns(t *testing.T) {
 	for name, values := range map[string][]string{
 		"a space":              {"press 1"},
 		"a slash":              {"press/1"},
-		"past 128 characters":  {strings.Repeat("k", contracts.IdempotencyKeyMax+1)},
+		"past 128 characters":  {strings.Repeat("k", dispatchwire.IdempotencyKeyMax+1)},
 		"empty":                {""},
 		"empty quotes":         {`""`},
 		"an unclosed quote":    {`"press-1`},
@@ -550,19 +551,19 @@ func TestAMalformedKeyIsRefusedBeforeAnythingRuns(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
 			request.Header.Set("X-Dispatch-User", "alice")
 			for _, value := range values {
-				request.Header.Add(contracts.IdempotencyKeyHeader, value)
+				request.Header.Add(dispatchwire.IdempotencyKeyHeader, value)
 			}
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, request)
-			if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != contracts.IdempotencyKeyInvalid {
-				t.Fatalf("status=%d code=%s, want 400 %s", response.Code, code, contracts.IdempotencyKeyInvalid)
+			if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != dispatchwire.IdempotencyKeyInvalid {
+				t.Fatalf("status=%d code=%s, want 400 %s", response.Code, code, dispatchwire.IdempotencyKeyInvalid)
 			}
 		})
 	}
 	if runs := rig.runs.Load(); runs != 0 {
 		t.Fatalf("the handler ran %d times for refused keys", runs)
 	}
-	for _, key := range []string{strings.Repeat("k", contracts.IdempotencyKeyMax), "A1._:-z", `"A1._:-y"`} {
+	for _, key := range []string{strings.Repeat("k", dispatchwire.IdempotencyKeyMax), "A1._:-z", `"A1._:-y"`} {
 		if response := rig.send(t, "a", nil, "alice", key); response.Code != http.StatusCreated {
 			t.Fatalf("key %q: status=%d body=%s, want 201", key, response.Code, response.Body.String())
 		}
@@ -705,11 +706,11 @@ func TestACommittedWriteWhoseAnswerWasLostIsNeverRunAgain(t *testing.T) {
 
 	repeat := rig.send(t, "a", nil, "alice", "landed")
 	code, text := refusalOf(t, repeat)
-	if repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted ||
-		repeat.Header().Get(contracts.IdempotencyKeyHeader) != "landed" || repeat.Header().Get("Retry-After") != "" ||
+	if repeat.Code != http.StatusConflict || code != dispatchwire.IdempotencyKeyCommitted ||
+		repeat.Header().Get(dispatchwire.IdempotencyKeyHeader) != "landed" || repeat.Header().Get("Retry-After") != "" ||
 		!strings.Contains(text, "landed") || !strings.Contains(text, "POST /test/a/writes") {
 		t.Fatalf("a repeat after the lost answer: status=%d code=%s error=%q retry-after=%q, want 409 %s naming the key and the request",
-			repeat.Code, code, text, repeat.Header().Get("Retry-After"), contracts.IdempotencyKeyCommitted)
+			repeat.Code, code, text, repeat.Header().Get("Retry-After"), dispatchwire.IdempotencyKeyCommitted)
 	}
 	if runs, writes := rig.runs.Load(), rig.writes(t); runs != 1 || len(writes) != 1 {
 		t.Fatalf("the handler ran %d times and wrote %v, want once and one row", runs, writes)
@@ -761,8 +762,8 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 		t.Fatalf("first: status=%d, want 500", first.Code)
 	}
 	again := rig.send(t, "a", nil, "alice", "half")
-	if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
-		t.Fatalf("the next attempt: status=%d body=%s, want 409 %s at once", again.Code, again.Body.String(), contracts.IdempotencyKeyCommitted)
+	if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != dispatchwire.IdempotencyKeyCommitted {
+		t.Fatalf("the next attempt: status=%d body=%s, want 409 %s at once", again.Code, again.Body.String(), dispatchwire.IdempotencyKeyCommitted)
 	}
 	if runs, writes := rig.runs.Load(), rig.writes(t); runs != 1 || len(writes) != 1 {
 		t.Fatalf("the handler ran %d times and wrote %v, want once and one row", runs, writes)
@@ -884,8 +885,8 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 			}
 			loseAnswer(t, database, key)
 			again := keyedRequest(t, handler, http.MethodPost, write.target, write.body, "alice", key)
-			if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
-				t.Fatalf("a repeat after the lost answer: status=%d body=%s, want 409 %s", again.Code, again.Body.String(), contracts.IdempotencyKeyCommitted)
+			if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != dispatchwire.IdempotencyKeyCommitted {
+				t.Fatalf("a repeat after the lost answer: status=%d body=%s, want 409 %s", again.Code, again.Body.String(), dispatchwire.IdempotencyKeyCommitted)
 			}
 			if rows := count(write.rows); rows != 1 {
 				t.Fatalf("the write was made %d times, want once", rows)
@@ -925,8 +926,8 @@ func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 	}
 	again := rig.send(t, "a", nil, "alice", "large")
 	if code, text := refusalOf(t, again); again.Code != http.StatusCreated || !replayed(again) ||
-		code != contracts.IdempotencyAnswerNotKept || !strings.Contains(text, "answered 201") {
-		t.Fatalf("repeat: status=%d replayed=%v code=%s error=%q, want 201 %s", again.Code, replayed(again), code, text, contracts.IdempotencyAnswerNotKept)
+		code != dispatchwire.IdempotencyAnswerNotKept || !strings.Contains(text, "answered 201") {
+		t.Fatalf("repeat: status=%d replayed=%v code=%s error=%q, want 201 %s", again.Code, replayed(again), code, text, dispatchwire.IdempotencyAnswerNotKept)
 	}
 	if runs := rig.runs.Load(); runs != 1 {
 		t.Fatalf("the handler ran %d times, want once", runs)
@@ -968,7 +969,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/KEYS-1/artifacts", &body)
 		request.Header.Set("Content-Type", writer.FormDataContentType())
 		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, "upload-1")
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, "upload-1")
 		response := httptest.NewRecorder()
 		rig.handler.ServeHTTP(response, request)
 		if response.Code == http.StatusCreated && !replayed(response) && !strings.Contains(response.Body.String(), fmt.Sprintf(`"bytes":%d`, size)) {
@@ -1042,10 +1043,10 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, "not a key")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		refused := strings.Contains(response.Body.String(), `"code":"`+contracts.IdempotencyKeyInvalid+`"`)
+		refused := strings.Contains(response.Body.String(), `"code":"`+dispatchwire.IdempotencyKeyInvalid+`"`)
 		if keyedMethod(route) != refused {
 			t.Errorf("%s %s: status=%d body=%.200s, want the key judged only where keyedMethod keys the route",
 				route.Method, route.Pattern, response.Code, response.Body.String())

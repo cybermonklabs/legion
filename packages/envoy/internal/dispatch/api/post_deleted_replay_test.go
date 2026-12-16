@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // keyedSessionRequest is sessionRequest under an Idempotency-Key: a session's write as its
@@ -26,7 +26,7 @@ func keyedSessionRequest(t *testing.T, handler http.Handler, method, target stri
 	request := httptest.NewRequest(method, target, bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -198,9 +198,9 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 			withdraw(first)
 
 			again := send(key)
-			if again.Code != first.Code || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			if again.Code != first.Code || again.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "?1" {
 				t.Fatalf("the repeat: status=%d %s=%q body=%s, want the first answer's %d, replayed",
-					again.Code, contracts.IdempotencyReplayedHeader, again.Header().Get(contracts.IdempotencyReplayedHeader),
+					again.Code, dispatchwire.IdempotencyReplayedHeader, again.Header().Get(dispatchwire.IdempotencyReplayedHeader),
 					again.Body.String(), first.Code)
 			}
 			if strings.Contains(again.Body.String(), phrase) {

@@ -21,7 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -130,8 +131,8 @@ func TestAdvancesRelation(t *testing.T) {
 	if deleted := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+goneID, nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete the priority: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
-	twentyOne := make([]string, 0, contracts.MaxIssueAdvances+1)
-	for index := range contracts.MaxIssueAdvances + 1 {
+	twentyOne := make([]string, 0, issueswire.MaxIssueAdvances+1)
+	for index := range issueswire.MaxIssueAdvances + 1 {
 		id := fmt.Sprintf("goal-%02d", index)
 		twentyOne = append(twentyOne, createTestPriority(t, handler, map[string]any{
 			"id": id, "title": fmt.Sprintf("Goal %02d", index),
@@ -154,10 +155,10 @@ func TestAdvancesRelation(t *testing.T) {
 	// The cap is the issue's own relations: the twenty under it are written.
 	capped := createAdvancingIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Under twenty goals", "force": true,
-		"advances": twentyOne[:contracts.MaxIssueAdvances],
+		"advances": twentyOne[:issueswire.MaxIssueAdvances],
 	}, "alice")
-	if len(capped.Advances) != contracts.MaxIssueAdvances {
-		t.Fatalf("the issue holds %d relations, want %d", len(capped.Advances), contracts.MaxIssueAdvances)
+	if len(capped.Advances) != issueswire.MaxIssueAdvances {
+		t.Fatalf("the issue holds %d relations, want %d", len(capped.Advances), issueswire.MaxIssueAdvances)
 	}
 	refuseAdvancesOnAnIssueNobodyHas(t, database, priority)
 

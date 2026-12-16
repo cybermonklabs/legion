@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/contracts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -170,8 +172,8 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 		total, omitted      int
 	}{
 		{"labels", strings.TrimSuffix(strings.Repeat("//pkg:x_test, ", 4000), ", "), "//pkg:x_test", 4000, 0},
-		{"long_unicode_item", "first, second, " + strings.Repeat("😀", contracts.DispatchBlockUnits) + ", fourth", "first\nsecond", 4, 2},
-		{"long_fence_item", strings.Repeat("`", contracts.DispatchBlockUnits), "", 1, 1},
+		{"long_unicode_item", "first, second, " + strings.Repeat("😀", blockswire.DispatchBlockUnits) + ", fourth", "first\nsecond", 4, 2},
+		{"long_fence_item", strings.Repeat("`", blockswire.DispatchBlockUnits), "", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if itemblocks.Check("body", "Failed test: "+tc.input) == nil {
@@ -186,8 +188,8 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			if units := itemblocks.Units16(body); units > contracts.DispatchBlockUnits {
-				t.Errorf("whole body = %d units; limit %d", units, contracts.DispatchBlockUnits)
+			if units := itemblocks.Units16(body); units > blockswire.DispatchBlockUnits {
+				t.Errorf("whole body = %d units; limit %d", units, blockswire.DispatchBlockUnits)
 			}
 			if err := itemblocks.Check("body", body); err != nil {
 				t.Errorf("the real body validator refused the bounded comment: %v", err)

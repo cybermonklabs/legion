@@ -372,7 +372,7 @@ func Absent(route, pointer string) bool {
 	return slices.ContainsFunc(AbsentFields[route], func(field AbsentField) bool { return field.Pointer == pointer })
 }
 
-// HeaderValue is the value of the Dispatch-As-Of-Absent header (contracts.DispatchAsOfAbsentHeader)
+// HeaderValue is the value of the Dispatch-As-Of-Absent header (dispatchwire.DispatchAsOfAbsentHeader)
 // that names pointers: each once, sorted, joined by commas.
 func HeaderValue(pointers []string) string {
 	names := slices.Clone(pointers)

@@ -12,26 +12,28 @@ import (
 	"time"
 	"unicode/utf8"
 
+	graphwire "github.com/sjawhar/envoy/dispatchwire/graph"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The forms of a step's names. A task id is a plan's slug, `default` for an issue whose owner gave
-// no plan (contracts.StepTaskPattern, the form the Legion daemon's plan read holds a `plan_task`
+// no plan (graphwire.StepTaskPattern, the form the Legion daemon's plan read holds a `plan_task`
 // block's id to as well, through github.com/sjawhar/envoy/steprecord); a role and a type are a
 // word of lowercase letters, digits and hyphens (roleRule), and so is the role a plan's step names
 // before its key. The agent, the session and the model are printable ASCII with no space, at most
-// 128 characters (contracts.StepAgentTextPattern), since `dispatch steps` joins a record's fields
+// 128 characters (graphwire.StepAgentTextPattern), since `dispatch steps` joins a record's fields
 // with spaces. So are the set model and each model of the answers. An experiment and its variant
 // are a name the daemon's settings declare, under the daemon's rule for those names. A commit is a
 // whole commit id, as a check result's (commitRule).
 var (
-	taskForm   = regexp.MustCompile(contracts.StepTaskPattern)
+	taskForm   = regexp.MustCompile(graphwire.StepTaskPattern)
 	roleForm   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	nameForm   = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 	commitForm = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -39,7 +41,7 @@ var (
 
 // taskRule, roleRule and commitRule are taskForm, roleForm and commitForm as a refusal states them.
 const (
-	taskRule   = contracts.StepTaskRule
+	taskRule   = graphwire.StepTaskRule
 	roleRule   = "a lowercase letter, then lowercase letters, digits and hyphens, at most 32"
 	commitRule = "40 lowercase hexadecimal digits"
 )
@@ -365,7 +367,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		switch {
 		case place < 0:
 			return "", nil, refusal(ErrStepInput, "step %d is no place: a step's place is 0 or more", place)
-		case kind != "" && !contracts.StepPlaceHolds(kind, place):
+		case kind != "" && !graphwire.StepPlaceHolds(kind, place):
 			if kind == StepKindStep {
 				return "", nil, refusal(ErrStepInput, "step %d is no place of a step of kind step: a plan's steps count from 1", place)
 			}
@@ -387,8 +389,8 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		name  string
 		value *string
 	}{{AttributeAgent, write.Agent}, {AttributeSession, write.Session}, {AttributeModel, write.Model}, {AttributeSetModel, write.SetModel}, {AttributeProfile, write.Profile}} {
-		if value := text(field.name, field.value); value != "" && !contracts.StepAgentTextHolds(value) {
-			return "", nil, refusal(ErrStepInput, "%s %q is not an agent's text: %s", field.name, value, contracts.StepAgentTextRule)
+		if value := text(field.name, field.value); value != "" && !graphwire.StepAgentTextHolds(value) {
+			return "", nil, refusal(ErrStepInput, "%s %q is not an agent's text: %s", field.name, value, graphwire.StepAgentTextRule)
 		}
 	}
 	if write.Answers != nil {
@@ -461,26 +463,26 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 }
 
 // answersAttribute checks the models that answered a run's agent against the rules of a step
-// record's answers (contracts.CheckStepAnswers), and answers the attribute that holds them, in the
-// order the write gives them. A record names at most contracts.StepAnswersMax models, each in the
+// record's answers (graphwire.CheckStepAnswers), and answers the attribute that holds them, in the
+// order the write gives them. A record names at most graphwire.StepAnswersMax models, each in the
 // form of an agent's text, each once and with 1 call or more. Its value tuple holds the list as
 // JSON text, an empty list as [], which is a run whose agent made no call. A fault
-// contracts.CheckStepAnswers names that this Dispatch does not know is refused by its number.
+// graphwire.CheckStepAnswers names that this Dispatch does not know is refused by its number.
 func answersAttribute(answers []StepAnswer) (attribute, error) {
-	fault, at := contracts.CheckStepAnswers(answers, func(answer StepAnswer) (string, int64) { return answer.Model, answer.Calls })
+	fault, at := graphwire.CheckStepAnswers(answers, func(answer StepAnswer) (string, int64) { return answer.Model, answer.Calls })
 	switch fault {
-	case contracts.StepAnswersHold:
+	case graphwire.StepAnswersHold:
 		// The answers keep every rule; their attribute follows the switch.
-	case contracts.StepAnswersTooMany:
+	case graphwire.StepAnswersTooMany:
 		return attribute{}, refusal(ErrStepInput, "%s holds %d entries, more than the %d a step record holds",
-			AttributeAnswers, len(answers), contracts.StepAnswersMax)
-	case contracts.StepAnswerModelForm:
+			AttributeAnswers, len(answers), graphwire.StepAnswersMax)
+	case graphwire.StepAnswerModelForm:
 		return attribute{}, refusal(ErrStepInput, "%s entry %d names %q, which is not an agent's text: %s",
-			AttributeAnswers, at+1, answers[at].Model, contracts.StepAgentTextRule)
-	case contracts.StepAnswerNoCall:
+			AttributeAnswers, at+1, answers[at].Model, graphwire.StepAgentTextRule)
+	case graphwire.StepAnswerNoCall:
 		return attribute{}, refusal(ErrStepInput, "%s entry %d (%s) has %d calls: a model that answered has 1 or more",
 			AttributeAnswers, at+1, answers[at].Model, answers[at].Calls)
-	case contracts.StepAnswerModelTwice:
+	case graphwire.StepAnswerModelTwice:
 		return attribute{}, refusal(ErrStepInput, "%s names %s twice: each model is listed once with all its calls",
 			AttributeAnswers, answers[at].Model)
 	default:
@@ -501,7 +503,7 @@ func answersAttribute(answers []StepAnswer) (attribute, error) {
 
 // rating checks the rating a write states with its reason, the rating the agent that did a retro
 // gave the plan, and answers their two attributes, or none where the write states no rating. The
-// rating and its reason are held to the one rule of a rating (contracts.CheckPlanRating), which
+// rating and its reason are held to the one rule of a rating (graphwire.CheckPlanRating), which
 // the daemon's completion route holds a retro's completion to as well, through steprecord, so
 // every rating the daemon takes is one Dispatch takes, and kind, where the write names one, is a
 // retro (ratingOfKind).
@@ -510,13 +512,13 @@ func (write StepWrite) rating(id, kind string) ([]attribute, error) {
 		return nil, nil
 	}
 	rating, reason := write.Rating.Rating, write.Rating.Reason
-	switch contracts.CheckPlanRating(rating, reason) {
-	case contracts.PlanRatingOffScale:
-		return nil, refusal(ErrStepInput, "rating %d is no rating: a plan is rated from %d (the plan cost the work) to %d (the plan fit the work)", rating, contracts.PlanRatingLeast, contracts.PlanRatingMost)
-	case contracts.PlanReasonBlank:
+	switch graphwire.CheckPlanRating(rating, reason) {
+	case graphwire.PlanRatingOffScale:
+		return nil, refusal(ErrStepInput, "rating %d is no rating: a plan is rated from %d (the plan cost the work) to %d (the plan fit the work)", rating, graphwire.PlanRatingLeast, graphwire.PlanRatingMost)
+	case graphwire.PlanReasonBlank:
 		return nil, refusal(ErrStepInput, "rating_reason is left out or blank: a rating carries one sentence of why")
-	case contracts.PlanReasonLong:
-		return nil, refusal(ErrStepInput, "rating_reason holds %d characters, more than the %d a reason holds", utf8.RuneCountInString(reason), contracts.PlanReasonMax)
+	case graphwire.PlanReasonLong:
+		return nil, refusal(ErrStepInput, "rating_reason holds %d characters, more than the %d a reason holds", utf8.RuneCountInString(reason), graphwire.PlanReasonMax)
 	}
 	if err := ratingOfKind(id, kind); err != nil {
 		return nil, err

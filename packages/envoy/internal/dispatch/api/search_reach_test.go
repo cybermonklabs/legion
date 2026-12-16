@@ -7,9 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -132,7 +133,7 @@ select count(*) from ` + source
 					return n
 				}
 				want := count(mainCount, mainCountArguments, exactSettings)
-				if want < contracts.SearchKindDepth {
+				if want < searchwire.SearchKindDepth {
 					t.Fatalf("exact control reaches only %d candidates", want)
 				}
 				got := count(liveCount, liveArguments, walkSettings)

@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -23,7 +24,7 @@ import (
 const searchConditionsReadBound = 2
 
 // A query of conditions alone, whose words hold no lexeme BM25 could rank by (`the -ferry` is
-// !'ferri'), takes as its body list each asked kind's newest contracts.SearchKindDepth items that
+// !'ferri'), takes as its body list each asked kind's newest searchwire.SearchKindDepth items that
 // meet its conditions, newest first and then by id (searchBM25NewestSQL), and reads search_items
 // only as far as it takes to find them: at most searchConditionsReadBound times the rows it
 // answers, and it tests the reader's visibility as often at most, though ten times the depth of
@@ -44,7 +45,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 	handler, database := newTestHandlerWithStore(t)
 	ctx := t.Context()
 	issue := createInteractionIssue(t, handler, "RNEWEST", "Ledger survey", "")
-	matching := 10 * contracts.SearchKindDepth
+	matching := 10 * searchwire.SearchKindDepth
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body, created_at)
 		select $1, '{"kind":"user","id":"alice"}',
@@ -60,7 +61,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 		  from (select id::text, 0 as at from comments where body = 'A late remark 5'
 		        union all select id::text, 1 from comments where body = 'A late remark 4'
 		        union all (select id::text, 2 from comments where body like 'A routine remark %'
-		                    order by id::text limit $1)) newest`, contracts.SearchKindDepth-2).Scan(&newestComments); err != nil {
+		                    order by id::text limit $1)) newest`, searchwire.SearchKindDepth-2).Scan(&newestComments); err != nil {
 		t.Fatalf("read the comments the rule names: %v", err)
 	}
 
@@ -148,7 +149,7 @@ func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessa
 // body list the bm25 read took for a query of conditions alone until its kinds read
 // search_items_kind_written_at, which numbered every item of every
 // asked kind that met the conditions and every narrowing of the search, by kind and newest first,
-// and kept each kind's first contracts.SearchKindDepth. For such a query that read answered this
+// and kept each kind's first searchwire.SearchKindDepth. For such a query that read answered this
 // list and nothing else, its scans of the bm25 indexes being gated on a word of the query, so this
 // list in the read's order is that read's answer.
 func numberedNewestRead(parameters searchParameters, engine searchEngine) (string, []any) {
@@ -165,7 +166,7 @@ func numberedNewestRead(parameters searchParameters, engine searchEngine) (strin
           from search_items s
          where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[2]s) newest
  where at <= %[3]d
- order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth),
+ order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, searchwire.SearchKindDepth),
 		arguments
 }
 

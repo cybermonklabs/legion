@@ -17,8 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -244,8 +245,8 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 				t.Fatalf("read by the prefix %s: status=%d body=%s, want 409", prefixes.two, shared.Code, shared.Body.String())
 			}
 			ambiguous := decodeBody[ambiguousIDAnswer](t, shared)
-			if ambiguous.Code != contracts.IDAmbiguous {
-				t.Fatalf("refusal = %+v, want %s", ambiguous, contracts.IDAmbiguous)
+			if ambiguous.Code != dispatchwire.IDAmbiguous {
+				t.Fatalf("refusal = %+v, want %s", ambiguous, dispatchwire.IDAmbiguous)
 			}
 			if !strings.Contains(ambiguous.Error, prefixes.two) {
 				t.Fatalf("the refusal %q does not name the prefix %s", ambiguous.Error, prefixes.two)
@@ -366,8 +367,8 @@ func ambiguousCandidates(t *testing.T, handler http.Handler, target string, bear
 		t.Fatalf("GET %s (trees=%v): status=%d body=%s, want 409", target, trees, response.Code, response.Body.String())
 	}
 	answer := decodeBody[ambiguousIDAnswer](t, response)
-	if answer.Code != contracts.IDAmbiguous || len(answer.Candidates) != 2 {
-		t.Fatalf("GET %s (trees=%v) = %+v, want %s with the two items the prefix names", target, trees, answer, contracts.IDAmbiguous)
+	if answer.Code != dispatchwire.IDAmbiguous || len(answer.Candidates) != 2 {
+		t.Fatalf("GET %s (trees=%v) = %+v, want %s with the two items the prefix names", target, trees, answer, dispatchwire.IDAmbiguous)
 	}
 	return answer.Candidates
 }
@@ -485,8 +486,8 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 		t.Fatalf("a block prefix two blocks carry: status=%d body=%s, want 409", shared.Code, shared.Body.String())
 	}
 	ambiguous := decodeBody[ambiguousIDAnswer](t, shared)
-	if ambiguous.Code != contracts.IDAmbiguous || len(ambiguous.Candidates) != 2 {
-		t.Fatalf("refusal = %+v, want %s naming both blocks", ambiguous, contracts.IDAmbiguous)
+	if ambiguous.Code != dispatchwire.IDAmbiguous || len(ambiguous.Candidates) != 2 {
+		t.Fatalf("refusal = %+v, want %s naming both blocks", ambiguous, dispatchwire.IDAmbiguous)
 	}
 	for nth, candidate := range ambiguous.Candidates {
 		want := []string{"ab12cd34ef", "ab12cd34ff"}[nth]
@@ -626,8 +627,8 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 		t.Fatalf("an ambiguous prefix as s2: status=%d body=%s, want 409", outside.Code, outside.Body.String())
 	}
 	ambiguous := decodeBody[ambiguousIDAnswer](t, outside)
-	if ambiguous.Code != contracts.IDAmbiguous || len(ambiguous.Candidates) != 2 {
-		t.Fatalf("refusal = %+v, want %s with both messages", ambiguous, contracts.IDAmbiguous)
+	if ambiguous.Code != dispatchwire.IDAmbiguous || len(ambiguous.Candidates) != 2 {
+		t.Fatalf("refusal = %+v, want %s with both messages", ambiguous, dispatchwire.IDAmbiguous)
 	}
 	for nth, candidate := range ambiguous.Candidates {
 		if candidate.FirstLine != "" {

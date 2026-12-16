@@ -19,8 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -371,7 +373,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 		key   string
 		code  string
 	}{
-		{name: "a repeat while its first upload runs", issue: running.Key, key: "running-upload", code: contracts.IdempotencyKeyInFlight},
+		{name: "a repeat while its first upload runs", issue: running.Key, key: "running-upload", code: dispatchwire.IdempotencyKeyInFlight},
 		{name: "a keyed upload to a closed issue", issue: closed.Key, key: "closed-upload", code: "ISSUE_CLOSED"},
 		{name: "an unkeyed upload to a closed issue", issue: closed.Key, code: "ISSUE_CLOSED"},
 	} {
@@ -379,7 +381,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 		header.Set("Content-Type", bodyType)
 		header.Set("X-Dispatch-User", "alice")
 		if early.key != "" {
-			header.Set(contracts.IdempotencyKeyHeader, early.key)
+			header.Set(dispatchwire.IdempotencyKeyHeader, early.key)
 		}
 		target := "/api/v1/issues/" + early.issue + "/artifacts"
 		assertAnswer := func(t *testing.T, status int, answer []byte) {
@@ -452,7 +454,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 
 	multipartBody := map[string]string{"Content-Type": "multipart/form-data; boundary=x"}
 	keyed := func(key string, header map[string]string) map[string]string {
-		with := map[string]string{contracts.IdempotencyKeyHeader: key}
+		with := map[string]string{dispatchwire.IdempotencyKeyHeader: key}
 		for name, value := range header {
 			with[name] = value
 		}
@@ -461,7 +463,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
 	toClosed := "/api/v1/issues/" + closed.Key + "/artifacts"
 	message := "/api/v1/issues/" + open.Key + "/messages"
-	otherLogin := map[string]string{"Content-Type": "application/json", contracts.DispatchLoginHeader: "bob"}
+	otherLogin := map[string]string{"Content-Type": "application/json", identitywire.DispatchLoginHeader: "bob"}
 	jsonBody := map[string]string{"Content-Type": "application/json"}
 	for _, early := range []struct {
 		name      string
@@ -479,7 +481,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		},
 		{
 			name: "a repeat while its first upload runs, inside the upload limit", target: toOpen, header: keyed("held", multipartBody),
-			size: keyedBodyMax, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight, wantRead: keyedBodyMax,
+			size: keyedBodyMax, status: http.StatusConflict, code: dispatchwire.IdempotencyKeyInFlight, wantRead: keyedBodyMax,
 		},
 		{
 			name: "an upload to a closed issue past the upload limit", target: toClosed, header: multipartBody,
@@ -495,7 +497,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		},
 		{
 			name: "a message pressed by another login, inside the JSON limit", target: message, header: otherLogin,
-			size: 512 << 10, status: http.StatusConflict, code: contracts.DispatchLoginChanged, wantRead: 512 << 10,
+			size: 512 << 10, status: http.StatusConflict, code: dispatchwire.DispatchLoginChanged, wantRead: 512 << 10,
 		},
 		{
 			name: "an issue from a caller that resolves to nobody, past the JSON limit", target: "/api/v1/issues", header: jsonBody, anonymous: true,
@@ -529,7 +531,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 				t.Fatalf("read %d bytes of the %d-byte body, want %d", read, early.size, early.wantRead)
 			}
 			if early.status == http.StatusRequestEntityTooLarge {
-				for _, name := range []string{contracts.IdempotencyKeyHeader, "Retry-After"} {
+				for _, name := range []string{dispatchwire.IdempotencyKeyHeader, "Retry-After"} {
 					if value := response.Header().Get(name); value != "" {
 						t.Fatalf("the 413 carries the replaced answer's %s: %q", name, value)
 					}
@@ -596,19 +598,19 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 		},
 		{
 			name: "a different request under a key whose first request answers while its body arrives", key: "answered-other",
-			repeat: `{"n":2}`, finishFirst: true, status: http.StatusUnprocessableEntity, code: contracts.IdempotencyKeyReused,
+			repeat: `{"n":2}`, finishFirst: true, status: http.StatusUnprocessableEntity, code: dispatchwire.IdempotencyKeyReused,
 		},
 		{
 			name: "a different request under a key whose first request still runs", key: "running-other",
-			repeat: `{"n":2}`, status: http.StatusUnprocessableEntity, code: contracts.IdempotencyKeyReused,
+			repeat: `{"n":2}`, status: http.StatusUnprocessableEntity, code: dispatchwire.IdempotencyKeyReused,
 		},
 		{
 			name: "a repeat whose first request still runs once its body has arrived", key: "running",
-			repeat: `{"n":1}`, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight,
+			repeat: `{"n":1}`, status: http.StatusConflict, code: dispatchwire.IdempotencyKeyInFlight,
 		},
 		{
 			name: "a repeat whose first request failed while its body arrived", key: "failed",
-			repeat: `{"n":1}`, finishFirst: true, firstFails: true, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight,
+			repeat: `{"n":1}`, finishFirst: true, firstFails: true, status: http.StatusConflict, code: dispatchwire.IdempotencyKeyInFlight,
 		},
 	}
 	firsts := map[string]*heldFirstRun{}
@@ -616,7 +618,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 		firsts[judged.key] = &heldFirstRun{running: make(chan struct{}), release: make(chan struct{}), fails: judged.firstFails}
 	}
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
-		first := firsts[r.Header.Get(contracts.IdempotencyKeyHeader)]
+		first := firsts[r.Header.Get(dispatchwire.IdempotencyKeyHeader)]
 		held := false
 		first.once.Do(func() { held = true })
 		if held {
@@ -653,7 +655,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			header := http.Header{}
 			header.Set("Content-Type", "application/json")
 			header.Set("X-Dispatch-User", "alice")
-			header.Set(contracts.IdempotencyKeyHeader, judged.key)
+			header.Set(dispatchwire.IdempotencyKeyHeader, judged.key)
 			repeat := sendPartOfBody(t, server.Listener.Addr().String(), path, header, len(judged.repeat), []byte(judged.repeat[:5]))
 			testwait.Receive(t, "the repeat to find its key in flight", found)
 			finishFirst := func() keyedAnswered {
@@ -677,25 +679,25 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			if response.StatusCode != judged.status || refusalCode(body) != judged.code {
 				t.Fatalf("the repeat: status=%d body=%s, want %d %s", response.StatusCode, body, judged.status, judged.code)
 			}
-			if echoed := response.Header.Get(contracts.IdempotencyKeyHeader); echoed != judged.key {
+			if echoed := response.Header.Get(dispatchwire.IdempotencyKeyHeader); echoed != judged.key {
 				t.Fatalf("the repeat's answer echoes the key as %q, want %q", echoed, judged.key)
 			}
 			if judged.status == http.StatusConflict && response.Header.Get("Retry-After") != "1" {
 				t.Fatalf("the repeat's 409 carries Retry-After %q, want 1", response.Header.Get("Retry-After"))
 			}
 			if judged.status == http.StatusCreated &&
-				(response.Header.Get(contracts.IdempotencyReplayedHeader) != "?1" || string(body) != firstGot.body) {
+				(response.Header.Get(dispatchwire.IdempotencyReplayedHeader) != "?1" || string(body) != firstGot.body) {
 				t.Fatalf("the repeat answered %s replayed=%q, want the first request's answer %s replayed",
-					body, response.Header.Get(contracts.IdempotencyReplayedHeader), firstGot.body)
+					body, response.Header.Get(dispatchwire.IdempotencyReplayedHeader), firstGot.body)
 			}
 			if judged.firstFails {
 				if firstGot.status != http.StatusServiceUnavailable {
 					t.Fatalf("the first request answered %d %s, want its 503", firstGot.status, firstGot.body)
 				}
 				status, again, header, err := keyedPostContext(ctx, server, path, judged.repeat, judged.key)
-				if err != nil || status != http.StatusCreated || header.Get(contracts.IdempotencyReplayedHeader) != "" {
+				if err != nil || status != http.StatusCreated || header.Get(dispatchwire.IdempotencyReplayedHeader) != "" {
 					t.Fatalf("the ask after the 409: %d %s replayed=%q (%v), want the request run",
-						status, again, header.Get(contracts.IdempotencyReplayedHeader), err)
+						status, again, header.Get(dispatchwire.IdempotencyReplayedHeader), err)
 				}
 			}
 		})
@@ -797,11 +799,11 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 		},
 		{
 			name: "a 4 MiB repeat whose first upload still runs", target: toOpen, contentType: multipart, key: "held",
-			size: 4 << 20, sent: opening, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight,
+			size: 4 << 20, sent: opening, status: http.StatusConflict, code: dispatchwire.IdempotencyKeyInFlight,
 		},
 		{
 			name: "a 100 KB repeat whose first upload still runs", target: toOpen, contentType: multipart, key: "held",
-			size: 100_000, sent: opening, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight,
+			size: 100_000, sent: opening, status: http.StatusConflict, code: dispatchwire.IdempotencyKeyInFlight,
 		},
 		{
 			name: "a message pressed by another login that stalls past the JSON limit", target: message, contentType: jsonBody,
@@ -819,10 +821,10 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 			header.Set("Content-Type", stalled.contentType)
 			header.Set("X-Dispatch-User", "alice")
 			if stalled.key != "" {
-				header.Set(contracts.IdempotencyKeyHeader, stalled.key)
+				header.Set(dispatchwire.IdempotencyKeyHeader, stalled.key)
 			}
 			if stalled.login != "" {
-				header.Set(contracts.DispatchLoginHeader, stalled.login)
+				header.Set(identitywire.DispatchLoginHeader, stalled.login)
 			}
 			body := sendPartOfBody(t, server.Listener.Addr().String(), stalled.target, header, stalled.size, stalled.sent)
 			conn := listener.of(t, body.connection.LocalAddr())
@@ -869,11 +871,11 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 		},
 		{
 			name: "a repeat whose first upload still runs", target: toOpen, key: "held",
-			contentType: "multipart/form-data; boundary=x", code: contracts.IdempotencyKeyInFlight,
+			contentType: "multipart/form-data; boundary=x", code: dispatchwire.IdempotencyKeyInFlight,
 		},
 		{
 			name: "a message pressed by another login", target: "/api/v1/issues/" + open.Key + "/messages",
-			contentType: "application/json", login: "bob", code: contracts.DispatchLoginChanged,
+			contentType: "application/json", login: "bob", code: dispatchwire.DispatchLoginChanged,
 		},
 	} {
 		t.Run(early.name, func(t *testing.T) {
@@ -882,10 +884,10 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 			header.Set("X-Dispatch-User", "alice")
 			header.Set("Expect", "100-continue")
 			if early.key != "" {
-				header.Set(contracts.IdempotencyKeyHeader, early.key)
+				header.Set(dispatchwire.IdempotencyKeyHeader, early.key)
 			}
 			if early.login != "" {
-				header.Set(contracts.DispatchLoginHeader, early.login)
+				header.Set(identitywire.DispatchLoginHeader, early.login)
 			}
 			body := sendPartOfBody(t, server.Listener.Addr().String(), early.target, header, 4<<20, nil)
 			response, answer := body.answer()

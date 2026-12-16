@@ -21,10 +21,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -99,13 +100,13 @@ const (
 	headlineOptions = "MaxWords=24, MinWords=12, MaxFragments=1"
 	// searchWindowCandidates is how many nearest windows one window arm takes before its
 	// `distinct on (id)` keeps the nearest window of each item. Every arm is held to
-	// contracts.SearchKindDepth items afterwards (ranked), but a window is not an item: one
+	// searchwire.SearchKindDepth items afterwards (ranked), but a window is not an item: one
 	// long document holds hundreds of them, and at a candidate depth of SearchKindDepth its
 	// windows alone fill the arm, which then yields that one document and every other document
 	// the query matches is lost. Ten times the depth leaves room for a thousand windows, which
 	// is the one document's hundreds and the rest of the page's items beside them, and the arm
 	// still reads them through embeddings_cosine, nearest first.
-	searchWindowCandidates = 10 * contracts.SearchKindDepth
+	searchWindowCandidates = 10 * searchwire.SearchKindDepth
 )
 
 // searchKeywordLegs is the five-kind keyword-ranked union - issue, document, comment, ask,
@@ -414,7 +415,7 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // matched tsquery ranks above zero, and a meaning row below searchMeaningFloor never reaches
 // legs). No kind is ranked ahead of another here or in the page, which orders by this score
 // alone, then recency, then id (searchPageAndTailSQL); what position still decides is depth, how
-// many of a leg's rows reach legs at all ($7, contracts.SearchKindDepth), and nothing else. An
+// many of a leg's rows reach legs at all ($7, searchwire.SearchKindDepth), and nothing else. An
 // issue the query names by key leads the page by searchOwnKeyLead, read from the own column the
 // issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
 // order such issues among themselves by their key, which for one number is their project's order
@@ -619,7 +620,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // per-kind limit or order of its own; one window over it, partitioned by kind, orders each
 // kind's matches by own, then ts_rank_cd, then recency, then id, and numbers them (pos), and the
 // same partition's count(*), taken before any cut, is that kind's every match (matches).
-// Filtering to pos <= $7 (contracts.SearchKindDepth) then keeps each kind's best $7 as legs,
+// Filtering to pos <= $7 (searchwire.SearchKindDepth) then keeps each kind's best $7 as legs,
 // which is how deep a kind is read and no longer where it is ranked: fused (searchFusedSQL)
 // scores what survives by each row's own rank, and the page orders by that score, then the key of
 // an issue the query named (own_lead, which orders nothing else), then recency, then id, which
@@ -636,7 +637,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // out filtered out of kinds (searchKindsCTE). A search of the present runs searchBM25QueryBody.
 //
 // Parameters of a search's form of it: $1 q, $2 project (empty for every project), $3 limit,
-// $4 firstTerm, $5 headlineOptions, $6 offset, $7 contracts.SearchKindDepth, $8 searchFusionK,
+// $4 firstTerm, $5 headlineOptions, $6 offset, $7 searchwire.SearchKindDepth, $8 searchFusionK,
 // then searchQOpener's own four from $9: $9 the issues the query names by key, $10 status,
 // $11 author, $12 updated_since (searchQueryArguments), $13 the acting credential
 // (refs.VisibilityArg), $14 the caller's viewer, and searchOriginLateral's two: $15 whether the
@@ -1430,7 +1431,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // message or an ask - and each arm projects the item's own kind and id, so fusion still ranks
 // one row per item however many of its windows the index hands back. A window arm takes
 // searchWindowCandidates of them, ten times the items any arm keeps, because one long
-// document's windows would otherwise fill an arm of contracts.SearchKindDepth and leave every
+// document's windows would otherwise fill an arm of searchwire.SearchKindDepth and leave every
 // other document of the page out. Each arm then keeps the item's
 // nearest window alone (distinct on (id), the highest cosine first) and carries that window's
 // id and covers, the blocks its vector holds, on to legs_unique and the page, which names the
@@ -1478,7 +1479,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // matched, not a sum of list sizes, so an id both lists reach is counted once.
 //
 // Parameters of a search's form of it: $1 q, $2 project, $3 limit, $4 firstTerm,
-// $5 headlineOptions, $6 offset, $7 contracts.SearchKindDepth, $8 searchFusionK, $9 the query's
+// $5 headlineOptions, $6 offset, $7 searchwire.SearchKindDepth, $8 searchFusionK, $9 the query's
 // embedding (a vector literal), $10 searchMeaningFloor, $11 the query embedder's identity, then
 // searchQOpener's own four from $12: $12 the issues the query names by key, $13 status,
 // $14 author, $15 updated_since (searchMeaningQueryArguments), $16 the acting credential,
@@ -1925,8 +1926,8 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 // SEARCH_OWN_WINDOW_COMMENT_WINDOWS), so the tools' account of them and the routes' descriptions
 // (searchOwnWindowBudgetDescription) read the same two.
 const (
-	searchOwnWindowDocumentWindows = contracts.SearchOwnWindowDocumentWindows
-	searchOwnWindowCommentWindows  = contracts.SearchOwnWindowCommentWindows
+	searchOwnWindowDocumentWindows = searchwire.SearchOwnWindowDocumentWindows
+	searchOwnWindowCommentWindows  = searchwire.SearchOwnWindowCommentWindows
 )
 
 // searchOwnWindowLegName is the name of own's meaning CTE; its candidates that fit are the CTE of
@@ -2516,9 +2517,9 @@ func searchTextProblem(searchText string) *apiError {
 	if utf8.RuneCountInString(searchText) < 2 && !searchIssueNumberPattern.MatchString(searchText) {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
 	}
-	if length := itemblocks.Units16(searchText); length > contracts.SearchQueryMax {
-		tooLong := capExceededError("q", length, contracts.SearchQueryMax)
-		tooLong.message += "; " + contracts.SearchQueryHint
+	if length := itemblocks.Units16(searchText); length > searchwire.SearchQueryMax {
+		tooLong := capExceededError("q", length, searchwire.SearchQueryMax)
+		tooLong.message += "; " + searchwire.SearchQueryHint
 		return tooLong
 	}
 	return nil
@@ -2703,7 +2704,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 		parameters.missingIndexes = missing
 		if missing != 0 {
-			indexStep.end(contracts.SearchDegradedIndexesBuilding)
+			indexStep.end(searchwire.SearchDegradedIndexesBuilding)
 		}
 		if parameters.engine == nil {
 			engine, err := readSearchEngine(ctx, s.deps.Store.Pool, parameters.text)
@@ -2815,9 +2816,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	// An answer read around a search index still building says so, unless its meaning half
 	// already marked it: released clients read those two marks, and the web client holds a search
-	// whose meaning statement timed out, so neither gives way (contracts.SearchDegradedIndexesBuilding).
+	// whose meaning statement timed out, so neither gives way (searchwire.SearchDegradedIndexesBuilding).
 	if parameters.missingIndexes != 0 && response.Degraded == "" {
-		response.Degraded = contracts.SearchDegradedIndexesBuilding
+		response.Degraded = searchwire.SearchDegradedIndexesBuilding
 	}
 	step = trace.start(searchStepPostMarks)
 	err = s.stampSearchPostMarks(ctx, response.Results)
@@ -2879,7 +2880,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	if fallbackErr != nil || len(response.Results) == 0 || fallbackCtx.Err() != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	response.Degraded = contracts.SearchDegradedMeaningTimeout
+	response.Degraded = searchwire.SearchDegradedMeaningTimeout
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
@@ -3004,7 +3005,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	if keyword.err != nil || len(keyword.response.Results) == 0 {
 		return displaymodel.SearchResponse{}, err
 	}
-	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
+	keyword.response.Degraded = searchwire.SearchDegradedMeaningTimeout
 	keyword.response.TookMS = time.Since(started).Milliseconds()
 	return keyword.response, nil
 }
@@ -3107,7 +3108,7 @@ func (s *server) runKeywordFallback(ctx context.Context, parameters searchParame
 	parameters.noteShape(ctx, shape)
 	response, err := s.runKeywordSearch(ctx, parameters, s.statementBound())
 	if err == nil {
-		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
+		response.Degraded = searchwire.SearchDegradedEmbedderUnavailable
 	}
 	return response, err
 }

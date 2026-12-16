@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -29,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for "+
 			"a project that does not exist, and for a private project the caller may not read, with one body for both. It answers for the forms of /api/v1/projects/{key}/related, so the Link of "+
 			"that route's GET names this POST: the GET's query fields go in this route's JSON body.",
-			contracts.IssueTitleMax, relatedExcludeLimit, searchOwnWindowBudgetDescription()),
+			issueswire.IssueTitleMax, relatedExcludeLimit, searchOwnWindowBudgetDescription()),
 		Handler:  s.postRelatedSearchV2,
 		Resource: "related-searches", Kind: kindComputation,
 		Query: relatedSearchV2Query{},

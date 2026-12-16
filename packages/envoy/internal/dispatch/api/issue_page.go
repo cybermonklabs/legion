@@ -4,7 +4,8 @@ import (
 	"math"
 	"net/url"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -19,7 +20,7 @@ type issuePage struct {
 
 // parseIssuePage reads the listing's paging parameters. With neither limit, offset nor after the
 // caller asked for no page (nil), and the listing answers every matching issue. offset or after
-// alone pages at contracts.DefaultIssuePageLimit. after is where a page of one priority's issues
+// alone pages at issueswire.DefaultIssuePageLimit. after is where a page of one priority's issues
 // resumes (priorityPageCursor), which names the start of the page itself, so it is refused beside
 // an offset other than 0, and refused when it is no cursor that listing answered; listIssues
 // refuses it on any other listing. cursor is refused rather than ignored: the listing pages with
@@ -33,11 +34,11 @@ func parseIssuePage(query url.Values) (*issuePage, error) {
 	if !query.Has("limit") && !query.Has("offset") && !query.Has("after") {
 		return nil, nil
 	}
-	page := &issuePage{limit: contracts.DefaultIssuePageLimit}
-	if limit, present, valid := parseQueryInt(query, "limit", 1, contracts.MaxIssuePageLimit); present {
+	page := &issuePage{limit: issueswire.DefaultIssuePageLimit}
+	if limit, present, valid := parseQueryInt(query, "limit", 1, issueswire.MaxIssuePageLimit); present {
 		if !valid {
 			return nil, errorf(apicode.InvalidQuery,
-				"limit must be one integer from 1 to %d", contracts.MaxIssuePageLimit)
+				"limit must be one integer from 1 to %d", issueswire.MaxIssuePageLimit)
 		}
 		page.limit = limit
 	}

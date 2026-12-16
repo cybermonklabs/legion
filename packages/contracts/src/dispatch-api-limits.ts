@@ -102,9 +102,9 @@ export type MessageDeliveryMode = DeliveryCapability;
  * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
  * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
  * in one request: the entries within one screen of the view on its first load, and the next ones
- * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
- * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
- * one number.
+ * as the reader scrolls. Generated into Go as `dispatchwire/legion.HandoffBodiesMaxIDs`, which the
+ * route enforces, and the page's loader reads it, so the server's refusal and the page's batches
+ * are one number.
  */
 export const HANDOFF_BODIES_MAX_IDS = 20;
 
@@ -115,7 +115,7 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * them. It answers no entry that would take the count past this, and names that id and every id
  * after it in `left`, for a later request. The first id asked is always answered, so a body made
  * mostly of escaped characters is the one answer that can pass it. Generated into Go as
- * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
+ * `dispatchwire/legion.HandoffBodiesMaxBytes`, which the route enforces.
  */
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
 
@@ -125,7 +125,7 @@ export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
  * (`size="90"`), and the document holds the number. A write that sets or changes the value is held
  * to 1..this, and refuses a unit, a fraction and a sign; a read takes any whole count a stored
  * document holds, zero and counts above this among them. Generated into Go as
- * `contracts.MinutesAttributeMax`, which pmdoc enforces; the document editor
+ * `dispatchwire/blocks.MinutesAttributeMax`, which pmdoc enforces; the document editor
  * (`packages/proof-editor/src/minutes-attribute.ts`) refuses past the same number.
  */
 export const MINUTES_ATTRIBUTE_MAX = 10_000;
@@ -171,12 +171,12 @@ export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
  * it, which reads that body strictly, reads the same answer. An answer of a document that is not
  * retired, an answer of a Dispatch older than the header, and every refusal carry none, so a
  * reader says a document is retired only where the header says so. Generated into Go as
- * `contracts.DispatchDocumentRetiredHeader`.
+ * `dispatchwire/documents.DispatchDocumentRetiredHeader`.
  */
 export const DISPATCH_DOCUMENT_RETIRED_HEADER = "Dispatch-Document-Retired";
 
 /** The value `DISPATCH_DOCUMENT_RETIRED_HEADER` carries: a structured-field `true`. Generated into
- *  Go as `contracts.DispatchDocumentRetiredValue`. */
+ *  Go as `dispatchwire/documents.DispatchDocumentRetiredValue`. */
 export const DISPATCH_DOCUMENT_RETIRED_VALUE = "?1";
 
 /**
@@ -200,29 +200,31 @@ export const DISPATCH_SIGN_IN_REQUIRED = "SIGN_IN_REQUIRED";
  * `SPEC_CHECK_OBSERVED_END` characters, this many characters in all, so the stored text says
  * where it was cut. Dispatch cuts a longer text so, and `dispatch result --project` cuts it so
  * before it sends it, since a test's log can be larger than any request Dispatch takes.
- * Generated into Go as `contracts.SpecCheckObservedMax`.
+ * Generated into Go as `dispatchwire/checks.SpecCheckObservedMax`.
  */
 export const SPEC_CHECK_OBSERVED_MAX = 2000;
 
 /** The line between the start and the end of an observed text cut to `SPEC_CHECK_OBSERVED_MAX`,
- *  which says that the middle was cut. Generated into Go as `contracts.SpecCheckObservedCutNote`. */
+ *  which says that the middle was cut. Generated into Go as
+ *  `dispatchwire/checks.SpecCheckObservedCutNote`. */
 export const SPEC_CHECK_OBSERVED_CUT_NOTE = `\n[The middle of the text is cut here. A result keeps ${SPEC_CHECK_OBSERVED_MAX} characters of what the job observed: its start and its end.]\n`;
 
 /** How many characters of its start a cut observed text keeps: the start names the test that
- *  ran. Generated into Go as `contracts.SpecCheckObservedStart`. */
+ *  ran. Generated into Go as `dispatchwire/checks.SpecCheckObservedStart`. */
 export const SPEC_CHECK_OBSERVED_START = 500;
 
 /** How many characters of its end a cut observed text keeps, the larger share, because a test's
  *  output says why it failed at its end (the message and the `--- FAIL` line): what
  *  `SPEC_CHECK_OBSERVED_MAX` leaves after the start and the note. Generated into Go as
- *  `contracts.SpecCheckObservedEnd`. */
+ *  `dispatchwire/checks.SpecCheckObservedEnd`. */
 export const SPEC_CHECK_OBSERVED_END =
   SPEC_CHECK_OBSERVED_MAX - SPEC_CHECK_OBSERVED_START - [...SPEC_CHECK_OBSERVED_CUT_NOTE].length;
 
 /**
  * The one bound of a CI job's `dispatch result --project`, from the call's start: the command
  * ends every call it makes within it, answered or not (`ResultBound` in packages/envoy-client's
- * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
+ * dispatch-commands/job-result.ts). Generated into Go as
+ * `dispatchwire/checks.SpecCheckResultBound`.
  */
 export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
@@ -231,7 +233,7 @@ export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
  * the count stops at this number and sends it for any count at or above it, so this number means
  * this many writes or more, and the `dispatch` command's cadence line says "or more" at it
  * (packages/envoy-client's dispatch-commands/advice.ts). Generated into Go as
- * `contracts.SessionWritesSinceHumanMax`.
+ * `dispatchwire/legion.SessionWritesSinceHumanMax`.
  */
 export const SESSION_WRITES_SINCE_HUMAN_MAX = 100;
 
@@ -258,7 +260,7 @@ export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
  * Lease renewal stops at this limit even if the handler ignores its context, so a run holds its
  * key for at most this limit and one `IDEMPOTENCY_LEASE_MS` after it began.
  * Clients waiting for a still-running write use the same limit to collect its stored answer.
- * Generated into Go as `contracts.IdempotencyRunLimit`.
+ * Generated into Go as `dispatchwire.IdempotencyRunLimit`.
  */
 export const IDEMPOTENCY_RUN_LIMIT_MS = 10 * 60 * 1000;
 
@@ -383,17 +385,17 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
 
 /** The reason the document websocket closes with `DOCUMENT_SCHEMA_CLOSE_CODE`: the code reads of
  *  that document answer (`409 DOC_SCHEMA`). Generated into Go as
- *  `contracts.DocumentSchemaCloseReason`. */
+ *  `dispatchwire/documents.DocumentSchemaCloseReason`. */
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
 /**
  * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the
  * connection is not of the document its page read: the count of deletes it carries is lower than
- * the document's own (`artifact_deletions.delete_count`), so the document was deleted after the page read
- * it, or the room it joined holds another document than the one that read answered, because the
- * room was loaded before a delete the document has had since or has dropped an update. What the
- * page holds of the document, and what it typed since, is not the document's to store. The page
- * reads the count from the answer to its read of the document's text
+ * the document's own (`artifact_deletions.delete_count`), so the document was deleted after the
+ * page read it, or the room it joined holds another document than the one that read answered,
+ * because the room was loaded before a delete the document has had since or has dropped an update.
+ * What the page holds of the document, and what it typed since, is not the document's to store. The
+ * page reads the count from the answer to its read of the document's text
  * (`ArtifactText.delete_count`) and puts it on the socket's URL as `delete_count`; a page that
  * carries none is admitted as before. The server closes with this code in place of any sync when
  * a socket's admission finds the count lower, and, once the socket has joined a room, when the
@@ -405,12 +407,13 @@ export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
  * (`HocuspocusProviderWebsocket.ts` `onClose`), so it would reconnect on this code with the same
  * stale count; the page stops it. It is in the private 4000-4999 range beside
  * `DOCUMENT_SCHEMA_CLOSE_CODE`, and 410 is HTTP's "Gone", which a read of a deleted document
- * answers (`410 ARTIFACT_DELETED`). Generated into Go as `contracts.DocumentDeletedCloseCode`.
+ * answers (`410 ARTIFACT_DELETED`). Generated into Go as
+ * `dispatchwire/documents.DocumentDeletedCloseCode`.
  */
 export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
 
 /** The reason the document websocket closes with `DOCUMENT_DELETED_CLOSE_CODE`. Generated into Go
- *  as `contracts.DocumentDeletedCloseReason`. */
+ *  as `dispatchwire/documents.DocumentDeletedCloseReason`. */
 export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
 
 /**
@@ -426,13 +429,13 @@ export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
  * the close itself — drop the refused edit and re-read the document — instead of reconnecting
  * into the same refusal. The two bounds only a rebuild clears are to close with
  * `DOCUMENT_NEEDS_REBUILD_CLOSE_REASON` under this same code. Generated into Go as
- * `contracts.DocumentTooLargeCloseCode`.
+ * `dispatchwire/documents.DocumentTooLargeCloseCode`.
  */
 export const DOCUMENT_TOO_LARGE_CLOSE_CODE = 4413;
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
  *  update would grow the document past a bound. Generated into Go as
- *  `contracts.DocumentTooLargeCloseReason`. */
+ *  `dispatchwire/documents.DocumentTooLargeCloseReason`. */
 export const DOCUMENT_TOO_LARGE_CLOSE_REASON = "DOC_TOO_LARGE";
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
@@ -442,7 +445,8 @@ export const DOCUMENT_TOO_LARGE_CLOSE_REASON = "DOC_TOO_LARGE";
  *  pending queue that would scan more, or split more of the document's items, than the apply that
  *  released it may is to be closed with it too, and the drain discarded. Permanent like the size
  *  refusal: the dashboard must drop the refused edit and re-read the document, and tell the person
- *  in words of its own. Generated into Go as `contracts.DocumentTooTangledCloseReason`. */
+ *  in words of its own. Generated into Go as
+ *  `dispatchwire/documents.DocumentTooTangledCloseReason`. */
 export const DOCUMENT_TOO_TANGLED_CLOSE_REASON = "DOC_TOO_TANGLED";
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
@@ -452,7 +456,8 @@ export const DOCUMENT_TOO_TANGLED_CLOSE_REASON = "DOC_TOO_TANGLED";
  *  update carries), or its edit history has used up what the room lets its applies scan. The
  *  server must refuse the update whole, storing and relaying nothing of it.
  *  Permanent like the size refusal: the dashboard must drop the refused edit, re-read the document
- *  and offer the rebuild. Generated into Go as `contracts.DocumentNeedsRebuildCloseReason`. */
+ *  and offer the rebuild. Generated into Go as
+ *  `dispatchwire/documents.DocumentNeedsRebuildCloseReason`. */
 export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
@@ -464,7 +469,7 @@ export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
  *  with it too, and the drain discarded. Permanent like the size refusal, and for the same reason:
  *  the one browser that sent it would send it again on every reconnect, so the dashboard must drop
  *  the refused edit and re-read the document. Generated into Go as
- *  `contracts.DocumentUpdateRefusedCloseReason`. */
+ *  `dispatchwire/documents.DocumentUpdateRefusedCloseReason`. */
 export const DOCUMENT_UPDATE_REFUSED_CLOSE_REASON = "DOC_UPDATE_REFUSED";
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
@@ -485,7 +490,7 @@ export const DOCUMENT_UPDATE_REFUSED_CLOSE_REASON = "DOC_UPDATE_REFUSED";
  *  size refusal: the browser that sent it would send it again on every reconnect, so the dashboard
  *  must drop the refused edit, re-read the document and take a fresh client id with it. Generated
  *  into Go as
- *  `contracts.DocumentClientIdRefusedCloseReason`. */
+ *  `dispatchwire/documents.DocumentClientIdRefusedCloseReason`. */
 export const DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON = "DOC_CLIENT_ID_REFUSED";
 
 /** The query parameter a document websocket's page is to present the Yjs client id it holds for
@@ -493,7 +498,7 @@ export const DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON = "DOC_CLIENT_ID_REFUSED";
  *  client id Dispatch gives it (`DOCUMENT_CLIENT_ID_MESSAGE_PREFIX`); a page that sends no such
  *  parameter is a build that takes no client id from Dispatch. No server reads this parameter or
  *  sends the message `DOCUMENT_CLIENT_ID_MESSAGE_PREFIX` starts yet. Generated into Go as
- *  `contracts.DocumentClientIdParameter`. */
+ *  `dispatchwire/documents.DocumentClientIdParameter`. */
 export const DOCUMENT_CLIENT_ID_PARAMETER = "client_id";
 
 /** The start of the Hocuspocus stateless message a document websocket is to send first, before
@@ -508,7 +513,7 @@ export const DOCUMENT_CLIENT_ID_PARAMETER = "client_id";
  *  stores for no one, presented or drawn as a fresh one is, stays so until a writable admission of
  *  the page, which is to keep it where Dispatch stores it for no other person by then. The page
  *  must write and announce its presence under no other id. Generated into Go as
- *  `contracts.DocumentClientIdMessagePrefix`. */
+ *  `dispatchwire/documents.DocumentClientIdMessagePrefix`. */
 export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
 
 /**
@@ -528,12 +533,12 @@ export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
  * It is in the 4500-4599 band collaborative servers publish as transient, so the dashboard is to
  * keep the edit it could not send and reconnect on its own backoff, the live socket's
  * (`reconnectDelayMs`), which spreads a crowd of tabs and caps at 30 s, to retry it.
- * Generated into Go as `contracts.DocumentBusyCloseCode`.
+ * Generated into Go as `dispatchwire/documents.DocumentBusyCloseCode`.
  */
 export const DOCUMENT_BUSY_CLOSE_CODE = 4503;
 
 /** The reason the document websocket is to close with `DOCUMENT_BUSY_CLOSE_CODE`. Generated into
- *  Go as `contracts.DocumentBusyCloseReason`. */
+ *  Go as `dispatchwire/documents.DocumentBusyCloseReason`. */
 export const DOCUMENT_BUSY_CLOSE_REASON = "DOC_BUSY";
 
 /** The youngest age at which Dispatch ends a live socket: 30 minutes. */
@@ -544,27 +549,27 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
  *  `TOO_MANY_SUBSCRIPTIONS` error frame. */
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
 /** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
- *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
- *  which first started more than an hour ago, and no process of any other build has served within
- *  the hour, so the hour counts from when the fleet last served two builds, however a rollout,
- *  rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads the
- *  code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden and
- *  holds nothing the reader could lose. Generated into Go as
- *  `contracts.LiveSocketBuildRetiredClose`. */
+ *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard
+ *  build, which first started more than an hour ago, and no process of any other build has served
+ *  within the hour, so the hour counts from when the fleet last served two builds, however a
+ *  rollout, rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads
+ *  the code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden
+ *  and holds nothing the reader could lose. Generated into Go as
+ *  `dispatchwire/live.LiveSocketBuildRetiredClose`. */
 export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 /** The path of a dashboard build's entry chunk, the one script its `index.html` loads under
  *  `/assets/index-*`: what `dashboard_builds.entry` records, what `GET /api/v1/dashboard/builds`
  *  names a build by, and the value a page names its build by. Generated into Go as
- *  `contracts.DashboardEntryChunkPattern`. */
+ *  `dispatchwire.DashboardEntryChunkPattern`. */
 export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 /** The request header a dashboard page puts on every request it makes: its build, the entry chunk
  *  its page names (`DASHBOARD_ENTRY_CHUNK_PATTERN`), or Vite's build id where the page names none.
  *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
- *  into Go as `contracts.DispatchWebBuildHeader`. */
+ *  into Go as `dispatchwire.DispatchWebBuildHeader`. */
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 /** The query parameter a page's `GET /ws/live` names its build in, the value
  *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated
- *  into Go as `contracts.LiveSocketWebBuildParam`. */
+ *  into Go as `dispatchwire.LiveSocketWebBuildParam`. */
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
 
 /** The request header that marks a direct session message from the live view. */

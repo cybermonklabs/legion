@@ -13,9 +13,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -36,7 +38,7 @@ type interactionCredential struct {
 	actor model.Actor
 }
 
-// newRequest is one request under the credential, naming run in contracts.GoingRunHeader where
+// newRequest is one request under the credential, naming run in goingwire.GoingRunHeader where
 // run is not empty, as a write made for that run sends it (GoingCaller.Do).
 func (c interactionCredential) newRequest(t *testing.T, method, target string, body any, run string) *http.Request {
 	t.Helper()
@@ -58,7 +60,7 @@ func (c interactionCredential) newRequest(t *testing.T, method, target string, b
 		request.Header.Set("X-Dispatch-User", c.login)
 	}
 	if run != "" {
-		request.Header.Set(contracts.GoingRunHeader, run)
+		request.Header.Set(goingwire.GoingRunHeader, run)
 	}
 	return request
 }
@@ -398,7 +400,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	keyed := func(run string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := alice.newRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, run)
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return response
@@ -431,11 +433,11 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 
 	repeated := keyed(run)
 	t.Logf("the same keyed comment under the ended run: status=%d replayed=%q body=%s",
-		repeated.Code, repeated.Header().Get(contracts.IdempotencyReplayedHeader), repeated.Body.String())
-	if repeated.Code != http.StatusCreated || repeated.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" ||
+		repeated.Code, repeated.Header().Get(dispatchwire.IdempotencyReplayedHeader), repeated.Body.String())
+	if repeated.Code != http.StatusCreated || repeated.Header().Get(dispatchwire.IdempotencyReplayedHeader) != "?1" ||
 		decodeBody[writtenRecord](t, repeated).ID != comment {
 		t.Errorf("the same keyed comment sent again under %s's run once it ended answers %d (Idempotency-Replayed %q) %s, want the stored 201 replayed with comment %s",
-			alice.name, repeated.Code, repeated.Header().Get(contracts.IdempotencyReplayedHeader), repeated.Body.String(), comment)
+			alice.name, repeated.Code, repeated.Header().Get(dispatchwire.IdempotencyReplayedHeader), repeated.Body.String(), comment)
 	}
 	if count := held(); count != 1 {
 		t.Errorf("after the repeat the issue holds %d comments of the keyed words, want the one its first request wrote", count)
@@ -446,9 +448,9 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 
 	unnamed := keyed("")
 	t.Logf("the same keyed comment with no run header: status=%d body=%s", unnamed.Code, unnamed.Body.String())
-	if unnamed.Code != http.StatusUnprocessableEntity || decodeBody[errorBody](t, unnamed).Code != contracts.IdempotencyKeyReused {
+	if unnamed.Code != http.StatusUnprocessableEntity || decodeBody[errorBody](t, unnamed).Code != dispatchwire.IdempotencyKeyReused {
 		t.Errorf("the same key sent with no run header answers %d %s, want 422 %s: the key's comparison holds the run header",
-			unnamed.Code, unnamed.Body.String(), contracts.IdempotencyKeyReused)
+			unnamed.Code, unnamed.Body.String(), dispatchwire.IdempotencyKeyReused)
 	}
 	if count := held(); count != 1 {
 		t.Errorf("after the key was sent with no run header the issue holds %d comments of the keyed words, want the one", count)

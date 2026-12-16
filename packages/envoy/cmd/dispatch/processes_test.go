@@ -28,13 +28,14 @@ import (
 	"testing"
 	"time"
 
+	askswire "github.com/sjawhar/envoy/dispatchwire/asks"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -257,7 +258,7 @@ const earlierBuildStamp = "1149114911491149114911491149114911491149"
 // ───── the API a row drives ─────────────────────────────────────────────────
 
 // uniqueProjectKey is prefix with six random characters after it, within the project key's own
-// grammar (contracts.ProjectKeyPattern). Every topic a row publishes on carries its project key,
+// grammar (projectswire.ProjectKeyPattern). Every topic a row publishes on carries its project key,
 // and it has to be this run's alone: a NATS server the harness keeps running outlives the run,
 // and the notification stream recognises a repeat by its dedupe key and topic for
 // DeliveryDuplicateWindow, three days. A fresh database always numbers its events from one, so a
@@ -346,12 +347,12 @@ func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 }
 
 // asReaderOfAsks is login's header for a read of a text route as every reader of this build that
-// reads the asks member sends it: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader), which is
+// reads the asks member sends it: `Dispatch-Asks: 1` (askswire.DispatchAsksHeader), which is
 // served markdown with none of an ask block's server-owned attributes. A request without it is
 // served the form kept for one release for the readers of the release before.
 func asReaderOfAsks(login string) http.Header {
 	header := asUser(login)
-	header.Set(contracts.DispatchAsksHeader, "1")
+	header.Set(askswire.DispatchAsksHeader, "1")
 	return header
 }
 

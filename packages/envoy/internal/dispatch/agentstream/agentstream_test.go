@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -87,7 +89,7 @@ func startControlResponder(t *testing.T, uri, seed, sessionID string, history []
 		t.Fatalf("connect as session %s: %v", sessionID, err)
 	}
 	t.Cleanup(conn.Close)
-	if _, err := conn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(msg *natsgo.Msg) {
+	if _, err := conn.Subscribe(agentswire.AgentStreamControlSubject(sessionID), func(msg *natsgo.Msg) {
 		if msg.Reply == "" {
 			return
 		}
@@ -138,7 +140,7 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	before := responder.replies.Load()
 	oldCtx, oldCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer oldCancel()
-	if answer, err := dispatch.RequestWithContext(oldCtx, contracts.AgentStreamControlSubject(sessionID), []byte(`{"v":1,"type":"replay"}`)); !errors.Is(err, context.DeadlineExceeded) {
+	if answer, err := dispatch.RequestWithContext(oldCtx, agentswire.AgentStreamControlSubject(sessionID), []byte(`{"v":1,"type":"replay"}`)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the request on nats.go's own inbox answered %v, %v; want its deadline, the session's answer refused", answer, err)
 	}
 	refusals := testwait.Until(t, "the server to refuse the session's one answer on nats.go's request inbox (the refusals last read)", func() ([]string, bool) {
@@ -168,7 +170,7 @@ func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 		t.Fatalf("connect the silent session: %v", err)
 	}
 	t.Cleanup(silent.Close)
-	if _, err := silent.SubscribeSync(contracts.AgentStreamControlSubject("ses_silent")); err != nil {
+	if _, err := silent.SubscribeSync(agentswire.AgentStreamControlSubject("ses_silent")); err != nil {
 		t.Fatalf("subscribe the silent session: %v", err)
 	}
 	if err := silent.Flush(); err != nil {
@@ -201,7 +203,7 @@ func interruptSubscription(t *testing.T, uri, seed, sessionID string) *natsgo.Su
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	sub, err := conn.SubscribeSync(contracts.AgentStreamControlSubject(sessionID))
+	sub, err := conn.SubscribeSync(agentswire.AgentStreamControlSubject(sessionID))
 	if err != nil {
 		t.Fatal(err)
 	}

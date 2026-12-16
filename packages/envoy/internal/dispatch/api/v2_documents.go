@@ -22,7 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	askswire "github.com/sjawhar/envoy/dispatchwire/asks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -509,7 +510,7 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // document left out unless the query asks include_deleted=true.
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	w.Header().Add("Vary", askswire.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -534,7 +535,7 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // is left out unless the query asks include_deleted=true.
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	w.Header().Add("Vary", askswire.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -565,7 +566,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 // what include= adds in place of the /text and /blocks reads.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	w.Header().Add("Vary", askswire.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}

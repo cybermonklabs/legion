@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	deployswire "github.com/sjawhar/envoy/dispatchwire/deploys"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -525,14 +527,14 @@ func commentExpectsReply(comment model.Comment) contracts.ExpectsReply {
 // ("retrying in the same mode cannot deliver twice") is time-limited and belongs to the
 // renderer, which has the attempt's age; see isSafeRetry in the dashboard's delivery module.
 // The dashboard keys that wording on this exact string, so both sides read one literal.
-const receiptTimeoutText = contracts.ReceiptTimeoutCause
+const receiptTimeoutText = deployswire.ReceiptTimeoutCause
 
 // storeUnconfirmedText is the CAUSE a send the listener answered 503 with the code that says the
 // message may be stored (dispatchenvoy.ErrStoreUnconfirmed) records: the listener published it
 // and could not confirm the store, so it may have landed. The dashboard gives it the receipt
 // timeout's possible-second-delivery wording (POSSIBLY_DELIVERED_CAUSES), keyed on this exact
 // string, so both sides read one literal.
-const storeUnconfirmedText = contracts.StoreUnconfirmedCause
+const storeUnconfirmedText = deployswire.StoreUnconfirmedCause
 
 // claimedCommentDelivery is the attempt one delivery call owns. settled is non-nil when that
 // attempt already carries its outcome, belongs to a sender that is still working, or is one this

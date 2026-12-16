@@ -5,7 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -88,13 +89,13 @@ func escapedList(units int) string {
 // a body may hold, passes: neither bound is a bound on the body's whole length.
 func TestCheckPassesABodyInsideBothBounds(t *testing.T) {
 	requirePasses(t, "four 25,000-unit paragraphs", paragraphBody(4, 25_000))
-	requirePasses(t, "the most blocks a body may hold", paragraphBody(contracts.DispatchItemBlocks, 1))
+	requirePasses(t, "the most blocks a body may hold", paragraphBody(blockswire.DispatchItemBlocks, 1))
 }
 
 // A block over the block bound is refused, naming the field, the block's place in the body, its
 // type, how far over it is and the bound.
 func TestCheckRefusesABlockOverTheBlockBound(t *testing.T) {
-	body := "a\n\n" + strings.Repeat("x", contracts.DispatchBlockUnits+1)
+	body := "a\n\n" + strings.Repeat("x", blockswire.DispatchBlockUnits+1)
 	err := requireRefusal(t, "a second paragraph one character over", body,
 		"body block 2 (paragraph) is 1 characters over the 32000-character block limit (32001/32000)")
 	var capExceeded *CapExceeded
@@ -106,7 +107,7 @@ func TestCheckRefusesABlockOverTheBlockBound(t *testing.T) {
 // A body holding one block more than it may is refused for its block count, before any block's
 // length is measured: a body built to break the indexer is refused for how many blocks it holds.
 func TestCheckRefusesABodyOverTheBlockCount(t *testing.T) {
-	body := paragraphBody(contracts.DispatchItemBlocks+1, 1)
+	body := paragraphBody(blockswire.DispatchItemBlocks+1, 1)
 	err := requireRefusal(t, "one block over the count", body,
 		"body is 1 blocks over the 32768-block limit (32769/32768)")
 	var countExceeded *CountExceeded
@@ -127,12 +128,12 @@ func TestCheckCountsARuneOutsideTheBasicPlaneAsTwoUnits(t *testing.T) {
 // rows the rendering pads and a list whose lines the rendering escapes both pass at the bound,
 // though each renders longer than a block may be.
 func TestCheckMeasuresTheTextAsWritten(t *testing.T) {
-	table := paddedTable((contracts.DispatchBlockUnits - 20) / 6)
-	if units := Units16(table); units != contracts.DispatchBlockUnits {
-		t.Fatalf("the table is %d units as written, want %d", units, contracts.DispatchBlockUnits)
+	table := paddedTable((blockswire.DispatchBlockUnits - 20) / 6)
+	if units := Units16(table); units != blockswire.DispatchBlockUnits {
+		t.Fatalf("the table is %d units as written, want %d", units, blockswire.DispatchBlockUnits)
 	}
-	if rendered := renderedUnits(t, table); rendered <= contracts.DispatchBlockUnits {
-		t.Fatalf("the table renders to %d units, want more than %d: it no longer pads", rendered, contracts.DispatchBlockUnits)
+	if rendered := renderedUnits(t, table); rendered <= blockswire.DispatchBlockUnits {
+		t.Fatalf("the table renders to %d units, want more than %d: it no longer pads", rendered, blockswire.DispatchBlockUnits)
 	}
 	requirePasses(t, "a table at the bound as written", table)
 
@@ -141,8 +142,8 @@ func TestCheckMeasuresTheTextAsWritten(t *testing.T) {
 	if units := Units16(list); units != listUnits {
 		t.Fatalf("the list is %d units as written, want %d", units, listUnits)
 	}
-	if rendered := renderedUnits(t, list); rendered <= contracts.DispatchBlockUnits {
-		t.Fatalf("the list renders to %d units, want more than %d: it no longer escapes a character a line", rendered, contracts.DispatchBlockUnits)
+	if rendered := renderedUnits(t, list); rendered <= blockswire.DispatchBlockUnits {
+		t.Fatalf("the list renders to %d units, want more than %d: it no longer escapes a character a line", rendered, blockswire.DispatchBlockUnits)
 	}
 	requirePasses(t, "a list under the bound as written", list)
 }

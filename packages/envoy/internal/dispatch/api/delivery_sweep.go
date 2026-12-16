@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -328,7 +330,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	owed = append(owed, messages...)
 
 	rows, err = s.deps.Store.Pool.Query(ctx, owedKeyedSendsQuery,
-		s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), s.sweepBatchSize())
+		s.keyLease().Seconds(), dispatchwire.IdempotencyKeyTTL.Seconds(), s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the keyed sends with no attempt: %w", err)
 	}

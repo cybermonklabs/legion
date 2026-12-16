@@ -10,6 +10,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/text",
@@ -37,7 +39,10 @@ go_test(
     ],
     embed = [":model"],
     tags = ["native-envoy-go"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/dispatchwire/checks",
+        "//packages/envoy/dispatchwire/events",
+    ],
 )
 
 # The check-states job's unit (envoy-go/check-states): the payload tests a check names that job

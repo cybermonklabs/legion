@@ -150,7 +150,7 @@ func (startup *startupState) startStoreLoops() {
 	go listenerHub.Run(ctx)
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered in serve), and one
-	// the fleet no longer admits closes with contracts.DocumentAdmissionRevokedCloseCode, once the
+	// the fleet no longer admits closes with documentswire.DocumentAdmissionRevokedCloseCode, once the
 	// message in flight on it is out, on which the provider reconnects and is admitted again
 	// (docs.Service.authorize).
 	go documentService.RunSchemaAdmission(ctx)

@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -140,8 +142,8 @@ func PanicOnMisnamedAbsentForTest() { misnamedAbsentPanics = true }
 // They name the cut, omitted members, and other properties of that answer.
 // Dispatch-Document-Retired names the document's retirement state at the cut (getArtifact).
 var refusedAnswerHeaders = []string{
-	contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader,
-	contracts.DispatchDocumentRetiredHeader,
+	dispatchwire.DispatchAsOfHeader, dispatchwire.DispatchAsOfAbsentHeader,
+	documentswire.DispatchDocumentRetiredHeader,
 	"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length", "ETag",
 }
 

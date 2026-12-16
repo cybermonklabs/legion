@@ -11,10 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -384,7 +385,7 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 		"mixed unknown":      {map[string]any{"mode": "explicit", "ids": []string{"daemon", "nope", "web"}}, "CORE has no component nope, web"},
 		"empty ids":          {map[string]any{"mode": "explicit", "ids": []string{}}, "at least one component"},
 		"explicit, no ids":   {map[string]any{"mode": "explicit"}, "at least one component"},
-		"too many ids":       {map[string]any{"mode": "explicit", "ids": slices.Repeat([]string{"daemon"}, contracts.MaxIssueComponents+1)}, "components.ids is 1 over the"},
+		"too many ids":       {map[string]any{"mode": "explicit", "ids": slices.Repeat([]string{"daemon"}, issueswire.MaxIssueComponents+1)}, "components.ids is 1 over the"},
 		"bad slug":           {map[string]any{"mode": "explicit", "ids": []string{"Daemon"}}, "not a component id"},
 		"none without why":   {map[string]any{"mode": "none", "reason": "  "}, "components.reason"},
 		"none, no reason":    {map[string]any{"mode": "none"}, "components.reason"},

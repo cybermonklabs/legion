@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -2321,7 +2322,7 @@ func searchWithoutUnkeptWindows(keep []string) string {
 }
 
 // searchKeptByKeywords is every document and comment among its kind's keyword candidates, the
-// first contracts.SearchKindDepth rows of main's keyword statement for parameters' set, that fit
+// first searchwire.SearchKindDepth rows of main's keyword statement for parameters' set, that fit
 // in its window budget, as "kind/id": the candidates whose own windows this build's statement
 // reads (searchOwnWindowLegs), whatever the page. It reads main's page of every reachable row,
 // from offset 0 with a limit of every kind's depth, which the legs cannot outnumber, and takes
@@ -2334,10 +2335,10 @@ func searchWithoutUnkeptWindows(keep []string) string {
 func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters) []string {
 	t.Helper()
 	fit := map[string]int{
-		"document": min(contracts.SearchKindDepth, searchOwnWindowDocumentWindows),
-		"comment":  min(contracts.SearchKindDepth, searchOwnWindowCommentWindows),
+		"document": min(searchwire.SearchKindDepth, searchOwnWindowDocumentWindows),
+		"comment":  min(searchwire.SearchKindDepth, searchOwnWindowCommentWindows),
 	}
-	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
+	parameters.limit, parameters.offset = len(searchIndexedKinds)*searchwire.SearchKindDepth, 0
 	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
 		mainAt4975Arguments(searchQueryArguments(ctx, parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {

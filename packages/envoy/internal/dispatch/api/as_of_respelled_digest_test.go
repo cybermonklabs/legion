@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
@@ -64,12 +65,12 @@ func TestARespelledChecksDigestAtACutReadsAsItReadThen(t *testing.T) {
 			t.Fatalf("the read at the cut %s holds no check k1: %s", cut.name, response.Body.String())
 		}
 		place := "/checks/" + strconv.Itoa(index) + "/sha256"
-		if namesAbsent(response.Header().Get(contracts.DispatchAsOfAbsentHeader), place) {
+		if namesAbsent(response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader), place) {
 			continue
 		}
 		if at := read.Checks[index].SHA256; at != cut.then {
 			t.Errorf("at the cut %s check k1 reads sha256 %s, where the read taken then gave %s, and %s does not name %s",
-				cut.name, at, cut.then, contracts.DispatchAsOfAbsentHeader, place)
+				cut.name, at, cut.then, dispatchwire.DispatchAsOfAbsentHeader, place)
 		}
 	}
 }
@@ -136,10 +137,10 @@ func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *
 		t.Fatalf("the read at the cut holds no check k1: %s", response.Body.String())
 	}
 	place := "/checks/" + strconv.Itoa(index) + "/sha256"
-	absent := response.Header().Get(contracts.DispatchAsOfAbsentHeader)
+	absent := response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader)
 	if at := read.Checks[index].SHA256; at != then.SHA256 && !namesAbsent(absent, place) {
 		t.Errorf("after the later version, check k1 reads sha256 %s at the cut, where the read taken then gave %s, and %s %q does not name %s",
-			at, then.SHA256, contracts.DispatchAsOfAbsentHeader, absent, place)
+			at, then.SHA256, dispatchwire.DispatchAsOfAbsentHeader, absent, place)
 	}
 }
 

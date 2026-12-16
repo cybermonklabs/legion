@@ -12,10 +12,11 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -943,7 +944,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	ctx := context.Background()
 
 	relatedArguments := append([]any{
-		"'astrolabe'", "", suggestionSearchDepth, "astrolabe", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
+		"'astrolabe'", "", suggestionSearchDepth, "astrolabe", headlineOptions, 0, searchwire.SearchKindDepth, searchFusionK,
 		[]string{"astrolabe"}, []float64{2.5},
 	}, documentSearchSeen()...)
 	related := planWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)
@@ -1274,7 +1275,7 @@ func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStat
 	related := func(project string, excluding bool) []any {
 		word := documentSearchWord
 		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
+			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, searchwire.SearchKindDepth, searchFusionK},
 			f.meaningArguments(), []any{[]string{word}, []float64{2.5}})
 		if excluding {
 			arguments = append(arguments, []string{"issue:" + f.issueKey})

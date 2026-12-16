@@ -7,10 +7,11 @@ import (
 	"slices"
 	"strconv"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,11 +59,11 @@ type LegacySourceView struct {
 //
 // A block whose saved id - the id its markdown names, or one recovered for it - names it alone
 // has that id as its BlockID and the store's address of that id as its ID (refs.BlockAddress).
-// Every other block has a projection-only ID: contracts.HistoryIdentityRule, ":", the document's
+// Every other block has a projection-only ID: documentswire.HistoryIdentityRule, ":", the document's
 // UUID in lower case, ":", the version's number, ":p" and the block's path, which holds no `#`,
 // while every store address holds one, so it names no block of the store and fails every lookup of
 // one. Such a block that has no saved id has as its BlockID the first of
-// contracts.HistoryBlockIDPrefix and its path, then that text followed by "-c1", "-c2" and so on,
+// documentswire.HistoryBlockIDPrefix and its path, then that text followed by "-c1", "-c2" and so on,
 // that no saved id of the version and no block before it in document order holds. A saved id that
 // names two or more blocks of the version (Repeated) stays each one's BlockID, as the version wrote
 // it, and none of them takes the store's address: which of them a reference to that id meant is
@@ -103,13 +104,13 @@ func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
 			held[id]++
 		}
 	}
-	projection := contracts.HistoryIdentityRule + ":" + artifact + ":" + strconv.Itoa(version.Number) + ":p"
+	projection := documentswire.HistoryIdentityRule + ":" + artifact + ":" + strconv.Itoa(version.Number) + ":p"
 	view := LegacySourceView{ArtifactID: artifact, Number: version.Number, Markdown: version.Markdown, Blocks: make([]LegacySourceBlock, len(listed))}
 	for index, block := range listed {
 		identity := LegacySourceBlock{SourceBlock: block, ID: projection + block.Path, BlockID: saved[index]}
 		switch {
 		case identity.BlockID == "":
-			identity.BlockID = freeBlockID(contracts.HistoryBlockIDPrefix+block.Path, held)
+			identity.BlockID = freeBlockID(documentswire.HistoryBlockIDPrefix+block.Path, held)
 		case held[identity.BlockID] > 1:
 			identity.Repeated = true
 		default:

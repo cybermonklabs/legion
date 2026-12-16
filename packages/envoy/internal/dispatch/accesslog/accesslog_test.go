@@ -15,9 +15,10 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -471,8 +472,8 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 				NoteInboxDismissed(ctx, 3)
 			},
 			before: []string{" roster_wait_ms=0 ", " web_build=" + build + " ", " request_id=",
-				" upload_source=" + contracts.DispatchFilePickerUploadSource + " artifact_id=artifact-1 artifact_version=2 ",
-				" dispatch_message_id=message-2 message_source=" + contracts.DispatchLiveViewMessageSource + " "},
+				" upload_source=" + dispatchwire.DispatchFilePickerUploadSource + " artifact_id=artifact-1 artifact_version=2 ",
+				" dispatch_message_id=message-2 message_source=" + dispatchwire.DispatchLiveViewMessageSource + " "},
 			want: " inbox_dismissed=3"},
 		{name: "a person's 204, the state and the page alone", kind: KindUser, status: http.StatusNoContent,
 			note: func(ctx context.Context) {
@@ -514,8 +515,8 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 				ctx = closed
 			}
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/asks/fixture", nil)
-			request.Header.Set(contracts.DispatchTimingHeader, "1")
-			request.Header.Set(contracts.DispatchWebBuildHeader, build)
+			request.Header.Set(dispatchwire.DispatchTimingHeader, "1")
+			request.Header.Set(dispatchwire.DispatchWebBuildHeader, build)
 			handler := HandlerFunc(route, func(w http.ResponseWriter, r *http.Request) {
 				Note(r.Context(), row.kind, "fixture")
 				row.note(r.Context())
@@ -612,9 +613,9 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logged := capture(t)
 			request := httptest.NewRequest(tt.method, "/fixture", nil)
-			request.Header.Set(contracts.DispatchTimingIDHeader, suppliedID)
+			request.Header.Set(dispatchwire.DispatchTimingIDHeader, suppliedID)
 			for _, value := range tt.values {
-				request.Header.Add(contracts.DispatchTimingHeader, value)
+				request.Header.Add(dispatchwire.DispatchTimingHeader, value)
 			}
 			response := httptest.NewRecorder()
 			HandlerFunc(tt.route, func(w http.ResponseWriter, r *http.Request) {
@@ -635,7 +636,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 			if strings.Contains(got, suppliedID) || strings.Contains(got, "caller text") {
 				t.Fatalf("request header text reached the log: %s", got)
 			}
-			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
+			ids := result.Header.Values(dispatchwire.DispatchTimingIDHeader)
 			if !tt.want {
 				if len(ids) != 0 || strings.Contains(got, " request_id=") {
 					t.Fatalf("nonjoining request returned %q or logged a timing ID: %s", ids, got)
@@ -729,7 +730,7 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/asks/fixture", nil)
-			request.Header.Set(contracts.DispatchTimingHeader, "1")
+			request.Header.Set(dispatchwire.DispatchTimingHeader, "1")
 			response := &timingResponseWriter{ResponseRecorder: httptest.NewRecorder()}
 			handler := HandlerFunc("/api/v1/asks/{id}", func(w http.ResponseWriter, r *http.Request) {
 				Note(r.Context(), KindUser, "fixture")
@@ -744,7 +745,7 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 			if aborted != nil && aborted != http.ErrAbortHandler {
 				t.Fatalf("unexpected panic: %v", aborted)
 			}
-			if response.early != nil && (response.early.Get("Link") == "" || len(response.early.Values(contracts.DispatchTimingIDHeader)) != 0) {
+			if response.early != nil && (response.early.Get("Link") == "" || len(response.early.Values(dispatchwire.DispatchTimingIDHeader)) != 0) {
 				t.Fatalf("the 103 headers = %v, want Link and no timing ID", response.early)
 			}
 			result := response.Result()
@@ -754,7 +755,7 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 			}
 			got := line(t, logged)
 			carries(t, got, fmt.Sprintf(" status=%d ", tt.status))
-			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
+			ids := result.Header.Values(dispatchwire.DispatchTimingIDHeader)
 			if (tt.published && len(ids) != 1) || (!tt.published && len(ids) != 0) {
 				t.Errorf("response timing IDs = %q, want header: %v", ids, tt.published)
 			}
@@ -852,8 +853,8 @@ func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
 	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
 }
 
-// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
-// socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
+// A page names its build on every request (dispatchwire.DispatchWebBuildHeader) and on its live
+// socket's upgrade (dispatchwire.LiveSocketWebBuildParam, since a browser sets no header on a
 // websocket), and the line writes it as web_build, after the timings. The header wins over the
 // parameter; the parameter is read only on the live socket's route, so another route's query is
 // never parsed for it; a request that names neither carries no field and no other query parameter;

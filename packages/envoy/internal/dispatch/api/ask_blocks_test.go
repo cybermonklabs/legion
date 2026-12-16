@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	askswire "github.com/sjawhar/envoy/dispatchwire/asks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,7 +61,7 @@ func TestAnAnsweredBlockAskReadsAnsweredInTheAsksOfItsDocumentsText(t *testing.T
 }
 
 // The text routes serve each reader the form it reads (R5): a reader that reads the asks member
-// sends `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) and is served markdown with none of an
+// sends `Dispatch-Asks: 1` (askswire.DispatchAsksHeader) and is served markdown with none of an
 // ask block's server-owned attributes, and a request without it, as every reader of a release
 // before this one sends, is served the kept form: the answered ask's state, answerer and time as
 // the document holds them, and no answer's words or selection. Both forms answer the same token
@@ -113,8 +114,8 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
 			}
-			if !slices.Contains(response.Header().Values("Vary"), contracts.DispatchAsksHeader) {
-				t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, response.Header().Values("Vary"), contracts.DispatchAsksHeader)
+			if !slices.Contains(response.Header().Values("Vary"), askswire.DispatchAsksHeader) {
+				t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, response.Header().Values("Vary"), askswire.DispatchAsksHeader)
 			}
 			forms[index] = decodeBody[servedText](t, response)
 		}
@@ -148,14 +149,14 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 }
 
 // textRead is GET target, a text route, as alice: under `Dispatch-Asks: 1`
-// (contracts.DispatchAsksHeader) where readsAsks, as every reader of this build that reads the asks
+// (askswire.DispatchAsksHeader) where readsAsks, as every reader of this build that reads the asks
 // member sends it, and without it, as a reader of a release before this one sends it, where not.
 func textRead(t *testing.T, handler http.Handler, target string, readsAsks bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	if readsAsks {
-		request.Header.Set(contracts.DispatchAsksHeader, "1")
+		request.Header.Set(askswire.DispatchAsksHeader, "1")
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

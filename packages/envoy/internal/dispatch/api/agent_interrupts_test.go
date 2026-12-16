@@ -18,13 +18,15 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -332,7 +334,7 @@ func stopControlSubscription(t *testing.T, uri, seed string) *natsgo.Subscriptio
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, session.Close)
-	control, err := session.SubscribeSync(contracts.AgentStreamControlSubject(interruptTestSession))
+	control, err := session.SubscribeSync(agentswire.AgentStreamControlSubject(interruptTestSession))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +447,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	// Publish on the same connection and subject after the transport returns.
 	// An expired interrupt would precede this fence on the session's subscription.
 	const fence = "after the expired Stop worker"
-	if err := conn.Publish(contracts.AgentStreamControlSubject(interruptTestSession), []byte(fence)); err != nil {
+	if err := conn.Publish(agentswire.AgentStreamControlSubject(interruptTestSession), []byte(fence)); err != nil {
 		t.Fatal(err)
 	}
 	got := testwait.Receive(t, "the first control message on the ordered subscription", firstControl)
@@ -568,7 +570,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			input := agentInterruptInput{TurnID: turn}
 			request := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, input, "alice")
 			key := uuid.NewString()
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
 			deadline := fake.Now().Add(stopAnswerWait)
@@ -603,7 +605,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			fake.Set(deadline)
 			testwait.Receive(t, "the keyed Stop's HTTP refusal at its deadline", returned)
 			expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
-			if got := response.Header().Get(contracts.IdempotencyKeyHeader); got != key {
+			if got := response.Header().Get(dispatchwire.IdempotencyKeyHeader); got != key {
 				t.Fatalf("Stop answered with key %q, want %q", got, key)
 			}
 
@@ -742,7 +744,7 @@ func TestTheStopRouteRefusesABodyWithNoTurnOrAnOversizedTurn(t *testing.T) {
 		expectStopRefusal(t, dispatchRequest(t, handler, http.MethodPost, path, nil, "alice"), apicode.InvalidJSON, "invalid JSON body")
 		for _, body := range []any{
 			map[string]any{}, map[string]any{"turn_id": nil}, agentInterruptInput{},
-			agentInterruptInput{TurnID: strings.Repeat("😀", contracts.AgentStreamTurnIDChars+1)},
+			agentInterruptInput{TurnID: strings.Repeat("😀", agentswire.AgentStreamTurnIDChars+1)},
 		} {
 			expectStopRefusal(t, dispatchRequest(t, handler, http.MethodPost, path, body, "alice"), apicode.InterruptInput, "turn_id")
 		}

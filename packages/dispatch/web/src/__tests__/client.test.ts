@@ -1199,7 +1199,7 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
 
   // The page reads each ask's state and answer from a text route's `asks`, so its reads of those
   // routes send `Dispatch-Asks: 1` and are served markdown with none of an ask block's
-  // server-owned attributes (`contracts.DispatchAsksHeader`, generated from
+  // server-owned attributes (`dispatchwire/asks.DispatchAsksHeader`, generated from
   // `DISPATCH_ASKS_HEADER`); no other read sends it.
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],

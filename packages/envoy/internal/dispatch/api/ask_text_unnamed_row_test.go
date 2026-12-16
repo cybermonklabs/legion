@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	askswire "github.com/sjawhar/envoy/dispatchwire/asks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -142,8 +143,8 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
 		}
-		if vary := response.Header().Values("Vary"); !slices.Contains(vary, contracts.DispatchAsksHeader) {
-			t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, vary, contracts.DispatchAsksHeader)
+		if vary := response.Header().Values("Vary"); !slices.Contains(vary, askswire.DispatchAsksHeader) {
+			t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, vary, askswire.DispatchAsksHeader)
 		}
 		if !strings.Contains(path, "slug=") {
 			return decodeBody[servedText](t, response)

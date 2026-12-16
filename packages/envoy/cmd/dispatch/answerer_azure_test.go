@@ -9,9 +9,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
@@ -154,9 +155,9 @@ func TestNewAnswererOnAzureBesideABedrockEmbedderSignsInAtTheConfiguredScope(t *
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			if ending != contracts.GoingEventEnd {
+			if ending != dispatchwire.GoingEventEnd {
 				t.Fatalf("the run ended %s (%v), want %s: the sign-in and the call it signs both went through",
-					ending, frames, contracts.GoingEventEnd)
+					ending, frames, dispatchwire.GoingEventEnd)
 			}
 
 			if scope := authority.exchange(t, 0).Get("scope"); scope != azureChatScope {

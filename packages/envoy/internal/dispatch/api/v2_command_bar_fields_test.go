@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -133,7 +135,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 
 // GET /api/v2/going-actions serves an argument's bounds as its tool's spec states them, min
 // and max, the ones GET /api/v1/going/catalogue serves: dispatch_issue_update's labels_add holds
-// at most contracts.MaxIssueLabels labels, each 1 to contracts.IssueLabelMax characters, the
+// at most issueswire.MaxIssueLabels labels, each 1 to issueswire.IssueLabelMax characters, the
 // bounds PATCH /api/v2/issues/{key} enforces, and its route argument, which states none, carries
 // neither.
 func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
@@ -164,10 +166,10 @@ func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 		return *value
 	}
 	labels := argument(request, "labels_add")
-	if bound(labels.Min) != -1 || bound(labels.Max) != contracts.MaxIssueLabels || labels.Item == nil ||
-		bound(labels.Item.Min) != 1 || bound(labels.Item.Max) != contracts.IssueLabelMax {
+	if bound(labels.Min) != -1 || bound(labels.Max) != issueswire.MaxIssueLabels || labels.Item == nil ||
+		bound(labels.Item.Min) != 1 || bound(labels.Item.Max) != issueswire.IssueLabelMax {
 		t.Fatalf("labels_add carries min %v and max %v, each label %+v; want max %d, each label 1 to %d",
-			labels.Min, labels.Max, labels.Item, contracts.MaxIssueLabels, contracts.IssueLabelMax)
+			labels.Min, labels.Max, labels.Item, issueswire.MaxIssueLabels, issueswire.IssueLabelMax)
 	}
 	if route := argument(request, "route"); route.Min != nil || route.Max != nil {
 		t.Errorf("route, which states no bound, carries min %v and max %v, want neither", route.Min, route.Max)

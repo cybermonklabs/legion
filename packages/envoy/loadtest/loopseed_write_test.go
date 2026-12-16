@@ -20,9 +20,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -97,7 +98,7 @@ func loopStubRoute(r *http.Request) string {
 
 func (s *loopStub) serve(w http.ResponseWriter, r *http.Request) {
 	route := loopStubRoute(r)
-	key := r.Header.Get(contracts.IdempotencyKeyHeader)
+	key := r.Header.Get(dispatchwire.IdempotencyKeyHeader)
 	var body map[string]any
 	if s.quiet {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -293,7 +294,7 @@ func loopTestWriter(t *testing.T, p *loopPlan, stub *loopStub, ids loopIDMap) *l
 // --- the keys --------------------------------------------------------------------------------
 
 // TestLoopSeedWriteKeyShape: every key a run mints is a whole idempotency key Dispatch accepts
-// (contracts.IdempotencyKeyPattern, IdempotencyKeyMax), names the plan that minted it, and is one
+// (dispatchwire.IdempotencyKeyPattern, IdempotencyKeyMax), names the plan that minted it, and is one
 // object's own.
 func TestLoopSeedWriteKeyShape(t *testing.T) {
 	p := loopTestPlanOf(t, 7, loopTestRows(), map[int]int{0: 3})
@@ -301,7 +302,7 @@ func TestLoopSeedWriteKeyShape(t *testing.T) {
 	if want := p.SourceSHA256 + ".7"; planID != want {
 		t.Fatalf("plan id %q, want %q: the source checksum and the seed", planID, want)
 	}
-	whole := regexp.MustCompile(contracts.IdempotencyKeyPattern)
+	whole := regexp.MustCompile(dispatchwire.IdempotencyKeyPattern)
 	paths := []string{loopKindProject, loopIssuePath(3), loopPartPath(3, 2), loopThreadPath(3, 2, 41),
 		loopReplyPath(3, 2, 41, 1), loopResolvePath(3, 2, 41), loopPagePath(3, 9), loopIndexPath(3)}
 	seen := map[string]bool{}
@@ -311,7 +312,7 @@ func TestLoopSeedWriteKeyShape(t *testing.T) {
 			t.Errorf("key %q does not name the plan", key)
 		}
 		if !whole.MatchString(key) {
-			t.Errorf("key %q is not a whole idempotency key (%s)", key, contracts.IdempotencyKeyPattern)
+			t.Errorf("key %q is not a whole idempotency key (%s)", key, dispatchwire.IdempotencyKeyPattern)
 		}
 		if seen[key] {
 			t.Errorf("key %q is minted for two objects", key)
@@ -327,7 +328,7 @@ func TestLoopSeedWriteKeyShape(t *testing.T) {
 	if err := loopKeyFits(loopPlanned(t), loopPlanID(loopPlanned(t))); err != nil {
 		t.Errorf("the embedded source file's plan mints a key Dispatch would refuse: %v", err)
 	}
-	if err := loopKeyFits(p, strings.Repeat("c", contracts.IdempotencyKeyMax)); err == nil {
+	if err := loopKeyFits(p, strings.Repeat("c", dispatchwire.IdempotencyKeyMax)); err == nil {
 		t.Error("a plan whose keys are too long was not refused")
 	}
 }
@@ -821,7 +822,7 @@ func TestLoopSeedWriteLandedWrites(t *testing.T) {
 			stub.list(w, r)
 			return
 		}
-		key := r.Header.Get(contracts.IdempotencyKeyHeader)
+		key := r.Header.Get(dispatchwire.IdempotencyKeyHeader)
 		if !notKept[key] && !committed[key] {
 			stub.serve(w, r)
 			return
@@ -830,13 +831,13 @@ func TestLoopSeedWriteLandedWrites(t *testing.T) {
 		made := httptest.NewRecorder()
 		stub.serve(made, r)
 		if notKept[key] {
-			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			w.Header().Set(dispatchwire.IdempotencyReplayedHeader, "?1")
 			w.WriteHeader(made.Code)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "not kept", "code": contracts.IdempotencyAnswerNotKept})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "not kept", "code": dispatchwire.IdempotencyAnswerNotKept})
 			return
 		}
 		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": contracts.IdempotencyKeyCommitted})
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": dispatchwire.IdempotencyKeyCommitted})
 	}))
 	defer srv.Close()
 	ids := newLoopMemIDs()

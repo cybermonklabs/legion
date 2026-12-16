@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -31,7 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"for any other write of the priority in flight and compares against what that one wrote. A body with no "+
 			"expected writes over whatever is stored. Answers the priority and appends priority.updated. A "+
 			"credential scoped to one project is refused. 404 PRIORITY_NOT_FOUND for an id no priority carries, or "+
-			"one whose priority is gone.", contracts.IssueTitleMax, priorityChangedQuoteMax),
+			"one whose priority is gone.", issueswire.IssueTitleMax, priorityChangedQuoteMax),
 		Handler:  s.patchPriorityV2,
 		Resource: "priorities", Kind: kindItem, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},

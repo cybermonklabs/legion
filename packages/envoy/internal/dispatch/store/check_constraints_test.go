@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -153,7 +155,7 @@ var checkKinds = map[string]checkClass{
 	"deploys.deploys_generation_check":                     testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"deploys.deploys_image_digest_check":                   testedIn("api.deployImageDigest", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"github_read_attempts.github_read_attempts_cause_fits": testedBy("githubreads.Cause", causeLengthRows),
-	"handoffs.handoffs_phase_check":                        testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
+	"handoffs.handoffs_phase_check":                        testedBy("legionwire.HandoffPhasePattern", handoffPhaseRows),
 	"issues.issues_priority_check":                         testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
 	"merge_bot_run_causes.merge_bot_run_causes_check":      testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
 	"message_deliveries.message_deliveries_command_outcome_check": {
@@ -163,7 +165,7 @@ var checkKinds = map[string]checkClass{
 	},
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
-	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
+	"projects.projects_key_check":                              testedBy("projectswire.ProjectKeyPattern", projectKeyRows),
 	"spec_check_results.spec_check_results_commit_sha_check":   testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
 	"spec_check_results.spec_check_results_attempt_check":      testedBy("oauthwire.ParseCIRun", ciRunNumberRows("attempt")),
 	"spec_check_results.spec_check_results_check_run_id_check": testedBy("oauthwire.ParseCIRun", ciRunNumberRows("check_run_id")),
@@ -517,12 +519,12 @@ func groupNameRows() []storetest.CheckRow {
 }
 
 func projectKeyRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
+	return storetest.StringCheckRows("key", regexp.MustCompile(projectswire.ProjectKeyPattern).MatchString,
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
 }
 
 func handoffPhaseRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("phase", regexp.MustCompile(contracts.HandoffPhasePattern).MatchString,
+	return storetest.StringCheckRows("phase", regexp.MustCompile(legionwire.HandoffPhasePattern).MatchString,
 		"", "a", "a2-b", strings.Repeat("a", 32), strings.Repeat("a", 33), "-a", "1a", "A", "a_b", "a\n")
 }
 

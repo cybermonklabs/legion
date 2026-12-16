@@ -8,9 +8,10 @@ import (
 	"net/http"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -94,7 +95,7 @@ var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, search
 // a wrong number of vectors), the three of searchFallbackReason; and the meaning statement ended by
 // its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
 // hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
-// last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
+// last is the answer's own word for it (searchwire.SearchDegradedMeaningTimeout), so the record and
 // the answer name it alike. An interactive search that found no meaning slot free within its wait
 // answers by keywords too (runKeywordBusy), and its record holds no reason: search_records checks
 // this column against these five, and the record names that fallback by its shape alone
@@ -104,7 +105,7 @@ const (
 	searchFallbackEmbedTimeout   = "embed_timeout"
 	searchFallbackEmbedCancelled = "embed_cancelled"
 	searchFallbackEmbedFailed    = "embed_failed"
-	searchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
+	searchFallbackMeaningTimeout = searchwire.SearchDegradedMeaningTimeout
 )
 
 // SearchRecordFallbackReasons are the reasons the search writer records for a keyword fallback.
@@ -216,7 +217,7 @@ type searchTrace struct {
 	// Origin and stores nothing (storeSearchRecord).
 	origin searchorigin.Origin
 	words  string
-	// wordsCut says the record keeps only the first contracts.SearchQueryMax units of the words
+	// wordsCut says the record keeps only the first searchwire.SearchQueryMax units of the words
 	// (searchRecordWords).
 	wordsCut     bool
 	filters      searchRecordFilters
@@ -307,17 +308,17 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 // replaced by U+FFFD), as the origin keeps its caller id and client (searchorigin), and such a
 // search, whatever it answers, stores its record.
 //
-// It keeps the first contracts.SearchQueryMax UTF-16 units of them, whole characters alone
+// It keeps the first searchwire.SearchQueryMax UTF-16 units of them, whole characters alone
 // (text.HeadUnits16), and answers true where that left some out. A route's words are never
 // longer, since the route refuses longer ones, but an answerer search's can be: a question holds
-// up to contracts.GoingWordsMax units, and the model's later queries have no bound. The cut keeps
+// up to goingwire.GoingWordsMax units, and the model's later queries have no bound. The cut keeps
 // every record within its 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes) and
 // changes nothing the search ran or answered.
 //
 // The words are kept with line feeds alone (pmdoc.LineFeeds), as every text a write stores is,
 // before they are cut, so the cut counts the text the record keeps.
 func searchRecordWords(written string) (words string, cut bool) {
-	return text.HeadUnits16(pmdoc.LineFeeds(text.StorableReplacement(written)), contracts.SearchQueryMax)
+	return text.HeadUnits16(pmdoc.LineFeeds(text.StorableReplacement(written)), searchwire.SearchQueryMax)
 }
 
 // searchStepClock times one step of a search from its start (searchTrace.start) to its end.

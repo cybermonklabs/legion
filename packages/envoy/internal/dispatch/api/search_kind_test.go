@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -84,8 +85,8 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	corpus := seedKindSearchCorpus(t, handler, "KIND", "Astrolabe survey")
 
 	every := searchResponse(t, handler, "q=astrolabe")
-	if every.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-		t.Fatalf("Degraded = %q, want %q: no embedder is configured", every.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+	if every.Degraded != searchwire.SearchDegradedEmbedderUnavailable {
+		t.Fatalf("Degraded = %q, want %q: no embedder is configured", every.Degraded, searchwire.SearchDegradedEmbedderUnavailable)
 	}
 	wantEvery := []string{"ask", "comment", "document", "issue", "message"}
 	if !slices.Equal(kindsPresent(every.Results), wantEvery) || every.Total != 5 || every.Reachable != 5 {

@@ -470,7 +470,7 @@ func storeKinds() []StoreKind {
 		// at, an hour after it was asked (api's goRunGone, through graphstore.WriteState).
 		Name: "interaction", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 10 * sizingWindowDays,
 		Driver: "assumed at 10 runs a day, since production writes no interaction before this release and" +
-			" going_requests holds a run for an hour alone (contracts.GoingRequestTTL): the release before" +
+			" going_requests holds a run for an hour alone (goingwire.GoingRequestTTL): the release before" +
 			" deletes it then, and this release's sweep states its node gone and removes its row, so no table" +
 			" of the database the sizing reads holds the window's runs: its node, its visibility and state, at" +
 			" most its project, its words, ends_at and source values, its authored_by, at most two aliases of" +

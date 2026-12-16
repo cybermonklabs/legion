@@ -129,6 +129,9 @@ env:
     packages/envoy/cipheraddr/ packages/envoy/cipherclient/
     packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
+    packages/envoy/dispatchwire/
+    packages/envoy/dispatchwire/blocks/ packages/envoy/dispatchwire/checks/ packages/envoy/dispatchwire/events/
+    packages/envoy/dispatchwire/graph/ packages/envoy/dispatchwire/identity/ packages/envoy/dispatchwire/projects/
     packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
     packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
     packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/

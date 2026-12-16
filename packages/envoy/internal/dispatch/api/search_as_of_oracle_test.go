@@ -27,9 +27,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -695,7 +697,7 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 	pages := cutRoutedPages(t, database, search.routes, cut, search.live, search.main, search.query, label)
 	for _, page := range pages {
 		cutStageHolds(t, label+" "+page.stage, cutResponseRows(t, page.head), cutResponseRows(t, page.main))
-		cutStageHolds(t, label+" "+page.stage+" "+contracts.DispatchAsOfAbsentHeader,
+		cutStageHolds(t, label+" "+page.stage+" "+dispatchwire.DispatchAsOfAbsentHeader,
 			[]string{page.absent}, []string{page.expectedAbsent})
 	}
 	whole, mainWhole := cutReadResponse(t, database, cutUnpaged(t, search.live), 0), cutReadResponse(t, database, cutUnpaged(t, search.main), 0)
@@ -829,11 +831,11 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	}
 }
 
-// cutWalkLimit is the window limit of the arm of kind: contracts.SearchKindDepth for the issue arm,
+// cutWalkLimit is the window limit of the arm of kind: searchwire.SearchKindDepth for the issue arm,
 // its $7, and searchWindowCandidates for every other arm (searchWindowLimit).
 func cutWalkLimit(kind string) int {
 	if kind == "issue" {
-		return contracts.SearchKindDepth
+		return searchwire.SearchKindDepth
 	}
 	return searchWindowCandidates
 }
@@ -841,7 +843,7 @@ func cutWalkLimit(kind string) int {
 // The positions of the arguments of a meaning statement these tests read
 // (searchMeaningQueryArguments): of searchQueryBase's, the project ($2), the page's limit ($3), the
 // offset ($6) and the depth of each kind's list and of the issue arm's limit ($7,
-// contracts.SearchKindDepth); then the query's vector ($9) and the model ($11).
+// searchwire.SearchKindDepth); then the query's vector ($9) and the model ($11).
 const (
 	cutArgProject = 1
 	cutArgLimit   = 2
@@ -1246,12 +1248,12 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 			answer = answered
 			return ""
 		})
-	if answer.Degraded != contracts.SearchDegradedMeaningTimeout {
-		t.Fatalf("%s control routed page at offset 0: answered degraded %q, want %q", label, answer.Degraded, contracts.SearchDegradedMeaningTimeout)
+	if answer.Degraded != searchwire.SearchDegradedMeaningTimeout {
+		t.Fatalf("%s control routed page at offset 0: answered degraded %q, want %q", label, answer.Degraded, searchwire.SearchDegradedMeaningTimeout)
 	}
 	problem := cutRoutedPageCheck(0)(answer)
-	if !strings.Contains(problem, contracts.SearchDegradedMeaningTimeout) {
-		t.Fatalf("%s control routed page at offset 0: cutRoutedPageCheck = %q, want it to report %q", label, problem, contracts.SearchDegradedMeaningTimeout)
+	if !strings.Contains(problem, searchwire.SearchDegradedMeaningTimeout) {
+		t.Fatalf("%s control routed page at offset 0: cutRoutedPageCheck = %q, want it to report %q", label, problem, searchwire.SearchDegradedMeaningTimeout)
 	}
 	t.Logf("%s control routed page at offset 0: cutRoutedPageCheck found %s", label, problem)
 	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
@@ -1298,7 +1300,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 			mainRows = cutReadResponse(t, database, cutEveryRow(explaintest.Statement{SQL: main.SQL, Args: routed.Args}), 0)
 		}
 		page.main = cutPageOf(mainRows, offset)
-		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)
+		page.absent = capture.last.Header().Get(dispatchwire.DispatchAsOfAbsentHeader)
 		page.expectedAbsent = cutExpectedAbsent(t, routes.served, cut, page.main)
 		if !slices.Equal(cutIdentities(answered), cutIdentities(page.head)) || answered.Total != page.head.Total || answered.Reachable != page.head.Reachable {
 			t.Errorf("%s %s: the rows the routed statement answered give %q, total %d, reachable %d, not the routed answer's %q, total %d, reachable %d",
@@ -1382,7 +1384,7 @@ func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaym
 		}
 	}
 	answer.WriteHeader(http.StatusOK)
-	return answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
+	return answer.Header().Get(dispatchwire.DispatchAsOfAbsentHeader)
 }
 
 // cutReadResponse runs statement under the meaning scan's settings and reads its rows through the

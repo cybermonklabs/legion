@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -612,7 +613,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 	word := meaningDocumentDateWord
 	related := func(project string, excluding bool) []any {
 		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
+			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, searchwire.SearchKindDepth, searchFusionK},
 			[]any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()},
 			[]any{[]string{word}, []float64{2.5}})
 		if excluding {

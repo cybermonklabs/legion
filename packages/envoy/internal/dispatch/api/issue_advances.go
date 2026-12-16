@@ -19,9 +19,10 @@ import (
 	"slices"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -32,8 +33,8 @@ import (
 // relations alone: inheritance is read-side, so counting what an issue inherits would let an
 // issue five deep pass the cap without writing anything.
 func normalizeIssueAdvances(ids []string) ([]string, error) {
-	if len(ids) > contracts.MaxIssueAdvances {
-		return nil, countExceededError(apicode.AdvancesInput, "advances", len(ids), contracts.MaxIssueAdvances)
+	if len(ids) > issueswire.MaxIssueAdvances {
+		return nil, countExceededError(apicode.AdvancesInput, "advances", len(ids), issueswire.MaxIssueAdvances)
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids), nil

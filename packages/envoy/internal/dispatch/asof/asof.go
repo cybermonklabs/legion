@@ -63,7 +63,7 @@ func (c Cut) Time() time.Time { return c.t }
 
 // String is the cut in RFC 3339 with six fractional digits in UTC, such as
 // 2026-11-10T00:00:00.000000Z. It is the value of the Dispatch-As-Of header
-// (contracts.DispatchAsOfHeader).
+// (dispatchwire.DispatchAsOfHeader).
 func (c Cut) String() string { return c.t.Format(cutLayout) }
 
 // Literal is the cut as a PostgreSQL timestamptz literal, such as
@@ -72,7 +72,7 @@ func (c Cut) String() string { return c.t.Format(cutLayout) }
 func (c Cut) Literal() string { return "'" + c.String() + "'::timestamptz" }
 
 // InvalidError is an as_of that ParseCut cannot read. The gate answers it with 400
-// contracts.DispatchInvalidAsOf.
+// dispatchwire.DispatchInvalidAsOf.
 type InvalidError struct {
 	// Value is the as_of as the request sent it.
 	Value string

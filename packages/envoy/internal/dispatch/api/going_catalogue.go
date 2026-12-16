@@ -45,6 +45,8 @@ import (
 	"strconv"
 	"strings"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -935,7 +937,7 @@ type GoingCaller struct {
 	// empty, and the rows needing one are passed over.
 	Session string
 	// Run is the run of the command bar the caller acts for, the id its POST answered, which Do
-	// names in contracts.GoingRunHeader on every write it makes, so each node the write creates or
+	// names in goingwire.GoingRunHeader on every write it makes, so each node the write creates or
 	// changes carries a changed_by_run tuple to that run's interaction. A caller acting for no run
 	// leaves it empty, and no header is sent. Nothing in this package builds a caller: the loop
 	// that chooses an action, which would set it, is not here.
@@ -1042,7 +1044,7 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if c.Run != "" {
-		request.Header.Set(contracts.GoingRunHeader, c.Run)
+		request.Header.Set(goingwire.GoingRunHeader, c.Run)
 	}
 	return c.Doer.Do(request)
 }

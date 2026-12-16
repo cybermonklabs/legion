@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -17,7 +18,7 @@ var _ = declareRoute(routeDecl{
 		"time and correction ID, separated by a comma. The ID breaks a tie. An invalid position or an after "+
 		"above the log’s newest correction returns 400 POSITION_INVALID. A missing comment returns 404 "+
 		"COMMENT_NOT_FOUND.",
-		contracts.PostHistoryPageLimit,
+		postswire.PostHistoryPageLimit,
 	),
 	Handler:   (*server).getCommentHistory,
 	Successor: successorIs(http.MethodGet, "/comments/{id}/corrections"),

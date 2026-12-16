@@ -21,7 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -99,8 +100,8 @@ func wantCreated(t *testing.T, what string, response *httptest.ResponseRecorder)
 // wantUnsettled fails the test unless response is 503 CHECK_STATES_UNSETTLED.
 func wantUnsettled(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != contracts.CheckStatesUnsettled {
-		t.Fatalf("%s: status=%d body=%s, want 503 %s", what, response.Code, response.Body.String(), contracts.CheckStatesUnsettled)
+	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != dispatchwire.CheckStatesUnsettled {
+		t.Fatalf("%s: status=%d body=%s, want 503 %s", what, response.Code, response.Body.String(), dispatchwire.CheckStatesUnsettled)
 	}
 }
 
@@ -372,7 +373,7 @@ func TestKeyedTestHandoffStores503CheckStatesUnsettledAndNeverReRunsOnRetry(t *t
 
 		first := write(key)
 		wantUnsettled(t, "the first write under the key, the settler stopped", first)
-		if echoed := first.Header().Get(contracts.IdempotencyKeyHeader); echoed != key || replayed(first) {
+		if echoed := first.Header().Get(dispatchwire.IdempotencyKeyHeader); echoed != key || replayed(first) {
 			t.Fatalf("the refusal names the key %q and replayed=%v, want %q and a fresh answer", echoed, replayed(first), key)
 		}
 		var stored *int
@@ -410,7 +411,7 @@ func TestKeyedTestHandoffStores503CheckStatesUnsettledAndNeverReRunsOnRetry(t *t
 			code string
 			kept bool
 		}{
-			{contracts.CheckStatesUnsettled, true},
+			{dispatchwire.CheckStatesUnsettled, true},
 			{"DATABASE_UNAVAILABLE", false},
 		} {
 			rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {

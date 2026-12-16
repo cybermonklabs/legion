@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1193,7 +1195,7 @@ type SearchIssue struct {
 
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
 // were given: Operators names the operator forms the query was read as using
-// (contracts.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
+// (searchwire.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
 // wrote none. A caller showing a person what was done with their words reads it rather than
 // parsing them again. Mirrors contracts' SearchQueryReading.
 //
@@ -1623,7 +1625,7 @@ type Artifact struct {
 	// longer stands, while its row, its versions and its address stay readable. No JSON body
 	// carries it, since a client of a release before reads an artifact strictly: a read of the one
 	// document answers it in the Dispatch-Document-Retired header
-	// (contracts.DispatchDocumentRetiredHeader).
+	// (documentswire.DispatchDocumentRetiredHeader).
 	Retired  bool      `json:"-"`
 	Versions []Version `json:"versions"`
 	// Approval is the document's approval as of its latest version, derived from
@@ -2263,11 +2265,11 @@ type CheckStateChangedEventPayload struct {
 	Results         []string `json:"results"`
 	// CICase is the `ci.case` of a check CI proves at this head ("not_completed" while its run
 	// goes on), "" for every other check: a case where the job ended
-	// (contracts.CheckCICaseJobRecorded, or a conclusion cievidence.Conclusion.Ended takes) or one
-	// of contracts.CheckCICasesNotEnded, the list @legion/contracts' schema closes `ci_case` to. A
+	// (checkswire.CheckCICaseJobRecorded, or a conclusion cievidence.Conclusion.Ended takes) or one
+	// of checkswire.CheckCICasesNotEnded, the list @legion/contracts' schema closes `ci_case` to. A
 	// struct tag cannot name a constant, so the tag spells the list out, and
 	// TestTheCICaseTagIsContractsList holds it to CHECK_CI_CASES_ENDED of packages/contracts and
-	// contracts.CheckCICasesNotEnded, in their order.
+	// checkswire.CheckCICasesNotEnded, in their order.
 	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started"`
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
@@ -3606,7 +3608,7 @@ func mentionLaterAttemptSQL(row, condition string) string {
 // of its (comment, target) stands in its place: every later attempt failed, or there is none. A
 // retry from the card opens a later attempt beside this one, and a retry recorded failed is an
 // outcome unknown rather than one that delivered nothing: a receipt timeout says the message may
-// already have been delivered (contracts.ReceiptTimeoutCause), and a reply callback can fail an
+// already have been delivered (deployswire.ReceiptTimeoutCause), and a reply callback can fail an
 // attempt whose frame the session plainly received (replyComment in internal/dispatch/api). The
 // mention is this attempt's to send again all the same - the sweep owes it
 // (OwedMentionAttemptSQL), a sender bound to it sends it, and the outbox waits on it as the
@@ -4136,9 +4138,9 @@ type ChangedReference struct {
 }
 
 // EventBody is the body an event carries and whether that is only its first part. A body is
-// bounded block by block now (itemblocks.Check, contracts.DispatchBlockUnits on each block and
-// contracts.DispatchItemBlocks on how many blocks it holds), so one body can be far longer than
-// any single NATS payload: an event carries the first contracts.DispatchEventBodyMax UTF-16
+// bounded block by block now (itemblocks.Check, blockswire.DispatchBlockUnits on each block and
+// blockswire.DispatchItemBlocks on how many blocks it holds), so one body can be far longer than
+// any single NATS payload: an event carries the first eventswire.DispatchEventBodyMax UTF-16
 // units of it and says so, and every reader gets the rest from the server by reading the item
 // itself (GET /api/v1/comments/{id} or GET /api/v2/comments/{id}, GET /api/v1/messages/{id} or GET
 // /api/v2/messages/{id}).
@@ -4150,7 +4152,7 @@ type ChangedReference struct {
 // is a surrogate pair is carried whole or not at all, and a byte that is not valid UTF-8 reads as
 // U+FFFD and counts as the one unit the JSON encoder writes for it.
 func EventBody(body string) (string, bool) {
-	head, cut := text.HeadUnits16(body, contracts.DispatchEventBodyMax)
+	head, cut := text.HeadUnits16(body, eventswire.DispatchEventBodyMax)
 	if !cut {
 		return body, false
 	}

@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -97,8 +98,8 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	answer := process.send(t, http.MethodGet, search, "", asUser(dispatchTestLogin))
 	var degraded struct{ Degraded string }
 	_ = json.Unmarshal(answer.body, &degraded)
-	if answer.status != http.StatusOK || degraded.Degraded != contracts.SearchDegradedIndexesBuilding {
-		t.Fatalf("GET %s while the key holds the build off answered %d %s; want 200 marked degraded %s", search, answer.status, answer.body, contracts.SearchDegradedIndexesBuilding)
+	if answer.status != http.StatusOK || degraded.Degraded != searchwire.SearchDegradedIndexesBuilding {
+		t.Fatalf("GET %s while the key holds the build off answered %d %s; want 200 marked degraded %s", search, answer.status, answer.body, searchwire.SearchDegradedIndexesBuilding)
 	}
 	requireBootSearchIndexesReady(t, database, false, "while the key holds the build off")
 	var freed bool

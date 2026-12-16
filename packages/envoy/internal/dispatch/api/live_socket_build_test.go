@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"log/slog"
 	"net/http"
@@ -9,9 +10,10 @@ import (
 	"testing"
 	"time"
 
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
+
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -58,18 +60,18 @@ func stoppedHalfway(gone func(t *testing.T, database *store.Store, instance stri
 }
 
 // liveSocketOfBuild is the rig's /ws/live address naming build as a page's socket names its own
-// (contracts.LiveSocketWebBuildParam), or naming none when build is empty.
+// (dispatchwire.LiveSocketWebBuildParam), or naming none when build is empty.
 func liveSocketOfBuild(rig *liveSocketRig, build string) string {
 	if build == "" {
 		return rig.url
 	}
-	return rig.url + "?" + url.Values{contracts.LiveSocketWebBuildParam: {build}}.Encode()
+	return rig.url + "?" + url.Values{dispatchwire.LiveSocketWebBuildParam: {build}}.Encode()
 }
 
 // A page names its build on its live socket's upgrade. Once the fleet has served one build alone
 // for an hour, a page of another build is told that its build is retired: Dispatch accepts the
 // upgrade, so the page reads the close code, and closes the socket at once with
-// contracts.LiveSocketBuildRetiredClose, which the page turns into Reload.
+// livewire.LiveSocketBuildRetiredClose, which the page turns into Reload.
 func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -78,9 +80,9 @@ func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 	client := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfBuild(rig, "/assets/index-old.js"), asUser("alice")).
 		servedBy(rig.database).read()
 	closed := client.closeError(t)
-	if closed.Code != contracts.LiveSocketBuildRetiredClose || closed.Text != "build retired" {
+	if closed.Code != livewire.LiveSocketBuildRetiredClose || closed.Text != "build retired" {
 		t.Fatalf("the socket of a retired build closed with %d %q, want %d \"build retired\"",
-			closed.Code, closed.Text, contracts.LiveSocketBuildRetiredClose)
+			closed.Code, closed.Text, livewire.LiveSocketBuildRetiredClose)
 	}
 	rig.sockets(t, 0)
 }
@@ -138,8 +140,8 @@ func TestARetiredSocketsLineNamesItsOwnBuild(t *testing.T) {
 
 	client := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfBuild(rig, "/assets/index-old.js"), asUser("alice")).
 		servedBy(rig.database).read()
-	if closed := client.closeError(t); closed.Code != contracts.LiveSocketBuildRetiredClose {
-		t.Fatalf("the socket of a retired build closed with %d %q, want %d", closed.Code, closed.Text, contracts.LiveSocketBuildRetiredClose)
+	if closed := client.closeError(t); closed.Code != livewire.LiveSocketBuildRetiredClose {
+		t.Fatalf("the socket of a retired build closed with %d %q, want %d", closed.Code, closed.Text, livewire.LiveSocketBuildRetiredClose)
 	}
 	lines := retiredLines()
 	if len(lines) != 1 {

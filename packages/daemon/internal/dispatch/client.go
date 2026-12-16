@@ -997,7 +997,7 @@ const eventPageLimit = 200
 
 // MessageBodiesSince reads newest-first issue events until the bounded outbox recovery window.
 // Message bodies are carried by message.created events, which hold at most the first part of a
-// long body (contracts.DispatchEventBodyMax) and say so with body_truncated; the whole of such a
+// long body (eventswire.DispatchEventBodyMax) and say so with body_truncated; the whole of such a
 // body is read from GET /api/v1/issues/{key}/messages/{id}, since the outbox's marker closes a
 // body and the cut would drop it. A message its author deleted keeps its message.created event,
 // whose every read carries deleted_at and no body: it is no notice the outbox posted, so the read

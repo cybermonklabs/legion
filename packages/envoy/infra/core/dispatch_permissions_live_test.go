@@ -3,6 +3,7 @@
 package core_test
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -20,6 +21,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
@@ -109,7 +113,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				// frames that is refused. (A delivery-events consumer it creates can still deliver
 				// any payload onto them, and its _INBOX.> subscription receives every reply on the
 				// server, so the refusal narrows nothing of the seed's reach.)
-				frames := contracts.AgentStreamFramesSubject(dispatchSessionID)
+				frames := agentswire.AgentStreamFramesSubject(dispatchSessionID)
 				require.NoError(t, live.dispatchConn.Publish(frames, []byte(`{"v":1,"kind":"message","seq":2}`)))
 				requireViolation(t, live.dispatchConn, live.dispatchErrs, `Publish to "`+frames+`"`)
 
@@ -447,7 +451,7 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 // so this is the reach a session really has.
 func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 	t.Helper()
-	control, err := session.SubscribeSync(contracts.AgentStreamControlSubject(dispatchSessionID))
+	control, err := session.SubscribeSync(agentswire.AgentStreamControlSubject(dispatchSessionID))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = control.Unsubscribe() })
 	require.NoError(t, session.Flush())
@@ -455,7 +459,7 @@ func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 	jar := signInDispatchPerson(t, port)
 
 	dialer := websocket.Dialer{Jar: jar, HandshakeTimeout: 10 * time.Second}
-	socket, _, err := dialer.DialContext(t.Context(), "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil)
+	socket, _, err := dialer.DialContext(t.Context(), "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live?"+dispatchwire.LiveSocketWebBuildParam+"=dev", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = socket.Close() })
 	require.NoError(t, socket.SetReadDeadline(time.Now().Add(10*time.Second)))
@@ -473,7 +477,7 @@ func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 	requireAgentFrame(t, socket, "responder", `{"v":1,"responding":true}`)
 
 	frame := `{"v":1,"kind":"message","seq":1}`
-	require.NoError(t, session.Publish(contracts.AgentStreamFramesSubject(dispatchSessionID), []byte(frame)))
+	require.NoError(t, session.Publish(agentswire.AgentStreamFramesSubject(dispatchSessionID), []byte(frame)))
 	require.NoError(t, session.Flush())
 	requireAgentFrame(t, socket, "frame", frame)
 }

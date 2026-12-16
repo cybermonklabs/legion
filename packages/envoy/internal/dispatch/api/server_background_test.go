@@ -6,7 +6,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -37,7 +38,7 @@ func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 			defer close(waited)
 			served.waitBackground()
 		}()
-		testwait.Idle(t, contracts.IdempotencyRunLimit+keyedBookkeeping, "a keyed handler's run past its client is detached work that "+
+		testwait.Idle(t, dispatchwire.IdempotencyRunLimit+keyedBookkeeping, "a keyed handler's run past its client is detached work that "+
 			"IdempotencyRunLimit ends, and the release of its key after that limit runs up to keyedBookkeeping more "+
 			"(keyedWrites, releaseRequestKey): a background wait that gave up at a bound of its own inside that span "+
 			"would return under a run still inside its limits, and shutdown would close the pool under it")

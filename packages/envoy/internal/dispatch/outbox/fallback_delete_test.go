@@ -8,9 +8,10 @@ import (
 	"sync"
 	"testing"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,7 +93,7 @@ func deleteOfTheComment(t *testing.T, database *store.Store, commentID string, d
 	defer tx.Rollback(ctx)
 	failure := "the listener refused the send"
 	if deletes {
-		failure = contracts.DeletedPostDeliveryError
+		failure = postswire.DeletedPostDeliveryError
 	}
 	if tag, err := tx.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $2, claimed_at = now()

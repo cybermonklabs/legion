@@ -121,6 +121,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/dispatchwire/going",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",

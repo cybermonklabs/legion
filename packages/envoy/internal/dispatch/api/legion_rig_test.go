@@ -13,8 +13,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -113,9 +114,9 @@ func newLegionStatusRigOn(t *testing.T, serving testServerOptions) *legionStatus
 		{name: "a personal token holding person", send: bearer(personalTokenHolding(t, rig.database, model.ScopePerson), sessionActor())},
 		{name: legionPersonScopedToken, send: broker("a-person-scoped-token", personScoped)},
 		{name: legionDaemonToken, send: broker("the-daemon-token", liveDaemonToken(caller.jkt))},
-		{name: "a read-only broker token", verdict: legionRefusedFirst, code: contracts.DispatchReadOnlyToken,
+		{name: "a read-only broker token", verdict: legionRefusedFirst, code: dispatchwire.DispatchReadOnlyToken,
 			send: broker("a-read-only-token", readOnlyToken(caller.jkt))},
-		{name: "the broker token of a machine nobody signed in on", verdict: legionRefusedFirst, code: contracts.DispatchSignInRequired,
+		{name: "the broker token of a machine nobody signed in on", verdict: legionRefusedFirst, code: dispatchwire.DispatchSignInRequired,
 			send: broker("a-service-token", serviceOnlyToken(caller.jkt))},
 	}
 	return rig

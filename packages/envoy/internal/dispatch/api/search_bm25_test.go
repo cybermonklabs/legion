@@ -15,10 +15,11 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -105,7 +106,7 @@ func TestBM25UsesCurrentOwnerWhenIndexedProjectIsStale(t *testing.T) {
 	}
 }
 
-// Each kind a search asks for keeps its own best contracts.SearchKindDepth matches
+// Each kind a search asks for keeps its own best searchwire.SearchKindDepth matches
 // (searchBM25ReadSQL), however many better matches another kind holds. More comments hold the
 // word, and hold it more often, than the read takes of the two asked kinds together, and one ask
 // holds it once: the ask is still a hit, the one below the comments' best, and the pages reach it.
@@ -115,13 +116,13 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RDEPTH", "Depth survey", "")
-	for i := range 2*contracts.SearchKindDepth + 10 {
+	for i := range 2*searchwire.SearchKindDepth + 10 {
 		searchComment(t, handler, issue.Key, "alice", fmt.Sprintf("orrery orrery orrery %d", i))
 	}
 	ask := createSearchAsk(t, handler, issue.Key, "Where is the manual for the orrery that the calibration team keeps?")
 	query := url.Values{"q": {"orrery"}, "kind": {"comment", "ask"}, "keywords_only": {"true"}, "limit": {strconv.Itoa(searchMaxLimit)}}
 	place, reachable := -1, 0
-	for offset := 0; offset <= contracts.SearchKindDepth && place < 0; offset += searchMaxLimit {
+	for offset := 0; offset <= searchwire.SearchKindDepth && place < 0; offset += searchMaxLimit {
 		query.Set("offset", strconv.Itoa(offset))
 		body := searchResponse(t, handler, query.Encode())
 		reachable = body.Reachable
@@ -129,9 +130,9 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 			place = offset + at
 		}
 	}
-	if place != contracts.SearchKindDepth || reachable != contracts.SearchKindDepth+1 {
+	if place != searchwire.SearchKindDepth || reachable != searchwire.SearchKindDepth+1 {
 		t.Fatalf("the ask stands at %d of %d reachable hits; want it at %d of %d, below the best %d comments, each kind keeping its best",
-			place, reachable, contracts.SearchKindDepth, contracts.SearchKindDepth+1, contracts.SearchKindDepth)
+			place, reachable, searchwire.SearchKindDepth, searchwire.SearchKindDepth+1, searchwire.SearchKindDepth)
 	}
 }
 

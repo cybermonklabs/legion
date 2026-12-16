@@ -11,8 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/contracts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -79,7 +81,7 @@ type minutesAttributeTestCases struct {
 }
 
 // minutesTestCorpus is the written `minutes` values the kind reads and a write may set (Valid),
-// the plain counts outside 1..contracts.MinutesAttributeMax a document may hold, which a read takes
+// the plain counts outside 1..blockswire.MinutesAttributeMax a document may hold, which a read takes
 // and a write keeps but never sets (Held), the counts written with one `m` that only the read of a
 // stored document takes (Stored), and those refused everywhere (Invalid), from the corpus the
 // editor's block-schema.test.ts and manifest-schema.test.ts read too.
@@ -166,7 +168,7 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			// Edit a reloaded Yjs block through the production typed-attribute command, then
 			// send its update to a second reader.
 			reloadedFragment := reloaded.GetXmlFragment("prosemirror")
-			for _, next := range []float64{90, 1, contracts.MinutesAttributeMax} {
+			for _, next := range []float64{90, 1, blockswire.MinutesAttributeMax} {
 				edited, err := SetBlockAttributes(read, "timed-1", map[string]any{"duration": next})
 				if err != nil {
 					t.Fatalf("edit minutes: %v", err)
@@ -201,7 +203,7 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			t.Fatalf("omitted duration rendered as %q: %v", rendered, err)
 		}
 	})
-	for _, value := range []float64{1, 45, contracts.MinutesAttributeMax} {
+	for _, value := range []float64{1, 45, blockswire.MinutesAttributeMax} {
 		t.Run(fmt.Sprintf("default_%.0f", value), func(t *testing.T) {
 			useTestBlockSchema(t, minutesTestSchema(value))
 			tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
@@ -319,10 +321,10 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 			t.Errorf("tree duration %v (%T) = %v; want ErrSchema naming duration", value, value, err)
 		}
 	}
-	// A whole count outside 1..contracts.MinutesAttributeMax is one a document may hold: a tree
+	// A whole count outside 1..blockswire.MinutesAttributeMax is one a document may hold: a tree
 	// holding it is valid and renders it as the plain count, but no default and no write sets it.
 	for _, value := range []any{
-		0.0, math.Copysign(0, -1), float64(contracts.MinutesAttributeMax + 1), int64(contracts.MinutesAttributeMax + 1),
+		0.0, math.Copysign(0, -1), float64(blockswire.MinutesAttributeMax + 1), int64(blockswire.MinutesAttributeMax + 1),
 		int64(0), float64(maxHeldMinutes),
 	} {
 		count, _ := coreNumber(value)
@@ -351,7 +353,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 
 // A document a build stored with a `minutes` value written as ASCII digits followed by one `m`
 // (duration="90m") reads as that many minutes in every read of a stored document
-// (parseStoredTypedAttributeValue), a count outside 1..contracts.MinutesAttributeMax among them
+// (parseStoredTypedAttributeValue), a count outside 1..blockswire.MinutesAttributeMax among them
 // (`0m`, `12000m`), and so does a plain count outside it (duration="12000"), which a document holds
 // once a write left such a count unchanged: the parse (Parse, ParseRendering,
 // ParseRenderingWithBlockIDs, ParseWithSourceStarts, RenderingOutline), a version's source
@@ -456,7 +458,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			blank := crdt.New()
 			blankFragment := blank.GetXmlFragment("prosemirror")
 			err = blank.TransactE(func(txn *crdt.Transaction) error { return Update(txn, blankFragment, live) })
-			if row.Minutes < 1 || row.Minutes > contracts.MinutesAttributeMax {
+			if row.Minutes < 1 || row.Minutes > blockswire.MinutesAttributeMax {
 				refused(t, "the Update of duration "+row.Written+" into a document holding none", err)
 			} else if err != nil {
 				t.Errorf("the Update of duration %q into a document holding none: %v", row.Written, err)
@@ -528,7 +530,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			refused(t, "the write of "+rendering+" over a document holding 45", err)
 			changed := 0.0
 			if row.Minutes == 0 {
-				changed = float64(contracts.MinutesAttributeMax + 1)
+				changed = float64(blockswire.MinutesAttributeMax + 1)
 			}
 			_, err = SetBlockAttributes(live, "timed-1", map[string]any{"duration": changed})
 			refused(t, fmt.Sprintf("changing duration %s to %.0f", count, changed), err)

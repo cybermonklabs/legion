@@ -9,7 +9,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -37,7 +38,7 @@ func readAsAlice[T any](t *testing.T, handler http.Handler, target string) (T, [
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[T](t, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
+	return decodeBody[T](t, response), absentPointers(response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader))
 }
 
 // advanceIDs is the id of each priority that an issue or a listing row advances.

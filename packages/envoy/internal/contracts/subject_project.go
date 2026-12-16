@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 )
 
 // The readers of a message name's project, and of the two forms of the names the rename moves:
@@ -19,7 +21,7 @@ const (
 	keptPrefix      = "notifications.envoy.kept."
 )
 
-var projectKey = regexp.MustCompile(ProjectKeyPattern)
+var projectKey = regexp.MustCompile(projectswire.ProjectKeyPattern)
 
 // isLiteral reports whether token names one value: it is neither empty nor a wildcard.
 func isLiteral(token string) bool {

@@ -22636,7 +22636,7 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
 });
 
 // Dispatch answers at most POST_HISTORY_PAGE_LIMIT rows of a post's history, newest first, the
-// bound its postHistory reads at (contracts.PostHistoryPageLimit, generated from the same
+// bound its postHistory reads at (dispatchwire/posts.PostHistoryPageLimit, generated from the same
 // constant), and this command has no flag that reads the rows before them, so a full page ends
 // with the route that reads them, at the oldest time it printed. A shorter page holds every row
 // and says nothing more.

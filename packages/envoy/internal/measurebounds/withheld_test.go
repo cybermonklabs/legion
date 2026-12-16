@@ -7,10 +7,11 @@ import (
 	"testing"
 	"time"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -151,7 +152,7 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 		const sessionID = "ses_withheld_replay"
 		conn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(conn.Close)
-		responder, err := conn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(m *nats.Msg) { _ = m.Respond([]byte("frame")) })
+		responder, err := conn.Subscribe(agentswire.AgentStreamControlSubject(sessionID), func(m *nats.Msg) { _ = m.Respond([]byte("frame")) })
 		if err != nil {
 			t.Fatalf("subscribe the session: %v", err)
 		}
@@ -165,7 +166,7 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 			t.Fatalf("connect the relay through the hold: %v", err)
 		}
 		t.Cleanup(relay.Close)
-		held := hold.Hold(contracts.AgentStreamControlSubject(sessionID))
+		held := hold.Hold(agentswire.AgentStreamControlSubject(sessionID))
 		// Replay ends with the context its caller gives it, here 2 s; the relay's own bound,
 		// agentStreamReplayTimeout, is the internal/dispatch/api row's.
 		ended(t, "Dispatch's agent-stream replay", 2*time.Second, held, func() error {

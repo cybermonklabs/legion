@@ -12,7 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,7 +26,7 @@ import (
 // queue. The read loop never waits on a subscription: it starts one and returns, and stops one
 // beside itself.
 //
-// The socket holds at most contracts.LiveSocketMaxSubscriptions, of every kind; one more is
+// The socket holds at most livewire.LiveSocketMaxSubscriptions, of every kind; one more is
 // refused TOO_MANY_SUBSCRIPTIONS and starts nothing. A subscribe for a sub the socket holds
 // replaces it, whatever its kind. Every subscription ends when the socket does.
 
@@ -218,9 +219,9 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		return
 	}
 	held := socket.subs[sub]
-	if held == nil && len(socket.subs) >= contracts.LiveSocketMaxSubscriptions {
+	if held == nil && len(socket.subs) >= livewire.LiveSocketMaxSubscriptions {
 		socket.Send(liveRefusal(sub, "TOO_MANY_SUBSCRIPTIONS", fmt.Sprintf(
-			"a socket holds at most %d subscriptions; unsubscribe one before subscribing another", contracts.LiveSocketMaxSubscriptions)))
+			"a socket holds at most %d subscriptions; unsubscribe one before subscribing another", livewire.LiveSocketMaxSubscriptions)))
 		return
 	}
 

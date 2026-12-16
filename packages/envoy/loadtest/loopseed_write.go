@@ -44,10 +44,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // loopIDsDDL is the id map a run writes as it goes and a resumed run reads: one row per created
@@ -133,8 +133,8 @@ func loopPlanID(p *loopPlan) string {
 
 // loopKey is one write's idempotency key: the plan's identity and the object's logical path, so
 // every retry of that one write carries the same key and Dispatch runs it once
-// (contracts.IdempotencyKeyHeader; api.go callRetryKeyed). The parts are joined with '.' and never
-// '/', which IdempotencyKeyPattern does not hold (internal/contracts/generated.go:270).
+// (dispatchwire.IdempotencyKeyHeader; api.go callRetryKeyed). The parts are joined with '.' and never
+// '/', which dispatchwire.IdempotencyKeyPattern does not hold.
 func loopKey(planID, path string) string { return planID + "." + path }
 
 // loopKeyFits refuses a plan whose longest key would be over IdempotencyKeyMax, which Dispatch
@@ -150,9 +150,9 @@ func loopKeyFits(p *loopPlan, planID string) error {
 		reply = max(reply, pr.ReplyLines)
 	}
 	key := loopKey(planID, loopReplyPath(proposal, part, thread, reply))
-	if len(key) > contracts.IdempotencyKeyMax {
+	if len(key) > dispatchwire.IdempotencyKeyMax {
 		return fmt.Errorf("the plan's longest idempotency key is %d bytes, past the %d one may hold: %s",
-			len(key), contracts.IdempotencyKeyMax, key)
+			len(key), dispatchwire.IdempotencyKeyMax, key)
 	}
 	return nil
 }

@@ -16,8 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -178,7 +179,7 @@ const (
 // check of a register's projects says the same words, with its own way of holding them.
 func ProjectsRefusal(setting, held string) error {
 	return fmt.Errorf("%s is not a list of project keys: at most %d keys, %s, each named once and each %s",
-		setting, oauthwire.MaxProjects, held, contracts.ProjectKeyRule)
+		setting, oauthwire.MaxProjects, held, projectswire.ProjectKeyRule)
 }
 
 // MachineIdentity is the identity IdentityVar names, or nil when it names none, which is a

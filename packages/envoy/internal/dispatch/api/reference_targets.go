@@ -12,7 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -25,7 +26,7 @@ import (
 )
 
 // referenceTargetsMax is how many references one batched read may name. Its value is
-// contracts.ReferenceTargetsMax, the literal REFERENCE_TARGETS_MAX in packages/contracts, which
+// dispatchwire.ReferenceTargetsMax, the literal REFERENCE_TARGETS_MAX in packages/contracts, which
 // the client batches by too, and whose comment gives the measurement it is set above: the 247
 // distinct references that the issue the new issue page was designed on and its four largest
 // documents name. So the count of references splits no such load into a second request, and a
@@ -42,7 +43,7 @@ import (
 // string, so that budget splits such a load into two requests where the cap splits none. The read
 // of several records (GET /api/v2/reference-reads, reference_reads.go) takes the same cap, since
 // the page reads its links' records through it in the batches it reads their names in.
-const referenceTargetsMax = contracts.ReferenceTargetsMax
+const referenceTargetsMax = dispatchwire.ReferenceTargetsMax
 
 // getReferenceTargets resolves many dispatch:// references in one read. For each ?ref= it answers
 // what that reference points at: its kind, the words a reader is shown for its target in place of

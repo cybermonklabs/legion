@@ -89,7 +89,7 @@ type SearchResult struct {
 // SearchResponse is one page of the fused search result list.
 type SearchResponse struct {
 	Results []SearchResult `json:"results"`
-	// Total counts the matching items up to contracts.SearchTotalCap and adds reachable hits
+	// Total counts the matching items up to searchwire.SearchTotalCap and adds reachable hits
 	// omitted by that count. A search at a past time counts without a cap. Reachable is the
 	// number of hits the pages can return.
 	Total       int   `json:"total"`

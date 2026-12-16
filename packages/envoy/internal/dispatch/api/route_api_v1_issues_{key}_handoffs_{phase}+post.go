@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,7 +29,7 @@ var _ = declareRoute(routeDecl{
 		"check_states_serial.\n\n"+
 		"A retry of the same request with the same Idempotency-Key replays the original 201 and does not "+
 		"record another version.",
-		contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax, checkStatesProduction.fenceWait,
+		legionwire.HandoffPhasePattern, legionwire.DispatchHandoffBodyMax, checkStatesProduction.fenceWait,
 	),
 	Handler:    (*server).createHandoff,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/handoffs"),

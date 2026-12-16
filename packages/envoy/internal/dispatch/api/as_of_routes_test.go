@@ -19,7 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -127,7 +128,7 @@ func asOfProbe(route apiRoute, query string) *http.Request {
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(routeProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
+	request.Header.Set(dispatchwire.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
 
@@ -373,17 +374,17 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			if len(recorder.runs) != 0 {
 				t.Errorf("%s holds no history, and its handler ran %d times for a request with as_of, want none", name, len(recorder.runs))
 			}
-			if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
+			if response.Code != http.StatusBadRequest || refusal.Code != dispatchwire.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
 				t.Errorf("%s answered a request with as_of %d %s, want 400 %s %q",
-					name, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchAsOfNotServed, asOfNotServedMessage(name))
+					name, response.Code, strings.TrimSpace(response.Body.String()), dispatchwire.DispatchAsOfNotServed, asOfNotServedMessage(name))
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
 				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw))
 				refusal := gateRefusalOf(refusedRaw)
-				if len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
+				if len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != dispatchwire.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
 					t.Errorf("%s holds no history, and the query %q answered %d %s with %d handler runs, want 400 %s %q and none",
-						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.runs), contracts.DispatchAsOfNotServed, asOfNotServedMessage(name))
+						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.runs), dispatchwire.DispatchAsOfNotServed, asOfNotServedMessage(name))
 				}
 			}
 			refused++
@@ -408,7 +409,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 	}
 	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d ran their handler under the cut",
-		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered)
+		walked, refused, dispatchwire.DispatchAsOfNotServed, undeclared, answered)
 }
 
 // TestAnAnswersRowRefusesAMalformedOrFutureAsOf sends an answers row's own chain (routeHandler),
@@ -450,9 +451,9 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		if len(recorder.runs) != 0 {
 			t.Errorf("the query %q ran the handler %d times, want none", query, len(recorder.runs))
 		}
-		if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchInvalidAsOf || !strings.Contains(refusal.Error, asOfParameter) {
+		if response.Code != http.StatusBadRequest || refusal.Code != dispatchwire.DispatchInvalidAsOf || !strings.Contains(refusal.Error, asOfParameter) {
 			t.Errorf("the query %q answered %d %s, want 400 %s naming as_of",
-				query, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchInvalidAsOf)
+				query, response.Code, strings.TrimSpace(response.Body.String()), dispatchwire.DispatchInvalidAsOf)
 		}
 	}
 	for _, row := range []struct {

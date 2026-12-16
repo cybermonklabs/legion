@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,9 +22,9 @@ import (
 // side fails here, and the document's new enum fails the web client's typecheck until it draws it.
 func TestTheStepRouteNamesContractsWords(t *testing.T) {
 	t.Parallel()
-	kinds := strings.Join([]string{contracts.StepKindStep, contracts.StepKindRetro, contracts.StepKindMerge}, ",")
-	results := strings.Join([]string{contracts.StepResultPassed, contracts.StepResultFailed, contracts.StepResultStopped}, ",")
-	states := strings.Join([]string{contracts.PlannedStepNotStarted, contracts.PlannedStepRunning, results}, ",")
+	kinds := strings.Join([]string{dispatchwire.StepKindStep, dispatchwire.StepKindRetro, dispatchwire.StepKindMerge}, ",")
+	results := strings.Join([]string{dispatchwire.StepResultPassed, dispatchwire.StepResultFailed, dispatchwire.StepResultStopped}, ",")
+	states := strings.Join([]string{legionwire.PlannedStepNotStarted, legionwire.PlannedStepRunning, results}, ",")
 	for _, field := range []struct {
 		of    reflect.Type
 		field string

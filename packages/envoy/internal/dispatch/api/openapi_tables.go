@@ -6,10 +6,12 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"reflect"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -380,10 +382,10 @@ var openAPIMultipartSchema = map[string]any{
 			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
 				"`precondition` field",
 		},
-		contracts.DispatchUploadSourceField: map[string]any{
+		postswire.DispatchUploadSourceField: map[string]any{
 			"type": "string",
 			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
+				"Send exactly one value equal to `" + dispatchwire.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	},
 	"required": []any{"file"},

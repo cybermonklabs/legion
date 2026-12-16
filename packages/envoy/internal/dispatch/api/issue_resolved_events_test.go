@@ -36,6 +36,8 @@ import (
 	"testing"
 	"time"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -580,7 +582,7 @@ var issueEventsWithNoIssue = map[string]string{
 
 // TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority (E3) is the inventory of the
 // plan's decision 13. It takes every issue.* type of the contracts' event list
-// (contracts.DispatchEventTypes) and holds each to one side. issue.created, issue.updated and
+// (eventswire.DispatchEventTypes) and holds each to one side. issue.created, issue.updated and
 // issue.closed, each made by a person's write of an issue with no priority of its own under a
 // parent at P1 and read from the issue's event log, carry resolved_priority 1 and priority_from
 // the parent, so a payload that leaves either out, or carries it null, fails. The types of the
@@ -612,7 +614,7 @@ func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing
 		logged[event.Type] = event.Payload
 	}
 
-	for _, eventType := range contracts.DispatchEventTypes {
+	for _, eventType := range eventswire.DispatchEventTypes {
 		if !strings.HasPrefix(eventType, "issue.") {
 			continue
 		}
@@ -646,7 +648,7 @@ func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing
 			carried.Priority, carried.ResolvedPriority, carried.PriorityFrom)
 	}
 	for _, eventType := range slices.Concat(issueEventsWithTheIssue, slices.Sorted(maps.Keys(issueEventsWithNoIssue))) {
-		if !slices.Contains(contracts.DispatchEventTypes, eventType) {
+		if !slices.Contains(eventswire.DispatchEventTypes, eventType) {
 			t.Errorf("%s is on a list of this test and not in the contracts' event list: take it off", eventType)
 		}
 	}

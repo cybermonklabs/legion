@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf16"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -41,7 +43,7 @@ func widestText(t *testing.T, units int) string {
 // capBody is the longest body an event carries whole, at its worst case in bytes.
 func capBody(t *testing.T) string {
 	t.Helper()
-	return widestText(t, contracts.DispatchEventBodyMax)
+	return widestText(t, eventswire.DispatchEventBodyMax)
 }
 
 // eventPayload is the payload of the one event that arrived on topic, decoded out of its
@@ -91,7 +93,7 @@ func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
 	})
 	_, payload := eventPayload(t, received, issueTopic)
 	t.Logf("a body of %d UTF-16 units arrived against a maximum payload of %d",
-		contracts.DispatchEventBodyMax, subscriber.MaxPayload())
+		eventswire.DispatchEventBodyMax, subscriber.MaxPayload())
 	if payload["body"] != body {
 		t.Fatalf("the delivered body is %d bytes, want the %d bytes published unchanged",
 			len(payload["body"].(string)), len(body))
@@ -115,7 +117,7 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	// The question and the option labels share one bound, and the answer's text has its own.
 	label := widestText(t, 1_000)
-	question := widestText(t, contracts.DispatchEventBodyMax-1_000)
+	question := widestText(t, eventswire.DispatchEventBodyMax-1_000)
 	answer := capBody(t)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -134,7 +136,7 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	})
 	_, payload := eventPayload(t, received, issueTopic)
 	t.Logf("an answered ask of %d question units, a %d-unit label and a %d-unit answer arrived against a maximum payload of %d",
-		contracts.DispatchEventBodyMax-1_000, 1_000, contracts.DispatchEventBodyMax, subscriber.MaxPayload())
+		eventswire.DispatchEventBodyMax-1_000, 1_000, eventswire.DispatchEventBodyMax, subscriber.MaxPayload())
 	if payload["question"] != question {
 		t.Fatalf("the delivered question is %d bytes, want the %d bytes published unchanged",
 			len(payload["question"].(string)), len(question))

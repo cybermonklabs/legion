@@ -9,7 +9,10 @@
 // apart; nothing here declares a second copy of one.
 package going
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import (
+	"github.com/sjawhar/envoy/dispatchwire"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+)
 
 // Event is one frame of an answer's stream. Data is one of the payload types below, and the
 // stream's writer marshals it as the frame's data.
@@ -21,7 +24,7 @@ type Event struct {
 // Terminal reports whether this event ends a stream: exactly one of end and error does, and a
 // reader stops on either.
 func (e Event) Terminal() bool {
-	return e.Name == contracts.GoingEventEnd || e.Name == contracts.GoingEventError
+	return e.Name == dispatchwire.GoingEventEnd || e.Name == dispatchwire.GoingEventError
 }
 
 // TextData carries the next piece of the answer, in the order the model wrote it. It is plain
@@ -44,7 +47,7 @@ type ItemData struct {
 	Title string `json:"title"`
 }
 
-// CutData says the answer was cut at contracts.GoingAnswerWordMax, with the words it kept.
+// CutData says the answer was cut at goingwire.GoingAnswerWordMax, with the words it kept.
 type CutData struct {
 	Words int `json:"words"`
 }
@@ -75,12 +78,12 @@ type ErrorData struct {
 
 // Text is the next piece of the answer, escaped as TextData says.
 func Text(text string) Event {
-	return Event{Name: contracts.GoingEventText, Data: TextData{Text: text}}
+	return Event{Name: goingwire.GoingEventText, Data: TextData{Text: text}}
 }
 
 // Item names a hit the answer cites, by the fields the page links and shows.
 func Item(hit Hit) Event {
-	return Event{Name: contracts.GoingEventItem, Data: ItemData{
+	return Event{Name: goingwire.GoingEventItem, Data: ItemData{
 		Kind:  hit.Kind,
 		ID:    hit.ID,
 		Href:  hit.Href,
@@ -90,30 +93,30 @@ func Item(hit Hit) Event {
 
 // Cut says the answer stopped at its word cap, after words words.
 func Cut(words int) Event {
-	return Event{Name: contracts.GoingEventCut, Data: CutData{Words: words}}
+	return Event{Name: goingwire.GoingEventCut, Data: CutData{Words: words}}
 }
 
 // Changed says the server did not pass the answer on as the model wrote it: a link or an image
 // stands as the text a reader sees of it, and a tag or a word GFM would have linked is gone.
 func Changed(dropped int) Event {
-	return Event{Name: contracts.GoingEventChanged, Data: ChangedData{Dropped: dropped}}
+	return Event{Name: goingwire.GoingEventChanged, Data: ChangedData{Dropped: dropped}}
 }
 
 // None says the model wrote no answer. An answer that kept no link is not none, and neither is
 // one the server reduced or dropped every word of: each is shown with what it came to, and
 // end's items of 0 is what tells the reader it rests on no source.
 func None() Event {
-	return Event{Name: contracts.GoingEventNone, Data: NoneData{}}
+	return Event{Name: goingwire.GoingEventNone, Data: NoneData{}}
 }
 
 // End ends a stream that answered.
 func End(words, items int) Event {
-	return Event{Name: contracts.GoingEventEnd, Data: EndData{Words: words, Items: items}}
+	return Event{Name: dispatchwire.GoingEventEnd, Data: EndData{Words: words, Items: items}}
 }
 
 // Fault ends a stream that failed. It is not named Error, because an Event is not an error.
 func Fault(code string) Event {
-	return Event{Name: contracts.GoingEventError, Data: ErrorData{Code: code}}
+	return Event{Name: dispatchwire.GoingEventError, Data: ErrorData{Code: code}}
 }
 
 // Hit is one search hit as the answerer sees it: what the model may cite, and what the stream

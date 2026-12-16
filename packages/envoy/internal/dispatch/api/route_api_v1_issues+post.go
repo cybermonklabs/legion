@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -56,7 +57,7 @@ var _ = declareRoute(routeDecl{
 		"With the parent status rule on, creation under a parent and closing that parent both lock the parent "+
 		"row. The operation that reaches the row second is refused. No server setting selects the project for "+
 		"an import.",
-		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
+		issueswire.IssueTitleMax, issueswire.MaxIssueAdvances, parentDepthCap,
 		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
 	Handler:   (*server).createIssue,

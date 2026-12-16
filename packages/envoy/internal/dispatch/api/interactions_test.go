@@ -14,9 +14,12 @@ import (
 	"testing"
 	"time"
 
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -554,11 +557,11 @@ func TestInteractionCapsAndAnswerValidation(t *testing.T) {
 	}
 	const label = "Ship"
 	tooLong := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": strings.Repeat("a", contracts.DispatchEventBodyMax+1-len(label)),
+		"question": strings.Repeat("a", eventswire.DispatchEventBodyMax+1-len(label)),
 		"options":  []map[string]string{{"label": label}},
 		"actor":    sessionActor(),
 	})
-	assertCapExceeded(t, "ask wording", tooLong, "question and options", contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
+	assertCapExceeded(t, "ask wording", tooLong, "question and options", eventswire.DispatchEventBodyMax+1, eventswire.DispatchEventBodyMax, "")
 	tooManyOptions := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Options", "options": []map[string]string{{"label": "1"}, {"label": "2"}, {"label": "3"}, {"label": "4"}, {"label": "5"}, {"label": "6"}, {"label": "7"}, {"label": "8"}, {"label": "9"}}, "actor": sessionActor(),
 	})
@@ -621,15 +624,15 @@ func TestInteractionCapsAndAnswerValidation(t *testing.T) {
 
 	// A body is bounded block by block now, so one 32,001-unit paragraph is refused for its
 	// block and a body of many blocks far longer than the old cap is not.
-	overCapBody := strings.Repeat("a", contracts.DispatchBlockUnits+1)
+	overCapBody := strings.Repeat("a", blockswire.DispatchBlockUnits+1)
 	tooLongComment := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": overCapBody, "actor": sessionActor(),
 	})
-	assertBlockCapExceeded(t, "comment block", tooLongComment, "body", 1, "paragraph", contracts.DispatchBlockUnits+1)
+	assertBlockCapExceeded(t, "comment block", tooLongComment, "body", 1, "paragraph", blockswire.DispatchBlockUnits+1)
 	tooLongMessage := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"body": overCapBody, "actor": sessionActor(),
 	})
-	assertBlockCapExceeded(t, "message block", tooLongMessage, "body", 1, "paragraph", contracts.DispatchBlockUnits+1)
+	assertBlockCapExceeded(t, "message block", tooLongMessage, "body", 1, "paragraph", blockswire.DispatchBlockUnits+1)
 }
 
 func TestAskAnswerAcceptsFreeTextAloneOrWithSelection(t *testing.T) {

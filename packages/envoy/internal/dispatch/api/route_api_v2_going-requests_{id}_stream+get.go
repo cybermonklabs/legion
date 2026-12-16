@@ -1,10 +1,12 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -21,10 +23,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"is deleted, every read of the stream gives none of the run's frames and only the error %s, under the id "+
 			"of the run's ending, and nothing to a reader that already holds that id. A run the record does not "+
 			"hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 %s, so an id "+
-			"tells a caller nothing it did not already know.", contracts.GoingEventText, contracts.GoingEventItem,
-			contracts.GoingEventCut, contracts.GoingEventChanged, contracts.GoingEventNone, contracts.GoingEventEnd,
-			contracts.GoingEventError, contracts.GoingEventEnd, contracts.GoingEventError,
-			contracts.GoingErrorAnswerDidNotArrive, contracts.GoingErrorAnswerWithdrawn,
+			"tells a caller nothing it did not already know.", goingwire.GoingEventText, goingwire.GoingEventItem,
+			goingwire.GoingEventCut, goingwire.GoingEventChanged, goingwire.GoingEventNone, dispatchwire.GoingEventEnd,
+			dispatchwire.GoingEventError, dispatchwire.GoingEventEnd, dispatchwire.GoingEventError,
+			goingwire.GoingErrorAnswerDidNotArrive, dispatchwire.GoingErrorAnswerWithdrawn,
 			apicode.GoingRequestNotFound.Name()),
 		Handler:  s.streamGoingAnswer,
 		Resource: "stream", Kind: kindStream,

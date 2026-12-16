@@ -272,8 +272,8 @@
 // The writer uses liveSocketWriteWait and separate queue bounds liveSocketQueue for hub frames and
 // liveSocketStream for stream frames.
 //
-// The socket rotates with code 4001 at a random age from contracts.LiveSocketMinAge
-// (inclusive) to contracts.LiveSocketMaxAge (exclusive).
+// The socket rotates with code 4001 at a random age from livewire.LiveSocketMinAge
+// (inclusive) to livewire.LiveSocketMaxAge (exclusive).
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
 //

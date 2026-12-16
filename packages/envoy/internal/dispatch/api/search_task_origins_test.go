@@ -17,9 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -268,11 +269,11 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 		}
 		mark := counter.mark()
 		answer := treesRequest(t, handler, target, true)
-		if got := answer.Header().Get(contracts.DispatchAsOfHeader); got != record.AsOf {
+		if got := answer.Header().Get(dispatchwire.DispatchAsOfHeader); got != record.AsOf {
 			t.Fatalf("%s: response cut %q, want %q", fixture.Name, got, record.AsOf)
 		}
 		hit := rawSearchHit(t, rawSearchResults(t, answer), fixture.Kind, id)
-		record.AbsentFields = answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
+		record.AbsentFields = answer.Header().Get(dispatchwire.DispatchAsOfAbsentHeader)
 		record.SnippetTree = hit["snippet_tree"]
 		if raw, held := hit["snippet_tree_task_comments"]; held {
 			record.TaskCommentsHeld = true

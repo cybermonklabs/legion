@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,10 +11,11 @@ import (
 	"testing"
 	"time"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -118,7 +120,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	// span, as a run asked that long ago reads.
 	dateBack := func(run goingRequest, by time.Duration) {
 		t.Helper()
-		rig.age(t, run.ID, by, by-contracts.GoingRunWindow)
+		rig.age(t, run.ID, by, by-goingwire.GoingRunWindow)
 		if _, err := pool.Exec(ctx, `update graph_nodes set made_at = now() - $3::interval where kind = $1 and id = $2`,
 			graphstore.KindInteraction, run.ID, by.String()); err != nil {
 			t.Fatalf("date the node of run %s back %v: %v", run.ID, by, err)
@@ -170,7 +172,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	asked := time.Now().Add(-time.Hour - time.Minute).UTC()
 	later := graphstore.Interaction{
 		ID: uuid.NewString(), Author: goingAsker.Recorded(), Words: "a History turn of a later release",
-		At: asked, EndsAt: asked.Add(contracts.GoingRunWindow),
+		At: asked, EndsAt: asked.Add(goingwire.GoingRunWindow),
 	}
 	nodes, tuples := graphstore.InteractionFacts(later)
 	attributes := nodes[0].Attributes.(graphstore.InteractionAttributes)
@@ -243,7 +245,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 	frames := runFrameValues(t, rig.database, gone.ID)
 	if len(frames) != 2 || frames[0].Sequence != ownFrame[0].Sequence || frames[0].Name != ownFrame[0].Name ||
-		frames[1].Name != contracts.GoingEventError {
+		frames[1].Name != dispatchwire.GoingEventError {
 		t.Errorf("run %s holds the frame values %+v after the sweep, want its own frame %+v kept and the deadline's ending the sweep stored",
 			gone.ID, frames, ownFrame[0])
 	}
@@ -269,7 +271,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 	streamed := routes.stream(t, live.ID, author, "")
 	wantStream := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"text\":\"Half an \"}\n\nid: 2\nevent: %s\ndata: {\"code\":\"%s\"}\n\n",
-		going.Text("").Name, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+		going.Text("").Name, dispatchwire.GoingEventError, goingwire.GoingErrorAnswerDidNotArrive)
 	if streamed.Code != http.StatusOK || streamed.Body.String() != wantStream {
 		t.Errorf("run %s, asked fifty-nine minutes ago, streams its author %d %q after the sweep, want 200 and %q",
 			live.ID, streamed.Code, streamed.Body.String(), wantStream)
@@ -324,7 +326,7 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	}
 	defer connection.Release()
 	keys := explaintest.NewIndexKeys(rig.database.Pool)
-	hour := contracts.GoingRequestTTL.Seconds()
+	hour := goingwire.GoingRequestTTL.Seconds()
 	literals := []string{fmt.Sprint(hour), fmt.Sprint(goingGoneBatch), "null"}
 	for _, read := range []struct {
 		name, prepared, statement string

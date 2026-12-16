@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 )
 
 var _ = declareRoute(routeDecl{
@@ -25,7 +25,7 @@ var _ = declareRoute(routeDecl{
 		"Combining marks, format characters, private-use characters, and whitespace do not count as visible. "+
 		"A name over %[1]d UTF-16 code units after trimming returns 400 CAP_EXCEEDED. A duplicate key returns "+
 		"409 PROJECT_EXISTS.",
-		contracts.ProjectNameMax,
+		projectswire.ProjectNameMax,
 	),
 	Handler:   (*server).createProject,
 	Successor: successorIs(http.MethodPost, "/projects"),

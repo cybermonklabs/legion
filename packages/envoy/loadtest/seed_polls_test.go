@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
@@ -191,7 +191,7 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		key := r.Header.Get(contracts.IdempotencyKeyHeader)
+		key := r.Header.Get(dispatchwire.IdempotencyKeyHeader)
 		mu.Lock()
 		if to, ok := body["reply_to"].(string); ok {
 			replyTo = to
@@ -203,12 +203,12 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "closed", "code": "ISSUE_CLOSED"})
 		case notKept[key]:
-			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			w.Header().Set(dispatchwire.IdempotencyReplayedHeader, "?1")
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "not kept", "code": contracts.IdempotencyAnswerNotKept})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "not kept", "code": dispatchwire.IdempotencyAnswerNotKept})
 		default:
 			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": contracts.IdempotencyKeyCommitted})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": dispatchwire.IdempotencyKeyCommitted})
 		}
 	}))
 	defer srv.Close()

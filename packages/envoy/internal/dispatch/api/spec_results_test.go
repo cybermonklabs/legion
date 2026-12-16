@@ -20,11 +20,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	checkswire "github.com/sjawhar/envoy/dispatchwire/checks"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1728,7 +1730,7 @@ func TestAKeyOfOneRunNeverAnswersAnotherRun(t *testing.T) {
 	other := rig.token(func(answer *ciphertoken.Introspection) { answer.CI.CheckRunID = "11" })
 	keyed := func(token string) *httptest.ResponseRecorder {
 		request := rig.caller.presenting(t, http.MethodPost, "/api/v1/projects/"+specResultsProject+"/results", token, passOf(probeCheck))
-		request.Header.Set(contracts.IdempotencyKeyHeader, "one-key")
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, "one-key")
 		return rig.serve(request)
 	}
 	written := keyed(first)
@@ -1760,19 +1762,19 @@ func TestTwoRunsAtOneCommitAreTwoRows(t *testing.T) {
 }
 
 // TestAnObservedTextPastTheBoundIsCutAndSaysSo: a result keeps at most
-// contracts.SpecCheckObservedMax runes of what the job observed. A longer text is kept as its
-// first contracts.SpecCheckObservedStart runes, contracts.SpecCheckObservedCutNote and its last
-// contracts.SpecCheckObservedEnd runes, that many runes in all, so the stored text says where it
+// checkswire.SpecCheckObservedMax runes of what the job observed. A longer text is kept as its
+// first checkswire.SpecCheckObservedStart runes, checkswire.SpecCheckObservedCutNote and its last
+// checkswire.SpecCheckObservedEnd runes, that many runes in all, so the stored text says where it
 // was cut; a text of exactly the bound is kept whole. A rune outside the basic plane, two UTF-16
 // units and four bytes, is one rune of the count.
 func TestAnObservedTextPastTheBoundIsCutAndSaysSo(t *testing.T) {
 	t.Parallel()
-	const start, end, note = contracts.SpecCheckObservedStart, contracts.SpecCheckObservedEnd, contracts.SpecCheckObservedCutNote
+	const start, end, note = checkswire.SpecCheckObservedStart, checkswire.SpecCheckObservedEnd, checkswire.SpecCheckObservedCutNote
 	for _, row := range []struct {
 		name, sent, kept string
 	}{
-		{"a text of the bound", strings.Repeat("é", contracts.SpecCheckObservedMax), strings.Repeat("é", contracts.SpecCheckObservedMax)},
-		{"a text one past the bound", "s" + strings.Repeat("é", contracts.SpecCheckObservedMax-1) + "e",
+		{"a text of the bound", strings.Repeat("é", checkswire.SpecCheckObservedMax), strings.Repeat("é", checkswire.SpecCheckObservedMax)},
+		{"a text one past the bound", "s" + strings.Repeat("é", checkswire.SpecCheckObservedMax-1) + "e",
 			"s" + strings.Repeat("é", start-1) + note + strings.Repeat("é", end-1) + "e"},
 		{"a text outside the basic plane", strings.Repeat("🙂", 2500), strings.Repeat("🙂", start) + note + strings.Repeat("🙂", end)},
 	} {
@@ -1782,10 +1784,10 @@ func TestAnObservedTextPastTheBoundIsCutAndSaysSo(t *testing.T) {
 			body := passOf(probeCheck)
 			body["observed"] = row.sent
 			observed := stored201(t, rig.post(t, specResultsProject, rig.token(nil), body)).Attestation.Predicate.Observed
-			if observed != row.kept || utf8.RuneCountInString(observed) != contracts.SpecCheckObservedMax {
+			if observed != row.kept || utf8.RuneCountInString(observed) != checkswire.SpecCheckObservedMax {
 				t.Fatalf("observed holds %d runes, starting %q and ending %q; want %d, starting %q and ending %q",
 					utf8.RuneCountInString(observed), observed[:min(len(observed), 60)], observed[max(0, len(observed)-160):],
-					contracts.SpecCheckObservedMax, row.kept[:min(len(row.kept), 60)], row.kept[max(0, len(row.kept)-160):])
+					checkswire.SpecCheckObservedMax, row.kept[:min(len(row.kept), 60)], row.kept[max(0, len(row.kept)-160):])
 			}
 		})
 	}
@@ -1794,7 +1796,7 @@ func TestAnObservedTextPastTheBoundIsCutAndSaysSo(t *testing.T) {
 // TestAFailingTestsLogKeepsItsStartAndItsEnd: a failing test's output says which test ran in its
 // first line and why it failed at its end (the message and the --- FAIL line), so a text over the
 // bound keeps both, with the note that says the middle was cut between them, and the stored text
-// is still contracts.SpecCheckObservedMax runes.
+// is still checkswire.SpecCheckObservedMax runes.
 func TestAFailingTestsLogKeepsItsStartAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const first, last = "=== RUN   TestX\n", "--- FAIL: TestX (0.01s)\n"
@@ -1806,12 +1808,12 @@ func TestAFailingTestsLogKeepsItsStartAndItsEnd(t *testing.T) {
 	body := passOf(probeCheck)
 	body["verdict"], body["observed"] = "fail", sent
 	observed := stored201(t, rig.post(t, specResultsProject, rig.token(nil), body)).Attestation.Predicate.Observed
-	note := strings.Index(observed, contracts.SpecCheckObservedCutNote)
+	note := strings.Index(observed, checkswire.SpecCheckObservedCutNote)
 	if !strings.HasPrefix(observed, first) || !strings.HasSuffix(observed, last) || note < len(first) ||
-		note+len(contracts.SpecCheckObservedCutNote) > len(observed)-len(last) || utf8.RuneCountInString(observed) != contracts.SpecCheckObservedMax {
+		note+len(checkswire.SpecCheckObservedCutNote) > len(observed)-len(last) || utf8.RuneCountInString(observed) != checkswire.SpecCheckObservedMax {
 		t.Fatalf("observed holds %d runes, starting %q, ending %q, the note at byte %d; want %d runes starting %q and ending %q with the note between them",
 			utf8.RuneCountInString(observed), observed[:min(len(observed), 40)], observed[max(0, len(observed)-40):], note,
-			contracts.SpecCheckObservedMax, first, last)
+			checkswire.SpecCheckObservedMax, first, last)
 	}
 }
 

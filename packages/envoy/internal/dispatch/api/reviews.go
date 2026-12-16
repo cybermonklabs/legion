@@ -10,10 +10,11 @@ import (
 	"strings"
 	"time"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -488,8 +489,8 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	// Before the open approval request is looked for: a reason answers that request, so it
 	// rides the ask.answered event, and the review it writes carries it too.
 	if reason != nil {
-		if length := itemblocks.Units16(*reason); length > contracts.DispatchEventBodyMax {
-			capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
+		if length := itemblocks.Units16(*reason); length > eventswire.DispatchEventBodyMax {
+			capExceeded(w, r, "reason", length, eventswire.DispatchEventBodyMax)
 			return
 		}
 	}
@@ -1303,7 +1304,7 @@ func approvalQuestion(documents []model.AskApprovalDocument, summary string) (st
 		longest[index].Version = maxApprovalVersion
 	}
 	fixed := docs.AskWordingUnits(docs.ApprovalQuestion(longest, ""), approvalAskOptions)
-	left := max(0, contracts.DispatchEventBodyMax-fixed-1)
+	left := max(0, eventswire.DispatchEventBodyMax-fixed-1)
 	if length := itemblocks.Units16(summary); length > left {
 		return "", capExceededError("summary", length, left)
 	}

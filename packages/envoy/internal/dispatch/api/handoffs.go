@@ -9,9 +9,10 @@ import (
 	"net/http"
 	"regexp"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -20,13 +21,13 @@ import (
 // handoffPhasePattern is a handoff's phase, the routes' {phase}: a lowercase slug. Legion writes
 // plan, implement, test and review. The handoffs.phase check (migration 20261101144901_handoffs) holds the same rule,
 // generated from contracts' HANDOFF_PHASE_PATTERN, which the dispatch command checks too.
-var handoffPhasePattern = regexp.MustCompile(contracts.HandoffPhasePattern)
+var handoffPhasePattern = regexp.MustCompile(legionwire.HandoffPhasePattern)
 
 // handoffRequestLimit is the most a handoff write's request may hold. The body travels as a JSON
 // string, whose escaping can make each byte of the object up to six on the wire (a client that
 // writes < as \u003c, or a two-byte character as \u00e9), so a body at the cap must fit six times
 // over beside the actor; the cap itself is checked on the decoded body.
-const handoffRequestLimit = 6*contracts.DispatchHandoffBodyMax + 4<<10
+const handoffRequestLimit = 6*legionwire.DispatchHandoffBodyMax + 4<<10
 
 // handoffWritePattern is the handoff write's route pattern, and handoffWriteRoute that route:
 // with the two markdown round trips, one of the three JSON routes whose body limit is its own
@@ -38,7 +39,7 @@ const (
 )
 
 var errHandoffTooLarge = errorf(apicode.CapExceededTooLarge,
-	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, contracts.DispatchHandoffBodyMax)
+	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, legionwire.DispatchHandoffBodyMax)
 
 // handoffColumns is the handoffs select list scanHandoff reads, in scan order.
 const handoffColumns = `id::text, issue_key, phase, version, author, created_at, check_states_serial`
@@ -102,9 +103,9 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 	// body is the same JSON value as the one sent; it is read so before the cap and the checks below.
 	text := pmdoc.LineFeeds(*input.Body)
 	body := []byte(text)
-	if length := len(body); length > contracts.DispatchHandoffBodyMax {
+	if length := len(body); length > legionwire.DispatchHandoffBodyMax {
 		writeError(w, r, apicode.CapExceededTooLarge,
-			fmt.Sprintf("body is %d bytes over the %d-byte limit (%d/%d)", length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax))
+			fmt.Sprintf("body is %d bytes over the %d-byte limit (%d/%d)", length-legionwire.DispatchHandoffBodyMax, legionwire.DispatchHandoffBodyMax, length, legionwire.DispatchHandoffBodyMax))
 		return
 	}
 	// One valid JSON value whose first token opens an object is one JSON object. Valid JSON holds
@@ -274,7 +275,7 @@ func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, q
 // contracts (HANDOFF_PHASE_RULE_WORDS) so the dispatch command and the server say the same thing.
 func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string) {
 	writeError(w, r, apicode.HandoffInput,
-		fmt.Sprintf("%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule))
+		fmt.Sprintf("%q is not a handoff phase: %s", phase, legionwire.HandoffPhaseRule))
 }
 
 // scanHandoff decodes one handoffColumns row; extra receives any columns selected after them. A

@@ -7,10 +7,11 @@ import (
 	"net/http"
 	"strings"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -21,7 +22,7 @@ type handoffBodies struct {
 	// Bodies holds one entry for each id answered, in the order asked.
 	Bodies []handoffBody `json:"bodies"`
 	// Left is each id asked that Bodies holds no entry of, in the order asked: the id whose entry
-	// would have taken the answer past contracts.HandoffBodiesMaxBytes, and every id after it.
+	// would have taken the answer past legionwire.HandoffBodiesMaxBytes, and every id after it.
 	Left []string `json:"left"`
 }
 
@@ -36,12 +37,12 @@ type handoffBody struct {
 }
 
 // getHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>: the bodies of up to
-// contracts.HandoffBodiesMaxIDs handoffs of one issue in one answer, so the issue page reads the
+// legionwire.HandoffBodiesMaxIDs handoffs of one issue in one answer, so the issue page reads the
 // bodies of the entries in view in one request rather than one GET /api/v1/handoffs/{id} each.
 //
 // The answer adds each entry's size as it is sent to a count: its body as a JSON string as
 // WriteJSON's encoder writes it, HTML escaping included, and its trees where it carries them. It
-// stops before the first entry that would take the count past contracts.HandoffBodiesMaxBytes,
+// stops before the first entry that would take the count past legionwire.HandoffBodiesMaxBytes,
 // and names that id and every id after it in Left. The first id asked is always answered, so the
 // page always moves on; a first entry whose body and trees together pass the limit is sent with
 // its body and no trees, and the page reads that one text itself.
@@ -79,7 +80,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 			"ids is given once, its handoff ids separated by commas")
 	case len(values) == 0 || values[0] == "":
 		return nil, errorf(apicode.InvalidQuery,
-			"ids is required: the handoff ids to read, separated by commas, 1 to %d of them", contracts.HandoffBodiesMaxIDs)
+			"ids is required: the handoff ids to read, separated by commas, 1 to %d of them", legionwire.HandoffBodiesMaxIDs)
 	}
 	parts := strings.Split(values[0], ",")
 	ids := make([]string, len(parts))
@@ -101,9 +102,9 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 		asked[id] = true
 		ids[index] = id
 	}
-	if len(ids) > contracts.HandoffBodiesMaxIDs {
+	if len(ids) > legionwire.HandoffBodiesMaxIDs {
 		return nil, errorf(apicode.InvalidQuery,
-			"ids names at most %d handoff ids (%d named)", contracts.HandoffBodiesMaxIDs, len(ids))
+			"ids names at most %d handoff ids (%d named)", legionwire.HandoffBodiesMaxIDs, len(ids))
 	}
 	if notUUID != "" {
 		return nil, errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, idPathProblem("handoff"))
@@ -161,7 +162,7 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 		if err != nil {
 			return handoffBodies{}, err
 		}
-		if len(entries) > 0 && count+size > contracts.HandoffBodiesMaxBytes {
+		if len(entries) > 0 && count+size > legionwire.HandoffBodiesMaxBytes {
 			break
 		}
 		count += size
@@ -188,7 +189,7 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 				}
 			}
 			switch {
-			case count+sizes[index]+treesSize <= contracts.HandoffBodiesMaxBytes:
+			case count+sizes[index]+treesSize <= legionwire.HandoffBodiesMaxBytes:
 				entries[index].FieldTrees = reads[index].FieldTrees
 				count += treesSize
 			case index > 0:

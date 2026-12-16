@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -62,5 +63,5 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeInvalidHistoryCursor(w http.ResponseWriter, r *http.Request) {
-	writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("before must be a nonempty cursor of at most %d UTF-8 bytes", contracts.AgentStreamHistoryCursorBytes))
+	writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("before must be a nonempty cursor of at most %d UTF-8 bytes", agentswire.AgentStreamHistoryCursorBytes))
 }

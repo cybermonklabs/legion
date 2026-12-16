@@ -165,7 +165,7 @@ func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 // own and those of three issues whose blocks it names. A parse of a document of 25 to 43 KB takes
 // 8.5 to 13.4 ms (decisionCuts), so 16 parses that footnoteParses does not hold take about 215 ms
 // at that size, where the 256 documents that one batched read can name
-// (contracts.ReferenceTargetsMax) would take about 3.4 s. A parse that works out the ranges of the
+// (dispatchwire.ReferenceTargetsMax) would take about 3.4 s. A parse that works out the ranges of the
 // markdown's nested blocks, as every parse of a version a pin names does and a parse of a latest
 // version does where the request has an ambiguous or an unplaced block of that document, renders
 // the parse once more for them (footnoteParseOf, nestedBlocks), about 38% more time: 1.30 ms

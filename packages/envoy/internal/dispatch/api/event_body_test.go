@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -33,7 +34,7 @@ func eventPayloads(t *testing.T, handler http.Handler, issueKey, eventType strin
 }
 
 // A body is bounded block by block, so it can be far longer than one event carries. The comment
-// is stored and read back whole; its event carries the first contracts.DispatchEventBodyMax
+// is stored and read back whole; its event carries the first eventswire.DispatchEventBodyMax
 // units of it, cut at the last blank line inside that, and says so with body_truncated. A body
 // that fits rides whole and the event says nothing: no reader of an older build sees a key it
 // does not know on an event that carries everything.
@@ -50,7 +51,7 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	}
 	requireStoredBodyTree(t, database, "the full comment whose event carries only its beginning", long)
 	whole := createThreadComment(t, handler, issue.Key,
-		map[string]any{"body": strings.Repeat("b", contracts.DispatchEventBodyMax)}, "alice")
+		map[string]any{"body": strings.Repeat("b", eventswire.DispatchEventBodyMax)}, "alice")
 
 	payloads := eventPayloads(t, handler, issue.Key, "comment.created")
 	if len(payloads) != 2 {
@@ -69,9 +70,9 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	if cut["body_truncated"] != true {
 		t.Fatalf("the event of a cut comment body does not say it was cut: body_truncated=%v", cut["body_truncated"])
 	}
-	if intact["body"] != strings.Repeat("b", contracts.DispatchEventBodyMax) {
+	if intact["body"] != strings.Repeat("b", eventswire.DispatchEventBodyMax) {
 		t.Fatalf("the event of a comment at the event's share carries %d units, want all %d",
-			itemblocks.Units16(intact["body"].(string)), contracts.DispatchEventBodyMax)
+			itemblocks.Units16(intact["body"].(string)), eventswire.DispatchEventBodyMax)
 	}
 	if _, said := intact["body_truncated"]; said {
 		t.Fatalf("the event of a whole comment body carries body_truncated=%v, want no such key", intact["body_truncated"])

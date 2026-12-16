@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -79,9 +81,9 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				// A session on a host user shares that user, and the operations of its own hold:
 				// it reads its agent stream's control subject and writes that stream's frames.
 				conn, errs := connect(t, uri, seed)
-				_, err := conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
+				_, err := conn.SubscribeSync(agentswire.AgentStreamControlSubject(liveSession))
 				require.NoError(t, err)
-				require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
+				require.NoError(t, conn.Publish(agentswire.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
 				require.NoError(t, conn.Flush())
 
 				// The host's set holds no session consumer's call, so this listener can give no
@@ -175,9 +177,9 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 			conn, errs := connect(t, uri, "")
 			relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
 			require.NoError(t, err)
-			_, err = conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
+			_, err = conn.SubscribeSync(agentswire.AgentStreamControlSubject(liveSession))
 			require.NoError(t, err)
-			require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
+			require.NoError(t, conn.Publish(agentswire.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
 			require.NoError(t, conn.Flush())
 
 			answer := postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+liveSession+
@@ -369,7 +371,7 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 			conn, errs := connect(t, uri, "")
 			relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
 			require.NoError(t, err)
-			_, err = conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
+			_, err = conn.SubscribeSync(agentswire.AgentStreamControlSubject(liveSession))
 			require.NoError(t, err)
 			require.NoError(t, conn.Publish(natsgo.InboxPrefix+"example.1", nil))
 			require.NoError(t, conn.Flush())

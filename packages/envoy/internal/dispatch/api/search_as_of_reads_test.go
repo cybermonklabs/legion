@@ -26,10 +26,11 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -41,7 +42,7 @@ import (
 // cutReadsCounts is the corpus TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent reads, in
 // the shape of production's: two projects, with windows of every kind the meaning arms read
 // spread over their items, and the project searched holding more windows of each kind than the
-// arm takes (contracts.SearchKindDepth issue windows, searchWindowCandidates of each other kind),
+// arm takes (searchwire.SearchKindDepth issue windows, searchWindowCandidates of each other kind),
 // as production's largest project did (7,597 issue windows, 13,406 ask windows and 43,297
 // message windows, which the present's arms read whole, and the comment and document windows
 // production walks through embeddings_cosine). The other project's windows lie among them at
@@ -137,7 +138,7 @@ var cutReadsWalk = map[string]float64{"issue": 3481, "document": 6674, "comment"
 // cutReadsChecked is the windows each meaning arm checks on the corpus of
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent, where every window of the project
 // searched passes the arm's test, so the arm checks as many as the search's window limit keeps:
-// contracts.SearchKindDepth for the issue arm, searchAsOfMeaningBody's $7, and
+// searchwire.SearchKindDepth for the issue arm, searchAsOfMeaningBody's $7, and
 // searchWindowCandidates for every other arm, its searchWindowLimit. The project searched holds
 // more windows of each kind than that: 1,136 issue, 2,161 document, 2,076 comment, 1,233 ask and
 // 1,291 message windows. Measured the same in every run under both plans of graph_nodes.
@@ -899,8 +900,8 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%.600s", target, response.Code, response.Body.String())
 	}
-	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut {
-		t.Fatalf("GET %s: %s is %q, want %q", target, contracts.DispatchAsOfHeader, named, cut)
+	if named := response.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut {
+		t.Fatalf("GET %s: %s is %q, want %q", target, dispatchwire.DispatchAsOfHeader, named, cut)
 	}
 	if problem := check(decodeBody[displaymodel.SearchResponse](t, response)); problem != "" {
 		t.Fatalf("GET %s %s", target, problem)

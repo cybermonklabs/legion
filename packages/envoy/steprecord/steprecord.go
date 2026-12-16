@@ -20,84 +20,85 @@
 package steprecord
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	graphwire "github.com/sjawhar/envoy/dispatchwire/graph"
 )
 
 // The kinds of a run: a step a plan names, at its place from 1, and the retro and the merge, which
 // no plan names, at the place 0.
 const (
-	KindStep  = contracts.StepKindStep
-	KindRetro = contracts.StepKindRetro
-	KindMerge = contracts.StepKindMerge
+	KindStep  = dispatchwire.StepKindStep
+	KindRetro = dispatchwire.StepKindRetro
+	KindMerge = dispatchwire.StepKindMerge
 )
 
 // The results of a run that ended.
 const (
-	ResultPassed  = contracts.StepResultPassed
-	ResultFailed  = contracts.StepResultFailed
-	ResultStopped = contracts.StepResultStopped
+	ResultPassed  = dispatchwire.StepResultPassed
+	ResultFailed  = dispatchwire.StepResultFailed
+	ResultStopped = dispatchwire.StepResultStopped
 )
 
 // The codes of the step write's refusals that no retry changes: a value outside its form, a writer
 // that is not the session of the issue's project's daemon, and an id whose record is a run of
 // another issue.
 const (
-	CodeInput      = contracts.StepInputCode
-	CodeWriter     = contracts.StepWriterCode
-	CodeOtherIssue = contracts.StepOtherIssueCode
+	CodeInput      = dispatchwire.StepInputCode
+	CodeWriter     = dispatchwire.StepWriterCode
+	CodeOtherIssue = dispatchwire.StepOtherIssueCode
 )
 
 // The codes of the plan write's refusals that no retry changes: a value outside its form, and an id
 // whose plan is the plan of another issue. A writer that is not the daemon's session is refused
 // CodeWriter, as a step write is.
 const (
-	CodePlanInput      = contracts.PlanInputCode
-	CodePlanOtherIssue = contracts.PlanOtherIssueCode
+	CodePlanInput      = dispatchwire.PlanInputCode
+	CodePlanOtherIssue = dispatchwire.PlanOtherIssueCode
 )
 
 // AgentTextHolds reports whether text is in the form a step record's agent, session and model
-// take (contracts.StepAgentTextHolds, the rule Dispatch's store refuses a write by).
+// take (graphwire.StepAgentTextHolds, the rule Dispatch's store refuses a write by).
 func AgentTextHolds(text string) bool {
-	return contracts.StepAgentTextHolds(text)
+	return graphwire.StepAgentTextHolds(text)
 }
 
 // AnswersMax is the most models a step record's answers names, each with its count of calls
-// (contracts.StepAnswersMax, the limit Dispatch's step write refuses more by).
-const AnswersMax = contracts.StepAnswersMax
+// (graphwire.StepAnswersMax, the limit Dispatch's step write refuses more by).
+const AnswersMax = graphwire.StepAnswersMax
 
 // AnswersFault is the first rule of a step record's answers that the answers break, or
-// AnswersHold where they break none (contracts.StepAnswersFault).
-type AnswersFault = contracts.StepAnswersFault
+// AnswersHold where they break none (graphwire.StepAnswersFault).
+type AnswersFault = graphwire.StepAnswersFault
 
 // The faults of a step record's answers: none, and more than AnswersMax entries. Then those of one
 // entry: a model outside the form of an agent's text, fewer than 1 call, a model named before.
 const (
-	AnswersHold      = contracts.StepAnswersHold
-	AnswersTooMany   = contracts.StepAnswersTooMany
-	AnswerModelForm  = contracts.StepAnswerModelForm
-	AnswerNoCall     = contracts.StepAnswerNoCall
-	AnswerModelTwice = contracts.StepAnswerModelTwice
+	AnswersHold      = graphwire.StepAnswersHold
+	AnswersTooMany   = graphwire.StepAnswersTooMany
+	AnswerModelForm  = graphwire.StepAnswerModelForm
+	AnswerNoCall     = graphwire.StepAnswerNoCall
+	AnswerModelTwice = graphwire.StepAnswerModelTwice
 )
 
 // CheckAnswers is the first rule of a step record's answers that answers break, and the index of
-// the entry that breaks it (contracts.CheckStepAnswers). The index is -1 where the answers hold, or
+// the entry that breaks it (graphwire.CheckStepAnswers). The index is -1 where the answers hold, or
 // hold too many entries. Dispatch's store refuses an answers write by the same rule. pair gives an
 // entry's model and its calls. Each caller refuses a fault with its own wording.
 func CheckAnswers[E any](answers []E, pair func(E) (model string, calls int64)) (AnswersFault, int) {
-	return contracts.CheckStepAnswers(answers, pair)
+	return graphwire.CheckStepAnswers(answers, pair)
 }
 
 // TaskIDMax is the most bytes the id of a task a record names holds, and TaskIDRule the form's
-// rule in words, which a refusal of either side gives (contracts.StepTaskMax,
-// contracts.StepTaskRule).
+// rule in words, which a refusal of either side gives (graphwire.StepTaskMax,
+// graphwire.StepTaskRule).
 const (
-	TaskIDMax  = contracts.StepTaskMax
-	TaskIDRule = contracts.StepTaskRule
+	TaskIDMax  = graphwire.StepTaskMax
+	TaskIDRule = graphwire.StepTaskRule
 )
 
-var taskID = regexp.MustCompile(contracts.StepTaskPattern)
+var taskID = regexp.MustCompile(graphwire.StepTaskPattern)
 
 // TaskIDHolds reports whether id is in the form of the task a step record names, which is the form
 // of the id of a `plan_task` block as well: a plan whose task block has any other id has no step
@@ -107,37 +108,37 @@ func TaskIDHolds(id string) bool {
 }
 
 // PlaceHolds reports whether place is a place a run of kind can stand at: from 1 for a step, 0 for
-// a retro or a merge (contracts.StepPlaceHolds, the rule Dispatch's store refuses a write by).
+// a retro or a merge (graphwire.StepPlaceHolds, the rule Dispatch's store refuses a write by).
 func PlaceHolds(kind string, place int) bool {
-	return contracts.StepPlaceHolds(kind, place)
+	return graphwire.StepPlaceHolds(kind, place)
 }
 
 // The scale of the rating a retro gives the plan its issue ran, RatingLeast the plan cost the work
 // and RatingMost the plan fit the work, and RatingReasonMax the most characters, counted as Unicode
 // code points, the rating's reason holds.
 const (
-	RatingLeast     = contracts.PlanRatingLeast
-	RatingMost      = contracts.PlanRatingMost
-	RatingReasonMax = contracts.PlanReasonMax
+	RatingLeast     = graphwire.PlanRatingLeast
+	RatingMost      = graphwire.PlanRatingMost
+	RatingReasonMax = graphwire.PlanReasonMax
 )
 
 // RatingFault is the first rule of a rating of the plan that a rating and its reason break, or
-// RatingHolds where they break none (contracts.PlanRatingFault).
-type RatingFault = contracts.PlanRatingFault
+// RatingHolds where they break none (graphwire.PlanRatingFault).
+type RatingFault = graphwire.PlanRatingFault
 
 // The faults of a rating: none, a rating outside RatingLeast to RatingMost, a reason that is empty
 // or blank as Go's strings.TrimSpace reads blank, and a reason of more than RatingReasonMax code
 // points.
 const (
-	RatingHolds       = contracts.PlanRatingHolds
-	RatingOffScale    = contracts.PlanRatingOffScale
-	RatingReasonBlank = contracts.PlanReasonBlank
-	RatingReasonLong  = contracts.PlanReasonLong
+	RatingHolds       = graphwire.PlanRatingHolds
+	RatingOffScale    = graphwire.PlanRatingOffScale
+	RatingReasonBlank = graphwire.PlanReasonBlank
+	RatingReasonLong  = graphwire.PlanReasonLong
 )
 
 // CheckRating is the first rule of a rating of the plan that rating and reason break, in that
-// order, or RatingHolds (contracts.CheckPlanRating, the rule Dispatch's store refuses a rating
+// order, or RatingHolds (graphwire.CheckPlanRating, the rule Dispatch's store refuses a rating
 // write by). Each caller refuses a fault with its own wording, naming its own fields.
 func CheckRating(rating int, reason string) RatingFault {
-	return contracts.CheckPlanRating(rating, reason)
+	return graphwire.CheckPlanRating(rating, reason)
 }

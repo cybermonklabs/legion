@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"golang.org/x/sync/semaphore"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -233,8 +234,8 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 			Items    []displaymodel.SearchResult `json:"items"`
 			Degraded string                      `json:"degraded"`
 		}](t, response)
-		if answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-			t.Errorf("%s answered degraded %q, want %q, which released clients print as keyword-only", path, answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+		if answer.Degraded != searchwire.SearchDegradedEmbedderUnavailable {
+			t.Errorf("%s answered degraded %q, want %q, which released clients print as keyword-only", path, answer.Degraded, searchwire.SearchDegradedEmbedderUnavailable)
 		}
 		hits := append(answer.Results, answer.Items...)
 		if !slices.ContainsFunc(hits, func(r displaymodel.SearchResult) bool { return r.Kind == "issue" && r.ID == issue.Key }) {
@@ -327,8 +328,8 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 			Items    []displaymodel.SearchResult `json:"items"`
 			Degraded string                      `json:"degraded"`
 		}](t, response)
-		if hits := append(answer.Results, answer.Items...); len(hits) != 0 || answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-			t.Errorf("%s with no embedder answered %+v degraded %q, want no hits marked %q", path, hits, answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+		if hits := append(answer.Results, answer.Items...); len(hits) != 0 || answer.Degraded != searchwire.SearchDegradedEmbedderUnavailable {
+			t.Errorf("%s with no embedder answered %+v degraded %q, want no hits marked %q", path, hits, answer.Degraded, searchwire.SearchDegradedEmbedderUnavailable)
 		}
 	}
 }

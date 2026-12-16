@@ -8,10 +8,11 @@ import (
 	"log/slog"
 	"time"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,7 +34,7 @@ import (
 // its value. The stream reads the rows, as it always did: they are the cache it reads at speed.
 //
 // A run is readable for one hour, by its going_requests row's created_at
-// (contracts.GoingRequestTTL), as the release before kept it; then the sweep states its node gone
+// (goingwire.GoingRequestTTL), as the release before kept it; then the sweep states its node gone
 // and removes its rows, and the node, its words and its frames stay in the store
 // (sweepGoingRequests). No statement here deletes a row of graph_nodes or of graph_tuples. During
 // a roll, and after a rollback, a process of the release before deletes a run's rows an hour old
@@ -125,7 +126,7 @@ type goingRunState struct {
 
 // recordGoingRequest records one question: the asking actor, the project it was asked under (the
 // empty string for every project, as search reads its own filter) and the words of the question,
-// and answers the stored row. ends_at is created_at plus contracts.GoingRunWindow: both come
+// and answers the stored row. ends_at is created_at plus goingwire.GoingRunWindow: both come
 // from one now(), the transaction's own, so the window is exactly that long.
 //
 // It writes, in its one transaction, the run's interaction node and then the going_requests row
@@ -157,7 +158,7 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 	}
 	defer tx.Rollback(ctx)
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now(), now() + make_interval(secs => $1)`,
-		contracts.GoingRunWindow.Seconds()).Scan(&run.ID, &run.At, &run.EndsAt); err != nil {
+		goingwire.GoingRunWindow.Seconds()).Scan(&run.ID, &run.At, &run.EndsAt); err != nil {
 		return goingRequest{}, err
 	}
 	nodes, tuples := graphstore.InteractionFacts(run)
@@ -508,7 +509,7 @@ func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after 
 // - since the run's answer may quote that post. Every read of the stream after the delete, from
 // the start or from a Last-Event-ID before the run's ending, therefore gives none of the run's
 // stored frames, no text and no item among them, and ends on an error frame carrying
-// contracts.GoingErrorAnswerWithdrawn; a read resumed at or past the ending's sequence is written
+// dispatchwire.GoingErrorAnswerWithdrawn; a read resumed at or past the ending's sequence is written
 // nothing (the last paragraph). The stored frames are left as they are, as an event Dispatch
 // already wrote keeps its stored text while every read of the log masks it (attachPostMarks), and
 // a frame a reader was written before the delete was a delivery already sent. A run given no post
@@ -611,7 +612,7 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 // run whose ends_at is at or before the cut with no terminal frame stored
 // (graphstore.RunEndingSQL), oldest deadline first. Once the sweep runs, going_requests holds
 // about an hour of runs, since the sweep removes a run's rows an hour after it was asked
-// (contracts.GoingRequestTTL, goRunsPastTheHour), so the read is of that hour.
+// (goingwire.GoingRequestTTL, goRunsPastTheHour), so the read is of that hour.
 var goingOverdueRuns = `
 	select r.id::text
 	from going_requests r
@@ -623,11 +624,11 @@ var goingOverdueRuns = `
 // (RunMaintenanceSweep), in two steps.
 //
 // It first ends every run past its ends_at with no terminal frame stored, with the deadline's
-// error (contracts.GoingErrorAnswerDidNotArrive), as it always did (endOverdueGoingRuns). Ending
+// error (goingwire.GoingErrorAnswerDidNotArrive), as it always did (endOverdueGoingRuns). Ending
 // those runs is what nothing else does: the pod that was answering one may have died, and nobody
 // may be reading it.
 //
-// Then it takes the runs past contracts.GoingRequestTTL, an hour by the run's created_at
+// Then it takes the runs past goingwire.GoingRequestTTL, an hour by the run's created_at
 // (goRunsPastTheHour): a run is readable for one hour, as the release before kept it, and then the
 // sweep states its interaction node gone and removes its going_requests and going_events rows.
 // The node then reads gone, so no read answers it - not its address, not its stream, not an edge
@@ -640,7 +641,7 @@ var goingOverdueRuns = `
 // costs the other step nothing.
 //
 // cut is the moment the pass judges against: a run is overdue at an ends_at at or before it, and
-// past its TTL at a created_at, or a node's made_at, more than contracts.GoingRequestTTL before
+// past its TTL at a created_at, or a node's made_at, more than goingwire.GoingRequestTTL before
 // it. Production passes none (nil), so the database's own now(), the clock that writes ends_at,
 // judges both; a test passes a cut it read from the database, so where its runs sit against that
 // cut decides what the pass ends, and no span of wall-clock time does.
@@ -649,7 +650,7 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 }
 
 // endOverdueGoingRuns ends every run goingOverdueRuns answers at cut with the deadline's error
-// (contracts.GoingErrorAnswerDidNotArrive), through the sweep's one loop over runs (eachGoingRun).
+// (goingwire.GoingErrorAnswerDidNotArrive), through the sweep's one loop over runs (eachGoingRun).
 // Each overdue run is ended by endGoingRun, the path every other terminal write takes, so the
 // sweep holds no second copy of how a frame is written. A run a reader, the answer itself or
 // another pass ended between the read and the write keeps that frame, which endGoingRun answers.
@@ -657,7 +658,7 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 // process's sweep or, during a roll, by a process of the release before - stores nothing
 // (errGoingRunGone) and is passed over.
 func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) error {
-	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
+	deadline := going.Fault(goingwire.GoingErrorAnswerDidNotArrive)
 	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut}, func(id string) error {
 		if _, err := endGoingRun(ctx, pool, id, deadline); err != nil && !errors.Is(err, errGoingRunGone) {
 			return err
@@ -709,7 +710,7 @@ const goingGoneBatch = 200
 var goingSweepActor = model.Actor{Kind: "system", ID: "going-sweep"}
 
 // goingRunsPastTheHour is the sweep's first read of the runs past the hour, $1
-// contracts.GoingRequestTTL in seconds, $2 goingGoneBatch and $3 the cut (sweepGoingRequests): the
+// goingwire.GoingRequestTTL in seconds, $2 goingGoneBatch and $3 the cut (sweepGoingRequests): the
 // runs the record holds whose going_requests row was written longer ago than that before the cut,
 // oldest first, at most $2 of them, each with no interaction node or one of the source
 // going_requests (graphstore.SourceGoingRequests).
@@ -731,7 +732,7 @@ var goingRunsPastTheHour = `
 	order by r.created_at, r.id
 	limit $2`
 
-// goingRowlessRuns is the sweep's second read, $1 contracts.GoingRequestTTL in seconds, $2
+// goingRowlessRuns is the sweep's second read, $1 goingwire.GoingRequestTTL in seconds, $2
 // goingGoneBatch and $3 the cut (sweepGoingRequests): the runs whose rows a process of the release
 // before deleted, leaving the node live (graphstore.RowlessRunSQL), made longer ago than that
 // before the cut, oldest first, at most $2 of them.
@@ -747,7 +748,7 @@ var goingRowlessRuns = `
 	order by n.made_at
 	limit $2`
 
-// goRunsPastTheHour states gone every run past contracts.GoingRequestTTL, an hour, and removes its
+// goRunsPastTheHour states gone every run past goingwire.GoingRequestTTL, an hour, and removes its
 // rows, through two reads, each bounded at goingGoneBatch runs a pass: the runs whose
 // going_requests row is more than an hour old (goingRunsPastTheHour), and then the interaction
 // nodes, not gone and more than an hour old, whose row a process of the release before deleted
@@ -769,7 +770,7 @@ func goRunsPastTheHour(ctx context.Context, pool *store.Pool, cut *time.Time) er
 		{"read the runs past the hour whose rows are gone", goingRowlessRuns, &rowlessStated},
 	}
 	for _, read := range reads {
-		err := eachGoingRun(ctx, pool, read.name, read.statement, []any{contracts.GoingRequestTTL.Seconds(), goingGoneBatch, cut}, func(id string) error {
+		err := eachGoingRun(ctx, pool, read.name, read.statement, []any{goingwire.GoingRequestTTL.Seconds(), goingGoneBatch, cut}, func(id string) error {
 			done, err := goRunGone(ctx, pool, id)
 			if done.stated {
 				*read.stated++

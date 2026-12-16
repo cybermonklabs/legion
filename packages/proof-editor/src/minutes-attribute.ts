@@ -1,6 +1,6 @@
 /**
  * The generic `minutes` attribute kind: a whole number of minutes from 1 to
- * `MINUTES_ATTRIBUTE_MAX`, the bound pmdoc holds as `contracts.MinutesAttributeMax`
+ * `MINUTES_ATTRIBUTE_MAX`, the bound pmdoc holds as `dispatchwire/blocks.MinutesAttributeMax`
  * (packages/envoy/internal/dispatch/pmdoc/schema.go), wherever the editor sets a value. The copied
  * `block-schema.ts` and `typed-block-commands.ts` read, check and write the kind through this
  * module.

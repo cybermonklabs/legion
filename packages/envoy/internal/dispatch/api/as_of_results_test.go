@@ -21,9 +21,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -171,20 +172,20 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	pinned := read(withAsOf(t, results+"?at="+headCommit, cut))
 	var refusal refusalAnswer
 	_ = json.Unmarshal(pinned.Body.Bytes(), &refusal)
-	if pinned.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "at:") {
-		t.Errorf("a read at the cut that names a commit: status=%d body=%s, want 400 %s naming at", pinned.Code, pinned.Body.String(), contracts.DispatchAsOfNotServed)
+	if pinned.Code != http.StatusBadRequest || refusal.Code != dispatchwire.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "at:") {
+		t.Errorf("a read at the cut that names a commit: status=%d body=%s, want 400 %s naming at", pinned.Code, pinned.Body.String(), dispatchwire.DispatchAsOfNotServed)
 	}
 
 	response := read(withAsOf(t, results, cut))
-	if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
-		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, contracts.DispatchAsOfHeader,
-			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
+	if response.Code != http.StatusOK || response.Header().Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
+		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, dispatchwire.DispatchAsOfHeader,
+			response.Header().Get(dispatchwire.DispatchAsOfHeader), response.Body.String())
 	}
 	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency," +
 		"/checks/*/sha256,/checks/*/version"
-	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != absent {
-		t.Errorf("the read at the cut names %s %q, want %q", contracts.DispatchAsOfAbsentHeader, named, absent)
+	if named := response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader); named != absent {
+		t.Errorf("the read at the cut names %s %q, want %q", dispatchwire.DispatchAsOfAbsentHeader, named, absent)
 	}
 	var answer struct {
 		Checks []map[string]any `json:"checks"`
@@ -510,9 +511,9 @@ type checkReadAtTheCut struct {
 func readChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut asof.Cut) (map[string]checkReadAtTheCut, string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, results, cut), nil, "alice")
-	if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
-		t.Fatalf("the read at the cut %s: status=%d %s=%q body=%s", cut, response.Code, contracts.DispatchAsOfHeader,
-			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
+	if response.Code != http.StatusOK || response.Header().Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
+		t.Fatalf("the read at the cut %s: status=%d %s=%q body=%s", cut, response.Code, dispatchwire.DispatchAsOfHeader,
+			response.Header().Get(dispatchwire.DispatchAsOfHeader), response.Body.String())
 	}
 	var answer struct {
 		Checks []map[string]any `json:"checks"`
@@ -531,7 +532,7 @@ func readChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut 
 		id, _ := members["block_id"].(string)
 		checks[id] = check
 	}
-	return checks, response.Header().Get(contracts.DispatchAsOfAbsentHeader)
+	return checks, response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader)
 }
 
 // requireTheDigestLeftOut fails unless check, of a read of the results at a cut whose
@@ -561,7 +562,7 @@ func requireTheDigestLeftOut(t *testing.T, when string, check checkReadAtTheCut,
 	named := absentPointers(absent)
 	for _, place := range places {
 		if !namedAbsent(named, place) {
-			t.Errorf("%s, %s %q does not name %s", when, contracts.DispatchAsOfAbsentHeader, absent, place)
+			t.Errorf("%s, %s %q does not name %s", when, dispatchwire.DispatchAsOfAbsentHeader, absent, place)
 		}
 	}
 }

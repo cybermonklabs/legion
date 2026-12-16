@@ -12,6 +12,13 @@ const dispatchToolsOutput = [
   ),
   "dispatch_tools_head_generated.go",
 ].map((name) => resolve(import.meta.dir, "../../envoy/internal/contracts", name));
+// Dispatch's values, one values_generated.go in each package of dispatchwire that the module
+// reading them owns.
+const dispatchwireValuesOutputs = [
+  ...new Bun.Glob("**/values_generated.go").scanSync(
+    resolve(import.meta.dir, "../../envoy/dispatchwire")
+  ),
+].map((name) => resolve(import.meta.dir, "../../envoy/dispatchwire", name));
 const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
@@ -36,6 +43,7 @@ const generated = [
   output,
   envelopeOutput,
   ...dispatchToolsOutput,
+  ...dispatchwireValuesOutputs,
   blockSchemaOutput,
   blockSchemaTypes,
   dashboardPagesCopy,

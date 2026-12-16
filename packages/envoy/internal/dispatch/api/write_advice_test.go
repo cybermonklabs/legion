@@ -16,11 +16,12 @@ import (
 	"testing"
 	"time"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -835,7 +836,7 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 	}
 }
 
-// A session's write reports its 5,001 writes as the cap, contracts.SessionWritesSinceHumanMax,
+// A session's write reports its 5,001 writes as the cap, legionwire.SessionWritesSinceHumanMax,
 // even with a long issue history. The count's savepoint must carry the 500 ms statement_timeout.
 // Separately, the count's plan must read events through its two indexes alone, and no more of
 // their rows than the cap's writes and the person's last event
@@ -904,8 +905,8 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, statementTimeout)
 	}
 	advice := adviceFromResponse(t, response.Code, response.Body.String())
-	if advice.SessionWritesSinceHuman != contracts.SessionWritesSinceHumanMax {
-		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, seededEvents+1, contracts.SessionWritesSinceHumanMax)
+	if advice.SessionWritesSinceHuman != legionwire.SessionWritesSinceHumanMax {
+		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, seededEvents+1, legionwire.SessionWritesSinceHumanMax)
 	}
 	if len(plan) == 0 {
 		t.Fatal("the advice answered without checking its session-write count's plan")

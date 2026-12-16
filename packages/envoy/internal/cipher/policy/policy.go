@@ -33,11 +33,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
+
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The tags a namespace secret carries, and their fixed values.
@@ -333,11 +334,11 @@ func ParseJudge(raw string) (uint32, error) {
 }
 
 // ErrProjectMalformed is a dispatch-project tag that is not one Dispatch project key.
-var ErrProjectMalformed = errors.New("dispatch-project names one Dispatch project key: " + contracts.ProjectKeyRule)
+var ErrProjectMalformed = errors.New("dispatch-project names one Dispatch project key: " + projectswire.ProjectKeyRule)
 
-// projectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern the
+// projectKey is a whole Dispatch project key (projectswire.ProjectKeyPattern), the one pattern the
 // server creates keys by and the dispatch command checks them against.
-var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+var projectKey = regexp.MustCompile(projectswire.ProjectKeyPattern)
 
 // ParseProject reads a dispatch-project tag (TagProject): one Dispatch project key, matched as
 // written. A key in another case, one with white space around it, an empty tag and the word

@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -22,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"PROJECT_EXISTS. A credential scoped to one project is refused, since a project belongs to the deployment. "+
 			"Answers 201 the project as GET /api/v2/projects lists it, with the default_assignee the create stored, "+
 			"and appends project.created.",
-			projectDefaultAssigneeText, contracts.ProjectNameMax),
+			projectDefaultAssigneeText, projectswire.ProjectNameMax),
 		Handler:  s.createProjectV2,
 		Resource: "projects", Kind: kindCollection, Key: "{key}",
 		Body:  requestBody{Kind: bodyJSON, Type: createProjectInput{}},

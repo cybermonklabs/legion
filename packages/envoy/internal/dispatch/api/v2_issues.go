@@ -18,9 +18,10 @@ import (
 	"strings"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -179,7 +180,7 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
 	"offset; total counting every issue the filters match.",
-	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
+	issuePriorityFields, issueswire.MaxIssuePageLimit, issueswire.DefaultIssuePageLimit)
 
 // issueClaimText is what the claim routes' descriptions say of their answer.
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
@@ -190,7 +191,7 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 var parentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
-	v2IssueList     = listBounds{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
+	v2IssueList     = listBounds{Default: issueswire.DefaultIssuePageLimit, Max: issueswire.MaxIssuePageLimit}
 	v2IssueTimes    = []string{"updated_at", "closed_at"}
 	v2ClaimRefusals = []routeAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}}
 )

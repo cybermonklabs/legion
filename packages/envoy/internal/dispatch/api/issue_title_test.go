@@ -5,11 +5,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 )
 
-// An issue title is at most contracts.IssueTitleMax UTF-16 units, the dashboard's maxLength, on
+// An issue title is at most issueswire.IssueTitleMax UTF-16 units, the dashboard's maxLength, on
 // creation and on a retitle alike, counted after the trim both routes apply. A longer one is
 // refused by name before anything is written, so a creation over the cap creates nothing, and a
 // retitle over it leaves the title it had.
@@ -50,32 +51,32 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 
 	// 1,000 two-byte characters, padded with spaces the trim removes: at the limit in UTF-16
 	// units, twice it in bytes.
-	atLimit := strings.Repeat("é", contracts.IssueTitleMax)
+	atLimit := strings.Repeat("é", issueswire.IssueTitleMax)
 	created := create("  " + atLimit + "  ")
 	if created.Title != atLimit {
-		t.Fatalf("created title is %d units, want the %d it was sent without its spaces", itemblocks.Units16(created.Title), contracts.IssueTitleMax)
+		t.Fatalf("created title is %d units, want the %d it was sent without its spaces", itemblocks.Units16(created.Title), issueswire.IssueTitleMax)
 	}
-	retitledTo := strings.Repeat("a", contracts.IssueTitleMax)
+	retitledTo := strings.Repeat("a", issueswire.IssueTitleMax)
 	retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"title": " " + retitledTo + " "}, "alice")
 	if retitled.Code != http.StatusOK {
 		t.Fatalf("retitle at the limit: status=%d body=%.300s", retitled.Code, retitled.Body.String())
 	}
 	if title := read(created.Key).Title; title != retitledTo {
-		t.Fatalf("retitled title is %d units, want %d", itemblocks.Units16(title), contracts.IssueTitleMax)
+		t.Fatalf("retitled title is %d units, want %d", itemblocks.Units16(title), issueswire.IssueTitleMax)
 	}
 	issues := count()
 
-	for name, test := range overCapCases(contracts.IssueTitleMax) {
+	for name, test := range overCapCases(issueswire.IssueTitleMax) {
 		t.Run(name, func(t *testing.T) {
 			creation := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CAP", "title": test.text, "force": true}, "alice")
-			assertCapExceeded(t, "create", creation, "title", test.length, contracts.IssueTitleMax, "")
+			assertCapExceeded(t, "create", creation, "title", test.length, issueswire.IssueTitleMax, "")
 			retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"title": test.text}, "alice")
-			assertCapExceeded(t, "retitle", retitled, "title", test.length, contracts.IssueTitleMax, "")
+			assertCapExceeded(t, "retitle", retitled, "title", test.length, issueswire.IssueTitleMax, "")
 			if after := count(); after != issues {
 				t.Fatalf("the refused creation left %d issues in CAP, want %d", after, issues)
 			}
 			if title := read(created.Key).Title; title != retitledTo {
-				t.Fatalf("the refused retitle left a title of %d units, want the %d it had", itemblocks.Units16(title), contracts.IssueTitleMax)
+				t.Fatalf("the refused retitle left a title of %d units, want the %d it had", itemblocks.Units16(title), issueswire.IssueTitleMax)
 			}
 		})
 	}

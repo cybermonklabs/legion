@@ -10,8 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/testexec"
@@ -253,7 +254,7 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 		// and the client's own ANSWER_LOST for a 2xx whose body it could not read. The reporter
 		// reads each code as a stored result, Dispatch's or not.
 		{"a write that landed with its answer lost is a result: its line says so, with no id, and it is no failure (KEY_COMMITTED)",
-			"landed", 0, p.answered(0, landed(contracts.IdempotencyKeyCommitted)), "3 results written, 0 calls failed", 0},
+			"landed", 0, p.answered(0, landed(dispatchwire.IdempotencyKeyCommitted)), "3 results written, 0 calls failed", 0},
 		{"a write that landed with its answer lost is a result: its line says so, with no id, and it is no failure (ANSWER_LOST)",
 			"answer-lost", 0, p.answered(0, landed(answerLost)), "3 results written, 0 calls failed", 0},
 		// The command prints {"write_outcome_unknown":"<code>"} and exits 1 when the write went

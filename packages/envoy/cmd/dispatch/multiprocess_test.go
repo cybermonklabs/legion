@@ -52,6 +52,8 @@ import (
 	"testing"
 	"time"
 
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
+
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
@@ -8937,7 +8939,7 @@ func TestEveryTestHookActsOnBothProcesses(t *testing.T) {
 
 	_, rotated := liveSocketFrames(pair.b.openLiveEvents(t))
 	pair.a.call(t, http.MethodPost, "/api/v1/live/_test/rotate", "", http.StatusOK)
-	requireSocketClosed(t, rotated, contracts.LiveSocketMaxAgeClose,
+	requireSocketClosed(t, rotated, livewire.LiveSocketMaxAgeClose,
 		"the live socket B held after the rotate hook was called on A")
 
 	editor := pair.b.openEditor(t, artifactID, "before\n")

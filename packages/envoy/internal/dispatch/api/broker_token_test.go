@@ -21,12 +21,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1280,8 +1282,8 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 			}
 			response := rig.serve(caller.presenting(t, write.method, write.path, token, write.body))
 			refusal := decodeBody[refusalAnswer](t, response)
-			if response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchSignInRequired {
-				t.Fatalf("status=%d refusal=%+v, want 403 %s", response.Code, refusal, contracts.DispatchSignInRequired)
+			if response.Code != http.StatusForbidden || refusal.Code != dispatchwire.DispatchSignInRequired {
+				t.Fatalf("status=%d refusal=%+v, want 403 %s", response.Code, refusal, dispatchwire.DispatchSignInRequired)
 			}
 			if !strings.Contains(refusal.Error, "agent-secrets login") {
 				t.Fatalf("the refusal does not name the sign-in command: %q", refusal.Error)
@@ -1430,7 +1432,7 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 		"body": "To every session.",
 	}))
 	if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != http.StatusForbidden || refusal.Code != "OAUTH_SCOPE_REQUIRED" {
-		t.Fatalf("a broadcast, which needs the person scope: status=%d refusal=%+v, want 403 OAUTH_SCOPE_REQUIRED: the token holds no scope, and its writes are not refused %s", refused.Code, refusal, contracts.DispatchSignInRequired)
+		t.Fatalf("a broadcast, which needs the person scope: status=%d refusal=%+v, want 403 OAUTH_SCOPE_REQUIRED: the token holds no scope, and its writes are not refused %s", refused.Code, refusal, dispatchwire.DispatchSignInRequired)
 	}
 }
 

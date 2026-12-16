@@ -14,10 +14,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
+
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -184,7 +185,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 		client.send(t, deliverySubscribe(sub, livePipelineView(nil)))
 	}
 	running := map[string]*fakeLiveSubscription{}
-	for n := range contracts.LiveSocketMaxSubscriptions - deliveryViews {
+	for n := range livewire.LiveSocketMaxSubscriptions - deliveryViews {
 		client.send(t, liveSubscribe("e"+strconv.Itoa(n), eventsView(), ""))
 		started := events.next(t, "events subscription "+strconv.Itoa(n))
 		running[started.sub] = started

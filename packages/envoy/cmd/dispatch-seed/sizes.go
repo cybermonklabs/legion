@@ -3,7 +3,7 @@ package main
 import (
 	"math"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 )
 
 // sizes is how many rows of each kind one run writes. Every figure is the parent spec's Decision
@@ -219,9 +219,9 @@ func newSizes(scale float64) sizes {
 		s.BlockedBy = s.HubLinks
 	}
 	// Every relation is a distinct (issue, priority) pair and an issue states at most
-	// contracts.MaxIssueAdvances of them, which a write of the relation holds it to, so a scale
+	// issueswire.MaxIssueAdvances of them, which a write of the relation holds it to, so a scale
 	// whose issues cannot hold the whole figure takes as many pairs as they have.
-	if most := s.Issues * min(s.Priorities, contracts.MaxIssueAdvances); s.Advances > most {
+	if most := s.Issues * min(s.Priorities, issueswire.MaxIssueAdvances); s.Advances > most {
 		s.Advances = most
 	}
 	// The old session's first deliveries in the window take the five types in turn
@@ -278,7 +278,7 @@ func newExpertPressSizes(scale float64) sizes {
 	s.Issues = at(16_371)
 	s.BigProjectIssues = min(at(6_548), s.Issues)
 	s.HubLinks = min(s.HubLinks, s.BigProjectIssues-1)
-	s.Advances = min(s.Advances, s.Issues*min(s.Priorities, contracts.MaxIssueAdvances))
+	s.Advances = min(s.Advances, s.Issues*min(s.Priorities, issueswire.MaxIssueAdvances))
 	s.Documents = at(110_090)
 	s.ManyVersionDocuments = int(math.Round(4_000 * scale))
 	s.Versions = max(at(expertPressVersionsCensus), s.Documents+s.ManyVersionDocuments*(versionsPerManyVersionDocument-1))

@@ -19,7 +19,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -140,7 +141,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 				t.Fatalf("the answer at the cut lists no block: %s", abbreviateAnswer(asOf.body))
 			}
 			// The header names each pointer once, as asof.AbsentFields writes it.
-			absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader))
+			absent := absentPointers(asOf.header.Get(dispatchwire.DispatchAsOfAbsentHeader))
 			for _, member := range []string{"token", "embedding", "references", "id", "table/rows/*/id", "table/rows/*/cells/*/id"} {
 				if pointer := read.blocks + "/*/" + member; !slices.Contains(absent, pointer) {
 					t.Errorf("the answer at the cut names %v absent, want %s", absent, pointer)
@@ -366,7 +367,7 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			refused := func(t *testing.T, what string, answer asOfAnswer) {
 				t.Helper()
 				requireRefusedAtCut(t, what, answer, variant.status, variant.code)
-				if named := answer.header.Get(contracts.DispatchAsOfHeader); named != "" {
+				if named := answer.header.Get(dispatchwire.DispatchAsOfHeader); named != "" {
 					t.Errorf("%s names the cut %s on a refusal", what, named)
 				}
 			}
@@ -374,8 +375,8 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			// cut.
 			answered := func(t *testing.T, what string, answer asOfAnswer, body any) {
 				t.Helper()
-				if named := answer.header.Get(contracts.DispatchAsOfHeader); answer.status != http.StatusOK || named != cut.String() {
-					t.Fatalf("%s answers %d %s=%q %s, want 200 at the cut %s", what, answer.status, contracts.DispatchAsOfHeader, named, abbreviateAnswer(answer.body), cut)
+				if named := answer.header.Get(dispatchwire.DispatchAsOfHeader); answer.status != http.StatusOK || named != cut.String() {
+					t.Fatalf("%s answers %d %s=%q %s, want 200 at the cut %s", what, answer.status, dispatchwire.DispatchAsOfHeader, named, abbreviateAnswer(answer.body), cut)
 				}
 				if err := json.Unmarshal(answer.body, body); err != nil {
 					t.Fatalf("decode %s: %v: %s", what, err, abbreviateAnswer(answer.body))

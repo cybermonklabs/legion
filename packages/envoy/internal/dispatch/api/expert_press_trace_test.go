@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -439,8 +441,8 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 		request.AddCookie(rig.cookie)
 		request.Header.Set(displayTreesHeader, "1")
 		if tc.method == http.MethodPost {
-			request.Header.Set(contracts.DispatchLoginHeader, signedInLogin)
-			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			request.Header.Set(identitywire.DispatchLoginHeader, signedInLogin)
+			request.Header.Set(dispatchwire.IdempotencyKeyHeader, uuid.NewString())
 		}
 	}
 

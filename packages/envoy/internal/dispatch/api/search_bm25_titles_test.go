@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -118,7 +119,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'RTITLES-' || n, 'RTITLES', n, case when n <= 3 then 'Orrery gears ' || n else 'Orrery survey ' || n end,
 		       '{"kind":"user","id":"alice"}', 'U' || n
-		  from generate_series(2, $1::int + 1) n`, 3*contracts.SearchKindDepth); err != nil {
+		  from generate_series(2, $1::int + 1) n`, 3*searchwire.SearchKindDepth); err != nil {
 		t.Fatalf("write the issues: %v", err)
 	}
 	drainSearchItems(t, ctx, database)
@@ -126,7 +127,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 	for _, c := range []struct {
 		q      string
 		titled int
-	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
+	}{{"orrery gears", 2}, {"orrery", searchwire.SearchKindDepth}} {
 		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
 		titled := 0
@@ -146,7 +147,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		}
 		name := fmt.Sprintf("q=%q", c.q)
 		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters), titled)
-		if c.titled < contracts.SearchKindDepth {
+		if c.titled < searchwire.SearchKindDepth {
 			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", ranked, parameters)
 			explaintest.RequireControlFails(t, name+" through the ordered title scans alone", "the control",
 				"a title list that reads only the names holding every word from one that reads every name holding any", control,

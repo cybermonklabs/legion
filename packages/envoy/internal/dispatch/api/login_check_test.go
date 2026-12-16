@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
 )
 
 // pressedAs sends body to target as caller - a person by X-Dispatch-User, or the shared agent
@@ -31,10 +32,10 @@ func pressedAs(t *testing.T, handler http.Handler, method, target string, body a
 		request.Header.Set("X-Dispatch-User", caller)
 	}
 	if pressed != nil {
-		request.Header.Set(contracts.DispatchLoginHeader, *pressed)
+		request.Header.Set(identitywire.DispatchLoginHeader, *pressed)
 	}
 	if key != "" {
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -77,10 +78,10 @@ func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 		"a header naming nobody": pressedAs(t, handler, http.MethodPost, comments,
 			map[string]any{"body": "Pressed by nobody."}, "alice", &empty, "pressed-by-nobody"),
 	} {
-		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != contracts.DispatchLoginChanged {
-			t.Errorf("%s: status=%d body=%s, want 409 %s", name, refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != dispatchwire.DispatchLoginChanged {
+			t.Errorf("%s: status=%d body=%s, want 409 %s", name, refused.Code, refused.Body.String(), dispatchwire.DispatchLoginChanged)
 		}
-		if refused.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+		if refused.Header().Get(dispatchwire.IdempotencyKeyHeader) != "" {
 			t.Errorf("%s: the refusal echoes a key, want it answered before the key is read", name)
 		}
 	}
@@ -128,9 +129,9 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 		return seq
 	}
 	refused := pressedAs(t, handler, http.MethodPut, state, map[string]any{"last_read_seq": 3}, "alice", &bob, "")
-	if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != contracts.DispatchLoginChanged {
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != dispatchwire.DispatchLoginChanged {
 		t.Fatalf("a read mark pressed by bob on alice's session: status=%d body=%s, want 409 %s",
-			refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+			refused.Code, refused.Body.String(), dispatchwire.DispatchLoginChanged)
 	}
 	if seq := lastRead(); seq != nil {
 		t.Fatalf("the refused mark left alice's last read at %d, want her state untouched", *seq)
@@ -172,9 +173,9 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
-		if refused.Code != http.StatusConflict || refusal.Code != contracts.DispatchLoginChanged {
+		if refused.Code != http.StatusConflict || refusal.Code != dispatchwire.DispatchLoginChanged {
 			t.Errorf("%s %s pressed by bob on alice's session: status=%d body=%.200s, want 409 %s",
-				route.Method, route.Pattern, refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+				route.Method, route.Pattern, refused.Code, refused.Body.String(), dispatchwire.DispatchLoginChanged)
 		}
 	}
 	if writes == 0 {

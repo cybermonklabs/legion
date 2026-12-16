@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -246,7 +247,7 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 
 	// The note rides the ask.resolved event, so it takes that event's bound and no more.
 	atTheBound := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, declined at the bound?")
-	longest := strings.Repeat("a", contracts.DispatchEventBodyMax)
+	longest := strings.Repeat("a", eventswire.DispatchEventBodyMax)
 	if declined := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+atTheBound+"/decline",
 		declineBody(&longest), "alice"); declined.Code != http.StatusOK {
 		t.Fatalf("decline with a note at the bound: status=%d body=%.200s", declined.Code, declined.Body.String())
@@ -259,7 +260,7 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+overTheBound+"/decline",
 		declineBody(&over), "alice")
 	assertCapExceeded(t, "a decline's note", refused, "note",
-		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
+		eventswire.DispatchEventBodyMax+1, eventswire.DispatchEventBodyMax, "")
 	requireAskState(t, database, "after the note over the bound", overTheBound, "open")
 
 	// A decline is no answer: neither ask holds one, and neither is on the person's page of

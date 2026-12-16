@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -237,9 +238,9 @@ func TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce(t *testing.T) {
 		again := mint()
 		if code := decodeBody[struct {
 			Code string `json:"code"`
-		}](t, again).Code; again.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted ||
+		}](t, again).Code; again.Code != http.StatusConflict || code != dispatchwire.IdempotencyKeyCommitted ||
 			strings.Contains(again.Body.String(), token) {
-			t.Fatalf("a repeat %s: status=%d body=%s, want 409 %s without the token", repeat, again.Code, again.Body.String(), contracts.IdempotencyKeyCommitted)
+			t.Fatalf("a repeat %s: status=%d body=%s, want 409 %s without the token", repeat, again.Code, again.Body.String(), dispatchwire.IdempotencyKeyCommitted)
 		}
 	}
 	var tokens int
@@ -374,8 +375,8 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 		written := agentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 			"body": comment, "actor": map[string]string{"kind": "session", "id": "session-of-" + reader.name},
 		}, minted.Token)
-		if refusal := decodeBody[refusalAnswer](t, written); written.Code != http.StatusForbidden || refusal.Code != contracts.DispatchReadOnlyToken {
-			t.Fatalf("%s: a comment: status=%d body=%s, want 403 %s", reader.name, written.Code, written.Body.String(), contracts.DispatchReadOnlyToken)
+		if refusal := decodeBody[refusalAnswer](t, written); written.Code != http.StatusForbidden || refusal.Code != dispatchwire.DispatchReadOnlyToken {
+			t.Fatalf("%s: a comment: status=%d body=%s, want 403 %s", reader.name, written.Code, written.Body.String(), dispatchwire.DispatchReadOnlyToken)
 		}
 
 		inbox := agentRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, minted.Token)

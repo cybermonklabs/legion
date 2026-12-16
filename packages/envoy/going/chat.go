@@ -15,7 +15,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -27,14 +28,14 @@ const chatCompletionsRoute = "/chat/completions"
 
 const (
 	// chatRequestTimeout bounds one Chat call, sign-in included. A whole run is bounded by
-	// contracts.GoingRunWindow from the POST that started it, so a call still running past that
+	// goingwire.GoingRunWindow from the POST that started it, so a call still running past that
 	// window could no longer reach the reader; the caller's own deadline cuts earlier whenever it
 	// has one.
-	chatRequestTimeout = contracts.GoingRunWindow
+	chatRequestTimeout = goingwire.GoingRunWindow
 	// chatErrorBodyLimit bounds how much of a failed response is read for its error code.
 	chatErrorBodyLimit = 64 << 10
 	// chatStreamLimit bounds how many bytes of a streamed completion are read. An answer is
-	// bounded at contracts.GoingAnswerWordMax words and a tool call carries one short search
+	// bounded at goingwire.GoingAnswerWordMax words and a tool call carries one short search
 	// query, so 4 MiB is far past any completion this package means, and a stream running past it
 	// is a model service that will not stop rather than one the reader is waiting for.
 	chatStreamLimit = 4 << 20

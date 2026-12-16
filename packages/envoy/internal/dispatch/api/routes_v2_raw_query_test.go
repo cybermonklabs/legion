@@ -36,7 +36,7 @@ var rawQueryReaders = map[string]string{
 		"the raw query only on a route it does not read (a route of the v1 table, a test hook, a row of the INFRA-979 tree), " +
 		"which keeps its /api/v1 rules",
 	"api.server.serveLiveSocket": "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names " +
-		"its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads",
+		"its build in the one query parameter web_build (dispatchwire.LiveSocketWebBuildParam), which retiredBuild reads",
 }
 
 // v1OnlyWriters are the response writers of package api that only a /api/v1 route's chain wraps an

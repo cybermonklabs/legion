@@ -9,7 +9,8 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -135,7 +136,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
-	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
+	room := blockswire.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
 	return body + mergeBotTellEvidence(evidence, room) + suffix, nil
 }
 

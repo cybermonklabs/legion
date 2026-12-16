@@ -20,9 +20,10 @@ import (
 	"net/http"
 	"time"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -45,7 +46,7 @@ type postHistoryEntry struct {
 
 // postHistoryRead is what the history reads answer: the post's earlier bodies, newest first, and
 // the deleted mark the post carries, as every other read of it carries it. On /api/v1 Entries
-// holds at most contracts.PostHistoryPageLimit rows; the page after is the same read under
+// holds at most postswire.PostHistoryPageLimit rows; the page after is the same read under
 // ?before= the oldest edited_at this one gave.
 type postHistoryRead struct {
 	DeletedAt *time.Time         `json:"deleted_at"`
@@ -101,12 +102,12 @@ func queuePostBodyHistory(ledger *docs.Ledger, kind refs.ItemKind, itemID, body 
 }
 
 // deletedPostDeliveryError is what a send of a deleted post still pending is settled with
-// (contracts.DeletedPostDeliveryError, one literal with the dashboard's). It says that the post's
+// (postswire.DeletedPostDeliveryError, one literal with the dashboard's). It says that the post's
 // delete ended the attempt and nothing about whether a frame reached the session: a sender whose
 // claim the delete settled after its frame left (queueDeletedPostSettlement) never learns which,
 // and one that learns it before its send sends nothing (deliverResolvedCommentMention,
 // deliverMessageResuming).
-const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
+const deletedPostDeliveryError = postswire.DeletedPostDeliveryError
 
 // deleteContendedRetryAfter is the Retry-After, in whole seconds, that a delete's 409
 // DELETE_CONTENDED carries: a delete whose settle met a send of its post that the send's own
@@ -347,14 +348,14 @@ func (s *server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // writePostHistory answers the /api/v1 history read of the post the path's {id} names: one page of
-// contracts.PostHistoryPageLimit kept bodies, newest first, below ?before= where it names one.
+// postswire.PostHistoryPageLimit kept bodies, newest first, below ?before= where it names one.
 func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	before, err := parseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
-	window := postHistoryWindow{limit: contracts.PostHistoryPageLimit}
+	window := postHistoryWindow{limit: postswire.PostHistoryPageLimit}
 	if !before.IsZero() {
 		window.before = &postHistoryPosition{at: before}
 	}
@@ -369,7 +370,7 @@ func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 // postHistoryWindow is the part of one post's kept bodies a read answers, by (edited_at, id): those
 // written after `after` and before `before` where each is set, newest first or, with oldestFirst,
 // oldest first, at most limit of them past the first offset. /api/v1 reads a page of
-// contracts.PostHistoryPageLimit below a before that names a time alone; /api/v2 pages its log by
+// postswire.PostHistoryPageLimit below a before that names a time alone; /api/v2 pages its log by
 // both bounds, each a time and an id, limit and offset, and counts it (counted).
 type postHistoryWindow struct {
 	after, before *postHistoryPosition
@@ -409,7 +410,7 @@ type postHistoryTally struct {
 // nothing, and edited_at is clock_timestamp(), so two writes of one transaction order by it with
 // the identity breaking a tie within one reading, as each bound does.
 //
-// /api/v1's page is contracts.PostHistoryPageLimit and not maxEventPage, though both are 200
+// /api/v1's page is postswire.PostHistoryPageLimit and not maxEventPage, though both are 200
 // today. maxEventPage bounds a page of an issue's or a document's event log; this page is a
 // different read, and it is also the bound on which `dispatch read --history` decides a page is
 // full and names the read of its older rows. Under one name a change to the event page would move

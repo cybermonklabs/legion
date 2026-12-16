@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,10 +12,11 @@ import (
 	"time"
 	"unicode"
 
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -156,7 +158,7 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func hasLiveViewMessageSource(r *http.Request) bool {
-	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
+	return slices.Equal(r.Header.Values(postswire.DispatchMessageSourceHeader), []string{dispatchwire.DispatchLiveViewMessageSource})
 }
 
 // sendAgentMessage sends the message input asks to the session the path's {session_id} names, as

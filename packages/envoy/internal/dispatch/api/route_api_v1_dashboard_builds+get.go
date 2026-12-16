@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
 )
 
 var _ = declareRoute(routeDecl{
@@ -21,7 +21,7 @@ var _ = declareRoute(routeDecl{
 		"route. An event with an unknown type or payload can show the Reload notice immediately, without a " +
 		"build check. Dismissing the notice suppresses later unknown-event notices in that tab. The dashboard " +
 		"does not reload automatically for unknown events, so it keeps unsent work. A live socket close with " +
-		"code " + strconv.Itoa(contracts.LiveSocketBuildRetiredClose) + " means that the build is retired. If the dashboard cannot reload automatically, it shows " +
+		"code " + strconv.Itoa(livewire.LiveSocketBuildRetiredClose) + " means that the build is retired. If the dashboard cannot reload automatically, it shows " +
 		"the notice again even after dismissal, because it no longer receives live updates. On a retired " +
 		"build the dashboard reloads automatically only when the tab is hidden, no write is pending, and " +
 		"there is no open dialog or editable field with unsaved text. Each tab can make three recovery " +

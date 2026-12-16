@@ -52,9 +52,10 @@ import (
 	"time"
 	"unicode"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
+
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -240,8 +241,8 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	w.Header().Set(contracts.GitHubSnippetRepositoryIDHeader, strconv.FormatInt(authority.RepositoryID, 10))
-	w.Header().Set(contracts.GitHubSnippetValidityMSHeader, strconv.FormatInt(grant.Validity(authority.Now).Milliseconds(), 10))
+	w.Header().Set(githubwire.GitHubSnippetRepositoryIDHeader, strconv.FormatInt(authority.RepositoryID, 10))
+	w.Header().Set(githubwire.GitHubSnippetValidityMSHeader, strconv.FormatInt(grant.Validity(authority.Now).Milliseconds(), 10))
 	WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.commit, Path: file.path, Lines: lines}})
 }
 

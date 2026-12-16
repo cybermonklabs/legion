@@ -13,9 +13,10 @@ import (
 	"testing"
 	"time"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -226,13 +227,13 @@ func TestChatHandsEachDeltaOnAsItArrives(t *testing.T) {
 func TestChatReturnsTheToolCallsTheTurnEndedWith(t *testing.T) {
 	want := going.ToolCall{
 		ID:        "call_1",
-		Name:      contracts.GoingSearchTool,
+		Name:      goingwire.GoingSearchTool,
 		Arguments: `{"query":"who owns the broadcast order"}`,
 	}
 	model := goingtest.NewModel(t, goingtest.Reply{ToolCalls: []going.ToolCall{want}, Chunk: 4})
 	client := testClient(t, model, going.HTTPConfig{})
 	tool := going.Tool{
-		Name:        contracts.GoingSearchTool,
+		Name:        goingwire.GoingSearchTool,
 		Description: "Search Dispatch again.",
 		Parameters:  map[string]any{"type": "object"},
 	}

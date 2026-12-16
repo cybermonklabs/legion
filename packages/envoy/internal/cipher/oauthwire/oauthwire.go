@@ -20,7 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 )
 
 // tokenTypeURN begins each token type RFC 8693 Section 3 names. SubjectTokenTypeAccessToken is
@@ -375,10 +376,10 @@ const (
 // broker mints and holds itself for a person's own sign-in (oauth.Provider.grantApprove), and
 // which no Dispatch sign-in is traded for.
 //
-// It is contracts.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
+// It is identitywire.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
 // packages/contracts, so the broker that takes a sign-in's scopes and the clients and page that
 // ask for them hold one list.
-var ConsentableScopes = contracts.DispatchSignInScopes
+var ConsentableScopes = identitywire.DispatchSignInScopes
 
 // Consentable reports whether word is one of ConsentableScopes.
 func Consentable(word string) bool {
@@ -668,7 +669,7 @@ const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
 const MaxProjects = 16
 
 // projectKey is a whole project key, the one rule Dispatch creates keys by.
-var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+var projectKey = regexp.MustCompile(projectswire.ProjectKeyPattern)
 
 // ParseProjects reads a list of projects as the exchange's form parameter, the stored claim and
 // AGENT_SECRETS_PROJECTS all spell it: project keys separated by white space. It answers the keys
@@ -685,7 +686,7 @@ func ParseProjects(raw string) ([]string, error) {
 	}
 	for _, key := range fields {
 		if !projectKey.MatchString(key) {
-			return nil, fmt.Errorf("%q is not a project key: %s", key, contracts.ProjectKeyRule)
+			return nil, fmt.Errorf("%q is not a project key: %s", key, projectswire.ProjectKeyRule)
 		}
 	}
 	slices.Sort(fields)
@@ -706,7 +707,7 @@ func ValidProjects(projects []string) error {
 	}
 	for i, key := range projects {
 		if !projectKey.MatchString(key) {
-			return fmt.Errorf("%q is not a project key: %s", key, contracts.ProjectKeyRule)
+			return fmt.Errorf("%q is not a project key: %s", key, projectswire.ProjectKeyRule)
 		}
 		if i > 0 && key <= projects[i-1] {
 			return fmt.Errorf("the projects %q and %q are not sorted and named once each", projects[i-1], key)

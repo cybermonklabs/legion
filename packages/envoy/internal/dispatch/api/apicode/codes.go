@@ -15,7 +15,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // Code is one refusal code. Its zero value is no code at all: the API's writers answer it 500
@@ -535,47 +535,47 @@ var (
 // The codes the contracts package names for its clients, whose names are those constants, so a
 // client's code and the server's cannot drift apart.
 var (
-	KeyReused      = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity)
-	KeyInFlight    = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
-	KeyCommitted   = both(contracts.IdempotencyKeyCommitted, http.StatusConflict)
-	KeyInvalid     = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
-	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
-	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
-	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
+	KeyReused      = both(dispatchwire.IdempotencyKeyReused, http.StatusUnprocessableEntity)
+	KeyInFlight    = both(dispatchwire.IdempotencyKeyInFlight, http.StatusConflict)
+	KeyCommitted   = both(dispatchwire.IdempotencyKeyCommitted, http.StatusConflict)
+	KeyInvalid     = both(dispatchwire.IdempotencyKeyInvalid, http.StatusBadRequest)
+	IDAmbiguous    = both(dispatchwire.IDAmbiguous, http.StatusConflict)
+	SignInRequired = both(dispatchwire.DispatchSignInRequired, http.StatusForbidden)
+	LoginChanged   = both(dispatchwire.DispatchLoginChanged, http.StatusConflict)
 	// ReadOnlyToken is a read-only token's call of a route outside the read class and
 	// caller-introspection routes (refuseLimitedToken).
-	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
+	ReadOnlyToken = both(dispatchwire.DispatchReadOnlyToken, http.StatusForbidden)
 	// ApproveOnlyToken is an approve-only token's call outside the approve list and
 	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
 	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
 	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
-	ApproveOnlyToken   = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
-	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
+	ApproveOnlyToken   = both(dispatchwire.DispatchApproveOnlyToken, http.StatusForbidden)
+	AsOfTokenNotServed = both(dispatchwire.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
 	// not declare (QueryKeyUnknown).
-	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
+	AsOfNotServed = both(dispatchwire.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
 	// check state its results changed (awaitCheckStatesSettled): nothing is recorded. The keyed
 	// layer stores it under the request's Idempotency-Key on every route, as it stores the other
 	// 5xx only of a run that keeps its failure (storedAnswer), so a repeat under that key is
 	// answered it again and never writes the handoff after a later settle.
-	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
+	CheckStatesUnsettled = both(dispatchwire.CheckStatesUnsettled, http.StatusServiceUnavailable)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.
-	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)
-	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden)
-	StepOtherIssue = both(contracts.StepOtherIssueCode, http.StatusConflict)
+	StepInput      = both(dispatchwire.StepInputCode, http.StatusBadRequest)
+	StepWriter     = both(dispatchwire.StepWriterCode, http.StatusForbidden)
+	StepOtherIssue = both(dispatchwire.StepOtherIssueCode, http.StatusConflict)
 	// The refusals of a write of a plan (plans.go) beside the step write's STEP_WRITER, which the
 	// Legion daemon reads to end a row on.
-	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest)
-	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
+	PlanInput      = both(dispatchwire.PlanInputCode, http.StatusBadRequest)
+	PlanOtherIssue = both(dispatchwire.PlanOtherIssueCode, http.StatusConflict)
 
 	// AnswerNotKept answers a repeat of a keyed write whose first answer could not be kept, with
 	// the status that first answer had (request_keys.go): its status is the call's, so
 	// writeErrorAt writes it.
-	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept)
+	AnswerNotKept = statusFromCall(dispatchwire.IdempotencyAnswerNotKept)
 )
 
 // The identity layer's codes, which an authenticated route answers a caller that does not
@@ -866,8 +866,8 @@ var (
 	// (dispatch://INFRA-4071/spec R2). InvalidAsOf is an as_of the gate cannot read, one sent more
 	// than once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled
 	// is a search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
-	InvalidAsOf         = v1Only(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
-	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
+	InvalidAsOf         = v1Only(dispatchwire.DispatchInvalidAsOf, http.StatusBadRequest)
+	AsOfSearchNotFilled = v1Only(dispatchwire.DispatchAsOfSearchNotFilled, http.StatusConflict)
 
 	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a
 	// check of the spec files (spec_results.go): a route a merge on main added after /api/v2's

@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -59,13 +61,13 @@ var _ = declareRoute(routeDecl{
 		"resolved_priority to show, filter, sort, and count by priority. These include issue filtering, Inbox "+
 		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
 		"views.",
-		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit,
+		issueswire.MaxIssuePageLimit, issueswire.DefaultIssuePageLimit,
 		wholeDurationUnits(routeRosterTTL, time.Second), wholeDurationUnits(routeRosterTimeout, time.Second),
 		wholeDurationUnits(routeRosterSilenceTTL, time.Second), refs.IssueDepthCap,
 	),
 	Handler:   (*server).listIssues,
 	Successor: successorIs(http.MethodGet, "/issues"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the issues that existed then, each as it stood, under the same filters and order as now, paged by limit and offset alone: after is 400 INVALID_QUERY at a cut, from as_of or from a token, and no page at a cut carries next_after. At a cut, from as_of or from a token, route_status and pinned are 400 " + contracts.DispatchAsOfNotServed + " whatever their value, because the route roster and a person's pins keep no history."},
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the issues that existed then, each as it stood, under the same filters and order as now, paged by limit and offset alone: after is 400 INVALID_QUERY at a cut, from as_of or from a token, and no page at a cut carries next_after. At a cut, from as_of or from a token, route_status and pinned are 400 " + dispatchwire.DispatchAsOfNotServed + " whatever their value, because the route roster and a person's pins keep no history."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: []model.IssueSummary{}, Params: issueListQuery{},
 		// A request naming limit or offset is answered the page wrapper instead

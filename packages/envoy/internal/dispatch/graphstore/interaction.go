@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -196,7 +197,7 @@ const FrameHeldSQL = `exists (
 // terminalFrameNames are the two frame names that end a run's stream (going.Event.Terminal), the
 // pair the going_events_terminal index holds as literals: every read of a run's ending names them
 // as TerminalFrameNamesSQL writes them (RunEndingSQL).
-var terminalFrameNames = []string{contracts.GoingEventEnd, contracts.GoingEventError}
+var terminalFrameNames = []string{dispatchwire.GoingEventEnd, dispatchwire.GoingEventError}
 
 // TerminalFrameNamesSQL is terminalFrameNames as the SQL list the going_events_terminal index's
 // predicate writes, `'end', 'error'`: a read that names the two as literals is one the planner
@@ -244,12 +245,12 @@ func RunWithdrawnSQL(run string) string {
 }
 
 // RunWithdrawal is the one frame a reader of a withdrawn run (RunWithdrawnSQL) is written, and all
-// it is written from then on: an error frame carrying contracts.GoingErrorAnswerWithdrawn, at the
+// it is written from then on: an error frame carrying dispatchwire.GoingErrorAnswerWithdrawn, at the
 // sequence of the run's ending. The stream writes it, and stores it as the run's ending where the
 // run has stored none (api's goingWithdrawal); the graph read of the run's own address answers it
 // in place of every frame the run stored (refs' interactionFrames). Both read this one value, so
 // the two views of a withdrawn run answer one frame.
-var RunWithdrawal = going.Fault(contracts.GoingErrorAnswerWithdrawn)
+var RunWithdrawal = going.Fault(dispatchwire.GoingErrorAnswerWithdrawn)
 
 // RunWithdrawalData is RunWithdrawal's payload as the frame path encodes every frame's for
 // FrameValueSQL (api's appendGoingEvent): the JSON json.Marshal writes of it, encoded once, since

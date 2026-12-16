@@ -8,16 +8,17 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // dashboardEntryChunk is the path of a dashboard build's entry chunk (`/assets/index-*.js`), which
 // a page names its build by and dashboard_builds.entry records.
-var dashboardEntryChunk = regexp.MustCompile(contracts.DashboardEntryChunkPattern)
+var dashboardEntryChunk = regexp.MustCompile(dispatchwire.DashboardEntryChunkPattern)
 
 // pageBuildMaxBytes bounds the build a live socket names that retiredBuild reads at all: an entry
 // chunk's path is a few dozen bytes, and the request line keeps the same 256 bytes of it.
@@ -96,7 +97,7 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 }
 
 // retiredBuild reports whether a page of build, the entry chunk its live socket names
-// (contracts.LiveSocketWebBuildParam), runs a retired build, and answers the entry chunk of the
+// (dispatchwire.LiveSocketWebBuildParam), runs a retired build, and answers the entry chunk of the
 // live build when it does. A build is retired when the live server processes serve exactly one
 // dashboard build (LiveDashboardBuilds) whose entry chunk is another, that build first started
 // (dashboard_builds.first_started_at) more than buildRetiredAfter ago, and no other build has been

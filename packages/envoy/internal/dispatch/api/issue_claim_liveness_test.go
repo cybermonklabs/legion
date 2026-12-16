@@ -17,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -149,7 +150,7 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 		At:    lastSeen.Add(-2 * time.Hour),
 	}
 	contender := model.Actor{Kind: "session", ID: "ses-two"}
-	grace := contracts.IssueClaimUnresponsiveGrace
+	grace := issueswire.IssueClaimUnresponsiveGrace
 	for _, rule := range []struct {
 		name string
 		personRule
@@ -234,7 +235,7 @@ func TestAnUndatedSilenceKeepsTheClaim(t *testing.T) {
 
 // dispatch://INFRA-392. The refusal a take gets and the instant an issue page shows come from
 // one rule (judgeClaim), so they name one boundary and turn at one moment. That boundary is the
-// age the silence may reach, as contracts.IssueClaimUnresponsiveGrace itself reads - the claim
+// age the silence may reach, as issueswire.IssueClaimUnresponsiveGrace itself reads - the claim
 // is held until the holder was last seen longer ago than the grace - so a holder exactly at the
 // grace still has its issue, and the millisecond after it the claim is any agent's. Reading the
 // page's takeable_at that way predicts the write's verdict at every moment below, which is the
@@ -248,7 +249,7 @@ func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 		At:    lastSeen.Add(-2 * time.Hour),
 	}
 	contender := model.Actor{Kind: "session", ID: "ses-two"}
-	takeableAt := lastSeen.Add(contracts.IssueClaimUnresponsiveGrace)
+	takeableAt := lastSeen.Add(issueswire.IssueClaimUnresponsiveGrace)
 	roster := buildRouteRoster([]envoy.Session{{
 		SessionID: holder.Actor.ID, Title: "worker " + holder.Actor.ID,
 		State: envoy.StateUnresponsive, LastSeen: lastSeen.UnixMilli(),
@@ -405,7 +406,7 @@ func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T)
 		}
 		for _, want := range []string{
 			"is unresponsive since " + lastSeen.Format(time.RFC3339),
-			"keeps the claim until " + lastSeen.Add(contracts.IssueClaimUnresponsiveGrace).Format(time.RFC3339),
+			"keeps the claim until " + lastSeen.Add(issueswire.IssueClaimUnresponsiveGrace).Format(time.RFC3339),
 		} {
 			if !strings.Contains(body.Error, want) {
 				t.Fatalf("%s: refusal %q, want it to carry %q", attempt.name, body.Error, want)
@@ -417,7 +418,7 @@ func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T)
 	}
 
 	// Past the grace the session has had its chance to come back, and the issue is free.
-	stalled.set(envoy.StateUnresponsive, time.Now().Add(-(contracts.IssueClaimUnresponsiveGrace + time.Minute)))
+	stalled.set(envoy.StateUnresponsive, time.Now().Add(-(issueswire.IssueClaimUnresponsiveGrace + time.Minute)))
 	taken := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-two", "Second agent"),
 	})
@@ -464,7 +465,7 @@ func TestIssueReadCarriesTheClaimHoldersStateBesideTheClaim(t *testing.T) {
 	if stale.HolderState == nil || *stale.HolderState != "unresponsive" {
 		t.Fatalf("holder_state = %v, want unresponsive", stale.HolderState)
 	}
-	takeable := seen.Add(contracts.IssueClaimUnresponsiveGrace).Format(time.RFC3339Nano)
+	takeable := seen.Add(issueswire.IssueClaimUnresponsiveGrace).Format(time.RFC3339Nano)
 	if stale.TakeableAt == nil || *stale.TakeableAt != takeable {
 		t.Fatalf("takeable_at = %v, want %s: the heartbeat plus the grace", stale.TakeableAt, takeable)
 	}

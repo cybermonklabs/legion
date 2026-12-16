@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -115,9 +116,9 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 			for _, problem := range comparison.problems(then[index], asOf) {
 				t.Error(problem)
 			}
-			if named := asOf.header.Get(contracts.DispatchAsOfAbsentHeader); named != "/*/payload/body" {
+			if named := asOf.header.Get(dispatchwire.DispatchAsOfAbsentHeader); named != "/*/payload/body" {
 				t.Errorf("%s = %q, want /*/payload/body alone: the page holds the events of a post deleted after the cut and no ask",
-					contracts.DispatchAsOfAbsentHeader, named)
+					dispatchwire.DispatchAsOfAbsentHeader, named)
 			}
 			for id, word := range posts.deleted {
 				for _, payload := range loggedPayloads(t, asOf.body, id) {
@@ -164,12 +165,12 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 		}
 	}
 	page := documentRead(t, handler, withAsOf(t, logs[0].target+"?ids="+strings.Join(held, ","), cut))
-	if page.status != http.StatusOK || page.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+	if page.status != http.StatusOK || page.header.Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("the page of events %v as of the cut: status=%d %s=%q body=%s", held, page.status,
-			contracts.DispatchAsOfHeader, page.header.Get(contracts.DispatchAsOfHeader), abbreviateAnswer(page.body))
+			dispatchwire.DispatchAsOfHeader, page.header.Get(dispatchwire.DispatchAsOfHeader), abbreviateAnswer(page.body))
 	}
-	if named := page.header.Get(contracts.DispatchAsOfAbsentHeader); named != "" {
-		t.Errorf("the page of events %v names %s %q, want nothing: no post of it was deleted after the cut", held, contracts.DispatchAsOfAbsentHeader, named)
+	if named := page.header.Get(dispatchwire.DispatchAsOfAbsentHeader); named != "" {
+		t.Errorf("the page of events %v names %s %q, want nothing: no post of it was deleted after the cut", held, dispatchwire.DispatchAsOfAbsentHeader, named)
 	}
 	// The comment's own events give no body; its comment.deleted, as written, an empty one.
 	for _, payload := range loggedPayloads(t, page.body, early) {
@@ -236,9 +237,9 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 		since := statements.mark()
 		target := "/api/v1/events/log?after=" + strconv.FormatInt(after, 10) + "&limit=2"
 		page := documentRead(t, handler, withAsOf(t, target, cut))
-		if page.status != http.StatusOK || page.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+		if page.status != http.StatusOK || page.header.Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 			t.Fatalf("GET %s as of the cut: status=%d %s=%q body=%s", target, page.status,
-				contracts.DispatchAsOfHeader, page.header.Get(contracts.DispatchAsOfHeader), abbreviateAnswer(page.body))
+				dispatchwire.DispatchAsOfHeader, page.header.Get(dispatchwire.DispatchAsOfHeader), abbreviateAnswer(page.body))
 		}
 		if bounds := pageBounds(statements, since); !slices.Equal(bounds, []string{strconv.FormatInt(newest, 10)}) {
 			t.Errorf("GET %s as of the cut read its page up to the ids %v, want the newest event id at the cut, %d", target, bounds, newest)
@@ -287,9 +288,9 @@ func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASDI", "name": "Written after the cut"}, "alice")
 
 	page := documentRead(t, handler, withAsOf(t, "/api/v1/events/log?after=0", cut))
-	if page.status != http.StatusOK || page.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+	if page.status != http.StatusOK || page.header.Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("GET /api/v1/events/log as of the cut on the shared pool: status=%d %s=%q body=%s", page.status,
-			contracts.DispatchAsOfHeader, page.header.Get(contracts.DispatchAsOfHeader), abbreviateAnswer(page.body))
+			dispatchwire.DispatchAsOfHeader, page.header.Get(dispatchwire.DispatchAsOfHeader), abbreviateAnswer(page.body))
 	}
 	if ids := loggedEventIDs(t, page.body); len(ids) == 0 {
 		t.Errorf("GET /api/v1/events/log as of the cut on the shared pool holds no event, want the events at the cut")
@@ -340,8 +341,8 @@ func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 	read := func(what, target, etag string) (int, string, []byte) {
 		t.Helper()
 		response := listRead(t, world.handler, target, listReadOptions{etag: etag})
-		if strings.Contains(target, "as_of=") && response.Header().Get(contracts.DispatchAsOfHeader) == "" {
-			t.Errorf("%s answered %d with no %s: the route answers the present", what, response.Code, contracts.DispatchAsOfHeader)
+		if strings.Contains(target, "as_of=") && response.Header().Get(dispatchwire.DispatchAsOfHeader) == "" {
+			t.Errorf("%s answered %d with no %s: the route answers the present", what, response.Code, dispatchwire.DispatchAsOfHeader)
 		}
 		return response.Code, response.Header().Get("ETag"), response.Body.Bytes()
 	}

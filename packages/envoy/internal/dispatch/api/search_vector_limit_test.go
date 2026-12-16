@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
@@ -60,7 +61,7 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 }
 
 // A title whose whole search vector would pass Postgres's limit on one tsvector is far past
-// contracts.IssueTitleMax, so creating an issue with it, forced or not, and retitling one to it are
+// issueswire.IssueTitleMax, so creating an issue with it, forced or not, and retitling one to it are
 // refused before the duplicate check reads a title: the issue titled with its first word, which
 // that check names as its near-duplicate, goes unnamed. Without the cap such a creation answered 500
 // (`string is too long for tsvector`), and with the bounded vector alone it was created, and every
@@ -84,7 +85,7 @@ func TestAnIssueTitlePastTheSearchVectorLimitIsRefused(t *testing.T) {
 	// The words end in a space, which the routes trim before they count.
 	title := strings.TrimSpace(searchtest.DistinctWords(100_000, " "))
 	want := fmt.Sprintf("title is %d characters over the %d-character limit (%d/%d)",
-		len(title)-contracts.IssueTitleMax, contracts.IssueTitleMax, len(title), contracts.IssueTitleMax)
+		len(title)-issueswire.IssueTitleMax, issueswire.IssueTitleMax, len(title), issueswire.IssueTitleMax)
 	refused := func(what string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		body := response.Body.String()

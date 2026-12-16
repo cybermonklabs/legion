@@ -18,7 +18,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -64,8 +65,8 @@ func IsDecisionBlock(err error) bool {
 // body against them: the server enforces both itself on every route that takes a body, and Check
 // reads them through the server's own splitter.
 const (
-	BlockUnits = contracts.DispatchBlockUnits
-	ItemBlocks = contracts.DispatchItemBlocks
+	BlockUnits = blockswire.DispatchBlockUnits
+	ItemBlocks = blockswire.DispatchItemBlocks
 )
 
 // MaxBlockIDBytes is the most bytes a typed block's id holds, Dispatch's own bound

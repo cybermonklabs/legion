@@ -14,9 +14,11 @@ import (
 	"strings"
 	"time"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/internal/contracts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -309,8 +311,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
-		if length := itemblocks.Units16(*input.Title); length > contracts.IssueTitleMax {
-			return issueWriteResult{}, capExceededError("title", length, contracts.IssueTitleMax)
+		if length := itemblocks.Units16(*input.Title); length > issueswire.IssueTitleMax {
+			return issueWriteResult{}, capExceededError("title", length, issueswire.IssueTitleMax)
 		}
 	}
 	status := ""
@@ -1345,13 +1347,13 @@ func replacementLabelLimit(own string) labelLimit {
 		if own != "" && key == own {
 			return 0, false
 		}
-		return contracts.IssueLabelMax, true
+		return issueswire.IssueLabelMax, true
 	}
 }
 
 // mergeIssueLabels adds labels, already held to a caller's limits, to existing without dropping a
 // concurrent writer's labels. It keeps the labels the issue holds as they are, its own repo: label
-// (own, its key) among them whatever its length, and refuses more than contracts.MaxIssueLabels
+// (own, its key) among them whatever its length, and refuses more than issueswire.MaxIssueLabels
 // counted as c8a44f97 counted them, before a label the issue already holds is folded away: every
 // label it holds and every label added, less its own repo: label, which counts toward no limit
 // (R14). A label added is one the issue holds where strings.EqualFold matches them (labelKey).
@@ -1360,8 +1362,8 @@ func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 	if own != "" {
 		counted--
 	}
-	if counted > contracts.MaxIssueLabels {
-		return nil, countExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+	if counted > issueswire.MaxIssueLabels {
+		return nil, countExceededError(apicode.LabelsInput, "labels", counted, issueswire.MaxIssueLabels)
 	}
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))

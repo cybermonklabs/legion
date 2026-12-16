@@ -21,9 +21,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
@@ -299,7 +300,7 @@ func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatc
 			case "body-drain":
 				headers.Set("Cookie", openAPILiveCookie(session))
 				headers.Set("Origin", devSignInOrigin)
-				body = `{"title":"` + strings.Repeat("x", contracts.JSONRequestMaxBytes) + `"}`
+				body = `{"title":"` + strings.Repeat("x", dispatchwire.JSONRequestMaxBytes) + `"}`
 			}
 			answer := readOpenAPILive(t, from, row.method, process.url(row.path), authority, headers, body)
 			answer.requireLink(t)

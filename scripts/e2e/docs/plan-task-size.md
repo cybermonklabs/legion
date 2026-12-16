@@ -162,7 +162,7 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.
   This control is a read, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -e 'as its `size`' -- packages/daemon/internal/prompts/roles/architect.md packages/daemon/internal/prompts/roles/planner.md`` must find the request, where it finds nothing at the head.
 
-- Apply the bound of 1 to 10000 on read: let `heldMinutesValue` in `packages/envoy/internal/dispatch/pmdoc/schema_minutes.go` hold only 1 to `contracts.MinutesAttributeMax`.
+- Apply the bound of 1 to 10000 on read: let `heldMinutesValue` in `packages/envoy/internal/dispatch/pmdoc/schema_minutes.go` hold only 1 to `blocks.MinutesAttributeMax`.
   The read of `stored-zero.md`, which version 16 stored with `size="0m"`, must fail, and that of `stored-big.md` after it.
 
 - Write an unchanged stored size as the integer before the raise: let `encodeTypedAttribute` in `packages/envoy/internal/dispatch/pmdoc/schema.go` write a `minutes` value with no `m` where this build cannot create the attribute.

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"cmp"
 	"context"
 	cryptorand "crypto/rand"
@@ -14,10 +15,11 @@ import (
 	"sync"
 	"time"
 
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
+
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -38,14 +40,14 @@ import (
 // the hub's frames nor fill the hub's queue and close the socket.
 //
 // It closes with:
-//   - 4001 (max age, contracts.LiveSocketMaxAgeClose) once it reaches its age, drawn as it opens
+//   - 4001 (max age, livewire.LiveSocketMaxAgeClose) once it reaches its age, drawn as it opens
 //     (liveSocketAge), or when the rotate test hook asks, so no socket holds one of the browser's
 //     connections indefinitely: the page reopens at once and resumes every subscription. It closes
 //     with 4001 too once the credential its upgrade carried expires, an Identity-Aware Proxy
 //     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
 //     judged again;
-//   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
-//     (contracts.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
+//   - 4002 (build retired, livewire.LiveSocketBuildRetiredClose) as it opens, when the page's build
+//     (dispatchwire.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
 //     offers Reload, which a socket refused before the upgrade could not tell it;
 //   - 1012 (service restart) when Dispatch shuts down (server.lifetime) or the disconnect test hook
 //     asks, and as it opens once the shutdown waits for the open sockets (closeUnserved);
@@ -187,10 +189,10 @@ func (s *server) liveSocketAge() time.Duration {
 	return randomLiveSocketAge()
 }
 
-// randomLiveSocketAge draws a socket's age uniformly from [contracts.LiveSocketMinAge,
-// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all close together.
+// randomLiveSocketAge draws a socket's age uniformly from [livewire.LiveSocketMinAge,
+// livewire.LiveSocketMaxAge), so the sockets a deploy opened together do not all close together.
 func randomLiveSocketAge() time.Duration {
-	return contracts.LiveSocketMinAge + rand.N(contracts.LiveSocketMaxAge-contracts.LiveSocketMinAge)
+	return livewire.LiveSocketMinAge + rand.N(livewire.LiveSocketMaxAge-livewire.LiveSocketMinAge)
 }
 
 // Send queues frame for the page without blocking. A full queue answers false and closes the
@@ -410,14 +412,14 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			socket.close(socket.shutCode, socket.shutReason)
 			return
 		case <-aged:
-			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+			socket.close(livewire.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
 			return
 		case <-lifetime:
 			socket.close(gws.CloseServiceRestart, "")
 			return
 		case <-ctx.Done():
 			if errors.Is(context.Cause(ctx), errCredentialExpired) {
-				socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
+				socket.close(livewire.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
 			} else {
 				socket.close(gws.ClosePolicyViolation, "")
 			}
@@ -491,7 +493,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	build := r.URL.Query().Get(dispatchwire.LiveSocketWebBuildParam)
 	if signedIn && build == "" {
 		writeError(w, r, apicode.WebBuildRequired, "a signed-in page must name its build in web_build")
 		return
@@ -515,7 +517,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
 		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
 		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
-		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+		socket.closeUnserved(livewire.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}
 	if !s.liveSockets.add(socket) {

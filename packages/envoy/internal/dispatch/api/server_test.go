@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -1022,7 +1024,7 @@ func assertCapExceeded(t *testing.T, request string, response *httptest.Response
 // blockType.
 func assertBlockCapExceeded(t *testing.T, request string, response *httptest.ResponseRecorder, field string, position int, blockType string, units int) {
 	t.Helper()
-	limit := contracts.DispatchBlockUnits
+	limit := blockswire.DispatchBlockUnits
 	want := fmt.Sprintf("%s block %d (%s) is %d characters over the %d-character block limit (%d/%d)",
 		field, position, blockType, units-limit, limit, units, limit)
 	assertRefusalMessage(t, request, response, want)
@@ -1032,7 +1034,7 @@ func assertBlockCapExceeded(t *testing.T, request string, response *httptest.Res
 // is refused with.
 func assertBlockCountExceeded(t *testing.T, request string, response *httptest.ResponseRecorder, field string, blocks int) {
 	t.Helper()
-	limit := contracts.DispatchItemBlocks
+	limit := blockswire.DispatchItemBlocks
 	want := fmt.Sprintf("%s is %d blocks over the %d-block limit (%d/%d)", field, blocks-limit, limit, blocks, limit)
 	assertRefusalMessage(t, request, response, want)
 }

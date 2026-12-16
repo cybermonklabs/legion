@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -597,7 +599,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	read := func(target string, at asof.Cut) *httptest.ResponseRecorder {
 		t.Helper()
 		response := dispatchRequest(t, f.handler, http.MethodGet, withAsOf(t, target, at), nil, "alice")
-		if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != at.String() {
+		if response.Code != http.StatusOK || response.Header().Get(dispatchwire.DispatchAsOfHeader) != at.String() {
 			t.Fatalf("GET %s at %s = %d %v %s", target, at, response.Code, response.Header(), response.Body)
 		}
 		return response
@@ -609,7 +611,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 		for _, item := range list.Items {
 			ids = append(ids, item.ID)
 		}
-		if absent := response.Header().Get(contracts.DispatchAsOfAbsentHeader); absent != "" ||
+		if absent := response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader); absent != "" ||
 			list.Items == nil || list.Total != len(want) || !slices.Equal(ids, want) {
 			t.Fatalf("items = %v (total %d, absent %q), want %v as an array and nothing absent: %s",
 				ids, list.Total, absent, want, response.Body)
@@ -628,7 +630,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 		if err := json.Unmarshal(got["since"], &since); err != nil || !since.Equal(wantSince) {
 			t.Fatalf("the omitted answer should keep since %s: %s", wantSince, body)
 		}
-		if absent := header.Get(contracts.DispatchAsOfAbsentHeader); absent != "/items,/total" ||
+		if absent := header.Get(dispatchwire.DispatchAsOfAbsentHeader); absent != "/items,/total" ||
 			len(got) != 2 || string(got["session_id"]) != `"`+answersSession+`"` {
 			t.Fatalf("expected only session_id and since, with exactly /items,/total absent: %v %s", header, body)
 		}
@@ -663,7 +665,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-sessionAnswersWindow))
 	token := rig.cutCaller(t, cut)
 	answered := rig.read(t, token, withAsOf(t, targetSince, atPublication), false)
-	if answered.status != http.StatusOK || answered.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+	if answered.status != http.StatusOK || answered.header.Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("token should answer at %s, not %s: %d %v %s", cut, atPublication, answered.status, answered.header, answered.body)
 	}
 	expectOmitted(answered.header, answered.body, created)

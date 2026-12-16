@@ -10,8 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	checkswire "github.com/sjawhar/envoy/dispatchwire/checks"
+
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // contractsIssuesFile is the contracts module that declares CHECK_CI_CASES_ENDED, the list of
@@ -35,7 +36,7 @@ var (
 // table comes to read another way, would make Go and the schema disagree on which cases ended.
 func TestTheContractsEndedCasesAreTheTablesEndedConclusionsAndJobRecorded(t *testing.T) {
 	listed := contractsEndedCases(t)
-	want := map[string]bool{contracts.CheckCICaseJobRecorded: true}
+	want := map[string]bool{checkswire.CheckCICaseJobRecorded: true}
 	for _, conclusion := range documentedConclusions(t) {
 		if cievidence.Conclusion(conclusion).Ended() {
 			want[conclusion] = true
@@ -57,11 +58,11 @@ func TestTheContractsEndedCasesAreTheTablesEndedConclusionsAndJobRecorded(t *tes
 	slices.Sort(tableOnly)
 	if len(listedOnly) > 0 {
 		t.Errorf("CHECK_CI_CASES_ENDED in %s names %q, which is neither %s nor a conclusion GitHub documents that cievidence.Conclusion.Ended takes",
-			contractsIssuesFile, listedOnly, contracts.CheckCICaseJobRecorded)
+			contractsIssuesFile, listedOnly, checkswire.CheckCICaseJobRecorded)
 	}
 	if len(tableOnly) > 0 {
 		t.Errorf("CHECK_CI_CASES_ENDED in %s lacks %q, which Go reads as ended (%s, or a conclusion GitHub documents that cievidence.Conclusion.Ended takes)",
-			contractsIssuesFile, tableOnly, contracts.CheckCICaseJobRecorded)
+			contractsIssuesFile, tableOnly, checkswire.CheckCICaseJobRecorded)
 	}
 }
 

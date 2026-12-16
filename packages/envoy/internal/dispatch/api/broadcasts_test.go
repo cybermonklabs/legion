@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -631,7 +634,7 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 	listener, _ := newBroadcastListener(t, broadcastSessions)
 	handler, _ := newTargetedMessageHandler(t, listener.URL)
 
-	tooMany := make([]string, contracts.MaxBroadcastRecipients+1)
+	tooMany := make([]string, postswire.MaxBroadcastRecipients+1)
 	for index := range tooMany {
 		tooMany[index] = "session-" + string(rune('a'+index%26)) + string(rune('a'+index/26))
 	}
@@ -644,11 +647,11 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 		"no sessions":  {map[string]any{"body": "hi", "delivery": "btw", "session_ids": []string{" "}}, "BROADCAST_INPUT"},
 		"over the cap": {map[string]any{"body": "hi", "delivery": "btw", "session_ids": tooMany}, "BROADCAST_INPUT"},
 		"over the block bound": {
-			map[string]any{"body": strings.Repeat("x", contracts.DispatchBlockUnits+1), "delivery": "btw", "session_ids": []string{"planner"}},
+			map[string]any{"body": strings.Repeat("x", blockswire.DispatchBlockUnits+1), "delivery": "btw", "session_ids": []string{"planner"}},
 			"CAP_EXCEEDED",
 		},
 		"over the block count": {
-			map[string]any{"body": paragraphBody(contracts.DispatchItemBlocks+1, 1), "delivery": "btw", "session_ids": []string{"planner"}},
+			map[string]any{"body": paragraphBody(blockswire.DispatchItemBlocks+1, 1), "delivery": "btw", "session_ids": []string{"planner"}},
 			"CAP_EXCEEDED",
 		},
 	} {

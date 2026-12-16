@@ -30,7 +30,7 @@ go_test(
     ],
     data = [
         "//packages/contracts:fixtures/project-tokens.json",  # keep
-        "//packages/envoy/internal/contracts:generated.go",  # keep
+        "//packages/envoy/dispatchwire/projects:values_generated.go",  # keep
     ],
     deadline = 900,  # keep
     embed = [":claim"],

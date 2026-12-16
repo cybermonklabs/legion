@@ -61,7 +61,7 @@ const (
 	sizeCreatableSince = 19
 )
 
-// sizeMost is the most minutes a write may set a size to, Dispatch's contracts.MinutesAttributeMax;
+// sizeMost is the most minutes a write may set a size to, Dispatch's blockswire.MinutesAttributeMax;
 // a write sets one at least.
 const sizeMost = 10000
 

@@ -86,14 +86,12 @@ go_library(
         "listenerwire.go",
         "message_envelope.go",
         "normalize.go",
-        "plan_rating.go",
-        "step_answers.go",
-        "step_place.go",
         "subject_project.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
     ],
@@ -115,9 +113,7 @@ go_test(
         "message_envelope_test.go",
         "normalize_test.go",
         "parallel_rule_test.go",
-        "plan_rating_test.go",
         "push_subject_test.go",
-        "step_answers_test.go",
         "subject_project_test.go",
         "verdict_app_test.go",
     ],
@@ -125,7 +121,6 @@ go_test(
         "//packages/contracts:files_fixtures_github_envelopes_all",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
-        "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
@@ -140,17 +135,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/testparallel",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "generated.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/claim:__pkg__",
     ],
 )
 

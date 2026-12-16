@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -186,7 +187,7 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 			t.Fatalf("%s: headers %v, want the handler's Location and Content-Type", name, response.Header())
 		}
 	}
-	if !replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != "located" {
+	if !replayed(again) || again.Header().Get(dispatchwire.IdempotencyKeyHeader) != "located" {
 		t.Fatalf("the replay: headers %v, want it replayed under its key", again.Header())
 	}
 }

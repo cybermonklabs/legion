@@ -76,7 +76,7 @@ const (
 	loopMarkdownCap = loopMiB
 	loopElementCap  = 65_536
 	// loopBodyCap is the most UTF-16 units one comment body may hold
-	// (internal/contracts/generated.go:210); a longer body answers 400 CAP_EXCEEDED. Every body
+	// (DispatchEventBodyMax in dispatchwire/events); a longer body answers 400 CAP_EXCEEDED. Every body
 	// this seed writes is ASCII, so a body's bytes are its UTF-16 units.
 	loopBodyCap = 32_000
 )

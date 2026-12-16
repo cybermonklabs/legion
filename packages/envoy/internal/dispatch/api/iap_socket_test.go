@@ -14,13 +14,15 @@ import (
 	"testing"
 	"time"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+	livewire "github.com/sjawhar/envoy/dispatchwire/live"
+
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -144,9 +146,9 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 	// Both sockets, the short and the control, arm the first heartbeat before the clock moves to it.
 	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 1, heartbeat, 2)
 	closed := short.closeError(t)
-	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != liveSocketCredentialExpiredReason {
+	if closed.Code != livewire.LiveSocketMaxAgeClose || closed.Text != liveSocketCredentialExpiredReason {
 		t.Fatalf("the socket whose upgrade's assertion expired closed with %d %q, want %d %q, which a page answers by reopening at once",
-			closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
+			closed.Code, closed.Text, livewire.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
 	}
 	// Three more heartbeats: the control is re-checked on each and stays open. Each heartbeat the
 	// row sees armed proves the checks two or more heartbeats before it returned with the control
@@ -516,9 +518,9 @@ func iapDocumentEnd(t *testing.T) iapDocumentEnded {
 func awaitDocumentSocketEnded(t *testing.T, peer *syncedPeer) {
 	t.Helper()
 	testwait.Receive(t, "the end of the document socket whose upgrade's assertion expired", peer.connection().Ended)
-	if code := peer.connection().CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
+	if code := peer.connection().CloseFrame(); code != documentswire.DocumentAdmissionRevokedCloseCode {
 		t.Fatalf("the document socket whose upgrade's assertion expired ended with close frame %d (0 for none), want %d, on which the provider reconnects",
-			code, contracts.DocumentAdmissionRevokedCloseCode)
+			code, documentswire.DocumentAdmissionRevokedCloseCode)
 	}
 }
 

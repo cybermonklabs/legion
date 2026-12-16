@@ -17,9 +17,10 @@ import (
 	"testing"
 	"time"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -548,8 +549,8 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	})
 	for _, page := range []*docstest.Peer{editor, built} {
 		testwait.Receive(t, "the schema switch to close the existing page socket", page.Ended)
-		if code := page.CloseCode(); code != contracts.DocumentSchemaCloseCode {
-			t.Errorf("schema switch close=%d, want %d", code, contracts.DocumentSchemaCloseCode)
+		if code := page.CloseCode(); code != documentswire.DocumentSchemaCloseCode {
+			t.Errorf("schema switch close=%d, want %d", code, documentswire.DocumentSchemaCloseCode)
 		}
 	}
 	if schema := pair.b.servedSchema(t); schema.Version != 15 {

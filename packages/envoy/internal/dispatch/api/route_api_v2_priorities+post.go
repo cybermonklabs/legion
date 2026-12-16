@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -23,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"is no slug of lowercase letters, digits and single hyphens, one over %[2]d characters, and none and any "+
 			"are each 400 PRIORITY_INPUT; an id the store already holds is 409 "+
 			"PRIORITY_EXISTS. The new priority takes the last place of the order. A credential scoped to one project "+
-			"is refused, since a priority belongs to none. Answers 201 the priority.", contracts.IssueTitleMax, priorityIDMax),
+			"is refused, since a priority belongs to none. Answers 201 the priority.", issueswire.IssueTitleMax, priorityIDMax),
 		Handler:  s.createPriorityV2,
 		Resource: "priorities", Kind: kindCollection, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: createPriorityInput{}},

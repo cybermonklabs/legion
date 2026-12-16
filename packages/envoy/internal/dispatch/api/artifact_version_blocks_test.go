@@ -19,7 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -669,7 +670,7 @@ func sizedPlanText(size string) string {
 // first refused, 400 INVALID_MARKDOWN, saying this build reads the attribute but cannot write it
 // yet. The same server then takes the upload once the process creates what its manifest stages
 // (pmdoc.CreateStagedForTest), as the build that creates size would, and still refuses a size that
-// is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the unit form among them.
+// is no whole number of minutes from 1 to blockswire.MinutesAttributeMax, the unit form among them.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	// Not parallel: the hook that lets the second upload create size is process-wide.
 	handler := newTestHandler(t)
@@ -678,9 +679,9 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	expectRefusal(t, "the upload of a plan whose task carries a size, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`)
 
 	testcleanup.Add(t, pmdoc.CreateStagedForTest())
-	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
+	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(blockswire.MinutesAttributeMax + 1)} {
 		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
-		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
+		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", blockswire.MinutesAttributeMax))
 	}
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", sizedPlanText("90"))
 	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
@@ -699,7 +700,7 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 // A plan a build of block schema version 16 of the release before stored, at renderer version 9,
 // holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
 // (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
-// number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
+// number of the count it spells, a count outside 1 to blockswire.MinutesAttributeMax among them: GET
 // /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
 // This build cannot create size yet, so it writes a size the document holds back in that stored
 // form, and the document's text read spells it so, whether it serves the stored text or renders

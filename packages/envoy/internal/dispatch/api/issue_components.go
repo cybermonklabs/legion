@@ -6,9 +6,10 @@ import (
 	"sort"
 	"strings"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -57,8 +58,8 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 		if input.IDs == nil || len(*input.IDs) == 0 {
 			return nil, true, errorf(apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
 		}
-		if len(*input.IDs) > contracts.MaxIssueComponents {
-			return nil, true, countExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
+		if len(*input.IDs) > issueswire.MaxIssueComponents {
+			return nil, true, countExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), issueswire.MaxIssueComponents)
 		}
 		seen := make(map[string]struct{}, len(*input.IDs))
 		for _, raw := range *input.IDs {

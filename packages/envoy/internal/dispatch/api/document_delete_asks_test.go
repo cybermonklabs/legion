@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -534,8 +536,8 @@ func requireAskMatchesAtCut(t *testing.T, handler http.Handler, database *store.
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: GET /api/v1/asks/%s at cut %s: status=%d body=%s", what, askID, cut, response.Code, response.Body.String())
 	}
-	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
-		t.Fatalf("%s: %s = %q, want %s", what, contracts.DispatchAsOfHeader, named, cut)
+	if named := response.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut.String() {
+		t.Fatalf("%s: %s = %q, want %s", what, dispatchwire.DispatchAsOfHeader, named, cut)
 	}
 	atCut := decodeBody[struct {
 		Ask model.Ask `json:"ask"`

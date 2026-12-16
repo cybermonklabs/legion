@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -146,7 +147,7 @@ func TestStatementTimings(t *testing.T) {
 	// on all three at once, as its picker hands its stages the text's rarest words together.
 	word := subjects.MediumWord
 	searchArguments := []any{word, subjects.Project, searchDefaultLimit, firstTerm(word), headlineOptions,
-		0, contracts.SearchKindDepth, searchFusionK}
+		0, searchwire.SearchKindDepth, searchFusionK}
 	meaning := []any{subjects.QueryVector, searchMeaningFloor, subjects.EmbeddingModel}
 	lexemes := []string{subjects.RareWord, subjects.MediumWord, subjects.CommonWord}
 	// The weights are an idf order rather than a measured idf: the rank they decide costs the
@@ -158,7 +159,7 @@ func TestStatementTimings(t *testing.T) {
 	}
 	lexemeQuery := strings.Join(quoted, " | ")
 	relatedArguments := []any{lexemeQuery, subjects.Project, suggestionSearchDepth,
-		subjects.RareWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
+		subjects.RareWord, headlineOptions, 0, searchwire.SearchKindDepth, searchFusionK}
 
 	// Both meaning queries run under searchMeaningScan, which sets
 	// hnsw.ef_search, hnsw.iterative_scan and client_connection_check_interval

@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	graphwire "github.com/sjawhar/envoy/dispatchwire/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,7 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"are 400 STEP_INPUT naming the field, an id whose record is a run of another issue 409 "+
 			"STEP_OTHER_ISSUE, and a write that names no identity to an id no record has 404 STEP_NOT_FOUND; 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist.",
-			contracts.PlanRatingLeast, contracts.PlanRatingMost, contracts.PlanReasonMax),
+			graphwire.PlanRatingLeast, graphwire.PlanRatingMost, graphwire.PlanReasonMax),
 		Handler:  s.putIssueStepRatingV2,
 		Resource: "rating", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: stepRatingInput{}},

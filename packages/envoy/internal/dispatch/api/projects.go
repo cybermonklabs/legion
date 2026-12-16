@@ -6,8 +6,10 @@ import (
 	"strings"
 	"unicode"
 
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
+
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/contracts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -152,8 +154,8 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	// Any bearer writes a name into the project list every dashboard reads, and no route renames a
 	// project, so a name is capped as an issue title is and shows a reader what it says.
-	if length := itemblocks.Units16(input.Name); length > contracts.ProjectNameMax {
-		capExceeded(w, r, "name", length, contracts.ProjectNameMax)
+	if length := itemblocks.Units16(input.Name); length > projectswire.ProjectNameMax {
+		capExceeded(w, r, "name", length, projectswire.ProjectNameMax)
 		return createdProject{}, false
 	}
 	if problem := projectNameProblem(input.Name); problem != "" {

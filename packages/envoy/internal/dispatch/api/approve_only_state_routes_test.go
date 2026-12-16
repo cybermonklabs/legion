@@ -10,7 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -121,7 +122,7 @@ func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.
 			before := broker.calls
 			dismissed := rig.serve(send("dismissed"))
 			if !refusedAsApproveOnly(dismissed) {
-				t.Errorf("the approve-only token's dismissal of a credential request = %d %s; want 403 %s", dismissed.Code, dismissed.Body.String(), contracts.DispatchApproveOnlyToken)
+				t.Errorf("the approve-only token's dismissal of a credential request = %d %s; want 403 %s", dismissed.Code, dismissed.Body.String(), dispatchwire.DispatchApproveOnlyToken)
 			}
 			if broker.calls != before {
 				t.Errorf("the refused dismissal asked the broker %d times; want none", broker.calls-before)

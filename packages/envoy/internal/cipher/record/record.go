@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-jose/go-jose/v4"
+
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -1016,7 +1017,7 @@ func MayJudge(body Body, obj RequestObject, judgeSeconds func(secret string) (ui
 }
 
 // issueKeyPattern is a Dispatch issue key: a project key — an uppercase letter and then uppercase
-// letters or digits, as contracts.ProjectKeyPattern spells it — a hyphen, and the issue's number.
+// letters or digits, as projectswire.ProjectKeyPattern spells it — a hyphen, and the issue's number.
 // The word boundaries keep a key out of the middle of a longer word, so a reason that names no
 // key cannot be read as naming one.
 var issueKeyPattern = regexp.MustCompile(`\b[A-Z][A-Z0-9]+-[0-9]+\b`)

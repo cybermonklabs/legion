@@ -22,7 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -80,10 +81,10 @@ func (w *asOfThreadWorld) readAt(t *testing.T, target string, cut asof.Cut) (any
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
-		t.Fatalf("GET %s as of the cut: %s is %q, want the cut %s: the route answers the present", target, contracts.DispatchAsOfHeader, named, cut)
+	if named := response.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut.String() {
+		t.Fatalf("GET %s as of the cut: %s is %q, want the cut %s: the route answers the present", target, dispatchwire.DispatchAsOfHeader, named, cut)
 	}
-	return decodeAsOfAnswer(t, target, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
+	return decodeAsOfAnswer(t, target, response), absentPointers(response.Header().Get(dispatchwire.DispatchAsOfAbsentHeader))
 }
 
 // readNow reads target as alice at the present and answers the decoded body.
@@ -325,7 +326,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 						t.Errorf("%s is post %s, deleted after the cut, and gives a body %v at the cut: the route leaves it out", orRoot(post.path), id, body)
 					case read.named && !namedAbsent(absent, member):
 						t.Errorf("%s is post %s, deleted after the cut, and leaves out its body without naming %s in %s %v",
-							orRoot(post.path), id, member, contracts.DispatchAsOfAbsentHeader, absent)
+							orRoot(post.path), id, member, dispatchwire.DispatchAsOfAbsentHeader, absent)
 					case !read.named && body != "":
 						t.Errorf("%s is post %s, deleted after the cut, and gives the body %v at the cut, want the empty body of a deleted post",
 							orRoot(post.path), id, body)
@@ -1436,8 +1437,8 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 				t.Errorf("the refusal at the cut gives the conversation's text: %s", then.Body.String())
 			}
 			if then.Code == http.StatusOK {
-				if named := then.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
-					t.Errorf("the read at the cut names %s %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut)
+				if named := then.Header().Get(dispatchwire.DispatchAsOfHeader); named != cut.String() {
+					t.Errorf("the read at the cut names %s %q, want the cut %s", dispatchwire.DispatchAsOfHeader, named, cut)
 				}
 				thread := decodeBody[messageRead](t, then)
 				if thread.Message.ID != root.ID || len(thread.Replies) != 1 {

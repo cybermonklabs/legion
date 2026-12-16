@@ -18,9 +18,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -49,7 +50,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 		{"a service-only broker token", "a-service-only-token", serviceOnlyToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson},
 		{"a job's named broker token", "a-job-named-token", liveJobNamedToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson},
 		{"a job's public broker token", "a-job-public-token", liveJobPublicToken(jkt), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson},
-		{"a read-only broker token", "a-read-only-token", readOnlyToken(jkt), contracts.DispatchReadOnlyToken, ""},
+		{"a read-only broker token", "a-read-only-token", readOnlyToken(jkt), dispatchwire.DispatchReadOnlyToken, ""},
 	}
 }
 
@@ -330,7 +331,7 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 					broker.bodyByRoute["POST /v1/machine-logins/lookup"] = asJSON(t, kind.record)
 					before, beforeTokens := broker.calls, tokens(t)
 					request := caller.presenting(t, route.Method, target, token, body)
-					request.Header.Set(contracts.IdempotencyKeyHeader, "refused-credential-write")
+					request.Header.Set(dispatchwire.IdempotencyKeyHeader, "refused-credential-write")
 					response := rig.serve(request)
 					if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
 						t.Errorf("box sign-in: %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body.String())

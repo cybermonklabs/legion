@@ -15,15 +15,16 @@ package cicase
 import (
 	"slices"
 
+	checkswire "github.com/sjawhar/envoy/dispatchwire/checks"
+
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Ended says whether ciCase is a case of a job that ended at the head: a conclusion GitHub wrote
 // that cievidence's table holds as ended (success, the three that prove nothing, and the fails),
 // or job_recorded.
 func Ended(ciCase string) bool {
-	return ciCase == contracts.CheckCICaseJobRecorded || cievidence.Conclusion(ciCase).Ended()
+	return ciCase == checkswire.CheckCICaseJobRecorded || cievidence.Conclusion(ciCase).Ended()
 }
 
 // NotEnded says whether ciCase is a case of a job that has not ended at the head, or whose end
@@ -31,7 +32,7 @@ func Ended(ciCase string) bool {
 // to read at, GitHub did not answer, a result of the job named no repository that could be
 // resolved, or the read had not started when its batch's bound ended.
 func NotEnded(ciCase string) bool {
-	return slices.Contains(contracts.CheckCICasesNotEnded, ciCase)
+	return slices.Contains(checkswire.CheckCICasesNotEnded, ciCase)
 }
 
 // Known says whether ciCase is a case the event's schema accepts: "" for a check no CI job runs,

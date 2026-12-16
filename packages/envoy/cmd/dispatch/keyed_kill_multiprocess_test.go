@@ -10,14 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // backDateKeyLease moves the lease the row under key holds back by, past the lease a repeat
-// judges it against (contracts.IdempotencyLease), and returns the moment it lapsed. Nothing
+// judges it against (dispatchwire.IdempotencyLease), and returns the moment it lapsed. Nothing
 // renews that lease - the process that took it is dead - so the minute it has left is wall clock
 // and nothing about the take-over, which is what the row is for; the webhook redelivery row moves
 // its claim's time the same way (backDateRedeliveryClaim).
@@ -39,7 +40,7 @@ func backDateKeyLease(t *testing.T, database *store.Store, key string, by time.D
 // leaseMargin is how far short of the dead run's lease the row stops on its way past it: the
 // lease is moved back to leaseMargin before its end, where a repeat must still be refused, and
 // then the rest of the way, where the take-over must happen. It is the boundary's resolution -
-// a lease judged at anything below contracts.IdempotencyLease-leaseMargin takes the key over at
+// a lease judged at anything below dispatchwire.IdempotencyLease-leaseMargin takes the key over at
 // the first step and fails the row - and it is also the slack the two repeats around it have on
 // a loaded machine, which is why it is ten seconds and not one.
 const leaseMargin = 10 * time.Second
@@ -102,19 +103,19 @@ func TestAKeyedWriteAProcessDiedRunningIsTakenOverOnceItsLeaseLapses(t *testing.
 	}
 	answer := repeat()
 	if answer.status != http.StatusConflict || !json.Valid(answer.body) || answer.header.Get("Retry-After") != "1" {
-		t.Fatalf("a repeat inside the dead run's lease: %v, want 409 %s with Retry-After: 1", answer, contracts.IdempotencyKeyInFlight)
+		t.Fatalf("a repeat inside the dead run's lease: %v, want 409 %s with Retry-After: 1", answer, dispatchwire.IdempotencyKeyInFlight)
 	}
-	if answer.code() != contracts.IdempotencyKeyInFlight {
-		t.Fatalf("a repeat inside the dead run's lease: code %s, want %s", answer.code(), contracts.IdempotencyKeyInFlight)
+	if answer.code() != dispatchwire.IdempotencyKeyInFlight {
+		t.Fatalf("a repeat inside the dead run's lease: code %s, want %s", answer.code(), dispatchwire.IdempotencyKeyInFlight)
 	}
 	// The refusal under a lease just taken is read; the rest of the lease is wall clock, since
 	// nothing renews a lease whose process is gone, so it is moved back rather than waited out -
 	// first to leaseMargin before its end, where the key is still the dead run's and a repeat
 	// must still be refused. A lease judged shorter than it is lapses here, and the row says so.
-	backDateKeyLease(t, pair.database, "killed-press", contracts.IdempotencyLease-leaseMargin)
-	if answer = repeat(); answer.status != http.StatusConflict || answer.code() != contracts.IdempotencyKeyInFlight {
+	backDateKeyLease(t, pair.database, "killed-press", dispatchwire.IdempotencyLease-leaseMargin)
+	if answer = repeat(); answer.status != http.StatusConflict || answer.code() != dispatchwire.IdempotencyKeyInFlight {
 		t.Fatalf("a repeat %v before the dead run's lease ends: %v, want 409 %s: the key is still the dead run's "+
-			"until its %v lease is out", leaseMargin, answer, contracts.IdempotencyKeyInFlight, contracts.IdempotencyLease)
+			"until its %v lease is out", leaseMargin, answer, dispatchwire.IdempotencyKeyInFlight, dispatchwire.IdempotencyLease)
 	}
 	// Then the rest of the way, past the end, where the take-over must come.
 	lapsed := backDateKeyLease(t, pair.database, "killed-press", leaseMargin+time.Second)
@@ -126,11 +127,11 @@ func TestAKeyedWriteAProcessDiedRunningIsTakenOverOnceItsLeaseLapses(t *testing.
 		time.Sleep(200 * time.Millisecond)
 		answer = repeat()
 	}
-	if answer.status != http.StatusCreated || answer.header.Get(contracts.IdempotencyReplayedHeader) != "" {
+	if answer.status != http.StatusCreated || answer.header.Get(dispatchwire.IdempotencyReplayedHeader) != "" {
 		t.Fatalf("the repeat once the lease lapsed: %v replayed=%q, want the write made by process B", answer,
-			answer.header.Get(contracts.IdempotencyReplayedHeader))
+			answer.header.Get(dispatchwire.IdempotencyReplayedHeader))
 	}
-	if answer = repeat(); answer.status != http.StatusCreated || answer.header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
+	if answer = repeat(); answer.status != http.StatusCreated || answer.header.Get(dispatchwire.IdempotencyReplayedHeader) != "?1" {
 		t.Fatalf("a repeat after the takeover: %v, want the takeover's answer replayed", answer)
 	}
 	var comments int

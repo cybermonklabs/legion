@@ -1227,7 +1227,7 @@ refusal and not a slow write:
 | 256 KiB | One margin record: a comment and its replies, written whole at every change. |
 | 1 MiB | One document's markdown (`internal/dispatch/pmdoc/elements.go`). |
 | 65,536 bytes | One markdown element. |
-| 32,000 UTF-16 units | One comment body (`internal/contracts/generated.go`); a longer body answers 400 `CAP_EXCEEDED`. Every body this seed writes is ASCII, so a body's bytes are its UTF-16 units. |
+| 32,000 UTF-16 units | One comment body (`DispatchEventBodyMax` in `dispatchwire/events`); a longer body answers 400 `CAP_EXCEEDED`. Every body this seed writes is ASCII, so a body's bytes are its UTF-16 units. |
 
 Under them, an earlier part's threads fill at most 95% of the margin cap and the last part of a
 proposal stops at 70%; a part's markdown fills at most 95% of its cap, of which its quote rows and

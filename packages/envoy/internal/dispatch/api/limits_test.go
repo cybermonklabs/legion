@@ -5,7 +5,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	blockswire "github.com/sjawhar/envoy/dispatchwire/blocks"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -29,14 +32,14 @@ func TestLimitsAnswersTheConstantsTheServerEnforces(t *testing.T) {
 		got  int64
 		want int64
 	}{
-		{"block_units", int64(limits.BlockUnits), contracts.DispatchBlockUnits},
-		{"item_blocks", int64(limits.ItemBlocks), contracts.DispatchItemBlocks},
+		{"block_units", int64(limits.BlockUnits), blockswire.DispatchBlockUnits},
+		{"item_blocks", int64(limits.ItemBlocks), blockswire.DispatchItemBlocks},
 		{"ask_options", int64(limits.AskOptions), maxAskOptions},
-		{"ask_units", int64(limits.AskUnits), contracts.DispatchEventBodyMax},
-		{"event_body_units", int64(limits.EventBodyUnits), contracts.DispatchEventBodyMax},
+		{"ask_units", int64(limits.AskUnits), eventswire.DispatchEventBodyMax},
+		{"event_body_units", int64(limits.EventBodyUnits), eventswire.DispatchEventBodyMax},
 		{"request_bytes", limits.RequestBytes, maxJSONRequestBytes},
 		{"document_bytes", int64(limits.DocumentBytes), maxDocumentMarkdownBytes},
-		{"handoff_bytes", int64(limits.HandoffBytes), contracts.DispatchHandoffBodyMax},
+		{"handoff_bytes", int64(limits.HandoffBytes), legionwire.DispatchHandoffBodyMax},
 	} {
 		if field.got != field.want {
 			t.Errorf("%s = %d, want %d", field.name, field.got, field.want)

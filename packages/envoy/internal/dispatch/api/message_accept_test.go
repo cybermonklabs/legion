@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -299,8 +301,8 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger})
 	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set(contracts.DispatchTimingHeader, "1")
-		r.Header.Set(contracts.DispatchMessageSourceHeader, contracts.DispatchLiveViewMessageSource)
+		r.Header.Set(dispatchwire.DispatchTimingHeader, "1")
+		r.Header.Set(postswire.DispatchMessageSourceHeader, dispatchwire.DispatchLiveViewMessageSource)
 		handler.ServeHTTP(w, r)
 	})
 	const body = "The private body of the keyed Send"
@@ -341,11 +343,11 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 			}
 			for _, line := range lines {
 				if strings.Count(line, " dispatch_message_id="+original.ID) != 1 ||
-					strings.Count(line, " message_source="+contracts.DispatchLiveViewMessageSource) != 1 {
+					strings.Count(line, " message_source="+dispatchwire.DispatchLiveViewMessageSource) != 1 {
 					t.Error("the fresh and repeated request lines must each carry the stored message and live-view source once")
 				}
 			}
-			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)
+			timingID := first.Header().Get(dispatchwire.DispatchTimingIDHeader)
 			if version == "v1" {
 				if timingID == "" || strings.Count(lines[0], " request_id="+timingID) != 1 {
 					t.Error("the fresh timed v1 Send must return and log one request ID")
@@ -353,7 +355,7 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 			} else if timingID != "" || strings.Contains(lines[0], " request_id=") {
 				t.Error("the v2 Send must not return or log a browser timing ID")
 			}
-			if again.Header().Get(contracts.DispatchTimingIDHeader) != "" ||
+			if again.Header().Get(dispatchwire.DispatchTimingIDHeader) != "" ||
 				strings.Contains(lines[1], " request_id=") {
 				t.Error("the replay must not return or log a browser timing ID")
 			}

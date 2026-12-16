@@ -26,7 +26,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
+	prioritieswire "github.com/sjawhar/envoy/dispatchwire/priorities"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -42,10 +44,10 @@ import (
 // priority_tuples_inbound, and Postgres refuses a btree entry over about 2,700 bytes, so an id
 // with no bound reached the insert inside prioritystore.Create and failed it as a 500. 200 is far
 // under that bound with every other column of the inbound entry beside it, and well over any name
-// a person reads at a glance. It is contracts.PriorityIDMax, so the refusal of an id the caller
+// a person reads at a glance. It is prioritieswire.PriorityIDMax, so the refusal of an id the caller
 // names (priorityIDRefusal) and the cut of an id a create derives from a title
 // (priorityIDFromTitle) read one number.
-const priorityIDMax = contracts.PriorityIDMax
+const priorityIDMax = prioritieswire.PriorityIDMax
 
 // priorityIDPattern is the grammar of a priority id: lowercase letters and digits in groups
 // joined by single hyphens, which is the slug spelling a document's id already takes
@@ -84,17 +86,17 @@ func priorityIDRefusal(id string) string {
 }
 
 // refusePriorityTitle refuses a title longer than an issue title may be, counted as an issue
-// title is (contracts.IssueTitleMax, in UTF-16 units after the trim), on a create and a rename
+// title is (issueswire.IssueTitleMax, in UTF-16 units after the trim), on a create and a rename
 // alike. A title is one line a page heads itself with, and the id a create derives from it is
 // cut to priorityIDMax apart (priorityIDFromTitle), so a title this allows never fails a create
 // for the length of the id it derives.
 func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) bool {
 	length := itemblocks.Units16(title)
-	if length <= contracts.IssueTitleMax {
+	if length <= issueswire.IssueTitleMax {
 		return false
 	}
 	writeError(w, r, apicode.PriorityInput, fmt.Sprintf(
-		"a title is at most %d characters, as an issue title is, and this one is %d", contracts.IssueTitleMax, length))
+		"a title is at most %d characters, as an issue title is, and this one is %d", issueswire.IssueTitleMax, length))
 	return true
 }
 
@@ -185,7 +187,7 @@ type createPriorityInput struct {
 	// refused for its length.
 	ID string `json:"id"`
 	// Title is what the priority is called, one line, and is required; it is at most
-	// contracts.IssueTitleMax UTF-16 units, as an issue title is (refusePriorityTitle).
+	// issueswire.IssueTitleMax UTF-16 units, as an issue title is (refusePriorityTitle).
 	Title string `json:"title" required:"true"`
 	// Description is markdown of any length: nothing bounds it, as nothing bounds the text of
 	// any other node, and a reader who wants a sentence reads its first line. A reader is shown

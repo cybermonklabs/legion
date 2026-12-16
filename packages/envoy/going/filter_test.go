@@ -1,13 +1,14 @@
 package going
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"errors"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
 )
 
 // The two hits a test's citation set holds, and one target no citation set holds: the filter
@@ -61,7 +62,7 @@ func (s *stream) tail(n int) []string {
 func (s *stream) text() string {
 	var out strings.Builder
 	for _, event := range s.events {
-		if event.Name == contracts.GoingEventText {
+		if event.Name == goingwire.GoingEventText {
 			out.WriteString(event.Data.(TextData).Text)
 		}
 	}
@@ -98,10 +99,10 @@ func (s *stream) count(name string) int {
 // the stream holds no changed event at all.
 func (s *stream) dropped(t *testing.T) int {
 	t.Helper()
-	if s.count(contracts.GoingEventChanged) == 0 {
+	if s.count(goingwire.GoingEventChanged) == 0 {
 		return 0
 	}
-	return s.only(t, contracts.GoingEventChanged).Data.(ChangedData).Dropped
+	return s.only(t, goingwire.GoingEventChanged).Data.(ChangedData).Dropped
 }
 
 // terminal checks the one rule every run of the filter keeps: exactly one terminal event, last.
@@ -355,35 +356,35 @@ func TestFilterEmitsWholeWordsAsTheyArrive(t *testing.T) {
 }
 
 // TestFilterCutsTheAnswerAtTheWordCap: a reply far past the cap is cut at
-// contracts.GoingAnswerWordMax words, cut says so with that count, nothing after it is emitted,
+// goingwire.GoingAnswerWordMax words, cut says so with that count, nothing after it is emitted,
 // and end still follows - a cut answer is an answer.
 func TestFilterCutsTheAnswerAtTheWordCap(t *testing.T) {
 	emitted := drive(t, citationsOf(citedIssue), pieces(words(300), 7)...)
-	if got := len(strings.Fields(emitted.text())); got != contracts.GoingAnswerWordMax {
-		t.Errorf("answer carries %d words, want %d", got, contracts.GoingAnswerWordMax)
+	if got := len(strings.Fields(emitted.text())); got != goingwire.GoingAnswerWordMax {
+		t.Errorf("answer carries %d words, want %d", got, goingwire.GoingAnswerWordMax)
 	}
-	cut := emitted.only(t, contracts.GoingEventCut)
-	if got := cut.Data.(CutData).Words; got != contracts.GoingAnswerWordMax {
-		t.Errorf("cut words = %d, want %d", got, contracts.GoingAnswerWordMax)
+	cut := emitted.only(t, goingwire.GoingEventCut)
+	if got := cut.Data.(CutData).Words; got != goingwire.GoingAnswerWordMax {
+		t.Errorf("cut words = %d, want %d", got, goingwire.GoingAnswerWordMax)
 	}
 	for i, event := range emitted.events {
-		if event.Name == contracts.GoingEventCut {
+		if event.Name == goingwire.GoingEventCut {
 			for _, after := range emitted.events[i+1:] {
-				if after.Name == contracts.GoingEventText {
+				if after.Name == goingwire.GoingEventText {
 					t.Errorf("a text event was emitted after the cut: %v", emitted.names())
 				}
 			}
 			break
 		}
 	}
-	if got := emitted.count(contracts.GoingEventNone); got != 0 {
+	if got := emitted.count(goingwire.GoingEventNone); got != 0 {
 		t.Errorf("stream holds %d none events, want none for an answer the cap cut: %v", got, emitted.names())
 	}
-	if got, want := emitted.names()[len(emitted.events)-1], contracts.GoingEventEnd; got != want {
+	if got, want := emitted.names()[len(emitted.events)-1], dispatchwire.GoingEventEnd; got != want {
 		t.Errorf("stream ends with %s, want %s after a cut: %v", got, want, emitted.names())
 	}
-	if got := emitted.terminal(t).Data.(EndData).Words; got != contracts.GoingAnswerWordMax {
-		t.Errorf("end words = %d, want %d", got, contracts.GoingAnswerWordMax)
+	if got := emitted.terminal(t).Data.(EndData).Words; got != goingwire.GoingAnswerWordMax {
+		t.Errorf("end words = %d, want %d", got, goingwire.GoingAnswerWordMax)
 	}
 }
 
@@ -427,11 +428,11 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 			if strings.Contains(got, citedIssue.Href) {
 				t.Errorf("answer %q carries the href itself, which only the item frame carries", got)
 			}
-			if items := emitted.count(contracts.GoingEventItem); items != tc.items {
+			if items := emitted.count(goingwire.GoingEventItem); items != tc.items {
 				t.Errorf("stream holds %d item events, want %d: %v", items, tc.items, emitted.names())
 			}
 			for _, event := range emitted.events {
-				if event.Name != contracts.GoingEventItem {
+				if event.Name != goingwire.GoingEventItem {
 					continue
 				}
 				// An item frame's href is exactly a cited hit's own: it is the answer's link.
@@ -440,7 +441,7 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 				}
 				break
 			}
-			if none := emitted.count(contracts.GoingEventNone); none != 0 {
+			if none := emitted.count(goingwire.GoingEventNone); none != 0 {
 				t.Errorf("stream holds %d none events, want none for an answer the model wrote", none)
 			}
 			if dropped := emitted.dropped(t); dropped != 0 {
@@ -453,7 +454,7 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 			if got, want := end.Data.(EndData).Words, len(strings.Fields(emitted.text())); got != want {
 				t.Errorf("end words = %d, want %d", got, want)
 			}
-			if first := emitted.events[0]; first.Name != contracts.GoingEventText {
+			if first := emitted.events[0]; first.Name != goingwire.GoingEventText {
 				t.Errorf("stream begins with %s, want the text before the link first", first.Name)
 			}
 		})
@@ -775,7 +776,7 @@ func TestFilterEmitsNoLinkInATextFrame(t *testing.T) {
 				if dropped := emitted.dropped(t); dropped != tc.dropped {
 					t.Errorf("deltas of %d bytes: changed dropped = %d, want %d: %v", size, dropped, tc.dropped, emitted.names())
 				}
-				if items := emitted.count(contracts.GoingEventItem); items != tc.items {
+				if items := emitted.count(goingwire.GoingEventItem); items != tc.items {
 					t.Errorf("deltas of %d bytes: stream holds %d item events, want %d: %v", size, items, tc.items, emitted.names())
 				}
 				emitted.terminal(t)
@@ -873,30 +874,30 @@ func TestFilterSaysNoneOnlyWhenTheModelWroteNothing(t *testing.T) {
 	}{
 		{
 			name: "the model wrote nothing at all",
-			tail: []string{contracts.GoingEventNone, contracts.GoingEventEnd},
+			tail: []string{goingwire.GoingEventNone, dispatchwire.GoingEventEnd},
 		},
 		{
 			name:   "the model wrote only space",
 			deltas: []string{" ", "\n"},
 			text:   " \n",
-			tail:   []string{contracts.GoingEventNone, contracts.GoingEventEnd},
+			tail:   []string{goingwire.GoingEventNone, dispatchwire.GoingEventEnd},
 		},
 		{
 			name:   "an answer that links nothing is an answer",
 			deltas: []string{"Dispatch holds nothing about that."},
 			text:   escaped("Dispatch holds nothing about that."),
-			tail:   []string{contracts.GoingEventEnd},
+			tail:   []string{dispatchwire.GoingEventEnd},
 		},
 		{
 			name:   "an answer whose link was reduced to its text is an answer",
 			deltas: []string{"[some other issue](" + outsideHref + ")"},
 			text:   escaped("some other issue"),
-			tail:   []string{contracts.GoingEventChanged, contracts.GoingEventEnd},
+			tail:   []string{goingwire.GoingEventChanged, dispatchwire.GoingEventEnd},
 		},
 		{
 			name:   "an answer the server dropped every word of is still text the model wrote",
 			deltas: []string{"https://evil.example/x"},
-			tail:   []string{contracts.GoingEventChanged, contracts.GoingEventEnd},
+			tail:   []string{goingwire.GoingEventChanged, dispatchwire.GoingEventEnd},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -908,7 +909,7 @@ func TestFilterSaysNoneOnlyWhenTheModelWroteNothing(t *testing.T) {
 				t.Errorf("stream ends %v, want %v: %v", got, tc.tail, emitted.names())
 			}
 			for _, name := range emitted.names()[:len(emitted.events)-len(tc.tail)] {
-				if name != contracts.GoingEventText {
+				if name != goingwire.GoingEventText {
 					t.Errorf("stream holds a %s event before its tail, want cleared text alone: %v", name, emitted.names())
 				}
 			}
@@ -975,7 +976,7 @@ func TestFilterHoldsALinkSpanSplitAcrossDeltas(t *testing.T) {
 			if got := emitted.text(); got != tc.want {
 				t.Errorf("answer = %q, want %q", got, tc.want)
 			}
-			if got := emitted.count(contracts.GoingEventItem); got != tc.items {
+			if got := emitted.count(goingwire.GoingEventItem); got != tc.items {
 				t.Errorf("stream holds %d item events, want %d", got, tc.items)
 			}
 			emitted.terminal(t)
@@ -1047,23 +1048,23 @@ func TestFilterBoundsTheTextItHolds(t *testing.T) {
 // answer ends at the cap, the item is never named - a link whose text a reader was not shown
 // cites nothing for them - and the drop is the cut's doing: it raises no changed.
 func TestFilterDropsAHeldLinkTheCutWouldSplit(t *testing.T) {
-	answer := words(contracts.GoingAnswerWordMax-1) + " [Answer a question](/issues/INFRA-1279) and more words after it."
+	answer := words(goingwire.GoingAnswerWordMax-1) + " [Answer a question](/issues/INFRA-1279) and more words after it."
 	emitted := drive(t, citationsOf(citedIssue), pieces(answer, 9)...)
 	got := emitted.text()
 	plainText(t, got)
 	if strings.Contains(got, citedIssue.Href) || strings.ContainsAny(got, "[]()") {
 		t.Errorf("answer = %q, want no part of the link the cut split", got)
 	}
-	if count := len(strings.Fields(got)); count != contracts.GoingAnswerWordMax {
-		t.Errorf("answer carries %d words, want the %d the cap allows", count, contracts.GoingAnswerWordMax)
+	if count := len(strings.Fields(got)); count != goingwire.GoingAnswerWordMax {
+		t.Errorf("answer carries %d words, want the %d the cap allows", count, goingwire.GoingAnswerWordMax)
 	}
-	if words := emitted.only(t, contracts.GoingEventCut).Data.(CutData).Words; words != contracts.GoingAnswerWordMax {
-		t.Errorf("cut words = %d, want %d", words, contracts.GoingAnswerWordMax)
+	if words := emitted.only(t, goingwire.GoingEventCut).Data.(CutData).Words; words != goingwire.GoingAnswerWordMax {
+		t.Errorf("cut words = %d, want %d", words, goingwire.GoingAnswerWordMax)
 	}
-	if got := emitted.count(contracts.GoingEventChanged); got != 0 {
+	if got := emitted.count(goingwire.GoingEventChanged); got != 0 {
 		t.Errorf("stream holds %d changed events, want none: the cut ended that link, not the citation set", got)
 	}
-	if got := emitted.count(contracts.GoingEventItem); got != 0 {
+	if got := emitted.count(goingwire.GoingEventItem); got != 0 {
 		t.Errorf("stream holds %d item events, want none for a link the reader was not shown", got)
 	}
 	emitted.terminal(t)
@@ -1074,7 +1075,7 @@ func TestFilterDropsAHeldLinkTheCutWouldSplit(t *testing.T) {
 func TestFilterDropsAHeldWordTheCutWouldSplit(t *testing.T) {
 	emitted := &stream{}
 	filter := newAnswerFilter(citationsOf(citedIssue), emitted.emit)
-	if err := filter.Write(words(contracts.GoingAnswerWordMax) + " halfaw"); err != nil {
+	if err := filter.Write(words(goingwire.GoingAnswerWordMax) + " halfaw"); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if err := filter.Write("ord and the rest."); err != nil {
@@ -1086,11 +1087,11 @@ func TestFilterDropsAHeldWordTheCutWouldSplit(t *testing.T) {
 	if got := emitted.text(); strings.Contains(got, "halfaw") {
 		t.Errorf("answer = %q, want no half of the word the cut fell at", got[max(0, len(got)-40):])
 	}
-	if got := len(strings.Fields(emitted.text())); got != contracts.GoingAnswerWordMax {
-		t.Errorf("answer carries %d words, want %d", got, contracts.GoingAnswerWordMax)
+	if got := len(strings.Fields(emitted.text())); got != goingwire.GoingAnswerWordMax {
+		t.Errorf("answer carries %d words, want %d", got, goingwire.GoingAnswerWordMax)
 	}
-	if words := emitted.only(t, contracts.GoingEventCut).Data.(CutData).Words; words != contracts.GoingAnswerWordMax {
-		t.Errorf("cut words = %d, want %d", words, contracts.GoingAnswerWordMax)
+	if words := emitted.only(t, goingwire.GoingEventCut).Data.(CutData).Words; words != goingwire.GoingAnswerWordMax {
+		t.Errorf("cut words = %d, want %d", words, goingwire.GoingAnswerWordMax)
 	}
 }
 
@@ -1119,10 +1120,10 @@ func TestFilterEmitsASpanThatIsNoLink(t *testing.T) {
 				t.Errorf("answer = %q, want %q", got, tc.want)
 			}
 			plainText(t, got)
-			if items := emitted.count(contracts.GoingEventItem); items != tc.items {
+			if items := emitted.count(goingwire.GoingEventItem); items != tc.items {
 				t.Errorf("stream holds %d item events, want %d: %v", items, tc.items, emitted.names())
 			}
-			if got := emitted.count(contracts.GoingEventChanged); got != 0 {
+			if got := emitted.count(goingwire.GoingEventChanged); got != 0 {
 				t.Errorf("stream holds %d changed events, want none for a span that was no link", got)
 			}
 			emitted.terminal(t)
@@ -1154,7 +1155,7 @@ func TestFilterHandsTheWritersFailureToItsCaller(t *testing.T) {
 		if err := filter.Close(); !errors.Is(err, emitted.fault) {
 			t.Fatalf("Close error = %v, want the writer's own failure %v", err, emitted.fault)
 		}
-		if got, want := emitted.names(), []string{contracts.GoingEventText, contracts.GoingEventEnd}; strings.Join(got, ",") != strings.Join(want, ",") {
+		if got, want := emitted.names(), []string{goingwire.GoingEventText, dispatchwire.GoingEventEnd}; strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("events = %v, want %v", got, want)
 		}
 	})

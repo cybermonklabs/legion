@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -390,7 +391,7 @@ func bandReport(bands map[string]int) string {
 var wordRanks = []int{1, 5, 20, 100, 400, 1_500, 4_000, 7_000, 10_000, 13_000, 16_000, 19_000, 20_000}
 
 // reportWords measures how many documents each candidate word is in, at their latest version,
-// and prints a rare word (fewer hits than api/search.go's per-arm limit, contracts.SearchKindDepth),
+// and prints a rare word (fewer hits than api/search.go's per-arm limit, searchwire.SearchKindDepth),
 // a medium one and a common one. The counts are measured rather than assumed: the English
 // stemmer, not the draw, decides what a tsvector finally holds.
 func (r *seedRun) reportWords(ctx context.Context) error {
@@ -427,7 +428,7 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	// common one, so the three are in order and each is a different selectivity for a plan.
 	rarest := 0
 	for index, found := range hits {
-		if found.docs > 0 && found.docs < contracts.SearchKindDepth {
+		if found.docs > 0 && found.docs < searchwire.SearchKindDepth {
 			rarest = index
 		}
 	}
@@ -435,7 +436,7 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	r.subject.RareWord, r.subject.RareHits = rare.word, rare.docs
 	fmt.Fprintln(r.out, "\nwords (documents whose latest version matches plainto_tsquery('english', word))")
 	fmt.Fprintf(r.out, "  vocabulary %d words, Zipf exponent %g\n", vocabularySize, zipfExponent)
-	fmt.Fprintf(r.out, "  rare    %-12s %d documents (search lists at most %d of a kind)\n", rare.word, rare.docs, contracts.SearchKindDepth)
+	fmt.Fprintf(r.out, "  rare    %-12s %d documents (search lists at most %d of a kind)\n", rare.word, rare.docs, searchwire.SearchKindDepth)
 	fmt.Fprintf(r.out, "  medium  %-12s %d documents\n", medium.word, medium.docs)
 	fmt.Fprintf(r.out, "  common  %-12s %d documents\n", common.word, common.docs)
 	return nil

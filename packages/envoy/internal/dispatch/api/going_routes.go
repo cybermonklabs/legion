@@ -12,12 +12,13 @@ import (
 	"strings"
 	"time"
 
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -53,7 +54,7 @@ const goingStreamGrace = 5 * time.Second
 // method the server calls, rather than taken as *going.Answerer, so a test injects a fake
 // through Deps without an HTTP service behind it; nil is a deployment with no model configured
 // (cmd/dispatch: DISPATCH_ANSWERER unset), where a run is still recorded and its stream carries
-// the error frame contracts.GoingErrorNoModelConfigured.
+// the error frame goingwire.GoingErrorNoModelConfigured.
 type Answerer interface {
 	// Run answers the request, handing emit each frame of the stream in order with exactly one
 	// terminal frame last; the error it answers is emit's own.
@@ -125,7 +126,7 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 // write both versions of the route make once each has read its body. It answers the stored run,
 // whose id addresses the stream, as soon as the row is committed, and the answer itself runs
 // behind it on s.detached, which shutdown waits for (server.detached): a run takes
-// contracts.GoingRunWindow, which is far too long to hold an answer for.
+// goingwire.GoingRunWindow, which is far too long to hold an answer for.
 //
 // The record holds caller as a row holds an actor, which carries no credential; the run keeps
 // caller's own, the credential that asked, and each of its searches reads what that credential
@@ -147,8 +148,8 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	// Counted as search counts its own query, after trimming, so a question this route accepts
 	// is one the answerer can send whole.
-	if length := itemblocks.Units16(words); length > contracts.GoingWordsMax {
-		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
+	if length := itemblocks.Units16(words); length > goingwire.GoingWordsMax {
+		capExceeded(w, r, "words", length, goingwire.GoingWordsMax)
 		return
 	}
 	project := strings.TrimSpace(input.Project)
@@ -230,7 +231,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	if s.deps.Answerer == nil {
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
+		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(goingwire.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
 		return
@@ -308,13 +309,13 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 }
 
 // goingBodies is each hit's own stored text, the text search ranked, cut to
-// contracts.GoingHitRuneMax runes a hit and keyed as going.Hit.Key keys it (goingItemText), read
+// goingwire.GoingHitRuneMax runes a hit and keyed as going.Hit.Key keys it (goingItemText), read
 // for run requestID: the comments and messages among them are recorded as the run's before the
 // texts are handed on (recordGoingPosts), so a delete of one withdraws the run's answer
 // (goingWithdrawal).
 func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]string, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]string, error) {
-		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
+		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, goingwire.GoingHitRuneMax)
 		if err != nil {
 			return nil, err
 		}
@@ -431,7 +432,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case state.PastDeadline:
-			if _, err := endGoingRun(ctx, s.deps.Store.Pool, id, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+			if _, err := endGoingRun(ctx, s.deps.Store.Pool, id, going.Fault(goingwire.GoingErrorAnswerDidNotArrive)); err != nil {
 				slog.Warn("dispatch going: end the run at its deadline", "request", id, "error", err)
 				return
 			}

@@ -29,7 +29,7 @@ import (
 // COPY writes and the triggers of priority_members fold into it.
 //
 // Twenty priorities rather than the sixteen the work is spread over: one issue carries the most
-// relations a write allows (contracts.MaxIssueAdvances, 20), and an issue cannot hold twenty
+// relations a write allows (issueswire.MaxIssueAdvances, 20), and an issue cannot hold twenty
 // distinct priorities where the store holds sixteen. So the store holds twenty, the 380 spread
 // relations name the first sixteen of them, and the heaviest issue names all twenty.
 const (
@@ -47,7 +47,7 @@ const (
 	// is trees an inheritance walk climbs rather than 2,500 roots.
 	speedCorpusFanout = 4
 	// speedCorpusPage is the page the listing is read over, the most issues one page holds
-	// (contracts.MaxIssuePageLimit).
+	// (issueswire.MaxIssuePageLimit).
 	speedCorpusPage = 250
 	// speedCorpusMoreRelations is how many `advances` relations the Go side's growth is read
 	// over (growSpeedPriorities): written after every other reading, they double the store's

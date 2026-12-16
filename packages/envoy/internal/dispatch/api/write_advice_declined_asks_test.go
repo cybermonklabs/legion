@@ -15,7 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -300,7 +301,7 @@ const adviceBoundBytes = 64 * 1024
 
 // TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote holds the reminder to a size,
 // against the notes a person may actually write: ten declined asks, each note at the bound the
-// decline route takes (contracts.DispatchEventBodyMax). It guards against the defect measured
+// decline route takes (eventswire.DispatchEventBodyMax). It guards against the defect measured
 // on 4157f15c, when the read sent every note whole (packages/envoy/internal/dispatch/api/
 // write_advice.go, readDeclinedAsks): the write's answer was 322,039 bytes, 321,506 of them the
 // advice, of which the reader printed 4,446 characters. Every write that opened a question on
@@ -313,7 +314,7 @@ func TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote(t *testing.T) 
 	createAdviceProject(t, handler, "HEAVY")
 	spec := "# Ten refusals\n\nEach note is as long as a person may write one.\n"
 	issue := createAdviceIssue(t, handler, "HEAVY", "Ten long notes", &spec)
-	note := strings.Repeat("x", contracts.DispatchEventBodyMax)
+	note := strings.Repeat("x", eventswire.DispatchEventBodyMax)
 	for index := range declines {
 		question := fmt.Sprintf("Which store does exporter %d write to?", index)
 		declineTheAsk(t, handler, openAskAs(t, handler, issue.Key, "session-heavy", question), note)

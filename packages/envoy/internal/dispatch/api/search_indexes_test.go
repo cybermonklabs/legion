@@ -10,10 +10,11 @@ import (
 	"testing"
 	"time"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -77,7 +78,7 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 	for _, index := range store.SearchIndexes() {
 		complete = complete && built[index.Name]
 	}
-	mark := contracts.SearchDegradedIndexesBuilding
+	mark := searchwire.SearchDegradedIndexesBuilding
 	if complete {
 		mark = ""
 	}
@@ -236,14 +237,14 @@ func TestAPISearchIndexNamesMatchStore(t *testing.T) {
 func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXL")
-	for range contracts.SearchKindDepth {
+	for range searchwire.SearchKindDepth {
 		w.searchAtCutWorld.comment(t, "Orrery calibration")
 	}
 	dropSearchIndex(t, w.database, searchBM25CountIndex)
 	query := w.query("orrery", "true") + "&kind=comment&limit=1"
 	answer := searchResponseOn(t, w.handler, "/api/v1/search", query)
-	if answer.Total != contracts.SearchKindDepth || answer.Reachable != contracts.SearchKindDepth || answer.TotalCapped {
-		t.Fatalf("missing GIN: total=%d reachable=%d capped=%t; want %d reachable hits", answer.Total, answer.Reachable, answer.TotalCapped, contracts.SearchKindDepth)
+	if answer.Total != searchwire.SearchKindDepth || answer.Reachable != searchwire.SearchKindDepth || answer.TotalCapped {
+		t.Fatalf("missing GIN: total=%d reachable=%d capped=%t; want %d reachable hits", answer.Total, answer.Reachable, answer.TotalCapped, searchwire.SearchKindDepth)
 	}
 }
 
@@ -284,7 +285,7 @@ func TestMissingIndexIsRecorded(t *testing.T) {
 	awaitBackgroundWrites(t, w.served)
 	record := oneSearchRecord(t, w.database, "id = $1::uuid", id)
 	if !slices.ContainsFunc(record.Steps, func(step searchStep) bool {
-		return step.Name == "search_indexes" && step.Outcome == contracts.SearchDegradedIndexesBuilding
+		return step.Name == "search_indexes" && step.Outcome == searchwire.SearchDegradedIndexesBuilding
 	}) {
 		t.Fatalf("search record steps %+v do not identify the missing index", record.Steps)
 	}
@@ -334,10 +335,10 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 		}
 		response := searchRequestOn(t, handler, "/api/v1/search", query)
 		if response.Code != http.StatusOK {
-			t.Fatalf("a search while the key holds the build off answered %d %s; want 200 marked %s", response.Code, response.Body, contracts.SearchDegradedIndexesBuilding)
+			t.Fatalf("a search while the key holds the build off answered %d %s; want 200 marked %s", response.Code, response.Body, searchwire.SearchDegradedIndexesBuilding)
 		}
-		if answer := decodeBody[searchIndexAnswer](t, response); answer.Degraded != contracts.SearchDegradedIndexesBuilding || len(answer.Results) != 0 {
-			t.Fatalf("a search while the key holds the build off answered %+v, degraded %q; want no hit, marked %s", answer.Results, answer.Degraded, contracts.SearchDegradedIndexesBuilding)
+		if answer := decodeBody[searchIndexAnswer](t, response); answer.Degraded != searchwire.SearchDegradedIndexesBuilding || len(answer.Results) != 0 {
+			t.Fatalf("a search while the key holds the build off answered %+v, degraded %q; want no hit, marked %s", answer.Results, answer.Degraded, searchwire.SearchDegradedIndexesBuilding)
 		}
 		if on := searchIndexCount(t, database); on != 0 {
 			t.Fatalf("after try %d with the key held, %d search indexes are on search_items; want none", try, on)

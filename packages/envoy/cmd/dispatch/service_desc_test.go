@@ -10,8 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -128,7 +129,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 			body := ""
 			if row.name == "body-drain" {
 				// The decoder refuses the query without reading the body; the drain replaces its 400.
-				body = `{"title":"` + strings.Repeat("x", contracts.JSONRequestMaxBytes) + `"}`
+				body = `{"title":"` + strings.Repeat("x", dispatchwire.JSONRequestMaxBytes) + `"}`
 			}
 			req := request(t, url, row.method, row.path, body)
 			switch row.name {

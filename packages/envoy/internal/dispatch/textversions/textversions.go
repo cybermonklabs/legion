@@ -7,7 +7,7 @@
 // and which version each one starts: versionRules holds the rule of each event type that can
 // start one, and unchangingTypes names every other type with the reason it changes no searchable
 // text, so that between them they sort every type the log can hold
-// (TestEveryEventTypeIsSortedForTheKeywordFill, over contracts.DispatchEventTypes and the types
+// (TestEveryEventTypeIsSortedForTheKeywordFill, over eventswire.DispatchEventTypes and the types
 // of production's log). The first event of each payload shape production's log holds is a
 // fixture under testdata/payloads, which TestEveryProductionPayloadShapeGivesItsVersion decodes
 // through the rules.

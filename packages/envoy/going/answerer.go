@@ -9,7 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
@@ -22,7 +23,7 @@ Answer only from the items given to you. When they do not hold the answer, say t
 Link each item you use as a markdown link whose target is that item's own href, exactly as it is given to you.
 Never link anything else, and write no bare web address, host or email address in your words: a link to any other target reaches the reader as its own visible text alone, with the target dropped, and a word a reader's renderer would make a link of on its own is dropped from the answer whole, with the reader told the answer was changed.
 Call %s to search Dispatch again when the items you have do not answer the question. It takes q, the words to search for.`,
-	contracts.GoingAnswerWordMax, contracts.GoingSearchTool)
+	goingwire.GoingAnswerWordMax, goingwire.GoingSearchTool)
 
 // searchToolSchema is the one tool's arguments: the words to search for, and nothing else. The
 // server supplies the project, the limit and the offset, so there is no field for the model to
@@ -78,7 +79,7 @@ type Request struct {
 	// server supplies those, so the model cannot widen the search past what the caller may read.
 	Search func(ctx context.Context, q string) ([]Hit, error)
 	// Bodies answers each hit's own stored text, keyed by Hit.Key, already cut to
-	// contracts.GoingHitRuneMax runes per hit. A hit it answers nothing for has no body.
+	// goingwire.GoingHitRuneMax runes per hit. A hit it answers nothing for has no body.
 	Bodies func(ctx context.Context, hits []Hit) (map[string]string, error)
 }
 
@@ -89,9 +90,9 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		request:   request,
 		emit:      emit,
 		citations: make(map[string]Hit),
-		runesLeft: contracts.GoingRequestRuneMax,
+		runesLeft: goingwire.GoingRequestRuneMax,
 	}
-	// The server's own seeding search is the first of contracts.GoingSearchMax: the model gets
+	// The server's own seeding search is the first of goingwire.GoingSearchMax: the model gets
 	// what the question itself found before it is asked anything.
 	items, err := run.search(ctx, request.Words)
 	if err != nil {
@@ -112,7 +113,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		System: answerRules,
 		Input:  []Message{{Role: "user", Content: run.ask(items)}},
 		Tools:  []loopTool{run.searchTool()},
-		Bounds: loopBounds{Time: contracts.GoingRunWindow, Calls: contracts.GoingModelCallMax},
+		Bounds: loopBounds{Time: goingwire.GoingRunWindow, Calls: goingwire.GoingModelCallMax},
 		OnText: filter.Write,
 	})
 	// runErr is a callback's error or the context ending. The one callback the loop is given
@@ -138,7 +139,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		// (modelpace.ErrPastDeadline) - is said once here, as the provider's refusal is below. It
 		// carries no credential and none of the question's words.
 		slog.Warn("going: the run ran out of time with no answer", "error", runErr)
-		return run.send(Fault(contracts.GoingErrorAnswerDidNotArrive))
+		return run.send(Fault(goingwire.GoingErrorAnswerDidNotArrive))
 	case loopFaultProviderError:
 		// The reader is told ANSWER_FAILED and no more than that, so this is the one place the
 		// refusal is said: an operator whose deployment answers 401 or 429 reads it here and
@@ -146,7 +147,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		// built free of any credential, and neither the question's words nor a credential is
 		// named beside it.
 		slog.Warn("going: the model service refused the run", "detail", result.Detail)
-		return run.send(Fault(contracts.GoingErrorAnswerFailed))
+		return run.send(Fault(goingwire.GoingErrorAnswerFailed))
 	}
 	// The model answered, or it spent the call budget: either way what the filter cleared up to
 	// here is a whole answer - the budget is the budget - so the run ends through the filter's
@@ -234,17 +235,17 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 }
 
 // searchTool is the one tool the model may call. Its own Run closure holds the search budget,
-// because a tool's budget is the tool's own logic: a search past contracts.GoingSearchMax is
+// because a tool's budget is the tool's own logic: a search past goingwire.GoingSearchMax is
 // refused back to the model, in words it can act on, and ends no run. A search the store could
 // not serve is the one thing that does end it: the alternative is telling the model to answer
 // from what it has and then disowning the answer it writes, which is an answer a reader was
 // given and then told to ignore.
 func (r *answerRun) searchTool() loopTool {
 	return loopTool{
-		Name: contracts.GoingSearchTool,
+		Name: goingwire.GoingSearchTool,
 		Description: fmt.Sprintf(
 			"Search Dispatch again for the words q. One run searches at most %d times, and the search that found the items you were given was the first.",
-			contracts.GoingSearchMax),
+			goingwire.GoingSearchMax),
 		Schema: searchToolSchema,
 		Run: func(ctx context.Context, call ToolCall) (string, bool) {
 			var arguments struct {
@@ -253,10 +254,10 @@ func (r *answerRun) searchTool() loopTool {
 			if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil || strings.TrimSpace(arguments.Q) == "" {
 				return "That call named no words to search for. Call it again with q, the words to search Dispatch for.", true
 			}
-			if r.searches >= contracts.GoingSearchMax {
+			if r.searches >= goingwire.GoingSearchMax {
 				return fmt.Sprintf(
 					"No search is left: one run searches Dispatch at most %d times, and the search that found the items you were given was the first. Answer from the items you have, or say that Dispatch holds no answer.",
-					contracts.GoingSearchMax), false
+					goingwire.GoingSearchMax), false
 			}
 			items, err := r.search(ctx, arguments.Q)
 			if err != nil {
@@ -317,9 +318,9 @@ func writeItem(out *strings.Builder, hit Hit, body string) {
 // store failed.
 func readFaultCode(ctx context.Context, err error) string {
 	if isDeadline(ctx, err) {
-		return contracts.GoingErrorAnswerDidNotArrive
+		return goingwire.GoingErrorAnswerDidNotArrive
 	}
-	return contracts.GoingErrorAnswerFailed
+	return goingwire.GoingErrorAnswerFailed
 }
 
 // pacedClient charges the answerer's share of the deployment's quota (modelpace) for a call

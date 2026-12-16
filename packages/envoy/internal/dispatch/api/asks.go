@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/contracts"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -71,13 +73,13 @@ func validateAskQuestion(question string) error {
 }
 
 // validateAskWording holds an ask's question and every option's label and description, together,
-// to contracts.DispatchEventBodyMax UTF-16 units. They share one bound because they travel
+// to eventswire.DispatchEventBodyMax UTF-16 units. They share one bound because they travel
 // together: an ask.answered event carries the wording, the labels the human selected and the
 // answer's text at once, and that is the largest event Dispatch publishes. A bound on the
 // question alone would leave the options free to carry the same text past what the event takes.
 func validateAskWording(question string, options []model.AskOption) error {
-	if units := docs.AskWordingUnits(question, options); units > contracts.DispatchEventBodyMax {
-		return capExceededError("question and options", units, contracts.DispatchEventBodyMax)
+	if units := docs.AskWordingUnits(question, options); units > eventswire.DispatchEventBodyMax {
+		return capExceededError("question and options", units, eventswire.DispatchEventBodyMax)
 	}
 	return nil
 }

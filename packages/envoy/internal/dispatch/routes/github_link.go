@@ -13,9 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -308,8 +309,8 @@ func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
 // writeNoRoute's 404, before any handler runs. The page cannot be reloaded for another try, since
 // the fragment is gone, so the script sends that same POST again as every page request does
 // (cmd/dispatch/README.md, "Two builds at once", Routes): after each of the contracts' waits
-// (contracts.NoRouteRetryDelaysMS), each jittered by a quarter, and then says a release is in
-// progress in the contracts' words (contracts.NoRouteRollingReleaseMessage). Every other answer
+// (dispatchwire.NoRouteRetryDelaysMS), each jittered by a quarter, and then says a release is in
+// progress in the contracts' words (dispatchwire.NoRouteRollingReleaseMessage). Every other answer
 // ends the page's attempt; one that says the link may have been recorded
 // (GITHUB_LINK_OUTCOME_UNKNOWN) is shown as itself, not as a refusal.
 //
@@ -323,7 +324,7 @@ var githubLinkRelayScript = `(function () {
   body.set("state", fragment.get("state") || "");
   var status = document.getElementById("status");
   var again = document.getElementById("again");
-  var waits = ` + scriptInts(contracts.NoRouteRetryDelaysMS) + `;
+  var waits = ` + scriptInts(dispatchwire.NoRouteRetryDelaysMS) + `;
   function refused(reason) {
     status.textContent = "GitHub was not linked: " + reason;
     again.hidden = false;
@@ -342,7 +343,7 @@ var githubLinkRelayScript = `(function () {
           } else if (response.status !== 404 || answer.code !== "NOT_FOUND" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
             refused(answer.error || "the server answered " + response.status);
           } else if (attempt === waits.length) {
-            refused(` + strconv.Quote(contracts.NoRouteRollingReleaseMessage) + `);
+            refused(` + strconv.Quote(dispatchwire.NoRouteRollingReleaseMessage) + `);
           } else {
             setTimeout(function () { complete(attempt + 1); }, waits[attempt] * (0.75 + Math.random() * 0.5));
           }

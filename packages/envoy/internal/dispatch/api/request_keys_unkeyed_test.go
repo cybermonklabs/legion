@@ -10,7 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -41,7 +42,7 @@ func writeRequest(t *testing.T, thing string, body []byte, login, key string, un
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", login)
 	if key != "" {
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 	}
 	return request
 }
@@ -188,10 +189,10 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			})
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/comments", strings.NewReader(`{}`))
-			request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
+			request.Header.Set(dispatchwire.IdempotencyKeyHeader, "not a key")
 			answer := httptest.NewRecorder()
 			bare.ServeHTTP(answer, request)
-			if answer.Code == http.StatusBadRequest || strings.Contains(answer.Body.String(), contracts.IdempotencyKeyInvalid) {
+			if answer.Code == http.StatusBadRequest || strings.Contains(answer.Body.String(), dispatchwire.IdempotencyKeyInvalid) {
 				t.Fatalf("a bare mount answered status=%d body=%s, the keyed layer's refusal", answer.Code, answer.Body.String())
 			}
 		})
@@ -223,7 +224,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("X-Dispatch-User", "alice")
 				if key != "" {
-					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 				}
 				if failing {
 					flaky.failures.Store(1 << 30)
@@ -260,12 +261,12 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
 				mounted.Header.Set("Content-Type", "application/json")
 				mounted.Header.Set("X-Dispatch-User", "alice")
-				mounted.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
+				mounted.Header.Set(dispatchwire.IdempotencyKeyHeader, "not a key")
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, mounted)
-				if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), contracts.IdempotencyKeyInvalid) {
+				if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), dispatchwire.IdempotencyKeyInvalid) {
 					t.Fatalf("through the server's own mux: status=%d body=%s, want the keyed layer's 400 %s",
-						answer.Code, answer.Body.String(), contracts.IdempotencyKeyInvalid)
+						answer.Code, answer.Body.String(), dispatchwire.IdempotencyKeyInvalid)
 				}
 			})
 		}

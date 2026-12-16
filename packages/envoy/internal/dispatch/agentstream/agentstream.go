@@ -20,10 +20,11 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
+
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Frame is one frame exactly as the session published it. Its shape belongs to the session and
@@ -86,7 +87,7 @@ var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadl
 
 // ValidTurnID applies the same nonempty code-point limit as the session's wire parser.
 func ValidTurnID(turnID string) bool {
-	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
+	return turnID != "" && utf8.RuneCountInString(turnID) <= agentswire.AgentStreamTurnIDChars
 }
 
 type StopOutcome string
@@ -113,7 +114,7 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	}
 	var version float64
 	var answer InterruptAnswer
-	if json.Unmarshal(fields["v"], &version) != nil || version != contracts.AgentStreamProtocol ||
+	if json.Unmarshal(fields["v"], &version) != nil || version != agentswire.AgentStreamProtocol ||
 		json.Unmarshal(fields["outcome"], &answer.Outcome) != nil {
 		return InterruptAnswer{}, false
 	}
@@ -130,9 +131,9 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 		}
 		// The shortest n-element array takes 3*n+1 bytes. Reserve at most the
 		// wire limit in one slice, preserving a non-nil [] for an empty array.
-		answer.Withdrawn = make([]string, 0, min(len(withdrawn)/3, contracts.AgentStreamWithdrawnMessages))
+		answer.Withdrawn = make([]string, 0, min(len(withdrawn)/3, agentswire.AgentStreamWithdrawnMessages))
 		for decoder.More() {
-			if len(answer.Withdrawn) == contracts.AgentStreamWithdrawnMessages {
+			if len(answer.Withdrawn) == agentswire.AgentStreamWithdrawnMessages {
 				return InterruptAnswer{}, false
 			}
 			token, err := decoder.Token()
@@ -148,7 +149,7 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 		}
 	case CannotStop:
 		if hasWithdrawn || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
-			utf8.RuneCountInString(answer.Reason) > contracts.AgentStreamStopReasonChars {
+			utf8.RuneCountInString(answer.Reason) > agentswire.AgentStreamStopReasonChars {
 			return InterruptAnswer{}, false
 		}
 	default:
@@ -181,7 +182,7 @@ func (n *NATS) Disconnected() <-chan struct{} {
 }
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {
-	subscription, err := n.conn.Subscribe(contracts.AgentStreamFramesSubject(sessionID), func(message *nats.Msg) {
+	subscription, err := n.conn.Subscribe(agentswire.AgentStreamFramesSubject(sessionID), func(message *nats.Msg) {
 		// nats.go reuses the message buffer, so the frame is copied before it leaves the callback.
 		frame := make(Frame, len(message.Data))
 		copy(frame, message.Data)
@@ -207,7 +208,7 @@ func (n *NATS) History(ctx context.Context, sessionID, before string) (Frame, er
 		Version int    `json:"v"`
 		Type    string `json:"type"`
 		Before  string `json:"before"`
-	}{contracts.AgentStreamProtocol, "history", before})
+	}{agentswire.AgentStreamProtocol, "history", before})
 	if err != nil {
 		return nil, fmt.Errorf("encode agent stream history: %w", err)
 	}
@@ -244,7 +245,7 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) 
 		Version int    `json:"v"`
 		Type    string `json:"type"`
 		TurnID  string `json:"turnId"`
-	}{contracts.AgentStreamProtocol, "interrupt", turnID})
+	}{agentswire.AgentStreamProtocol, "interrupt", turnID})
 	if err != nil {
 		return nil, fmt.Errorf("encode agent stream interrupt: %w", err)
 	}
@@ -274,7 +275,7 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 			return nil, nats.ErrDisconnected
 		}
 	}
-	subject := contracts.AgentStreamControlSubject(sessionID)
+	subject := agentswire.AgentStreamControlSubject(sessionID)
 	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
 	if err := send.Err(); err != nil {
@@ -310,7 +311,7 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 }
 
 func (n *NATS) Watch(sessionID string) error {
-	if err := n.conn.Publish(contracts.AgentStreamControlSubject(sessionID), []byte(controlWatch)); err != nil {
+	if err := n.conn.Publish(agentswire.AgentStreamControlSubject(sessionID), []byte(controlWatch)); err != nil {
 		return fmt.Errorf("publish agent stream watch: %w", err)
 	}
 	return nil

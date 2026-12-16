@@ -10,10 +10,13 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
+	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
+
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // layerRefusal is one request a layer the mount wraps a /api/v2 route in refuses before the
@@ -101,7 +104,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			layer: "the id-prefix layer", method: http.MethodGet, pattern: "/comments/{id}", code: contracts.IDAmbiguous,
+			layer: "the id-prefix layer", method: http.MethodGet, pattern: "/comments/{id}", code: dispatchwire.IDAmbiguous,
 			request: func(t *testing.T) *http.Request {
 				issue := tour.issue(t)
 				prefix := fmt.Sprintf("ce%06x", tour.keys.Add(1))
@@ -114,10 +117,10 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			layer: "the login check", method: http.MethodPatch, pattern: "/issues/{key}", code: contracts.DispatchLoginChanged,
+			layer: "the login check", method: http.MethodPatch, pattern: "/issues/{key}", code: dispatchwire.DispatchLoginChanged,
 			request: func(t *testing.T) *http.Request {
 				request := asPerson(jsonRequest(http.MethodPatch, "/api/v2/issues/"+tour.issue(t).Key, retitle))
-				request.Header.Set(contracts.DispatchLoginHeader, "bob")
+				request.Header.Set(identitywire.DispatchLoginHeader, "bob")
 				return request
 			},
 		},
@@ -126,12 +129,12 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			code: "GOING_REQUEST_NOT_FOUND",
 			request: func(t *testing.T) *http.Request {
 				request := asPerson(jsonRequest(http.MethodPatch, "/api/v2/issues/"+tour.issue(t).Key, retitle))
-				request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+				request.Header.Set(goingwire.GoingRunHeader, uuid.NewString())
 				return request
 			},
 		},
 		{
-			layer: "the sign-in check", method: http.MethodPatch, pattern: "/issues/{key}", code: contracts.DispatchSignInRequired,
+			layer: "the sign-in check", method: http.MethodPatch, pattern: "/issues/{key}", code: dispatchwire.DispatchSignInRequired,
 			request: func(t *testing.T) *http.Request {
 				caller, token := brokerToken(t, serviceOnlyToken)
 				return caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+tour.issue(t).Key, token, map[string]any{"title": "Retitled"})
@@ -202,7 +205,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			layer: "the keyed layer", method: http.MethodPost, pattern: "/agents/{session_id}/artifacts", code: "REQUEST_BODY_UNREADABLE",
 			request: func(*testing.T) *http.Request {
 				request := asPerson(unreadable(http.MethodPost, "/api/v2/agents/session-layer/artifacts"))
-				request.Header.Set(contracts.IdempotencyKeyHeader, "layer-key-"+uuid.NewString())
+				request.Header.Set(dispatchwire.IdempotencyKeyHeader, "layer-key-"+uuid.NewString())
 				return request
 			},
 		},

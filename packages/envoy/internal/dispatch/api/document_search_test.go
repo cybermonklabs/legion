@@ -9,9 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -194,7 +195,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	word := documentSearchWord
 	probeLexemes := []string{word, documentSearchDocumentWord, documentSearchOldWord}
 	mainSearchArguments := []any{word, f.project, searchDefaultLimit, firstTerm(word), headlineOptions,
-		0, contracts.SearchKindDepth, searchFusionK}
+		0, searchwire.SearchKindDepth, searchFusionK}
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the parameters main's text knows; this subject names no issue and no filter, so
 	// both sides of each comparison read the same rows.
@@ -283,7 +284,7 @@ func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
 func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, meaning []any) {
 	word := documentSearchWord
 	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions,
-		0, contracts.SearchKindDepth, searchFusionK}
+		0, searchwire.SearchKindDepth, searchFusionK}
 	lexemes, weights := []string{word}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),
 		slices.Concat(search, f.meaningArguments(), []any{lexemes, weights})

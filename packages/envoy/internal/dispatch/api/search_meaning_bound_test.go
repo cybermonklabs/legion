@@ -17,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	searchwire "github.com/sjawhar/envoy/dispatchwire/search"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -1258,9 +1260,9 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 		t.Run(search.name, func(t *testing.T) {
 			query := search.query + "&" + url.Values{asOfParameter: {cut.String()}}.Encode()
 			healthy := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), search.path, query))
-			if healthy.Code != http.StatusOK || healthy.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+			if healthy.Code != http.StatusOK || healthy.Header().Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 				t.Fatalf("search at the cut before the bound was shortened: status=%d %s=%q body=%s, want 200 at the cut %s",
-					healthy.Code, contracts.DispatchAsOfHeader, healthy.Header().Get(contracts.DispatchAsOfHeader), healthy.Body.String(), cut)
+					healthy.Code, dispatchwire.DispatchAsOfHeader, healthy.Header().Get(dispatchwire.DispatchAsOfHeader), healthy.Body.String(), cut)
 			}
 			answer := decodeBody[displaymodel.SearchResponse](t, healthy)
 			if (answer.Degraded != "") != search.degraded || len(answer.Results) != 1 || answer.Results[0].ID != issue.Key {
@@ -1326,15 +1328,15 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 	query := url.Values{"q": {"marigold"}, asOfParameter: {cut.String()}}.Encode()
 	answered := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(ctx, "/api/v1/search/results", query))
 	release()
-	if answered.Code != http.StatusOK || answered.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+	if answered.Code != http.StatusOK || answered.Header().Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("the search at the cut whose meaning statement the server ended, by a caller that waits its %s bound: "+
 			"status=%d %s=%q body=%s, want 200 at the cut %s", w.served.statementBound(), answered.Code,
-			contracts.DispatchAsOfHeader, answered.Header().Get(contracts.DispatchAsOfHeader), answered.Body.String(), cut)
+			dispatchwire.DispatchAsOfHeader, answered.Header().Get(dispatchwire.DispatchAsOfHeader), answered.Body.String(), cut)
 	}
 	at := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answered)}
-	if at.Degraded != contracts.SearchDegradedMeaningTimeout {
+	if at.Degraded != searchwire.SearchDegradedMeaningTimeout {
 		t.Errorf("the search at the cut whose meaning statement the server ended is marked %q, want %q",
-			at.Degraded, contracts.SearchDegradedMeaningTimeout)
+			at.Degraded, searchwire.SearchDegradedMeaningTimeout)
 	}
 	if at.hit("comment", then) == nil {
 		t.Errorf("the search at the cut misses the comment %s, whose text at the cut holds \"marigold\": %+v", then, at.Results)
@@ -1431,9 +1433,9 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 					keywordStatementAtACutHeld, answer.Code, answer.Body.String())
 			}
 			at := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answer)}
-			if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
+			if at.Degraded != searchwire.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
 				t.Fatalf("the search at the cut whose keyword statement waited %s = %+v (degraded %q), want the comment %s marked %q",
-					keywordStatementAtACutHeld, at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
+					keywordStatementAtACutHeld, at.Results, at.Degraded, comment, searchwire.SearchDegradedMeaningTimeout)
 			}
 		})
 	}
@@ -1980,7 +1982,7 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 	if keywordEnded < 0 || events[keywordEnded].err != nil {
 		t.Fatalf("the keyword statement ended at %d of the search's statements, want it answered: %+v", keywordEnded, events)
 	}
-	requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.issue)
+	requireSearchAnswered(t, answer, searchwire.SearchDegradedMeaningTimeout, w.issue)
 	if fallback := searchFallbackOn(t, logged, before); fallback != searchFallbackKeyword {
 		t.Errorf("the request line names search_fallback=%q, want %q", fallback, searchFallbackKeyword)
 	}
@@ -2103,7 +2105,7 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBound
 				requireSearchTimedOut(t, answer, bound, w.issue)
 				return
 			}
-			requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.issue)
+			requireSearchAnswered(t, answer, searchwire.SearchDegradedMeaningTimeout, w.issue)
 		})
 	}
 }
@@ -2136,7 +2138,7 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 		mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
 		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
 		release()
-		requireSearchAnswered(t, answer, contracts.SearchDegradedMeaningTimeout, w.issue)
+		requireSearchAnswered(t, answer, searchwire.SearchDegradedMeaningTimeout, w.issue)
 		events := w.trace.recorded()[mark:]
 		meaningEnded, keywordStarted := statementTraceAt(events, meaning, true), statementTraceAt(events, keyword, false)
 		if meaningEnded < 0 || keywordStarted < meaningEnded {
@@ -2236,14 +2238,14 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	query := url.Values{"q": {"marigold"}, asOfParameter: {cut.String()}}.Encode()
 	answered := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search/results", query))
 	release()
-	if answered.Code != http.StatusOK || answered.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+	if answered.Code != http.StatusOK || answered.Header().Get(dispatchwire.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("the search at the cut answered %d %s=%q %s, want 200 at the cut %s", answered.Code,
-			contracts.DispatchAsOfHeader, answered.Header().Get(contracts.DispatchAsOfHeader), answered.Body.String(), cut)
+			dispatchwire.DispatchAsOfHeader, answered.Header().Get(dispatchwire.DispatchAsOfHeader), answered.Body.String(), cut)
 	}
 	at := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answered)}
-	if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
+	if at.Degraded != searchwire.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
 		t.Fatalf("the search at the cut answered %+v (degraded %q), want the comment %s marked %q",
-			at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
+			at.Results, at.Degraded, comment, searchwire.SearchDegradedMeaningTimeout)
 	}
 	events := trace.recorded()[mark:]
 	meaningEnded, keywordStarted := statementTraceAt(events, meaningAtTheCut, true), statementTraceAt(events, keywordAtTheCut, false)

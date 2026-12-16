@@ -9,7 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -75,7 +76,7 @@ func tokenRequest(t *testing.T, handler http.Handler, method, target string, bod
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	if key != "" {
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(dispatchwire.IdempotencyKeyHeader, key)
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

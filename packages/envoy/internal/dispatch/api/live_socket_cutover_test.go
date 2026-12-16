@@ -6,10 +6,11 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,9 +51,9 @@ func TestLiveSocketCookieBuildCutover(t *testing.T) {
 		wantCode   string
 	}{
 		{"cookie without build", "", signedIn, http.StatusBadRequest, "WEB_BUILD_REQUIRED"},
-		{"cookie with explicit empty build", "?" + contracts.LiveSocketWebBuildParam + "=", signedIn, http.StatusBadRequest, "WEB_BUILD_REQUIRED"},
-		{"cookie with dev build", "?" + url.Values{contracts.LiveSocketWebBuildParam: {"dev"}}.Encode(), signedIn, http.StatusSwitchingProtocols, ""},
-		{"cookie with current build", "?" + url.Values{contracts.LiveSocketWebBuildParam: {"/assets/index-new.js"}}.Encode(), signedIn, http.StatusSwitchingProtocols, ""},
+		{"cookie with explicit empty build", "?" + dispatchwire.LiveSocketWebBuildParam + "=", signedIn, http.StatusBadRequest, "WEB_BUILD_REQUIRED"},
+		{"cookie with dev build", "?" + url.Values{dispatchwire.LiveSocketWebBuildParam: {"dev"}}.Encode(), signedIn, http.StatusSwitchingProtocols, ""},
+		{"cookie with current build", "?" + url.Values{dispatchwire.LiveSocketWebBuildParam: {"/assets/index-new.js"}}.Encode(), signedIn, http.StatusSwitchingProtocols, ""},
 		{"no credential without build", "", nil, http.StatusUnauthorized, "NO_IDENTITY"},
 		{"invalid cookie without build", "", invalidCookie, http.StatusUnauthorized, "NO_IDENTITY"},
 		{"invalid bearer with valid cookie without build", "", invalidBearer, http.StatusUnauthorized, "UNAUTHORIZED"},

@@ -183,10 +183,10 @@ export function namedPerson(person: string | undefined): string | undefined {
  *  answers of the two writes that carry a question, the ask create's and the approval request's.
  *  It is the server's `waiting_on_person`, the one rule every read of that person shares
  *  (`askedOfPersonExpression` in `packages/envoy/internal/dispatch/api/ask_rows.go`): the person
- *  explicitly named for the question, else the issue's assignee, else the project's default assignee.
- *  Every project names a default assignee, so the server names a person for every question it
- *  stores. It is undefined only from a Dispatch older than that rule, and the line then names
- *  nobody rather than claiming a person. */
+ *  explicitly named for the question, else the issue's assignee, else the project's default
+ *  assignee. Every project names a default assignee, so the server names a person for every
+ *  question it stores. It is undefined only from a Dispatch older than that rule, and the line then
+ *  names nobody rather than claiming a person. */
 export function waitsOnPerson(ask: { readonly waiting_on_person?: string }): string | undefined {
   return namedPerson(ask.waiting_on_person);
 }
@@ -273,10 +273,11 @@ function postBodyLines(
  * What `dispatch read --history` prints: the post's history entries, newest first, each under
  * the time of its write and the actor that made it, and of a standing post with the body an
  * edit replaced. A post nobody edited or deleted lists none. No read of a deleted post gives any
- * part of its body, so its list carries the deleted mark and each entry's time and actor. Dispatch answers one page, so a full page
- * (`POST_HISTORY_PAGE_LIMIT` rows, from `@legion/contracts`, which the server's `postHistory`
- * reads its page at as `contracts.PostHistoryPageLimit`) ends with the route that reads the rows
- * before its oldest time, `?before=` that time: this command has no flag that reads them.
+ * part of its body, so its list carries the deleted mark and each entry's time and actor. Dispatch
+ * answers one page, so a full page (`POST_HISTORY_PAGE_LIMIT` rows, from `@legion/contracts`, which
+ * the server's `postHistory` reads its page at as `dispatchwire/posts.PostHistoryPageLimit`) ends
+ * with the route that reads the rows before its oldest time, `?before=` that time: this command has
+ * no flag that reads them.
  */
 export function postHistorySummary(
   kind: "Comment" | "Message",
@@ -534,7 +535,8 @@ function threadReplyLines(replies: readonly Comment[], asOf: string | undefined)
 }
 
 /** The root of a reply's thread: Dispatch points `reply_to` at the root, and an older row may point
- *  at another reply, so the walk follows it up. undefined for a chain that leaves the list or loops. */
+ *  at another reply, so the walk follows it up. undefined for a chain that leaves the list or
+ *  loops. */
 function threadRootId(comment: Comment, byId: ReadonlyMap<string, Comment>): string | undefined {
   const seen = new Set<string>();
   let current = comment;

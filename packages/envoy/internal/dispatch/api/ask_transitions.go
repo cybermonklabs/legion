@@ -9,10 +9,11 @@ import (
 	"strings"
 	"time"
 
+	eventswire "github.com/sjawhar/envoy/dispatchwire/events"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -252,8 +253,8 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil {
 		lined := pmdoc.LineFeeds(*input.Text)
 		input.Text = &lined
-		if length := itemblocks.Units16(lined); length > contracts.DispatchEventBodyMax {
-			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
+		if length := itemblocks.Units16(lined); length > eventswire.DispatchEventBodyMax {
+			capExceeded(w, r, "text", length, eventswire.DispatchEventBodyMax)
 			return model.Ask{}, false
 		}
 	}
@@ -447,8 +448,8 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	}
 	// A resolution's reason rides the ask.resolved event, so it takes the event's bound; before
 	// the transition opens its transaction, so nothing is written.
-	if length := itemblocks.Units16(reason); length > contracts.DispatchEventBodyMax {
-		capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
+	if length := itemblocks.Units16(reason); length > eventswire.DispatchEventBodyMax {
+		capExceeded(w, r, "reason", length, eventswire.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
 	// Settlement's own retraction reason is how a resolution written before this rule is
@@ -564,8 +565,8 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.
-	if length := itemblocks.Units16(note); length > contracts.DispatchEventBodyMax {
-		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
+	if length := itemblocks.Units16(note); length > eventswire.DispatchEventBodyMax {
+		capExceeded(w, r, "note", length, eventswire.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
 	// The resolve route refuses a reason opening with docs.SettlementRetractionReason because

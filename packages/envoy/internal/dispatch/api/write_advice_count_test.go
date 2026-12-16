@@ -1,7 +1,7 @@
 // write_advice_count_test.go holds session_writes_since_human's read
 // (sessionWritesSinceHumanQuery) to what it answers and to what it reads. It answers the calling
 // session's messages, comments and asks on the issue since the issue's last event by a person,
-// counted up to contracts.SessionWritesSinceHumanMax. It reads the person's last event through
+// counted up to legionwire.SessionWritesSinceHumanMax. It reads the person's last event through
 // events_issue_person_events and the session's writes after it, newest first, through
 // events_issue_session_writes (store/migrations/20261210003351_events_issue_person_events.up.sql
 // and 20261210003352_events_issue_session_writes.up.sql), and stops after the cap's live writes,
@@ -18,8 +18,9 @@ import (
 	"testing"
 	"time"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -69,7 +70,7 @@ func adviceCountRun(n int, actor, kind string) []adviceCountEvent {
 // adviceCountWant is what the count answers over events, an issue's events in the order they
 // were appended: the calling session's events of a type sessionWriteTypes names after the last
 // event by a person, all of them where cap is false and no more than
-// contracts.SessionWritesSinceHumanMax where it is true.
+// legionwire.SessionWritesSinceHumanMax where it is true.
 func adviceCountWant(events []adviceCountEvent, capped bool) int {
 	count := 0
 	for _, event := range events {
@@ -81,7 +82,7 @@ func adviceCountWant(events []adviceCountEvent, capped bool) int {
 		}
 	}
 	if capped {
-		return min(count, contracts.SessionWritesSinceHumanMax)
+		return min(count, legionwire.SessionWritesSinceHumanMax)
 	}
 	return count
 }
@@ -112,7 +113,7 @@ type adviceCountShape struct {
 // session's writes; and runs of writes below, at and above the cap, before and after a person's
 // event.
 func adviceCountShapes() []adviceCountShape {
-	cap := contracts.SessionWritesSinceHumanMax
+	cap := legionwire.SessionWritesSinceHumanMax
 	uncounted := slices.Concat(
 		adviceCountRun(2, "caller", "artifact.version"),
 		adviceCountRun(1, "caller", "issue.updated"),
@@ -258,7 +259,7 @@ func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 		return adviceFromResponse(t, response.Code, response.Body.String()).SessionWritesSinceHuman
 	}
 
-	cap := contracts.SessionWritesSinceHumanMax
+	cap := legionwire.SessionWritesSinceHumanMax
 	seedAdviceHistory(t, database, issue.Key, adviceCountCaller, cap-2)
 	if got := post("one below the cap"); got != cap-1 {
 		t.Fatalf("the write after %d of the session's writes hears %d, want %d", cap-2, got, cap-1)
@@ -300,7 +301,7 @@ func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKe
 	t.Logf("%s reads:\n  %s", subject, strings.Join(reads, "\n  "))
 	if len(reads) == 0 {
 		t.Errorf("%s reads no event, so its plan shows nothing of how it reads them:\n%s", subject, plan)
-	} else if limit := float64(contracts.SessionWritesSinceHumanMax + 1); read > limit {
+	} else if limit := float64(legionwire.SessionWritesSinceHumanMax + 1); read > limit {
 		t.Errorf("%s reads %.0f rows of events, want at most %.0f, the cap and the person's last event:\n%s", subject, read, limit, plan)
 	}
 }
