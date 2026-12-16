@@ -419,9 +419,10 @@ func RequestUnsent(err error) bool {
 // reconnect's, so the connection is down. A false "down" on a loaded box costs the caller one
 // loss it need not have had, and holds it no longer. The send that follows an "up" answer takes
 // nats.go's lock as every send does, on the caller's goroutine: a reconnect's handshake that
-// begins after the read, or a write to a socket that does not drain, holds that send until the
-// connection's loss or ctx's end. A client still awaiting its first connection
-// (WithConnectInBackground), and a stopped one, answer as ensureConnWithContext does.
+// begins after the read, or a write to a socket that does not drain, holds that send until nats.go
+// lets its lock go, since nats.go takes the lock before it reads any timer or context of the send.
+// A client still awaiting its first connection (WithConnectInBackground), and a stopped one, answer
+// as ensureConnWithContext does.
 func (c *Client) connForRequest(ctx context.Context) error {
 	if c.lockHeld(ctx) && !c.stopped() {
 		c.mu.Lock()
@@ -472,13 +473,21 @@ type lockHeldKey struct{}
 // for its connection (connForRequest), a stored forward's (StartRequestStoredWithin), a request's
 // on a connection no client owns (RequestConfirmedOnConn), BoundedOn's, BoundedOnConnection's and
 // Bounded's (awaitConnectedFor), and the resend a stored publish makes once its connection is back
-// (sendStored), which it leaves to its caller. Each read of the connection's state on such a
-// call's way to its send is given ConnLockWait (readHeldWithin), so a reconnect's handshake, which
-// holds nats.go's connection lock, ends the read rather than holding the caller: a read that has not
-// answered by then answers the loss too, unsent. The send itself, a subscribe, publish or flush,
-// takes nats.go's lock as every send does, on the caller's goroutine, so a caller that must not
-// wait on that lock makes its remote work outside its own lock. On a loss the caller lets its lock
-// go, waits for the connection (Reconnected) and takes the lock again before it makes the call
+// (sendStored), which it leaves to its caller. Each read of the connection's state on a request's
+// way to its send is given ConnLockWait (readHeldWithin): the watch of its connection, its read of
+// the connection's status, the marker gate's read (markerUnreadWithin), the read before its
+// publish (publishConfirmedWith), and the read that names its error (namedHeldOn). A reconnect's
+// handshake, which holds nats.go's connection lock, then ends the read rather than holding the
+// caller: a read that has not answered by then answers the loss too, unsent. The send itself, a
+// subscribe, publish or flush, the read of the connection's state after the flush, and a reply
+// inbox's unsubscribe take nats.go's lock as for any caller, on the caller's goroutine, so a caller
+// that must not wait on that lock makes its remote work outside its own lock. A read of the
+// server's max payload before a stored publish is given ConnLockWait too, and one that has not
+// answered refuses nothing, as one ctx ends refuses nothing: the publish goes on to its send
+// (checkEnvelopePayload). The mark leaves out a core publish (PublishCoreContext), which waits for
+// its connection and reads its state within its own ctx, and a call of Bounded or BoundedOn under a
+// ctx that can never end, which is made at once, as without the mark. On a loss the caller lets its
+// lock go, waits for the connection (Reconnected) and takes the lock again before it makes the call
 // again.
 // Every request on the session consumers' client answers so, marked or not,
 // since every caller of that client holds such a lock (withLossAtOnce). The mark is a value of ctx,
