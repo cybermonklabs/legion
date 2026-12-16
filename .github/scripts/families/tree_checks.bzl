@@ -91,21 +91,6 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's issue-key rule. Its git scratch repositories took
-    # 208 s alone in the two-CPU pod, near the 300 s of a medium test: timeout long.
-    harness_test(
-        name = "check_private_names_keys_test",
-        timeout = "long",
-        src = "check-private-names-keys.test.sh",
-        data = [
-            "check-pr-text.sh",
-            "check-private-names.sh",
-            "check-private-names-test-lib.sh",
-            "gh-read.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the
     # frozen script, with PRIVATE_NAMES_PORT_LEGION naming the binary. Its fixtures use a local bare
     # repository under TMPDIR, so the deployment's trusted push list cannot affect the verdict.

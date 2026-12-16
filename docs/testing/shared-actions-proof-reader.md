@@ -83,7 +83,7 @@ Lines 2451 and 2458 are code of the background-caller mode, which a window readi
 
 The summary holds only numbers, text the copy's own source spells, the reduced train lines, and names read from GitHub's public API for this public repository, so its scan looks for what would be new in public.
 Before anything is kept, it refuses the reading when a printed line holds any `dispatch://` text, with no exception, so even a placeholder that printed would publish nothing.
-It also refuses an issue key or a session id that the copy's source does not spell; the Actions job cannot read the list of this deployment's projects, so it refuses every key-shaped text the copy does not spell, which is at least every key `check-private-names.sh` rule 6 would refuse.
+It also refuses an issue key or a session id that the copy's source does not spell; the Actions job cannot read the list of this deployment's projects, so it refuses every key-shaped text the copy does not spell.
 It then runs `check-private-names.sh` in its public-only mode over the summary's lines, and refuses the reading if the script refuses them.
 It refuses no hostname as such: the reports print test and workflow file names such as `code-pass.json`, `workflow-expressions.test.sh` and a job's `matrix.model.id`, which any hostname rule, even one bound to IANA's top-level domains, takes for hosts; the script's own host rules cover private and Tailscale hosts.
 

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Sourced by the three harnesses of the private-name check: check-private-names.test.sh (the rules
-# the script spells, its modes and a pull request's text), check-private-names-terms.test.sh (the
-# deployment's own term list, PRIVATE_NAME_TERMS) and check-private-names-keys.test.sh (the
-# issue-key rule): what more than one reads and nothing one alone does. It creates the run's
-# temporary directory, tees the harness's own output to a log that
+# Sourced by the two harnesses of the private-name check: check-private-names.test.sh (the rules
+# the script spells, its modes and a pull request's text) and check-private-names-terms.test.sh
+# (the deployment's own term list, PRIVATE_NAME_TERMS): what both read and neither alone does. It
+# creates the run's temporary directory, tees the harness's own output to a log that
 # finish_self_log scans with the guard at the end, sources test-lib.sh, and holds the name pieces,
 # the placeholder terms, the fixture repository and the stand-in GitHub API the cases share.
 #
@@ -199,19 +198,17 @@ GIT
 }
 
 # THE PULL REQUEST'S HISTORY, for a case whose script reads git: a commit list GraphQL answers
-# short, or the issue-key rule's diffs. The bare repository pr_remote (`$work/remote/example/repo`,
-# the GITHUB_SERVER_URL run_pr_text names) holds main and refs/pull/7/head, as GitHub's does, and
-# serves a partial clone (uploadpack.allowFilter) and a commit fetched by its id
-# (uploadpack.allowAnySHA1InWant). A case builds commits with git itself in the work tree pr_src,
-# on the branch `pr`, which pr_start puts back on main (made, with docs/notes.md of three lines,
-# the first time): pr_write writes a file and stages it, pr_commit_as commits at a committer date
-# and records the commit's first 12 hex digits as short[<label>], pr_many adds many commits at
-# once, and pr_push pushes main and the head, names the head in the event and in the pull request
-# as GitHub has it now, and writes the comparison GraphQL answers (`$work/compare`, a page of 100
-# a JSON object, and `$work/pr-commits`) from git's own list of main..head.
+# short. The bare repository pr_remote (`$work/remote/example/repo`, the GITHUB_SERVER_URL
+# run_pr_text names) holds main and refs/pull/7/head, as GitHub's does, and serves a partial clone
+# (uploadpack.allowFilter) and a commit fetched by its id (uploadpack.allowAnySHA1InWant). A case
+# builds commits with git itself in the work tree pr_src, on the branch `pr`, which pr_start puts
+# back on main (made, with docs/notes.md of three lines, the first time): pr_git_commit commits,
+# pr_many adds many commits at once, and pr_push pushes main and the head, names the head in the
+# event and in the pull request as GitHub has it now, and writes the comparison GraphQL answers
+# (`$work/compare`, a page of 100 a JSON object, and `$work/pr-commits`) from git's own list of
+# main..head.
 pr_src="$work/pr-src"
 pr_remote="$work/remote/example/repo"
-declare -A short=()
 pr_git() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$pr_src" -c user.name=Dev \
     -c user.email=dev@example.com "$@"
@@ -222,7 +219,7 @@ pr_init() {
   pr_git init -q -b main
   printf '# Notes\n\nNothing private here.\n' > "$pr_src/docs/notes.md"
   pr_git add docs/notes.md
-  pr_commit_as - 2026-11-01T00:00:00Z "main, its tip"
+  pr_git_commit "main, its tip"
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git clone -q --bare "$pr_src" "$pr_remote"
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$pr_remote" config uploadpack.allowFilter true
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$pr_remote" config uploadpack.allowAnySHA1InWant true
@@ -232,21 +229,11 @@ pr_start() {
   pr_git checkout -q -f -B pr main
   pr_git clean -q -f -d -x
 }
-# pr_write <path> <line>...: writes those lines as the whole of <path> and stages it.
-pr_write() {
-  local path=$1
-  shift
-  mkdir -p "$(dirname "$pr_src/$path")"
-  printf '%s\n' "$@" > "$pr_src/$path"
-  pr_git add -- "$path"
-}
-# pr_commit_as <label> <date> <message>: commits what is staged, or nothing, at that author and
-# committer date (ISO 8601 with its offset); `-` records no label.
-pr_commit_as() {
-  local sha
-  GIT_AUTHOR_DATE=$2 GIT_COMMITTER_DATE=$2 pr_git commit -q --allow-empty -m "$3"
-  sha=$(pr_git rev-parse HEAD)
-  if [ "$1" != - ]; then short[$1]=${sha:0:12}; fi
+# pr_git_commit <message>: commits what is staged, or nothing, with that message, at the date
+# pr_many writes too.
+pr_git_commit() {
+  GIT_AUTHOR_DATE=2026-11-01T00:00:00Z GIT_COMMITTER_DATE=2026-11-01T00:00:00Z \
+    pr_git commit -q --allow-empty -m "$1"
 }
 # pr_many <n> <message>: n more commits on the branch, each changing nothing, with that message,
 # written by one git fast-import; the first names the branch's tip as its parent.
@@ -271,13 +258,10 @@ pr_push() {
   mv "$work/event.next" "$work/event.json"
   jq --arg head "$head" '.head.sha = $head' "$work/pull" > "$work/pull.next"
   mv "$work/pull.next" "$work/pull"
-  pr_git log -z --reverse --format='%H%x1f%P%x1f%cI%x1f%B' main..HEAD > "$work/git-log"
+  pr_git log -z --reverse --format='%B' main..HEAD > "$work/git-log"
   jq -R -s 'def chomp: if endswith("\n") then .[:-1] | chomp else . end;
-    [split("\u0000")[:-1][] | split("\u001f")
-      | {sha: .[0], parents: [.[1] | splits(" ") | select(. != "") | {sha: .}],
-         commit: {message: (.[3] | chomp), author: {name: "Dev", email: "dev@example.com"},
-           committer: {name: "Dev", email: "dev@example.com", date: .[2]}}}]' "$work/git-log" \
-    > "$work/pr-commits"
+    [split("\u0000")[:-1][] | {commit: {message: chomp, author: {name: "Dev", email: "dev@example.com"},
+      committer: {name: "Dev", email: "dev@example.com"}}}]' "$work/git-log" > "$work/pr-commits"
   jq -c '. as $all | [range(0; ([length, 1] | max); 100) as $i
     | {total_commits: ($all | length), commits: $all[$i:$i + 100]}][]' "$work/pr-commits" \
     > "$work/compare"
@@ -296,30 +280,30 @@ pr_push() {
 # answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
 # base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
-# unless a case rewrites it): title, body, head.ref, base.ref, created_at, changed_files,
-# additions and deletions. The comparison of the base branch with the head the query names comes
-# from `$work/compare` (one REST compare page a JSON object, as `gh api --paginate` prints them:
-# each a GraphQL page, the first's total_commits the totalCount) when that head is the event's,
-# and from `$work/pr-commits`, whatever head the pull request has by then, when it is not: a run
-# that asked for the pull request's head rather than the event's would read the later commit the
-# mid-run-push case appends there. Each commit's committedDate is its committer date as the case
-# wrote it, turned to UTC, and its committer's date stays as written, offset and all, as GitHub's
-# committer { date } does. The issue comments, reviews and review threads come a page of
+# unless a case rewrites it): title, body, head.ref and base.ref. The comparison of the base branch
+# with the head the query names comes from `$work/compare` (one REST compare page a JSON object,
+# as `gh api --paginate` prints them: each a GraphQL page, the first's total_commits the
+# totalCount) when that head is the event's, and from `$work/pr-commits`, whatever head the pull
+# request has by then, when it is not: a run that asked for the pull request's head rather than
+# the event's would read the later commit the mid-run-push case appends there. Each commit is
+# answered with its message, its author and its committer, though PrText asks for its message
+# alone: a case shows the script reads neither of the others. The issue comments, reviews and
+# review threads come a page of
 # 100 at a time: page N of each is `$work/<list>.N` (`comments`, `reviews` or `review-comments`;
 # each item in the REST shape, its id GraphQL's fullDatabaseId), the totalCount is the items of
 # every page a case wrote, a next page follows while page N+1 exists, and page N's cursor is "N".
 # An item of a `review-comments` page is a review thread holding that one comment or, when the
 # item is a list, those comments: on the thread's first page as many as PrText asks for, then 100 a
-# page. A page that is
-# not a list is answered as it is. The commits on the base branch that touch the cutoff marker
-# come with PrText too, 100 a page (`$work/cutoff-commits`, one list, else none, so the rule is
-# inactive). `$work/cut.<list>` (commits, history, comments, reviews, threads, or thread for each
-# thread's comments) holding N makes page N say no more follow while the totalCount still counts
-# every page, as GitHub's comparison does at 1000 commits; `$work/miscount.<list>` (history,
-# comments, reviews, threads, or thread for each thread's comments) holding N makes the first N
+# page. A page that is not a list is answered as it is. `$work/cut.<list>` (commits, comments,
+# reviews, threads, or thread for each thread's comments) holding N makes page N say no more
+# follow while the totalCount still counts every page, as GitHub's comparison does at 1000
+# commits; `$work/miscount.<list>` (comments, reviews, threads, or thread for each thread's
+# comments) holding N makes the first N
 # answers that carry that list (for thread, PrText's that ask for the threads and every
 # ThreadComments answer) report a totalCount one fewer than the items the list holds across its
-# pages, as GitHub's answer did on #5960 (5 counted, 6 listed); `$work/base-gone` answers no base
+# pages, as GitHub's answer did on #5960 (5 counted, 6 listed); `$work/null.thread` holding N
+# answers every review thread's comments as null, no page, in the Nth answer that carries them
+# (counted as for miscount.thread); `$work/base-gone` answers no base
 # branch; `$work/compare-not-found` answers the comparison as GitHub answers one it cannot make,
 # null with a NOT_FOUND error at its path, on which gh fails; `$work/graphql-fails` holding N
 # fails the Nth GraphQL call as gh fails on an answer that carries an error; and
@@ -328,17 +312,13 @@ pr_push() {
 # failing on it), the budget back SECONDS later, and with `N SECONDS type` the same error with
 # words that name no rate limit (gh-read.sh reads neither: the rate_limit route decides). GET
 # /rate_limit (`gh api rate_limit --jq <filter>`, as gh-read.sh reads it) answers that reset for
-# the graphql budget at 0 until it passes, and both budgets whole otherwise. The one REST route it
-# answers is the issue-key rule's release by its tag (`$work/release.<tag>`, else a 404 as gh
-# prints it, and a file holding `HTTP 500` a server error). The compare route, a commit's files
-# and a pull request's files it refuses, since git holds their answers and a read of one left
-# behind must fail a case; any other call is refused too. A case rewrites those files, then calls
-# run_pr_text, which runs the script and sets `out` and `status`; the stub logs each call it is
-# handed to `$work/calls`, a GraphQL call as `graphql <operation> <variables>`. It answers only the
-# pull request's scalar fields the query selects, so a field the script stops asking for is absent,
-# as GitHub leaves it. The repository's history and tags, which the script reads with git, are a
-# bare repository under `$work/remote` (THE PULL REQUEST'S HISTORY above), which run_pr_text names
-# as GITHUB_SERVER_URL.
+# the graphql budget at 0 until it passes, and both budgets whole otherwise. Any other call, a REST
+# read among them, it refuses. A case rewrites those files, then calls run_pr_text, which runs the
+# script and sets `out` and `status`; the stub logs each call it is handed to `$work/calls`, a
+# GraphQL call as `graphql <operation> <variables>`. It answers only the pull request's scalar
+# fields the query selects, so a field the script stops asking for is absent, as GitHub leaves it.
+# The repository's history, which the script reads with git, is a bare repository under
+# `$work/remote` (THE PULL REQUEST'S HISTORY above), which run_pr_text names as GITHUB_SERVER_URL.
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -404,7 +384,7 @@ if [ "$1 $2" = "api graphql" ]; then
   }
   for list in comments reviews review-comments; do pages "$list" > "$answer_dir/$list"; done
   cuts='{}'
-  for list in commits history comments reviews threads thread; do
+  for list in commits comments reviews threads thread; do
     if [ -e "$dir/cut.$list" ]; then
       cuts=$(jq -c --arg list "$list" --argjson n "$(< "$dir/cut.$list")" '.[$list] = $n' <<< "$cuts")
     fi
@@ -412,7 +392,7 @@ if [ "$1 $2" = "api graphql" ]; then
   # The lists whose totals this answer counts one short (miscount.<list>), by the answers that
   # carry each so far, this one included: the call is logged above before it is answered.
   miscounts='{}'
-  for list in history comments reviews threads thread; do
+  for list in comments reviews threads thread; do
     [ -e "$dir/miscount.$list" ] || continue
     if [ "$list" = thread ]; then
       answers=$(grep -c -e '^graphql PrText .*"threads":true' -e '^graphql ThreadComments ' \
@@ -424,14 +404,17 @@ if [ "$1 $2" = "api graphql" ]; then
       miscounts=$(jq -c --arg list "$list" '.[$list] = true' <<< "$miscounts")
     fi
   done
+  # Whether this answer gives each review thread's comments as null (null.thread), counted by the
+  # answers that carry them as miscount.thread counts them.
+  null_thread=false
+  if [ -e "$dir/null.thread" ] && [ "$(grep -c -e '^graphql PrText .*"threads":true' \
+    -e '^graphql ThreadComments ' "$dir/calls")" -eq "$(< "$dir/null.thread")" ]; then
+    null_thread=true
+  fi
   if [ "$(jq -r '.head' <<< "$variables")" = "$(jq -r '.pull_request.head.sha' "$dir/event.json")" ]; then
     jq -s '.' "$dir/compare" > "$answer_dir/compare"
   else
     jq -s '[{total_commits: (.[0] | length), commits: .[0]}]' "$dir/pr-commits" > "$answer_dir/compare"
-  fi
-  echo '[[]]' > "$answer_dir/history"
-  if [ -e "$dir/cutoff-commits" ] && [ "$(jq -r '.marker' <<< "$variables")" = .github/issue-key-cutoff ]; then
-    jq -c '[range(0; ([length, 1] | max); 100) as $i | .[$i:$i + 100]]' "$dir/cutoff-commits" > "$answer_dir/history"
   fi
   # The size of a review thread's first page of comments is the one PrText asks for, kept for the
   # ThreadComments reads that follow it.
@@ -441,24 +424,18 @@ if [ "$1 $2" = "api graphql" ]; then
   fi
   jq -n --argjson v "$variables" --arg operation "$operation" --slurpfile pull "$dir/pull" \
     --arg q "$(jq -r '.query' <<< "$request")" \
-    --slurpfile compare "$answer_dir/compare" --slurpfile history "$answer_dir/history" \
+    --slurpfile compare "$answer_dir/compare" \
     --slurpfile comments "$answer_dir/comments" --slurpfile reviews "$answer_dir/reviews" \
     --slurpfile threads "$answer_dir/review-comments" --argjson cut "$cuts" \
     --argjson miscount "$miscounts" \
+    --argjson null_thread "$null_thread" \
     --argjson first "$(cat "$dir/thread-first" 2> /dev/null || echo 100)" \
     --argjson base_gone "$([ -e "$dir/base-gone" ] && echo true || echo false)" '
     def item: {fullDatabaseId: (.id | if type == "number" then tostring else . end), body,
       authorAssociation: .author_association,
       author: (if .user == null then null else {__typename: .user.type, login: .user.login} end)};
-    # utc: a date with an offset, as the same moment in UTC; any other value as it is.
-    def utc: if type != "string" then . else
-      [capture("^(?<t>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<z>Z|(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2}))$")][0] as $c
-      | if $c == null or $c.z == "Z" then . else
-          ($c.t + "Z" | fromdateiso8601) - (if $c.s == "+" then 1 else -1 end)
-            * (($c.h | tonumber) * 3600 + ($c.m | tonumber) * 60) | todateiso8601 end end;
-    def commit: {oid: .sha, message: .commit.message, author: (.commit.author | {name, email}),
-      committedDate: (.commit.committer.date | utc), committer: (.commit.committer | {name, email, date}),
-      parents: {totalCount: (.parents // [] | length)}};
+    def commit: {message: .commit.message, author: (.commit.author | {name, email}),
+      committer: (.commit.committer | {name, email})};
     # page($pages; $after; $cut; $total; f): the page after cursor $after of $pages, each node
     # mapped by f.
     def page($pages; $after; $cut; $total; f):
@@ -474,36 +451,34 @@ if [ "$1 $2" = "api graphql" ]; then
     # asks for on its first page ($first), then 100 a page.
     def thread_pages: [.[0:$first]] + [range($first; length; 100) as $i | .[$i:$i + 100]];
     def thread_comments: if type == "array" then . else [.] end;
-    $compare[0] as $compare | $history[0] as $history | $comments[0] as $comments
+    $compare[0] as $compare | $comments[0] as $comments
     | $reviews[0] as $reviews | $threads[0] as $threads
     | ($threads | to_entries | map((.key + 1) as $n | .value
       | if type == "array" then
           [to_entries[] | .key as $i | .value | thread_comments as $all
-            | {id: "thread-\($n)-\($i)", comments: page($all | thread_pages; null; $cut.thread;
-                $all | length | miscounted("thread"); item)}]
+            | {id: "thread-\($n)-\($i)", comments: (if $null_thread then null else
+                page($all | thread_pages; null; $cut.thread; $all | length | miscounted("thread"); item)
+              end)}]
         else . end)) as $thread_pages
     | if $operation == "ThreadComments" then
         ($v.thread | capture("^thread-(?<n>[0-9]+)-(?<i>[0-9]+)$")? // null) as $t
         | if $t == null then {data: {node: null}} else
             ($threads[($t.n | tonumber) - 1][$t.i | tonumber] | thread_comments) as $all
-            | {data: {node: {comments: page($all | thread_pages; $v.after; $cut.thread;
-                $all | length | miscounted("thread"); item)}}}
+            | {data: {node: {comments: (if $null_thread then null else
+                page($all | thread_pages; $v.after; $cut.thread; $all | length | miscounted("thread"); item)
+              end)}}}
           end
       else
         $pull[0] as $pull
         | {data: {repository: {pullRequest: (
             (if $v.full then {title: $pull.title, body: ($pull.body // ""), headRefName: $pull.head.ref,
-                headRefOid: $pull.head.sha, baseRefName: ($pull.base.ref // "main"),
-                createdAt: $pull.created_at, changedFiles: $pull.changed_files,
-                additions: $pull.additions, deletions: $pull.deletions}
+                baseRefName: ($pull.base.ref // "main")}
                 | with_entries(select(.key as $k | $q | test("(^|[^A-Za-z])" + $k + "([^A-Za-z]|$)")))
               else {} end)
             + {baseRef: (if $base_gone then null else
                 (if $v.commits then {compare:
                     {commits: page([$compare[] | .commits]; $v.commitsAfter; $cut.commits;
                       $compare[0].total_commits; commit)}} else {} end)
-                + (if $v.history then {target: {history: page($history; $v.historyAfter; $cut.history;
-                    total($history) | miscounted("history"); {oid: .sha})}} else {} end)
               end)}
             + (if $v.comments then {comments: page($comments; $v.commentsAfter; $cut.comments;
                 total($comments) | miscounted("comments"); item)}
@@ -529,15 +504,6 @@ case "$1 $2" in
     jq -n --argjson reset "$reset" --argjson remaining "$remaining" --argjson now "$now" \
       '{resources: {core: {limit: 15000, remaining: 15000, reset: ($now + 3600)},
         graphql: {limit: 10000, remaining: $remaining, reset: $reset}}}' | jq -r "$4" ;;
-  "api repos/example/repo/releases/tags/"*)
-    file="$dir/release.${2#repos/example/repo/releases/tags/}"
-    if [ ! -e "$file" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
-    if grep -q -x 'HTTP 500' "$file"; then echo "gh: Server Error (HTTP 500)" >&2; exit 1; fi
-    cat "$file" ;;
-  # A comparison, a commit's files and a pull request's files are git's to read.
-  "api repos/example/repo/compare/"* | "api repos/example/repo/commits/"* | "api repos/example/repo/pulls/"*"/files"*)
-    echo "the stand-in refuses $2: git holds its answer" >&2
-    exit 3 ;;
   *) echo "unexpected gh call: $*" >&2; exit 3 ;;
 esac
 GH
@@ -561,10 +527,10 @@ write_pr_event() {
                       body: (if $body == "" then null else $body end)}}' \
     > "$work/event.json"
   jq '.pull_request' "$work/event.json" > "$work/pull"
-  rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* "$work/cutoff-commits" \
-    "$work"/release.* "$work"/cut.* "$work/base-gone" "$work/compare" "$work/pr-commits" \
+  rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* \
+    "$work"/cut.* "$work/base-gone" "$work/compare" "$work/pr-commits" \
     "$work/compare-not-found" "$work/graphql-fails" "$work/graphql-rate-limited" \
-    "$work/rate-reset" "$work"/miscount.*
+    "$work/rate-reset" "$work"/miscount.* "$work/null.thread"
 }
 write_pr_text() {
   local commit
