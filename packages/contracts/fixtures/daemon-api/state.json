@@ -103,7 +103,7 @@
       "cap": 7,
       "p0": 1,
       "working": {
-        "count": 5,
+        "count": 6,
         "oldest": "2126-09-22T08:36:09Z"
       },
       "stopped": {
@@ -117,8 +117,7 @@
         "count": 0
       },
       "idle": {
-        "count": 1,
-        "oldest": "2126-09-22T08:01:30Z"
+        "count": 0
       },
       "waitOnlyForSlot": {
         "count": 0
@@ -130,7 +129,7 @@
         "count": 6,
         "first": "LEGION-211"
       },
-      "line": "slots: 8 of 7 in use (1 P0): 5 working (oldest 2126-09-22T08:36Z), 2 stopped (oldest 2126-09-22T08:55Z), 0 person, 0 issue, 1 idle (oldest 2126-09-22T08:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
+      "line": "slots: 8 of 7 in use (1 P0): 6 working (oldest 2126-09-22T08:36Z), 2 stopped (oldest 2126-09-22T08:55Z), 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
     }
   },
   "issues": {
@@ -708,7 +707,7 @@
         "tester": {
           "claim": {
             "session": "ses_tester_212",
-            "state": "retired",
+            "state": "queued",
             "pluginContract": 0,
             "updateState": "none"
           },
@@ -734,8 +733,7 @@
       "slot": {
         "index": 2,
         "admittedAt": "2126-09-22T08:01:30Z",
-        "state": "idle",
-        "since": "2126-09-22T08:01:30Z"
+        "state": "working"
       },
       "waitingLine": {
         "place": 1,
@@ -1028,7 +1026,7 @@
       "defaultBranch": "release/v7.1",
       "architect": {
         "session": "ses_architect_219",
-        "state": "retired",
+        "state": "queued",
         "pluginContract": 0,
         "updateState": "none"
       },
@@ -1137,9 +1135,6 @@
       },
       "phaseEntry": 2,
       "givenEntry": 2,
-      "architectStalls": [
-        "claim-unreachable"
-      ],
       "treeMovedAt": "2126-09-20T16:42:58Z",
       "quietHours": 40.583888888888886,
       "podHold": {

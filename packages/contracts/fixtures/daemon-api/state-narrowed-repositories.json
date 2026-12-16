@@ -495,7 +495,7 @@
         "tester": {
           "claim": {
             "session": "ses_tester_212",
-            "state": "retired",
+            "state": "queued",
             "pluginContract": 0,
             "updateState": "none"
           },
@@ -735,7 +735,7 @@
       "defaultBranch": "release/v7.1",
       "architect": {
         "session": "ses_architect_219",
-        "state": "retired",
+        "state": "queued",
         "pluginContract": 0,
         "updateState": "none"
       },
@@ -826,9 +826,6 @@
       },
       "phaseEntry": 2,
       "givenEntry": 2,
-      "architectStalls": [
-        "claim-unreachable"
-      ],
       "treeMovedAt": "2126-09-20T16:42:58Z",
       "quietHours": 40.583888888888886
     },

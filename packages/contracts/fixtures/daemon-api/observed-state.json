@@ -439,7 +439,7 @@
       "workers": {
         "tester": {
           "claim": {
-            "state": "retired"
+            "state": "queued"
           }
         }
       }
@@ -490,7 +490,7 @@
         "index": 4
       },
       "architect": {
-        "state": "retired"
+        "state": "queued"
       },
       "workers": {
         "implementer": {
