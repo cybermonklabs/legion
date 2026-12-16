@@ -266,7 +266,7 @@ test("a document's deleted page saves the editor's unread input, drops its live 
     await waitFor(() => expect(editors).toHaveLength(1));
     const live = connections[0];
     if (live === undefined) throw new Error("the page opened a connection");
-    live.outcome = { unsaved: [{ from: 1, runs: ["typed as it was deleted"], to: 1 }] };
+    live.outcome = { unsaved: [{ from: 1, text: "typed as it was deleted", to: 1 }] };
     getArtifactText.mockRejectedValue(
       new ApiError(410, {
         code: "ARTIFACT_DELETED",
@@ -749,7 +749,7 @@ test("ProofDocument shows input the store refused as not saved, with Copy text, 
     await waitFor(() => expect(editors).toHaveLength(1));
     const first = connections[0];
     if (first === undefined) throw new Error("the page opened a connection");
-    first.outcome = { unsaved: [{ from: 1, runs: ["typed as it closed"], to: 1 }] };
+    first.outcome = { unsaved: [{ from: 1, text: "typed as it closed", to: 1 }] };
     expect(screen.queryByRole("region", { name: "Edits not saved" })).toBeNull();
 
     act(() => callbacks.at(-1)?.onDeletedSinceOpened());

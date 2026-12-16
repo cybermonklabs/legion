@@ -4,7 +4,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import { type KeptEntry, keptEntries } from "./kept-text";
+import { keptEntries } from "./kept-text";
 import type { KeptRow, PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
@@ -33,10 +33,13 @@ export interface PendingState {
   oldestAt?: number;
 }
 
-/** One run of edits a page holds and no store holds, as the view of kept rows reads its rows
- *  (`keptEntries`): when its edits were recorded, and the text they insert and did not delete,
- *  none where they insert no text. */
-export type UnsavedEntry = Omit<KeptEntry, "keys">;
+/** One run of edits a page holds and no store holds: when its edits were recorded, and the text
+ *  they insert and did not delete, none where they insert no text. */
+export interface UnsavedEntry {
+  from: number;
+  to: number;
+  text: string | undefined;
+}
 
 /** What the store answered of the edits a `saved` waited for. */
 export interface SaveOutcome {
@@ -200,7 +203,11 @@ function unsavedEntries(clientId: number, edits: readonly RecordedUpdate[]): Uns
       update: edit.update,
     })
   );
-  return keptEntries(rows).map(({ from, runs, to }) => ({ from, runs, to }));
+  return keptEntries(rows).map((entry) => ({
+    from: entry.from,
+    text: entry.runs.length === 0 ? undefined : entry.runs.join("\n"),
+    to: entry.to,
+  }));
 }
 
 export function startPendingSync({

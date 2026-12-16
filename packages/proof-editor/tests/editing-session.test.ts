@@ -6,6 +6,7 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
+import * as Y from "yjs";
 
 import {
   createEditingSession,
@@ -14,14 +15,13 @@ import {
   unsavedInputOf,
 } from "../src/editing-session";
 import { saveInputBeforeTeardown } from "../src/flush-input";
-import { keptEntries } from "../src/kept-text";
 import { type PendingEdits, readKeptRows } from "../src/pending-edits";
 import { type SaveOutcome, startPendingSync } from "../src/pending-sync";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { withMarksEditor } from "./marks-editor";
 import { before, typeOnThePage } from "./page-input";
 import { placeCaret, withDomGlobals } from "./paste";
-import { artifactId, closeStores, SERVER, storeFor } from "./pending-fixture";
+import { artifactId, closeStores, paragraphText, SERVER, storeFor } from "./pending-fixture";
 
 withFakeIndexedDB();
 
@@ -31,9 +31,9 @@ afterEach(() => {
   closeStores();
 });
 
-/** The text runs of every entry of `entries`, in order. */
-function runsOf(entries: readonly { runs: string[] }[]): string[] {
-  return entries.flatMap((entry) => entry.runs);
+/** The text of every entry of `entries`, in order. */
+function textsOf(entries: readonly { text: string | undefined }[]): (string | undefined)[] {
+  return entries.map((entry) => entry.text);
 }
 
 /**
@@ -45,9 +45,11 @@ async function closeWithUnreadInput(
   artifact: string,
   text: string,
   wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
-): Promise<{ viewDestroyed: boolean; closed: Promise<void> }> {
-  let result: { viewDestroyed: boolean; closed: Promise<void> } | undefined;
+): Promise<{ base: Uint8Array; closed: Promise<void>; viewDestroyed: boolean }> {
+  let result: { base: Uint8Array; closed: Promise<void>; viewDestroyed: boolean } | undefined;
   await withMarksEditor("Alpha Bravo", async ({ handle, view, ydoc }) => {
+    // The document as the editor drew it, before the typing: what a saved row applies to.
+    const base = Y.encodeStateAsUpdate(ydoc);
     const store = wrapStore(await storeFor(artifact, ydoc.clientID));
     const sync = startPendingSync({
       doc: ydoc,
@@ -70,7 +72,7 @@ async function closeWithUnreadInput(
     // The first read of a view's DOM change calls `getComputedStyle` bare (`checkCSS`).
     withDomGlobals(["getComputedStyle"], () => session.close());
 
-    result = { closed: sync.saved().then(() => {}), viewDestroyed: view.isDestroyed };
+    result = { base, closed: sync.saved().then(() => {}), viewDestroyed: view.isDestroyed };
   });
   if (result === undefined) throw new Error("the editor ran");
   return result;
@@ -82,11 +84,19 @@ async function closeWithUnreadInput(
 test("a view its session closes leaves the input it had not read a saved row", async () => {
   const artifact = artifactId();
 
-  const { closed, viewDestroyed } = await closeWithUnreadInput(artifact, "typed ");
+  const { base, closed, viewDestroyed } = await closeWithUnreadInput(artifact, "typed ");
   await closed;
 
   expect(viewDestroyed).toBe(true);
-  expect(runsOf(keptEntries(await readKeptRows(artifact, undefined)))).toEqual(["typed "]);
+  const saved = new Y.Doc();
+  Y.applyUpdate(saved, base);
+  for (const row of await readKeptRows(artifact, undefined)) Y.applyUpdate(saved, row.update);
+  // The editor marks typed text as its author's, so the text is read without its marks.
+  const shown = paragraphText(saved)
+    .toDelta()
+    .map((op: { insert: unknown }) => op.insert)
+    .join("");
+  expect(shown).toBe("Alpha typed Bravo");
   expect(unsavedInputOf(artifact)).toEqual([]);
 });
 
@@ -114,7 +124,7 @@ test("a view its session closes while the store refuses its input leaves that in
     () => unsavedInputOf(artifact).length > 0
   );
 
-  expect(runsOf(unsavedInputOf(artifact))).toEqual(["lost "]);
+  expect(textsOf(unsavedInputOf(artifact))).toEqual(["lost "]);
   expect(changed.length).toBeGreaterThan(0);
 });
 
@@ -144,7 +154,7 @@ function heldConnection(): SessionConnection & {
   return connection;
 }
 
-const entry = (text: string) => ({ from: 1, runs: [text], to: 1 });
+const entry = (text: string) => ({ from: 1, text, to: 1 });
 
 // A socket close waits for the editor's input to be saved before the page tears the editor down:
 // the session's save settles only once the store has answered.
@@ -164,7 +174,7 @@ test("saveUnreadInput settles once the connection says what the store holds", as
   connection.answer({ unsaved: [entry("refused")] });
   await saving;
 
-  expect(runsOf(unsavedInputOf(artifact))).toEqual(["refused"]);
+  expect(textsOf(unsavedInputOf(artifact))).toEqual(["refused"]);
   expect(connection.destroyed, "a save closes nothing").toBe(false);
 });
 
@@ -187,7 +197,7 @@ test("unsaved input is each connection's latest answer, and a closed connection'
     () => unsavedInputOf(artifact).length === 1
   );
   expect(first.destroyed).toBe(true);
-  expect(runsOf(unsavedInputOf(artifact))).toEqual(["kept"]);
+  expect(textsOf(unsavedInputOf(artifact))).toEqual(["kept"]);
 
   const second = heldConnection();
   session.open(second);
@@ -195,6 +205,6 @@ test("unsaved input is each connection's latest answer, and a closed connection'
   second.answer({ unsaved: [entry("fresh copy")] });
   await again;
 
-  expect(runsOf(unsavedInputOf(artifact))).toEqual(["kept", "fresh copy"]);
+  expect(textsOf(unsavedInputOf(artifact))).toEqual(["kept", "fresh copy"]);
   expect(unsavedInputOf(artifactId())).toEqual([]);
 });

@@ -1136,7 +1136,7 @@ test("saved names each edit whose write the store refused as unsaved, with the t
     const outcome = await sync.saved();
 
     expect(outcome.unsaved).toEqual([
-      { from: expect.any(Number), runs: [" refused twice"], to: expect.any(Number) },
+      { from: expect.any(Number), text: " refused twice", to: expect.any(Number) },
     ]);
     expect(logged).toHaveBeenCalledWith("Could not store a pending document edit", quota);
   } finally {
@@ -1188,7 +1188,7 @@ test("with no store, saved names each edit the server has not acknowledged as un
 
   sync.frameWritten(updateFrame(updates[0] ?? new Uint8Array()));
   await sync.frameReceived(syncStatusFrame(true));
-  expect((await sync.saved()).unsaved.map((entry) => entry.runs)).toEqual([[" unsent"]]);
+  expect((await sync.saved()).unsaved.map((entry) => entry.text)).toEqual([" unsent"]);
 
   sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
   await sync.frameReceived(syncStatusFrame(true));

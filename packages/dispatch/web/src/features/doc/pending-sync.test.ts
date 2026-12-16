@@ -108,14 +108,16 @@ test("a connection presents its schema version and creatable version, and its ve
 
 // A browser check holds the page's socket to keep an edit unsent (`window.__dispatchHoldSocketSends`,
 // the fresh copy after 4410): while the hold is set, a typed edit reaches no socket and is a saved
-// row, and once it is lifted the next edit goes out again.
+// row, and once it is lifted the next edit goes out again. The held frame is not counted as sent,
+// so the server's acknowledgement of the next frame clears that frame's row, never the held one.
 test("while the send hold is set, a typed edit reaches no socket and is a saved row", async () => {
   const artifact = artifactId();
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = OpenSocket as unknown as typeof WebSocket;
   let connection: DocumentConnection | undefined;
   try {
-    ({ connection } = await admitted(artifact, new Y.Doc(), "read-write"));
+    let serve: () => void;
+    ({ connection, serve } = await admitted(artifact, new Y.Doc(), "read-write"));
     const socket = OpenSocket.opened[0] as OpenSocket;
     const updates: Uint8Array[] = [];
     connection.doc.on("update", (update: Uint8Array) => updates.push(update));
@@ -132,6 +134,12 @@ test("while the send hold is set, a typed edit reaches no socket and is a saved 
     window.__dispatchHoldSocketSends = undefined;
     typeInto(connection.doc, " sent");
     await waitFor(() => expect(socket.sent).toContainEqual(updateFrame(updates[1])));
+    serve();
+    await waitFor(async () => expect(await rowsOf(artifact)).toHaveLength(1));
+    expect(
+      (await rowsOf(artifact)).map((key) => key[2]),
+      "the held edit stays a saved row"
+    ).toEqual([1]);
     expect(socket.sent).not.toContainEqual(updateFrame(updates[0]));
   } finally {
     window.__dispatchHoldSocketSends = undefined;

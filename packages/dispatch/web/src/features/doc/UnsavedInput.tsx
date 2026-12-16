@@ -16,7 +16,7 @@ import { exactTimeLabel } from "../refs/Timestamp";
 
 /** One entry: when it was typed, its text, and Copy text where it inserted any. */
 function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNode {
-  const text = entry.runs.length === 0 ? undefined : entry.runs.join("\n");
+  const { text } = entry;
   const from = exactTimeLabel(new Date(entry.from));
   const typed = entry.to === entry.from ? from : `${from}–${exactTimeLabel(new Date(entry.to))}`;
   return (
