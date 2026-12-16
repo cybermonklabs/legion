@@ -483,11 +483,12 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-daemon, then go-envoy-test, for the tests that run the host go (api_census_test,
-      # supervise_table_pins_test, legion-carry_test, the textcheck targets, the API's counted
-      # coverage build in api_norace_counted_test, and cmd/cipher's agent-secrets builds):
-      # restored before setup-bazel and any module download, and passed at one fixed path (GOCACHE
-      # in the leg's runtime.bazelrc).
+      # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
+      # api_census_test, supervise_table_pins_test and textcheck_go_list_test, legion-carry_test,
+      # and the envoy module's tag vets (go_vet_cipher_no_github and its siblings), e2e_local's and
+      # callout_check_stack_test's stack builds, and core_natslive_test's and gcp_natslive_test's
+      # Dispatch and listener builds: restored before setup-bazel and any module download, and
+      # passed at one fixed path (GOCACHE in the leg's runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -504,7 +505,7 @@ jobs:
         name: Make the module cache writable for the go-envoy-test restore
         if: steps.restores.outputs.empty != 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - &restore-go-envoy-test
         if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -531,13 +532,14 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      # go-envoy-infra, for the infra module's tests that build with the host go: the two vets
-      # (go_vet_live, go_vet_darwin) here and the stamped provider build of plugin_schema in the
-      # x86_64 legs, which compile the module's Pulumi SDKs. ci-caches.yaml's envoy-infra fill
-      # builds both vets on both architectures and the module's test binaries on x86_64; without
-      # it plugin_schema compiled the SDKs from nothing and passed its 900 s timeout in run
-      # 49317923722. The key is the fill's and release-envoy-infra.yaml's, and the same chmod
-      # comes first. Only a leg whose part holds a test of the infra module restores it.
+      # go-envoy-infra, for the infra module's tests that build with the host go:
+      # //packages/envoy/infra:go_vet_darwin here, and host_pulumilive_test's build of the provider
+      # in the x86_64 legs, which compiles the module's Pulumi SDKs. ci-caches.yaml's envoy-infra
+      # fill builds that vet on arm64 and the module's test binaries on x86_64. Without the entry a
+      # host-go build of the same provider (plugin_schema's, which Bazel builds now) compiled the
+      # SDKs from nothing and passed its 900 s timeout in run 49317923722. The key is the fill's and
+      # release-envoy-infra.yaml's, and the same chmod comes first. Only a leg whose part holds a
+      # test of the infra module restores it.
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - &writable-go-modules-infra
         name: Make the module cache writable for the go-envoy-infra restore
@@ -752,7 +754,7 @@ jobs:
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, as on the arm64 legs, for plugin_schema's stamped provider build.
+      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's build of the provider.
       - *writable-go-modules-infra
       - *restore-go-envoy-infra
       # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own

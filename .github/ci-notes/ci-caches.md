@@ -86,15 +86,17 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 - go-envoy-test: ci.yaml's test legs, for targets that run host Go, and the browser multiprocess
   job, which builds the previous release's Dispatch server with cgo enabled.
 - go-envoy-race: ci.yaml's arm64 test legs, for host-Go race builds.
-- go-envoy-infra: the release-envoy-infra build and ci.yaml's test legs that need the infra module's
-  host-Go vets or provider build.
+- go-envoy-infra: the release-envoy-infra build, and ci.yaml's test legs that need the infra
+  module's host-Go darwin vet (test-arm64) or provider build (host_pulumilive_test, test-x86_64).
 - go-envoy-darwin-vet: the test-x86_64 leg whose part holds //packages/envoy:go_vet_darwin, for that
   vet alone (#what-the-go-envoy-darwin-vet-fill-builds).
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
-the test-arm64 legs' api_census_test, supervise_table_pins_test, legion-carry_test and textcheck
-targets do. Bazel compiles a job's own Go tests with its own Go SDK and reads no family. The
+the test-arm64 legs' api_census_test, supervise_table_pins_test, legion-carry_test and the daemon's
+textcheck_go_list_test do. Bazel compiles a job's own Go tests with its own Go SDK and reads no
+family, and a test that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh)
+reads none either: its GOCACHE and GOMODCACHE are its own, under `$TEST_TMPDIR`. The
 test-x86_64 legs' tests of the plugin pack and of Envoy's shell harnesses read none:
 daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and its host go reads no module; the
 harnesses' harness_test targets hold no go_test, and those whose harness names go put a stand-in go
@@ -107,9 +109,10 @@ ubuntu-24.04-arm alone, go-envoy-darwin-vet on ubuntu-24.04 alone, and go-daemon
 go-envoy-test and go-envoy-infra on each runner
 of their fill job's matrix. A leg builds what that runner's readers build: go-daemon's arm64
 readers are the test-arm64 legs, whose host-Go tests load the daemon module
-(#what-the-go-daemon-fill-builds-on-each-leg); go-envoy-test's x86_64 leg leaves both
-agent-secrets' builds (#why-the-go-envoy-test-fill-builds-agent-secrets) and the API's counted test
-binary (#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary) to the arm64 leg.
+(#what-the-go-daemon-fill-builds-on-each-leg); go-envoy-test's arm64 leg leaves the parser's
+`-trimpath` build to the x86_64 leg (#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath);
+and go-envoy-infra's x86_64 leg builds the release's vet and test binaries, and its arm64 leg the
+darwin vet (#the-go-envoy-infra-fill-and-the-hash-in-its-key).
 
 One Go setup per leg: the daemon's go.mod for go-daemon; the envoy module's for go-envoy,
 go-envoy-test, go-envoy-race and go-envoy-darwin-vet; the infra module's for go-envoy-infra.
@@ -363,11 +366,12 @@ The fill makes no natslive build: the natslive targets are `go_tagged_test` targ
 `-count=1` keeps the fill from saving test results, as every reader passes it too.
 
 Who reads what.
-The test legs read this fill's test binaries, package objects and modules through the targets that run the host go's `go test` in the checkout, with the `GOCACHE` and `GOMODCACHE` that `.bazelrc`'s `test:ci --test_env` passes them.
+The test legs read this fill's package objects, test variants and modules through the targets that run the host go in the checkout, with the `GOCACHE` and `GOMODCACHE` that `.bazelrc`'s `test:ci --test_env` passes them.
+In test-arm64 those are the envoy module's tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher` and `go_vet_modellive_agentloop`), whose `go vet` vets each package with its tests, the stack builds of e2e_local and callout_check_stack_test, and the Dispatch and listener builds of core_natslive_test and gcp_natslive_test.
+In test-x86_64 they are the builds of the pi-legion suite, docs/site's build, pack_envoy_binaries, smoke_test and the two-build wrappers ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)).
 The `go-checks` job of ci-results.yaml also runs a host `go test` on any package a `.dispatch/spec` check names (none is named today).
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
-Three Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
-The packages they cover have cache keys of their own; the API fill now builds its counted binary as described below, while specform's and pmdoc's counted readers remain unmeasured.
+A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`: the counted coverage builds of internal/dispatch/api, specform and pmdoc, cmd/cipher's agent-secrets builds (cipher_modules_test) and the envoy module's textcheck targets are such targets, so the fill builds none of them.
 
 Why the fill stays this broad.
 A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages the database skip counter's harness ran then (internal/cipher/api, cmd/cipherd, internal/dispatch/api, internal/fold and internal/holdrecord; that harness is gone), was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).
@@ -376,54 +380,6 @@ What the trial leaves out is the compile of every other package's test variant a
 The download the smaller entry would save on a runner remains unmeasured.
 That smaller plain-fill trial still waits for runner evidence before replacing the broad plain build.
 So the fill stays one `go test` of every package.
-
-## Why the go-envoy-test fill builds the API's counted test binary
-
-The arm64 go-envoy-test fill also compiles the counted binary that spec_form_terms_counted_test.go builds.
-It uses that test's `go test -c` command with `-vet=off`, `-covermode=atomic` and `-coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps`.
-The coverage build instruments those four packages, so their compiles and the compiles of their importers have different build-cache entries from the plain `go test` of every package.
-No step of the fill built those entries, so its `end` step kept none of them in the saved entry.
-The added step compiles the binary only, runs no test and needs no service.
-The x64 leg does not run it.
-
-The reader that showed the missing build was [envoy-go / envoy-go (race-impossible share)](https://github.com/cybermonklabs/legion/actions/runs/48830676926/job/150151595962), on ubuntu-24.04-arm with 4 CPUs, restoring go-envoy-test.
-`//packages/envoy/internal/dispatch/api:api_norace_test` failed after 454.6 s.
-Its first failure was "the build of the counted test binary: gave up at the shared wait's margin before the test binary's deadline".
-The job's public `go-test-events-150151595962` artifact records 453.03 s for the API test process tree and 372.1 s user + 456.1 s system = 828.2 CPU-seconds in its children.
-The job-wide change in build-cache entries was `new_cache_entries=6035`.
-
-The CPU record does not split the API tests' own CPU from the counted build's; compilers still running when `go` is killed would be absent from it.
-`new_cache_entries` is job-wide and names no command.
-Attributing all 6,035 entries or all 828.2 CPU-seconds to the counted build is therefore an inference, not a measurement.
-
-The composite step "Test what the race build cannot run at all or at full size" has a 12-minute timeout.
-The API binary started about 274-276 s into it, after Bazel's analysis and compilation, leaving a nominal 444-446 s of the 720 s.
-The public job log opens the composite group at 17:22:33.443092Z, prints the API's 454.6 s failure at 17:34:42.618232Z and records the timeout at 17:34:42.688027Z.
-The inner action reports `duration_ms=727904`, about 727.9 s of actual wall time.
-That overshoot is not extra configured allowance, and the timeout also cut retention.
-The separate `docs_norace_test` timed out after 495.3 s and has no CPU record: a binary Bazel kills writes none.
-The 4-CPU runner was saturated before and during the counted build.
-The share of system time, 456.1 s system against 372.1 s user in the API tree, remains unexplained.
-No common cause of the two failures is shown.
-
-Warming cannot eliminate compilation of a changed API package under coverage, its test variant or its test main.
-It cannot eliminate linking the binary or executing the counted runs.
-This change claims neither target will pass and makes no timing or capacity promise.
-The counted build runs under Bazel's test environment, which forwards GOCACHE, GOMODCACHE, GOPATH, GOPROXY and GOROOT through .bazelrc, but not GOFLAGS or GOTOOLCHAIN.
-Whether the fill's action IDs match the reader's remains unmeasured until a reader restores the new entry.
-
-Before the merge, the entry's growth and the added step's time are unmeasured.
-The workflow runs only on a push to main or a dispatch ([When the workflow runs, and why it has no paths](#when-the-workflow-runs-and-why-it-has-no-paths)), so no pull-request run can measure this change.
-A manual dispatch is not used for it.
-For this additive API build, the first runner measurement is the first automatic fill on main after the merge.
-Its `go-cache-working-set.sh end` line prints what it kept, deleted and found new before the unchanged `actions/cache/save` step publishes the entry.
-Those totals describe the whole fill, not the counted command alone.
-The added step's timing records its duration, not a benefit or an isolated cache measurement.
-This is the measurement procedure for the additive API build, not a change to other fills' measurement rules; the save policy and every key are unchanged.
-No such measurement exists yet.
-
-The envoy-test timeout comment's warm 2.9 and 2.7 min per leg and cold 4.5 and 4.2 min before an 8 s save predate the arm64 counted build.
-Its 30-minute timeout is unchanged.
 
 ## Why the go-envoy-test fill builds the parser's closure under -trimpath
 
@@ -449,37 +405,6 @@ Not measured: the step's time on a warm leg, and the download's added time in ea
 Beside `-trimpath`, the hit needs both jobs to use the same `GOMODCACHE`.
 The cgo package `github.com/pganalyze/pg_query_go/v6/parser` names `-I<GOMODCACHE>/…/parser/include` in its `CFLAGS`, so its key, and with it the key of each package that imports it, carries that path even under `-trimpath`.
 The fill builds with `~/go/pkg/mod`, and `.bazelrc`'s ci configuration passes the suite the `GOMODCACHE` that `go env` gives on the same runner, which is that path.
-
-## Why the go-envoy-test fill builds agent-secrets
-
-cmd/cipher's tests build agent-secrets through cmdtest.BuildCommand, which runs `go build
--buildvcs=false -o <binary> <flags> .` in the package's directory with the test's environment
-(packages/envoy/internal/cmdtest/cmdtest.go, runBuild).
-TestTheAgentSecretsBinaryBuildsWithoutThePrompt builds it for windows/amd64, freebsd/amd64 and
-linux/386. TestABuildWithoutAStoreLinksNoneOfItsSDK builds it for linux with `CGO_ENABLED=0` and
-the runner's own GOARCH, untagged and then once with each store's tag, `cipher_no_<id>`. No test
-binary holds those objects. The first three are other targets. With `CGO_ENABLED=0`, net and
-os/user build other files, so every package above them has other keys than in the cgo build of the
-test binaries. A store's tag leaves that store's file out of the registry,
-internal/cipher/secretstore/backends, so the registry compiles again, and so does the command,
-whose action ID hashes its build info, which records the tags
-(cmd/go/internal/work/exec.go of go1.27.3: `modinfo`). So the fill makes each of those builds,
-in the same form. It reads each store's id off the `//go:build !cipher_no_<id>` line that
-TestEachRegistryFileIsBehindItsStoresTag holds every registry file but backends.go to start with,
-so a store added later gets its build with no edit of the workflow. `-o /dev/null` writes no binary
-(cmd/go/internal/work/build.go drops a null output) and compiles what a named output does, since
-no compile's action ID holds the output's path. Only the arm64 leg builds them: cmd/cipher's tests
-run in ci.yaml's test-arm64 legs, which restore go-envoy-test on ubuntu-24.04-arm, and no reader of
-the x86_64 entry builds agent-secrets (#the-go-families-their-readers-and-their-runners).
-
-Measured at main 3f98b94d7360, linux/amd64, in a 2-CPU pod, from an empty build cache: the
-fill's untagged and three tagged linux builds took 74 s. After them, each of the test's four
-builds, run as cmdtest runs it, compiled no package and linked once, where a tag the fill does not
-build (`-tags=cipher_no_aws,cipher_no_gcp`) compiled two, the registry and main. In CI before the
-fill made those builds, the test took 22.79 s of envoy-go leg 2, and its tagged subtests 1.87 s
-(aws), 1.65 s (gcp) and 2.15 s (memory) (merge-group run 46515898707, job 142201218176): the
-untagged build in the parent test compiled the closure, and each tagged build after it compiled
-the registry and main again.
 
 ## What the go-envoy-darwin-vet fill builds
 
@@ -574,12 +499,13 @@ The vet now runs as //packages/envoy:go_vet_darwin in a test-x86_64 leg. Until i
 its own (#what-the-go-envoy-darwin-vet-fill-builds), it ran over the Go build cache the leg
 restores, which setup-bazel's export-go-env hands it: go-daemon, then go-envoy-test, and
 go-envoy-infra as well where the part holds a test of the infra module. go-daemon and
-go-envoy-test hold no darwin object. go-envoy-infra's fill runs the infra module's darwin vet, so
-that entry holds the darwin standard library and the darwin objects of the packages the two
-modules share. The three legs measured on that cache restored no go-envoy-infra, so each set
-compiled every package of its darwin build: 545.8 s with the two sets (run 49611523548, job
-152793902218), 572.3 s and 643.3 s with main's eleven (run 49611481386, job 152787036605; run
-49615939433, job 152808863833).
+go-envoy-test hold no darwin object. go-envoy-infra's fill then ran the infra module's darwin vet
+on both runners, so that entry held the darwin standard library and the darwin objects of the
+packages the two modules share; its x86_64 entry holds none now
+(#the-go-envoy-infra-fill-and-the-hash-in-its-key). The three legs measured on that cache
+restored no go-envoy-infra, so each set compiled every package of its darwin build: 545.8 s with
+the two sets (run 49611523548, job 152793902218), 572.3 s and 643.3 s with main's eleven (run
+49611481386, job 152787036605; run 49615939433, job 152808863833).
 
 Measured on ubuntu-24.04 before that move, in runs of branches that ran the envoy-go-build job
 alone, each over one line added to a store file and its own version's fill of the superseded
@@ -741,15 +667,15 @@ holds the value of whichever leg ended last. envoy-infra-superseded keeps each f
 the entries it supersedes (this ref's go-envoy-infra entries of the same runner and Go with an older
 module-file hash), and runs only after a fill.
 
-The fill keeps both host-Go vets with the live-test tags, for linux and darwin, on both legs.
-On ubuntu-24.04 it also compiles the test binaries of release-envoy-infra.yaml's plain
-`go test ./...`, without running them.
-The test legs of ci.yaml whose part holds a test of the infra module (`ci-leg.sh restores`) read it
-for the infra tests that run the host go: `go_vet_live` and
-`go_vet_darwin` in test-arm64, and in test-x86_64 `plugin_schema`, whose stamped `go build` of the
-provider links what the fill's test binaries compiled (`-ldflags -X` changes only the link).
-Without the entry, run 49317923722's `test-x86_64 (2)` compiled the Pulumi SDKs from nothing
-(7.3 GB at the leg's lowest memory) and `plugin_schema` passed its 900 s timeout.
+Each leg builds what that runner's readers build with the host go, compiled and not run (.github/scripts/go-envoy-infra-fill-build.sh).
+On ubuntu-24.04 it runs release-envoy-infra.yaml's vet with the live-test tags and compiles the test binaries of that workflow's plain `go test ./...`, without running them.
+The test-x86_64 legs whose part holds a test of the infra module (`ci-leg.sh restores`) read that entry for host_pulumilive_test, whose pulumitest.Plugin builds the provider with the host go and links what the fill's test binaries compiled (`-ldflags -X` changes only the link).
+Without the entry, run 49317923722's `test-x86_64 (2)` compiled the Pulumi SDKs from nothing (7.3 GB at the leg's lowest memory), and plugin_schema's host-go build of the same provider passed its 900 s timeout; plugin_schema now reads a provider Bazel built.
+On ubuntu-24.04-arm the leg runs the darwin vet as `//packages/envoy/infra:go_vet_darwin` runs it, and the test-arm64 legs whose part holds a test of the infra module read that entry for that vet.
+The fill makes no other build, because no host go reads one.
+go_vet_live runs the declared Go SDK with a cache of its own under `$TEST_TMPDIR`, so the arm64 leg makes no linux vet.
+The release builds each of its targets under `-trimpath`, which shares no object with a vet, so the x86_64 leg makes no darwin vet.
+The release's darwin targets add one module to the module closure of the x86_64 leg's vet and test binaries, github.com/ebitengine/purego v0.10.2 (`go list -deps` of `./cmd/...` for darwin/amd64 and darwin/arm64, against the linux `go list -deps -test -tags pulumilive,natslive ./...`, at 61f720e0f08), and the release downloads that one module.
 The moved infra race and live targets are Bazel runs under `--config=race` and `--config=natslive`.
 rules_go compiles their `go_test` targets into Bazel's own caches, not into this host-Go entry,
 so the fill makes neither of those test builds.
