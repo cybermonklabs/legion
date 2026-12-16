@@ -14,7 +14,7 @@ manifests>, "labels": [...]}`, the label of each row it selected. At the checkou
    pre-v90, v87-rule, pre-indented-code, pre-same-line-quote, pre-reader-operation,
    pre-raw-baseline, pre-chain-lift and pre-intent-contract use complete historical helper sets;
    overbroad-indented-code refuses an empty marker after code without reading it;
-   prior-absorption disables the current intent module's validated absorption predicate;
+   prior-absorption disables the current reader check's validated absorption predicate;
    slow-key spins 250 ms at the start of the list key handlers. Restore helper bytes and file
    presence after each build. Where a row runs against dist-main, build main's whole client from
    a checkout of JOB_BASE. Then build the checkout's own client and dispatch-e2e server;
@@ -138,10 +138,12 @@ CONTROL_CLIENTS = [
         ),),
     )),
     ('prior-absorption', 'replace', (
-        'packages/dispatch/web/src/features/conversation/textarea-list-newline-intent.ts',
+        'packages/dispatch/web/src/features/conversation/textarea-list-newline-reader-check.ts',
         ((
-            '  return kept.words === `${own.words ?? ""}${wasWords.slice(wasOwnWords.length)}`;',
-            '  return false;',
+            '  return (\n'
+            '    kept.words === `${wordsBeforeBreak(written, own) ?? ""}${wasWords.slice(wasOwnWords.length)}`\n'
+            '  );\n',
+            '  return false;\n',
         ),),
     )),
     ('slow-key', 'replace', (HELPER, (slow_key_passage('textareaListKey'), slow_key_passage('textareaListNewline')))),
