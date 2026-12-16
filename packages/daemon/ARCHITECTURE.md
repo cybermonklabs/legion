@@ -146,6 +146,17 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A repair is done only once a read of the synced file holds both rows, and a crash before that leaves the next start to finish it, writing each row once.
   The journal keeps the records a repair needs until a read finds, and a sync covers, the frame's row.
 
+- A row of the conversation that Claude Code showed on its stdout in a turn that holds a hand-over, and that the restored transcript lacks, is written back at the next start, before Claude Code starts, whatever cut it: a local transcript write that failed while Claude Code lived, or a kill after the step reached the live view and before its row.
+  The bridge records each such row, its exact line and the row Claude Code showed before it, in the journal before it acts on the line, so a reload and history show the step once and nothing is replayed.
+  Each row keeps the uuid its line carries and the time it shows, and is labelled as Legion's; its parent is the answer that holds the call a tool result answers, and otherwise the row shown before it, which the label says is no claim of the native parent.
+  A fold gets a uuid of Legion's own, and an answer whose line names no message id gets a stable display identity in its label, never a made-up message id, so the live view, its reload and history show it.
+  A turn that a kill ended before its result gets the interrupt row a Stop leaves after its last row, so the resumed session holds it as stopped.
+  A row whose place no source shows is logged with what wrote it, what was read and what the person loses.
+  Claude Code's rows for an interrupted tool call, which it writes when it resumes a turn that a kill cut during the call and never shows on its stdout, have no source: where their write failed, the start logs them the same way, and the resumed session holds nothing in their place, or Legion's interrupt row where the repair ends that turn.
+  A turn that holds no hand-over, such as the agent's own turn, is not recorded, so a reload or history no longer shows a step that a kill cut from it.
+  The same rules hold as for the stopped turn: no write while a Claude Code process that a hand-over names may still run, a repair owed before it writes and done only once a read of the synced file holds every row after its parent, and a crash between leaves the next start to finish it, writing each row once.
+  The journal keeps each such record until a read finds, and a sync covers, its row, and while a repair that names it is owed.
+
 - The first-start rule (`internal/claudebridge/native_writes.go`) is the one exception to telling a line by its uuid: after a run of a bridge that kept no journal and gave Claude Code no uuid of its own, a card or a person's Send is matched to a restored row by its words.
   Its rows are only those such a run could have written, so a journal-keeping run's own rows that no line names, text typed into its pane among them, are never its rows.
   Each launch of Claude Code records, before Claude Code starts, where the transcript ends, and, once Claude Code has exited and its output is read, where the transcript ends then.
