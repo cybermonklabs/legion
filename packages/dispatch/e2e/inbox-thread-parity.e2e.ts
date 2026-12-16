@@ -1664,12 +1664,20 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   const firstOpenExposure = await page.evaluate(
     () => (Reflect.get(window, "__newestExposure") as { longest: number }).longest
   );
-  if (candidate) {
-    expect(
-      firstRead.marks,
-      `the read marks after A's first open, by the base's rule on what the page showed: the newest message stood three quarters in view for ${Math.round(firstOpenExposure)} ms unbroken at the longest, against a dwell of ${DWELL_MS} ms`
-    ).toEqual(firstOpenExposure >= DWELL_MS ? [newestShownAt] : []);
+  // The page's dwell watch clips by the viewport and its clipping boxes, arms in an effect after
+  // paint once the owner's unread set is read, and starts its timer in its observer's callback,
+  // so an exposure from two frames short of the dwell to a quarter second past it is one this
+  // frame count cannot judge. Outside it, both builds are held to the rule, the base as its oracle.
+  const frame = 1000 / 60;
+  if (firstOpenExposure >= DWELL_MS - 2 * frame && firstOpenExposure <= DWELL_MS + 250) {
+    throw new Error(
+      `cannot decide: the newest message stood three quarters in view for ${Math.round(firstOpenExposure)} ms unbroken at the longest, within the band from ${Math.round(DWELL_MS - 2 * frame)} ms to ${DWELL_MS + 250} ms around the dwell`
+    );
   }
+  expect(
+    firstRead.marks,
+    `the read marks after A's first open, by the base's rule on what the page showed: the newest message stood three quarters in view for ${Math.round(firstOpenExposure)} ms unbroken at the longest, against a dwell of ${DWELL_MS} ms`
+  ).toEqual(firstOpenExposure > DWELL_MS ? [newestShownAt] : []);
   const markedReply = (mark: string) => {
     const at = replies.findIndex((reply) => reply.created_at === mark);
     return at < 0 ? -1 : at + 1;
@@ -1970,7 +1978,16 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     .locator("table")
     .evaluateAll((all) => all.map((table) => table.scrollLeft));
   // The reply box drawn for A after the reopen, and whether the box the draft was typed into
-  // before it is still that element on the page.
+  // before it is still that element on the page. This row opens the reply box only after
+  // placement, so it judges the box across a reopen; across placement within one open, the
+  // draft, focus, caret and selection are held by inbox-document-place.e2e.ts's rows "placement
+  // keeps the reply's draft, focus, caret and selection, the open fold, and the turn the reader
+  // reads where it stands", "precomputed placement: a successful early reply survives older
+  // document bytes", "a decision's answer box keeps its pick, draft, focus, caret and selection
+  // through placement", "early actions: Change answer saves and Cancel restores before older
+  // placement arrives" and "early actions: settled-thread replies and header copies retain their
+  // targets through placement", and by PaneDocument.test.tsx's "placement keeps the reply the
+  // reader started, its focus and its caret".
   const composer: ComposerState = await field.evaluateAll((boxes) => {
     const area = boxes[0] as HTMLTextAreaElement | undefined;
     const savedConnected = (Reflect.get(window, "__composer") as HTMLTextAreaElement).isConnected;
