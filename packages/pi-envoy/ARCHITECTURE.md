@@ -30,7 +30,8 @@ claude-envoy is the same design for Claude Code.
 - A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
   Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`), and never an unrelated session's.
 
-- A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
+- A Legion controller is told only daemon wakes and escalations, a person's requests, an agent's request addressed to it, and the events of topics it subscribed to itself (`src/controller-inbound.ts`); the rest is dropped before any card.
+  A person's Dispatch message is first checked against Dispatch's stored copy.
 
 ## Build and deploy
 

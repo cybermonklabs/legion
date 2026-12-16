@@ -280,11 +280,19 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 					}
 				}
 			}
+			// A role of the plan is told its step's type, which picks its skills (pi-legion's
+			// sessionSkills); the deployment's role is told none.
 			if !tc.planRole {
 				if spec.PlanRole || spec.Model != "m-deployed" {
 					t.Errorf("the deployment's critic launches on the model %q as the plan's role %t, want m-deployed as the deployment's", spec.Model, spec.PlanRole)
 				}
+				if value, told := spec.Env[runtime.RoleTypeVariable]; told {
+					t.Errorf("the deployment's critic is told %s=%q, which a role of the plan alone is told", runtime.RoleTypeVariable, value)
+				}
 				return
+			}
+			if got := spec.Env[runtime.RoleTypeVariable]; got != string(tc.planned) {
+				t.Errorf("the plan's critic is told %s=%q, want its type %q", runtime.RoleTypeVariable, got, tc.planned)
 			}
 			requirePlanCriticLaunch(t, "the plan's critic", spec, marker)
 		})

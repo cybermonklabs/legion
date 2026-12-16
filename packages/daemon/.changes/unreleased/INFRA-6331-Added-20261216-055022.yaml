@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The launch of a role an issue's plan defines carries `LEGION_ROLE_TYPE`, the type of the role's step (`planning`, `implementation`, `testing`, `review`, `design` or a deployment's own type), from which pi-legion picks the skills it loads.
+  A launch of Legion's own roles and of a role the deployment defines carries none.
+  An operator's pane or pod variable of that name is refused, as one named like any other variable a launch sets is.
+time: 2026-12-16T05:50:22Z
+custom:
+    Issue: INFRA-6331

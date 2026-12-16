@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,11 +17,12 @@ import (
 )
 
 // This file is the record of an issue pod that no path can read: the observation of that read and
-// of its two notices, which the decline writes (IdleReleaseDecline.NoReader, recordNoReader); the
-// delivery record each notice writes when its row ends (EndNoReaderNoticeTx); a person's
-// confirmation that the pod's workspace may go (ConfirmPodRelease); the read and the use of a
-// confirmation at an act's decision (PodReleaseConfirmationNow, UsePodReleaseConfirmation); and the
-// read of an issue's records (WorkspaceReleaseRecords) and of every issue's of a project
+// of its notice to the owning architect, which the decline writes (IdleReleaseDecline.NoReader,
+// recordNoReader); the delivery record each notice writes when its row ends (EndNoReaderNoticeTx),
+// the architect's and a controller's copy that an earlier release queued; a person's confirmation
+// that the pod's workspace may go (ConfirmPodRelease); the read and the use of a confirmation at an
+// act's decision (PodReleaseConfirmationNow, UsePodReleaseConfirmation); and the read of an issue's
+// records (WorkspaceReleaseRecords) and of every issue's of a project
 // (WorkspaceReleaseRecordsOfProjectTx). Migration 20261207034849_workspace_no_reader made the two
 // tables. Nothing deletes a row: the records outlive the decline and the pod.
 
@@ -43,24 +45,23 @@ func (a PodReleaseAct) valid() bool {
 	return a == PodReleaseIdleRelease || a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
 }
 
-// workspaceNoReaderKind is the kind of both notices of a pod no path can read,
+// workspaceNoReaderKind is the kind of the notice of a pod no path can read,
 // record.WorkspaceNoReaderNotice, which this package cannot import (record's own tests import it).
-// TestNoReaderObservationQueuesEachRecipientAtomically holds the two to one spelling.
+// TestNoReaderObservationQueuesTheArchitectsNoticeAlone holds the two to one spelling.
 const workspaceNoReaderKind = "workspace-no-reader"
 
 // WorkspaceNoReader is what a decline of a pod no path can read (pods.DeclineWorkspaceNoReader)
 // records beside the decline row: the act that read the pod (Operation), the reader evidence, one
 // line for each path the read tried and why it could not read (Evidence, runtime's
-// NoWorkspaceReaderError), and the two notices that tell of it, encoded by the caller
-// (record.NewOutboxRow): the owning architect's notice (Architect, a `notice` row) and the project's
-// controller's (Controller, a `controller_notice` row), both of kind workspace-no-reader. The store
-// writes them with the observation, in the decline's own transaction, only for a pod of the issue
-// that no observation names yet (recordNoReader).
+// NoWorkspaceReaderError), and the notice that tells of it, encoded by the caller
+// (record.NewOutboxRow): the owning architect's notice (Architect, a `notice` row of kind
+// workspace-no-reader). The store writes it with the observation, in the decline's own
+// transaction, only for a pod of the issue that no observation names yet (recordNoReader). The
+// project's controller gets no copy: the architect asks it for what only the controller does.
 type WorkspaceNoReader struct {
-	Operation  PodReleaseAct
-	Evidence   []string
-	Architect  IdleReleaseRow
-	Controller IdleReleaseRow
+	Operation PodReleaseAct
+	Evidence  []string
+	Architect IdleReleaseRow
 }
 
 // check refuses a record the readers of the observation could not read: an act that is none of
@@ -71,9 +72,6 @@ func (w WorkspaceNoReader) check(issue string) error {
 	}
 	if err := noReaderNoticeRow(w.Architect, "notice"); err != nil {
 		return fmt.Errorf("the architect's notice of %s's pod that no path can read: %w", issue, err)
-	}
-	if err := noReaderNoticeRow(w.Controller, "controller_notice"); err != nil {
-		return fmt.Errorf("the controller's notice of %s's pod that no path can read: %w", issue, err)
 	}
 	return nil
 }
@@ -95,68 +93,102 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 }
 
 // recordNoReader writes the observation of decline, a decline of a pod no path can read
-// (IdleReleaseDecline.NoReader), with its two notice rows, through tx, the decline's own
+// (IdleReleaseDecline.NoReader), with its architect's notice row, through tx, the decline's own
 // transaction, which holds the lifecycle serializer (recordDecline's callers), and answers whether
-// it queued them. It writes them only where no observation of the issue's pod (decline.PodUID)
-// stands: the architect and the controller are told once for each pod, whatever turn, start,
-// restart or delete of the decline came between two such reads. Every writer of the table holds
-// the serializer, so two declines of one pod cannot both find none; the primary key refuses a
-// second row of one pod all the same, which rolls the writer back rather than tell twice.
+// it queued it. It writes them only where no observation of the issue's pod (decline.PodUID)
+// stands: the architect is told once for each pod, whatever turn, start, restart or delete of the
+// decline came between two such reads. Every writer of the table holds the serializer, so two
+// declines of one pod cannot both find none; the primary key refuses a second row of one pod all
+// the same, which rolls the writer back rather than tell twice. The observation names no
+// controller row (controller_outbox_id is null): only an observation an earlier release wrote
+// names one.
 //
-// A later read of a pod an observation names queues nothing and answers false, and it records
-// itself on that observation as the pod's last read: its moment (last_read_at, decline.At) and its
-// evidence (last_evidence), as the first read's are stored. A reader of the records can so tell
-// that a read after a start of a role or a confirmation found no reader again, which neither the
-// pod's hold nor the notices say. A read that began before the first read or the last read on
-// record leaves the observation as it is: it is no read after either.
+// A later read of a pod an observation names records itself on that observation as the pod's last
+// read: its moment (last_read_at, decline.At) and its evidence (last_evidence), as the first read's
+// are stored. A reader of the records can so tell that a read after a start of a role or a
+// confirmation found no reader again, which neither the pod's hold nor the notice says. A read that
+// began before the first read or the last read on record leaves the observation as it is: it is no
+// read after either.
+//
+// Such a later read queues the architect's notice again, and answers true, only where the evidence
+// it found is not the newest evidence on record and the notice of the read before it has ended
+// (architect_outcome): the pod shows the architect something it was not told, such as a role shim
+// that now refuses the read where none was asked before, and no row of that telling is still
+// queued. The observation then names the new row and forgets how the one before it ended, so the
+// record holds the newest telling and its end (EndNoReaderNoticeTx). A later read that finds the
+// same evidence queues nothing: the architect was told what it says. So does one while the notice
+// before it waits: that row carries the words of a read of the same pod.
 func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	read := decline.NoReader
 	evidence := read.Evidence
 	if evidence == nil {
 		evidence = []string{}
 	}
-	observed, err := podObserved(ctx, tx, project, issue, decline.PodUID)
+	observed, newest, ended, err := observedPod(ctx, tx, project, issue, decline.PodUID)
 	if err != nil {
 		return false, fmt.Errorf("read whether the pod %s of %s was observed before: %w", decline.PodUID, issue, err)
 	}
 	if observed {
-		if _, err := tx.Exec(ctx, `update workspace_no_reader_observations set last_read_at = $4, last_evidence = $5
+		later, err := tx.Exec(ctx, `update workspace_no_reader_observations set last_read_at = $4, last_evidence = $5
 			where project = $1 and issue = $2 and pod_uid = $3 and observed_at < $4 and (last_read_at is null or last_read_at < $4)`,
-			project, issue, decline.PodUID, decline.At, evidence); err != nil {
+			project, issue, decline.PodUID, decline.At, evidence)
+		if err != nil {
 			return false, fmt.Errorf("record the later read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 		}
-		return false, nil
+		if later.RowsAffected() != 1 || !ended || slices.Equal(newest, evidence) {
+			return false, nil
+		}
+		again, err := insertOutboxRow(ctx, tx, project, issue, read.Architect)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(ctx, `update workspace_no_reader_observations
+			set architect_outbox_id = $4, architect_outcome = null, architect_delivered_at = null
+			where project = $1 and issue = $2 and pod_uid = $3`, project, issue, decline.PodUID, again); err != nil {
+			return false, fmt.Errorf("record the architect's second notice of the pod %s of %s: %w", decline.PodUID, issue, err)
+		}
+		return true, nil
 	}
 	architect, err := insertOutboxRow(ctx, tx, project, issue, read.Architect)
 	if err != nil {
 		return false, err
 	}
-	controller, err := insertOutboxRow(ctx, tx, project, issue, read.Controller)
-	if err != nil {
-		return false, err
-	}
 	if _, err := tx.Exec(ctx, `insert into workspace_no_reader_observations
-		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		project, issue, decline.PodUID, string(read.Operation), evidence, decline.At, architect, controller); err != nil {
+		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id)
+		values ($1, $2, $3, $4, $5, $6, $7)`,
+		project, issue, decline.PodUID, string(read.Operation), evidence, decline.At, architect); err != nil {
 		return false, fmt.Errorf("record the read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 	}
 	return true, nil
 }
 
-// podObserved is whether an observation of issue's pod pod stands, as tx reads it.
-func podObserved(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bool, error) {
-	var observed bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from workspace_no_reader_observations
-		where project = $1 and issue = $2 and pod_uid = $3)`, project, issue, pod).Scan(&observed)
-	return observed, err
+// observedPod is whether an observation of issue's pod pod stands, as tx reads it under the row's
+// lock, with the newest evidence it holds (its last read's, else its first read's) and whether the
+// architect's notice it names has ended. A pod no observation names answers false, no evidence and
+// false.
+func observedPod(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bool, []string, bool, error) {
+	var evidence, last []string
+	var outcome *string
+	err := tx.QueryRow(ctx, `select evidence, last_evidence, architect_outcome from workspace_no_reader_observations
+		where project = $1 and issue = $2 and pod_uid = $3 for update`, project, issue, pod).Scan(&evidence, &last, &outcome)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, false, nil
+	}
+	if err != nil {
+		return false, nil, false, err
+	}
+	if last != nil {
+		evidence = last
+	}
+	return true, evidence, outcome != nil, nil
 }
 
-// NoReaderRecipient is one of the two recipients of a notice of a pod no path can read.
+// NoReaderRecipient is one of the two recipients of a notice row of a pod no path can read.
 type NoReaderRecipient string
 
-// The two recipients: the issue's owning architect (a `notice` row) and the project's controller
-// (a `controller_notice` row).
+// The two recipients: the issue's owning architect (a `notice` row), and the project's controller
+// (a `controller_notice` row), whose copy only an earlier release queued: the daemon still records
+// how such a row ends.
 const (
 	NoReaderArchitect  NoReaderRecipient = "architect"
 	NoReaderController NoReaderRecipient = "controller"
@@ -359,7 +391,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		observed, err := podObserved(ctx, tx, project, request.Issue, request.PodUID)
+		observed, _, _, err := observedPod(ctx, tx, project, request.Issue, request.PodUID)
 		if err != nil {
 			return err
 		}
@@ -552,7 +584,8 @@ type WorkspaceReleaseRecords struct {
 // (workspace_no_reader_observations): the pod, the act that read it, the reader evidence, when the
 // read began, the newest later read of the same pod that found no reader again (LastReadAt, when it
 // began, zero for none, and LastEvidence, its reader evidence, nil for none: recordNoReader), and
-// the record of each of its two notices.
+// the record of its architect's notice. Controller is the record of the controller's copy where an
+// earlier release queued one, and the zero NoReaderDelivery where the observation names none.
 type NoReaderObservation struct {
 	PodUID       string
 	Operation    PodReleaseAct
@@ -622,7 +655,7 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at, w.last_read_at, w.last_evidence,
 		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,
 		w.architect_delivered_at, coalesce(w.architect_outcome, ''),
-		w.controller_outbox_id, c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
+		coalesce(w.controller_outbox_id, 0), c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
 		w.controller_delivered_at, coalesce(w.controller_outcome, '')
 		from workspace_no_reader_observations w
 		left join lateral (select o.id, o.attempts, o.last_error, o.next_at from outbox o

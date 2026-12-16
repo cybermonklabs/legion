@@ -438,7 +438,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 //   - a_round_over_live_roles_keeps_the_pod: the controller's round keeps a pod no path can read; a
 //     person confirms; the implementer's turn stands for the next round's ask reaching its session;
 //     that round keeps the pod, replaces nothing, leaves the confirmation unused, and writes no
-//     second record of the read, so no second pair of notices;
+//     second record of the read, so no second notice;
 //   - the_idle_release_takes_the_pod_by_a_fresh_confirmation: the decline that round's keep writes
 //     (recordPodKept's noReaderDecline, act update_round) stands on the idle release's pod; a
 //     confirmation given before the implementer's last turn keeps the pod at the release's check,
@@ -460,8 +460,8 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		}
 		out = readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
-		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
-			t.Fatalf("workspace-no-reader rows = %d, want the first pair alone", queued)
+		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 1 {
+			t.Fatalf("workspace-no-reader rows = %d, want the first notice alone", queued)
 		}
 		wantUnused(t, rig.st, podUpdateIssue, stale.ID)
 	})

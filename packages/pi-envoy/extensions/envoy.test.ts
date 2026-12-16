@@ -9746,14 +9746,15 @@ describe("envoy OMP extension", () => {
     expect(left).not.toContain(mention);
   });
 
-  // A Legion controller is told every message Envoy delivers to it, as it came, a daemon message
-  // included. A peer's message sent to the controller's session, a GitHub event, the daemon's
-  // wake, a message marked as an alert and an agent's message on a topic not addressed to the
-  // controller, pushed in that order, are its first five cards in that order. An agent's message
-  // on its role topic is the next card. An agent's comment that mentions the controller is shown
-  // and refused to nobody, and a person's Dispatch message is shown too. A targeted frame the
-  // session cannot read is refused by name, as every session refuses it. The control is the first
-  // five frames to a session whose process is no controller, which is shown the same five cards.
+  // A Legion controller is told the requests addressed to it and nothing else of what Envoy
+  // delivers to its session. A peer's message sent to the controller's session and the daemon's
+  // wake are shown; a GitHub event on a topic it did not subscribe to, a message marked as the
+  // daemon's alert and an agent's message on a topic not addressed to the controller are dropped
+  // before any card. An agent's message on its role topic is the next card. An agent's comment
+  // that mentions the controller is shown and refused to nobody, and a person's Dispatch message is
+  // shown too. A targeted frame the session cannot read is refused by name, as every session
+  // refuses it. The control is the first five frames to a session whose process is no controller,
+  // which is shown all five.
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
@@ -9794,8 +9795,8 @@ describe("envoy OMP extension", () => {
     }),
     // A message marked as the daemon's alert
     // (contracts/fixtures/daemon-notice/controller-alert.json). The daemon's outbox sends an alert
-    // to the alert route, not to the controller; one that Envoy delivers all the same is shown, as
-    // every message is.
+    // to the alert route, not to the controller; one that reaches the controller's lane all the
+    // same is dropped.
     alert: JSON.stringify({
       event_id: "evt-alert",
       source: "agent",
@@ -9893,8 +9894,8 @@ describe("envoy OMP extension", () => {
   for (const controller of [true, false]) {
     test(
       controller
-        ? "a controller process shows its session every frame as it came: a peer's message, a GitHub event, the daemon's wake, a message marked as an alert, a message addressed elsewhere, a message on its role topic, an agent's mention and a person's request, and refuses an unreadable targeted frame by name"
-        : "control: a process that is no controller shows its session the same five frames as it came",
+        ? "a controller process shows its session a peer's message, the daemon's wake, a message on its role topic, an agent's mention and a person's request, drops a GitHub event, the daemon's alert and a message addressed elsewhere, and refuses an unreadable targeted frame by name"
+        : "control: a process that is no controller shows its session the first five frames as they came",
       async () => {
         process.env.DISPATCH_URL = "http://dispatch.test";
         process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
@@ -9936,25 +9937,30 @@ describe("envoy OMP extension", () => {
         agent.push(controllerFrames.wake);
         agent.push(controllerFrames.alert);
         agent.push(controllerFrames.elsewhere);
-        await until("the first five cards", () => fixture.messages.length >= 5);
-        expect(shownIds()).toEqual([
-          "evt-peer",
-          "evt-github",
-          "evt-wake",
-          "evt-alert",
-          "evt-elsewhere",
-        ]);
-        expect(fixture.messages[3]).toContain("the store refused the write of the implementer");
-        if (!controller) return;
+        if (!controller) {
+          await until("the first five cards", () => fixture.messages.length >= 5);
+          expect(shownIds()).toEqual([
+            "evt-peer",
+            "evt-github",
+            "evt-wake",
+            "evt-alert",
+            "evt-elsewhere",
+          ]);
+          return;
+        }
+        // Frames are handled in the order they came, so the role topic's card comes only after
+        // the GitHub event, the alert and the message addressed elsewhere were dropped.
         agent.push(controllerFrames.rolePeer);
-        await until("the sixth card", () => fixture.messages.length >= 6);
-        expect(shownIds()[5]).toBe("evt-role-peer");
+        await until("the card of the message on the role topic", () =>
+          shownIds().includes("evt-role-peer")
+        );
+        expect(shownIds()).toEqual(["evt-peer", "evt-wake", "evt-role-peer"]);
         agent.push(controllerFrames.mention);
-        await until("the seventh card", () => fixture.messages.length >= 7);
-        expect(fixture.messages[6]).toContain("Comment controller-agent-mention");
+        await until("the fourth card", () => fixture.messages.length >= 4);
+        expect(fixture.messages[3]).toContain("Comment controller-agent-mention");
         agent.push(controllerFrames.person);
-        await until("the eighth card", () => fixture.messages.length >= 8);
-        expect(fixture.messages[7]).toContain("Raise ACME-7 to P1.");
+        await until("the fifth card", () => fixture.messages.length >= 5);
+        expect(fixture.messages[4]).toContain("Raise ACME-7 to P1.");
         expect(replies).toEqual([]);
         agent.push(controllerFrames.unreadable);
         await until("the refusal of the unreadable targeted frame", () => replies.length >= 1);
@@ -9965,20 +9971,20 @@ describe("envoy OMP extension", () => {
             error: "Invalid Dispatch targeted delivery frame",
           },
         ]);
-        expect(fixture.messages).toHaveLength(8);
+        expect(fixture.messages).toHaveLength(5);
       }
     );
   }
 
   // pi-legion's controller session follows no watched workflow, but a daemon of an earlier
-  // release, or a session's own subscription, can still put a watched workflow's default-branch
-  // subject on the held role. A run on that subject is a GitHub event like any other, and a
-  // controller process is shown it first, before the person's message pushed after it on the same
-  // subject, as a process that is no controller is.
+  // release can still put a watched workflow's default-branch subject on the held role. A run on
+  // that subject is a GitHub event on a topic the controller did not subscribe to itself: it is
+  // dropped, and the person's message pushed after it on the same subject is the first card. The
+  // control is a process that is no controller, which is shown the run first.
   for (const controller of [true, false]) {
     test(
       controller
-        ? "a controller process is shown a watched run on the subject followed for its role"
+        ? "a controller process drops a watched run on the subject followed for its role"
         : "control: a process that is no controller is shown a watched run on the subject followed for its role",
       async () => {
         const role = "legion-acme-controller";
@@ -10045,32 +10051,29 @@ describe("envoy OMP extension", () => {
         relayed.push(controllerFrames.person);
         await shown.promise;
         const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
-        expect(first.envoy?.id).toBe("evt-run-watched");
+        expect(first.envoy?.id).toBe(controller ? "evt-person" : "evt-run-watched");
       }
     );
   }
 
-  // Every frame the shared renderer skips for an ordinary session is a card for a controller
-  // process (`renderInbound`'s `skipNothing`): on an issue topic the session follows, an agent's
-  // comment with `notify: false` and no `quiet` (the form a Dispatch from before `quiet`
-  // publishes), an event Dispatch marks quiet, the session's own event, a thread follower change
-  // and a subscription removal that name another session, a targeted delivery whose event cannot
-  // be read and that names no reply address, whose card shows its summary and payload text, and a
-  // frame that is no JSON, whose card shows its text. A person's comment pushed last is the
-  // sentinel. The control is a process that is no controller, which is shown the unreadable frame
-  // and the sentinel alone.
+  // A Legion controller is shown each event on a topic it subscribed to itself, though no rule for
+  // what is addressed to it lets the event through: a push to a lock branch it watches, and an
+  // agent's comment that names no controller on an issue it follows. A person's message on that
+  // issue is the sentinel. The control is a process that is no controller, which is shown the
+  // same three cards.
   for (const controller of [true, false]) {
     test(
       controller
-        ? "a controller process is shown a card for each frame the renderer skips or the host drops for other sessions"
-        : "control: a process that is no controller still skips or drops those frames",
+        ? "a controller process is shown the events of the topics it subscribed to itself: a push to a lock branch and an agent's comment on an issue it follows"
+        : "control: a process that is no controller is shown the same events",
       async () => {
-        const topic = "notifications.dispatch.issue.ACME-7.>";
+        const lock = "notifications.github.acme.widgets.push.branch.spec-locks";
+        const issue = "notifications.dispatch.issue.ACME-7.>";
         globalThis.fetch = standInFetch(async (input, init) =>
           responseWithRegistration(input, init, {})
         );
         const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?controller-skips-nothing-${controller}`
+          `./envoy.ts?controller-own-topics-${controller}`
         );
         const fixture = createPi();
         await envoyExtension(fixture.pi);
@@ -10079,133 +10082,59 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("session_start")?.({}, context);
         const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
         if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-        await subscribe.execute("", { topics: [topic] });
-        const relayed = natsState.controls.get(topic);
-        if (relayed === undefined) throw new Error("the issue topic is in no registration");
-        const architect = { kind: "session", id: "ses_architect" };
-        const person = { kind: "user", id: "alice" };
-        const event = (
-          id: string,
-          type: string,
-          payload: Record<string, unknown>,
-          actor: Record<string, unknown>,
-          flags: { readonly notify: boolean; readonly quiet?: boolean }
-        ) =>
+        await subscribe.execute("", { topics: [lock, issue] });
+        const pushes = natsState.controls.get(lock);
+        const comments = natsState.controls.get(
+          "notifications.dispatch.issue.ACME-7.comment.created"
+        );
+        if (pushes === undefined || comments === undefined) {
+          throw new Error("a subscribed topic is in no registration");
+        }
+        const shownIds = (): (string | undefined)[] =>
+          fixture.messages.map(
+            (message) => (decode(message) as { envoy?: { id?: string } }).envoy?.id
+          );
+        pushes.push(
           JSON.stringify({
-            event_id: id,
+            event_id: "evt-push",
+            source: "github",
+            source_event_id: "github.evt-push",
+            topic: lock,
+            dedupe_key: "github.evt-push",
+            issued_at: 1,
+            payload_summary: "push to spec-locks",
+            payload: JSON.stringify({ kind: "push", ref: "refs/heads/spec-locks" }),
+            trace_id: "trace-evt-push",
+          })
+        );
+        await until("the push's card", () => fixture.messages.length >= 1);
+        comments.push(
+          JSON.stringify({
+            event_id: "evt-agent-comment",
             source: "dispatch",
-            source_event_id: id,
+            source_event_id: "evt-agent-comment",
             topic: "notifications.dispatch.issue.ACME-7.comment.created",
-            dedupe_key: `dispatch.${id}`,
+            dedupe_key: "dispatch.evt-agent-comment",
             issued_at: 1,
             payload_summary: "Dispatch update",
             payload: JSON.stringify({
               id: 1,
               issue_key: "ACME-7",
               seq: 7,
-              type,
-              actor,
-              ...flags,
+              type: "comment.created",
+              actor: { kind: "session", id: "ses_architect" },
+              notify: true,
+              quiet: false,
               created_at: "2026-12-14T00:00:00Z",
-              payload,
+              payload: { id: "c-1", body: "Slice 3 is pushed.", mentions: [] },
             }),
-            trace_id: `trace-${id}`,
-          });
-        const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
-        relayed.push(
-          event(
-            "evt-notify-false",
-            "comment.created",
-            { id: "c-1", body: "Slice 3 is pushed." },
-            architect,
-            { notify: false }
-          )
-        );
-        relayed.push(
-          event("evt-quiet", "comment.delivery", { id: "c-1", state: "delivered" }, architect, {
-            notify: false,
-            quiet: true,
+            trace_id: "trace-evt-agent-comment",
           })
         );
-        relayed.push(
-          event(
-            "evt-own",
-            "comment.created",
-            { id: "c-2", body: "The controller's own comment." },
-            { kind: "session", id: "ses_controller" },
-            { notify: false, quiet: false }
-          )
-        );
-        relayed.push(
-          event(
-            "evt-follower",
-            "thread.follower_added",
-            { comment_id: thread, session_id: "ses_other", by: person },
-            person,
-            { notify: true, quiet: false }
-          )
-        );
-        relayed.push(
-          event(
-            "evt-removed",
-            "subscription.removed",
-            { session_id: "ses_other", by: person, topics: [topic] },
-            person,
-            { notify: true, quiet: false }
-          )
-        );
-        relayed.push(
-          JSON.stringify({
-            event_id: "evt-malformed",
-            source: "dispatch",
-            source_event_id: "evt-malformed",
-            topic: "notifications.dispatch.issue.ACME-7.message.created",
-            dedupe_key: "dispatch.evt-malformed",
-            issued_at: 1,
-            payload_summary: "MALFORMED delivery",
-            payload: JSON.stringify({
-              event: "MALFORMED-EVENT",
-              delivery: { attempt: 1, mode: "aside" },
-            }),
-            trace_id: "trace-evt-malformed",
-          })
-        );
-        relayed.push("UNREADABLE-FRAME not json");
-        relayed.push(
-          event(
-            "evt-sentinel",
-            "comment.created",
-            { id: "c-3", body: "Raise ACME-7 to P1." },
-            person,
-            { notify: true, quiet: false }
-          )
-        );
-        const shown = (): string[] =>
-          fixture.messages.map((message) => {
-            const card = decode(message) as { envoy?: { id?: string; unrecognised?: string } };
-            return card.envoy?.id ?? (card.envoy?.unrecognised === undefined ? "" : "unreadable");
-          });
-        await until("the sentinel's card", () => shown().includes("evt-sentinel"));
-        expect(shown()).toEqual(
-          controller
-            ? [
-                "evt-notify-false",
-                "evt-quiet",
-                "evt-own",
-                "evt-follower",
-                "evt-removed",
-                "evt-malformed",
-                "unreadable",
-                "evt-sentinel",
-              ]
-            : ["unreadable", "evt-sentinel"]
-        );
-        if (controller) {
-          expect(fixture.messages[0]).toContain("Slice 3 is pushed.");
-          expect(fixture.messages[5]).toContain("MALFORMED delivery");
-          expect(fixture.messages[5]).toContain("MALFORMED-EVENT");
-          expect(fixture.messages[6]).toContain("UNREADABLE-FRAME not json");
-        }
+        comments.push(controllerFrames.person);
+        await until("the person's card", () => shownIds().includes("evt-person"));
+        expect(shownIds()).toEqual(["evt-push", "evt-agent-comment", "evt-person"]);
+        expect(fixture.messages[1]).toContain("Slice 3 is pushed.");
       }
     );
   }

@@ -48,7 +48,7 @@ func newPodReleaseHarness(t *testing.T) *harness {
 
 // declinePod records a decline of issue's pod pod by a left pod's close at at, of reason, as the
 // daemon's workspace check records one: a decline of a pod no path can read carries its observation
-// and the two notices the daemon writes for it, of kind workspace-no-reader.
+// and the architect's notice the daemon writes for it, of kind workspace-no-reader.
 func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Time) {
 	t.Helper()
 	decline := store.IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: reason, PodUID: pod}
@@ -61,14 +61,9 @@ func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Tim
 		if err != nil {
 			t.Fatalf("encode the architect's notice: %v", err)
 		}
-		controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: words}, at)
-		if err != nil {
-			t.Fatalf("encode the controller's notice: %v", err)
-		}
 		decline.NoReader = &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}
 	}
 	if _, err := h.store.DeclineLeftPodClose(context.Background(), testProject, issue, decline); err != nil {
 		t.Fatalf("decline the close of %s's pod %s for %s: %v", issue, pod, reason, err)

@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Envelope } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import { controllerInbound } from "./controller-inbound";
+import { type ControllerAddress, controllerInbound } from "./controller-inbound";
 
 const SESSION = "ses_controller";
 const ROLE = "legion-acme-controller";
 const AT = Date.parse("2026-11-29T16:00:00.000Z");
+const ADDRESS: ControllerAddress = { session: SESSION, role: ROLE, ownTopics: [] };
+const SPEC_LOCKS = "notifications.github.acme.widgets.push.branch.spec-locks";
 
 function envelope(overrides: Partial<Envelope> = {}): Envelope {
   return {
@@ -22,16 +24,21 @@ function envelope(overrides: Partial<Envelope> = {}): Envelope {
   };
 }
 
-function classify(raw: Envelope) {
-  return controllerInbound(renderInbound(JSON.stringify(raw), SESSION));
+/** What `raw` is to the controller `address`, delivered on `subject` (its own topic by default). */
+function classify(raw: Envelope, address: ControllerAddress = ADDRESS, subject?: string) {
+  return controllerInbound(
+    renderInbound(JSON.stringify(raw), SESSION),
+    subject ?? raw.topic ?? "",
+    address
+  );
 }
 
 /** A notice the daemon publishes to the controller's role, as the listener stores it: the daemon
  * names no source, so the listener stamps `agent`. */
-function daemonNotice(payload: Record<string, unknown>): Envelope {
+function daemonNotice(payload: Record<string, unknown>, topic = `notifications.role.${ROLE}`) {
   return envelope({
     source_event_id: "publish.1",
-    topic: `notifications.role.${ROLE}`,
+    topic,
     dedupe_key: "envoy.role.forward.outbox.41",
     payload_summary: "tick for ACME",
     payload: JSON.stringify(payload),
@@ -47,6 +54,10 @@ function sessionMessage(topic: string, payload = "please review ACME-7 first"): 
     topic,
     payload,
   });
+}
+
+function githubEvent(topic: string): Envelope {
+  return envelope({ source: "github", topic, payload: "{}" });
 }
 
 function dispatchEvent(
@@ -73,6 +84,15 @@ function dispatchEvent(
       payload,
     }),
   });
+}
+
+/** An agent's comment on ACME-7's spec, with `mentions` as Dispatch's outbox writes them. */
+function agentComment(mentions: readonly Record<string, unknown>[]): Envelope {
+  return dispatchEvent(
+    "comment.created",
+    { id: "c-9", body: "Please decide the order of ACME-7 and ACME-8.", mentions },
+    { kind: "session", id: "ses_architect" }
+  );
 }
 
 /** An agent's comment that mentions the controller, as Dispatch delivers it to the controller's
@@ -148,8 +168,8 @@ const agent = { kind: "session", id: "ses_architect" };
 /** A person's credential used by an agent (`act`): Dispatch counts its writes as the agent's. */
 const acting = { kind: "user", id: "alice", act: { session: "ses_architect", token_id: "tok" } };
 
-describe("what a Legion controller is told", () => {
-  test("a daemon's message is delivered as it came, with its mark or without, on every lane", () => {
+describe("what reaches a Legion controller", () => {
+  test("a daemon's wake and escalation reach it on its role topic, its session subject and its project's older controller topic", () => {
     const tick = { kind: "tick", reason: "the admission tick" };
     for (const payload of [
       { ...tick, origin: "daemon", class: "wake", key: "legion-outbox:41" },
@@ -161,38 +181,57 @@ describe("what a Legion controller is told", () => {
         reason: "suspend the tester",
       },
       tick,
-      { ...tick, origin: "daemon", class: "wake" },
     ]) {
       for (const topic of [
         `notifications.role.${ROLE}`,
         `notifications.role.ACME.${ROLE}`,
+        `notifications.agent.${SESSION}`,
         "notifications.legion.acme.controller",
-        "notifications.role.legion-acme-acme-7-architect",
-        "notifications.legion.acme.ACME-7",
       ]) {
-        expect(
-          classify(
-            envelope({ topic, source_event_id: "publish.3", payload: JSON.stringify(payload) })
-          )
-        ).toEqual({ kind: "deliver" });
+        expect(classify(daemonNotice(payload, topic))).toEqual({ kind: "daemon" });
       }
     }
   });
 
-  test("a session's message that copies the daemon's mark is delivered as that session's message", () => {
-    const copied = sessionMessage(
-      `notifications.role.${ROLE}`,
-      JSON.stringify({ kind: "tick", origin: "daemon", key: "legion-outbox:41" })
+  test("a message with no sender on a lane that is not the controller's does not reach it", () => {
+    for (const topic of [
+      "notifications.role.legion-acme-acme-7-architect",
+      "notifications.role.legion-bet-controller",
+      "notifications.agent.ses_other",
+      "notifications.legion.acme.ACME-7",
+    ]) {
+      expect(classify(daemonNotice({ kind: "tick" }, topic)).kind).toBe("drop");
+    }
+    // Without a held role, the role topic names no one the session is.
+    expect(classify(daemonNotice({ kind: "tick" }), { ...ADDRESS, role: undefined }).kind).toBe(
+      "drop"
     );
-    expect(classify(copied)).toEqual({ kind: "deliver" });
   });
 
-  test("an agent's message is delivered on every topic, addressed to the controller or not", () => {
-    for (const topic of [
-      `notifications.agent.${SESSION}`,
-      `notifications.agent.ACME.${SESSION}`,
+  test("an agent's message sent to the controller's own session reaches it, in either subject form", () => {
+    for (const topic of [`notifications.agent.${SESSION}`, `notifications.agent.ACME.${SESSION}`]) {
+      expect(classify(sessionMessage(topic))).toEqual({ kind: "agent" });
+    }
+  });
+
+  test("an agent's message on the controller's role topic reaches it, in either topic form and either role form", () => {
+    for (const topic of [`notifications.role.${ROLE}`, `notifications.role.ACME.${ROLE}`]) {
+      for (const role of [ROLE, `ACME.${ROLE}`]) {
+        expect(classify(sessionMessage(topic), { ...ADDRESS, role })).toEqual({ kind: "agent" });
+      }
+    }
+  });
+
+  test("a session's message that copies the daemon's mark reaches it as that session's message", () => {
+    const copied = sessionMessage(
       `notifications.role.${ROLE}`,
-      `notifications.role.ACME.${ROLE}`,
+      JSON.stringify({ kind: "tick", origin: "daemon", class: "alert", key: "legion-outbox:41" })
+    );
+    expect(classify(copied)).toEqual({ kind: "agent" });
+  });
+
+  test("an agent's message on any other topic does not reach it", () => {
+    for (const topic of [
       "notifications.agent.ses_other",
       "notifications.role.legion-acme-acme-7-architect",
       "notifications.role.legion-bet-controller",
@@ -200,31 +239,66 @@ describe("what a Legion controller is told", () => {
       "notifications.legion.acme.controller",
       "notifications.dispatch.issue.ACME-7.message",
     ]) {
-      expect(classify(sessionMessage(topic))).toEqual({ kind: "deliver" });
+      expect(classify(sessionMessage(topic)).kind).toBe("drop");
     }
-  });
-
-  test("every GitHub event and Envoy's own notice is delivered", () => {
-    for (const topic of [
-      "notifications.github.acme.widgets.push.branch.spec-locks",
-      "notifications.github.acme.site_io.push.branch.legion/ACME-7",
-      "notifications.github.acme.widgets.pr.42",
-      "notifications.github.acme.widgets.push.tag.v1_2",
-      "notifications.github.acme.widgets.push",
-      "notifications.github.acme.widgets.workflow.ci_yaml.completed",
-      "notifications.github.acme.widgets.issue.7.comment",
-    ]) {
-      expect(classify(envelope({ source: "github", topic, payload: "{}" }))).toEqual({
-        kind: "deliver",
-      });
-    }
-    expect(classify(envelope({ source: "envoy", payload: "{}" }))).toEqual({ kind: "deliver" });
     expect(
-      classify(envelope({ source: "envoy", topic: `notifications.role.${ROLE}`, payload: "" }))
-    ).toEqual({ kind: "deliver" });
+      classify(sessionMessage(`notifications.role.${ROLE}`), { ...ADDRESS, role: undefined }).kind
+    ).toBe("drop");
   });
 
-  test("a person's Dispatch message, answer and comment, and a status change, are a person's input", () => {
+  test("GitHub events on topics it did not subscribe to and Envoy's own notices do not reach it", () => {
+    for (const topic of [
+      SPEC_LOCKS,
+      "notifications.github.acme.widgets.pr.42",
+      "notifications.github.acme.widgets.workflow.ci_yaml.completed",
+    ]) {
+      expect(classify(githubEvent(topic)).kind).toBe("drop");
+    }
+    expect(classify(envelope({ source: "envoy", payload: "{}" })).kind).toBe("drop");
+  });
+
+  test("an event on a topic the controller subscribed to itself reaches it, whatever its source", () => {
+    const own = (...ownTopics: string[]): ControllerAddress => ({ ...ADDRESS, ownTopics });
+    expect(classify(githubEvent(SPEC_LOCKS), own(SPEC_LOCKS))).toEqual({ kind: "subscribed" });
+    expect(
+      classify(
+        githubEvent("notifications.github.acme.widgets.pr.42"),
+        own("notifications.github.acme.widgets.>")
+      )
+    ).toEqual({ kind: "subscribed" });
+    expect(
+      classify(
+        slackEvent({ subtype: "bot_message", bot_id: "B1" }),
+        own("notifications.slack.*.C1.>")
+      )
+    ).toEqual({ kind: "subscribed" });
+    // An issue topic it subscribed to in the new form covers the event Dispatch publishes in the
+    // old form.
+    expect(
+      classify(
+        dispatchEvent("issue.updated", { status: "in_progress" }, agent),
+        own("notifications.dispatch.issue.ACME.ACME-7.>")
+      )
+    ).toEqual({ kind: "subscribed" });
+    // Another branch's push, on a subject none of its own topics covers, is cut.
+    expect(
+      classify(githubEvent("notifications.github.acme.widgets.push.branch.main"), own(SPEC_LOCKS))
+        .kind
+    ).toBe("drop");
+    // The session follows its own subject for its messages: an event that reaches it there is
+    // judged by whom it is addressed to, and so is one on a role topic.
+    for (const subject of [`notifications.agent.${SESSION}`, `notifications.role.${ROLE}`]) {
+      expect(
+        classify(
+          githubEvent("notifications.github.acme.widgets.pr.42"),
+          own(`notifications.agent.${SESSION}`, `notifications.role.${ROLE}`),
+          subject
+        ).kind
+      ).toBe("drop");
+    }
+  });
+
+  test("a person's Dispatch message, answer and comment reach it, and so does a status change", () => {
     for (const event of [
       dispatchEvent(
         "message.created",
@@ -240,65 +314,59 @@ describe("what a Legion controller is told", () => {
     }
   });
 
-  test("every Dispatch event no person wrote is delivered, whether or not it names the controller", () => {
-    for (const actor of [agent, acting]) {
-      for (const event of [
-        dispatchEvent("message.created", { id: "m-3", body: "hi" }, actor),
-        dispatchEvent(
-          "message.created",
-          { id: "m-5", body: "blocked", target: `role:${ROLE}` },
-          actor
-        ),
-        dispatchEvent(
-          "message.created",
-          { id: "m-7", body: "Done.", in_reply_to: "m-5", thread_target: `role:${ROLE}` },
-          actor
-        ),
-        dispatchEvent(
-          "message.created",
-          { id: "m-8", body: "hi", target: "role:legion-bet-controller" },
-          actor
-        ),
-        dispatchEvent("issue.updated", { status: "in_progress" }, actor),
-        dispatchEvent(
-          "comment.created",
-          {
-            id: "c-9",
-            body: "Please decide the order of ACME-7 and ACME-8.",
-            mentions: [{ target: `role:${ROLE}`, delivery: "aside", session_id: null }],
-          },
-          actor
-        ),
-        dispatchEvent("comment.created", { id: "c-10", body: "hi", mentions: [] }, actor),
-        dispatchEvent(
-          "ask.answered",
-          {
-            id: "ask-2",
-            opened_event_id: 7,
-            answer: { id: "answer-2", text: "Option one." },
-            named_targets: ["role:legion-bet-controller"],
-          },
-          actor
-        ),
-      ]) {
-        expect(classify(event)).toEqual({ kind: "deliver" });
-      }
+  test("an agent's Dispatch comment that mentions the controller's role or session reaches it", () => {
+    for (const mention of [
+      { target: `role:${ROLE}`, delivery: "aside", session_id: null },
+      { target: `role:ACME.${ROLE}`, delivery: "aside", session_id: null },
+      { target: `session:${SESSION}`, delivery: "aside", session_id: SESSION },
+      { target: "role:legion-acme-lead", delivery: "aside", session_id: SESSION },
+    ]) {
+      expect(classify(agentComment([mention]))).toEqual({ kind: "agent" });
     }
-    expect(
-      classify(
-        dispatchEvent(
-          "issue.updated",
-          { status: "done" },
-          { kind: "system", id: "parent-status-rule" }
-        )
-      )
-    ).toEqual({ kind: "deliver" });
-    expect(classify(targetedAgentComment())).toEqual({ kind: "deliver" });
   });
 
-  // A targeted frame the renderer cannot read (`rejectedDelivery`) still names its attempt: it
-  // reaches the Envoy entry, which refuses it by name as every session does.
-  test("a targeted Dispatch frame the renderer cannot read is delivered", () => {
+  test("an agent's Dispatch message aimed at the controller, or a reply in a thread aimed at it, reaches it", () => {
+    for (const payload of [
+      { id: "m-5", body: "ACME-7 is blocked.", target: `role:${ROLE}` },
+      { id: "m-6", body: "ACME-7 is blocked.", target: `session:${SESSION}` },
+      { id: "m-7", body: "Done.", in_reply_to: "m-5", thread_target: `role:${ROLE}` },
+    ]) {
+      expect(classify(dispatchEvent("message.created", payload, agent))).toEqual({
+        kind: "agent",
+      });
+    }
+  });
+
+  // Dispatch's outbox sends an answer to each party its text names (`named_targets`), so an
+  // answer an agent wrote that names the controller is a request addressed to it.
+  test("an agent's answer whose text names the controller's role or session reaches it; one naming another role does not", () => {
+    const answer = (named: string[], actor: Record<string, unknown>): Envelope =>
+      dispatchEvent(
+        "ask.answered",
+        {
+          id: "ask-2",
+          opened_event_id: 7,
+          answer: { id: "answer-2", text: "Option one; the controller orders ACME-7 first." },
+          named_targets: named,
+        },
+        actor
+      );
+    for (const actor of [agent, acting]) {
+      expect(classify(answer([`role:${ROLE}`], actor))).toEqual({ kind: "agent" });
+      expect(classify(answer([`session:${SESSION}`], actor))).toEqual({ kind: "agent" });
+      expect(classify(answer(["role:legion-bet-controller"], actor)).kind).toBe("drop");
+      expect(classify(answer([], actor)).kind).toBe("drop");
+    }
+  });
+
+  test("an agent's targeted Dispatch delivery to the controller reaches it", () => {
+    expect(classify(targetedAgentComment())).toEqual({ kind: "agent" });
+  });
+
+  // A targeted frame the renderer cannot read (`rejectedDelivery`) still names its attempt, and
+  // Dispatch relays it only to its target: it reaches the Envoy entry, which refuses it by name as
+  // every session does, rather than being dropped with its attempt unanswered.
+  test("a targeted Dispatch frame the renderer cannot read is addressed to the controller", () => {
     const unreadable = envelope({
       event_id: "dispatch-unreadable-1",
       source: "dispatch",
@@ -320,41 +388,83 @@ describe("what a Legion controller is told", () => {
       }),
     });
     expect(renderInbound(JSON.stringify(unreadable), SESSION).rejectedDelivery).toBeDefined();
-    expect(classify(unreadable)).toEqual({ kind: "deliver" });
+    expect(classify(unreadable)).toEqual({ kind: "agent" });
   });
 
-  test("every Slack post is delivered: a person's, a bot's, an edit and a deletion", () => {
-    const posts: Record<string, string>[] = [
-      {},
-      { bot_id: "B1", user_id: "" },
-      { subtype: "bot_message", bot_id: "B1" },
-      { subtype: "message_changed" },
-      { subtype: "message_deleted", user_id: "" },
-    ];
-    for (const fields of posts) {
-      expect(classify(slackEvent(fields))).toEqual({ kind: "deliver" });
+  test("a person's credential used by an agent counts as an agent: its mention of the controller reaches it, and nothing else of it", () => {
+    expect(
+      classify(
+        dispatchEvent(
+          "comment.created",
+          {
+            id: "c-2",
+            body: "hi",
+            mentions: [{ target: `role:${ROLE}`, delivery: "aside", session_id: null }],
+          },
+          acting
+        )
+      )
+    ).toEqual({ kind: "agent" });
+    expect(classify(dispatchEvent("message.created", { id: "m-4", body: "hi" }, acting)).kind).toBe(
+      "drop"
+    );
+  });
+
+  test("an agent's Dispatch event that names no controller, or another one, does not reach it", () => {
+    for (const event of [
+      dispatchEvent("message.created", { id: "m-3", body: "hi" }, agent),
+      dispatchEvent("issue.updated", { status: "in_progress" }, agent),
+      dispatchEvent(
+        "message.created",
+        { id: "m-8", body: "hi", target: "role:legion-bet-controller" },
+        agent
+      ),
+      agentComment([]),
+      agentComment([
+        { target: "role:legion-bet-controller", delivery: "aside", session_id: "ses_bet" },
+      ]),
+      agentComment([{ target: "session:ses_other", delivery: "aside", session_id: "ses_other" }]),
+      // A role that is neither form of a role (`canonicalRole`) names no controller.
+      agentComment([{ target: `role:X.Y.${ROLE}`, delivery: "aside", session_id: null }]),
+      dispatchEvent(
+        "issue.updated",
+        { status: "done" },
+        { kind: "system", id: "parent-status-rule" }
+      ),
+    ]) {
+      expect(classify(event).kind).toBe("drop");
     }
   });
 
-  test("a person's message on another channel of theirs is delivered", () => {
-    const sources: Envelope["source"][] = ["whatsapp", "human", "ghostwispr"];
-    for (const source of sources) {
+  test("a person's Slack message reaches it; a bot's, an edit and a deletion do not", () => {
+    expect(classify(slackEvent({}))).toEqual({ kind: "person" });
+    expect(classify(slackEvent({ bot_id: "B1", user_id: "" })).kind).toBe("drop");
+    expect(classify(slackEvent({ subtype: "bot_message", bot_id: "B1" })).kind).toBe("drop");
+    expect(classify(slackEvent({ subtype: "message_changed" })).kind).toBe("drop");
+    expect(classify(slackEvent({ subtype: "message_deleted", user_id: "" })).kind).toBe("drop");
+  });
+
+  test("a person's message on another channel of theirs reaches it", () => {
+    for (const source of ["whatsapp", "human", "ghostwispr"] as const) {
       expect(classify(envelope({ source, payload: "Stop the BET tree." }))).toEqual({
-        kind: "deliver",
+        kind: "person",
       });
     }
   });
 
-  test("a frame with no envelope is delivered, for the Envoy entry to handle as every session does", () => {
+  test("a frame with no envelope does not reach it", () => {
     const rendered = renderInbound("not an envelope", SESSION);
     expect(rendered.envelope).toBeUndefined();
-    expect(controllerInbound(rendered)).toEqual({ kind: "deliver" });
+    expect(controllerInbound(rendered, `notifications.agent.${SESSION}`, ADDRESS).kind).toBe(
+      "drop"
+    );
   });
 });
 
 describe("the daemon's own notice texts", () => {
-  // The Go daemon writes these (packages/contracts/fixtures/daemon-notice). A fixture holds the
-  // payload the daemon publishes, as its JSON text or as that JSON.
+  // The Go daemon writes these (packages/contracts/fixtures/daemon-notice), so both languages
+  // read one text. A fixture holds the payload the daemon publishes, as its JSON text or as that
+  // JSON.
   const fixture = (name: string): Envelope => {
     const text: unknown = JSON.parse(
       readFileSync(
@@ -365,14 +475,19 @@ describe("the daemon's own notice texts", () => {
     return daemonNotice(typeof text === "string" ? JSON.parse(text) : (text as object));
   };
 
-  test("a controller wake, both escalations and an alert are delivered as they came", () => {
+  test("a controller wake and both escalations reach it", () => {
     for (const name of [
       "controller-wake",
       "controller-escalation",
       "controller-architect-escalation",
-      "controller-alert",
     ]) {
-      expect(classify(fixture(name))).toEqual({ kind: "deliver" });
+      expect(classify(fixture(name))).toEqual({ kind: "daemon" });
     }
+  });
+
+  // The daemon sends an alert to the deployment's alert route. One that reaches the controller's
+  // lane all the same, marked as an alert, is cut.
+  test("the daemon's alert does not reach it", () => {
+    expect(classify(fixture("controller-alert")).kind).toBe("drop");
   });
 });
