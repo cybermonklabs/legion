@@ -522,11 +522,14 @@ Run the same spec and fixture at the frozen base, `d6e679c8b8210c99e2533c72925da
 The branch carrying this check must be present in both checkouts; it changes no product code.
 Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
 The base records only completed results, while the candidate records both open stages.
-From `packages/dispatch`, after installing dependencies:
+From `packages/dispatch`, after installing dependencies, run the base first and keep its output directory, then the candidate with that directory and the frozen base's commit:
 
 ```bash
 bun run build:contracts && bun run build:web &&
-  DISPATCH_E2E_THREAD_PARITY_BUILD=candidate DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
+  DISPATCH_E2E_THREAD_PARITY_BUILD=candidate \
+  DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS=<the base run's output directory> \
+  DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE=<the frozen base's 40-hex commit> \
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
     --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
     --output /work/out/results e2e/inbox-thread-parity.e2e.ts
 ```
