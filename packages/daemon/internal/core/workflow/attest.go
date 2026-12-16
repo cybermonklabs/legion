@@ -953,6 +953,11 @@ func (st *stepping) settleAttestations() {
 		}
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
+		if step.Phase == Accepting {
+			// A move out of the owner's acceptance is the owner's sign-off, which tells no
+			// phase-finished notice (the engine's noticeFor), as the sign-off pass does.
+			ended = Notice{}
+		}
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 	}

@@ -231,13 +231,14 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return waits[issue.Key].Open, err
 }
 
-// signOff is the architect's acceptance of the step before it: it moves the issue from accepting
-// to the task's next step, or to merging, with the retro beside it, where the acceptance is the task's last step (the default
-// steps), and starts that step's role told the report of the step the owner accepted: the handoff
-// on the phases row of the role of the step before accepting, with the pull request. An issue with
-// no plan rows walks today's line, where that step is the review, so its retro is told the
-// review's handoff, as the approval told it before acceptance existed. Outside accepting it
-// changes nothing and says so.
+// signOff is the architect's acceptance of the step before it: it records the sign-off
+// (MarkSignedOff), which the workflow core reads as the acceptance's completed row. On a plan that
+// does not attest the core's settle of this fact decides the move (its settleSignOffs): from
+// accepting to the task's next step, or to merging, with the retro beside it, where the acceptance
+// is the task's last step (the default steps), its role told the report of the step the owner
+// accepted. On an attesting plan the move is still this transition's, told the handoff on the
+// phases row of the role of the step before accepting, with the pull request, which the core's
+// settle of attestations then moves on. Outside accepting it changes nothing and says so.
 //
 // It is refused while any issue beneath the one being accepted whose work has still to happen is
 // in the workflow (record.WorkBeneath, through acceptanceHeld), with SIGNOFF_CHILD_IN_WORKFLOW
@@ -291,10 +292,6 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
-	if err != nil {
-		return intake.Result{}, err
-	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
@@ -315,6 +312,13 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	// completed (the adapter's rows).
 	place, _ := w.PlaceOf(phase.Accepting)
 	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
+		return intake.Result{}, err
+	}
+	if !w.TaskAttestations {
+		return intake.Result{}, nil
+	}
+	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
+	if err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")

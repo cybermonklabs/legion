@@ -82,10 +82,10 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, ended No
 }
 
 // retroHoldOf is the first of the three holds that holds the acceptance of t's issue where t has
-// moved past its steps (heldBefore). A sign-off takes no acceptance while any of them holds it,
-// which exempts a task whose last step is the owner's acceptance; no report moves a task out of that
-// step, since the architect's completion is refused, so every report's move past the steps is one
-// the holds read.
+// moved past its steps (heldBefore). The settle's sign-off pass reads the same holds before it
+// moves a task out of the owner's acceptance (signOffHeld), so a task whose last step is the
+// acceptance is held there; no report moves a task out of that step, since the architect's
+// completion is refused, so every report's move past the steps is one the holds read.
 func retroHoldOf(s State, t Task) (retroHold, bool) {
 	before, at := heldBefore(t)
 	if !at {

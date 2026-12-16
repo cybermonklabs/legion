@@ -660,9 +660,9 @@
 //     Resting (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), OpenChildren (SIGNOFF_CHILD_OPEN). T is
 //     held_for_children there; notice (phase-finished) tells Owner; and where RetroHeldTold lacks
 //     the hold's code, it gains it and notice (retro-held) tells Owner, naming what the hold holds
-//     T before: its retro, or its merge and its retro. A sign-off is refused while a hold holds,
-//     which exempts a task whose last step is the owner's acceptance; no report moves a task out of
-//     that step.
+//     T before: its retro, or its merge and its retro. The sign-off pass of a Settle reads the
+//     same holds before it moves a task out of the owner's acceptance, so a task whose last step
+//     is the acceptance is held there too; no report moves a task out of that step.
 //   - from and the place's phase are each one of planning, implementing, testing, reviewing, step
 //     and accepting, PullRequest has not merged as the issue's own (merged, not
 //     MergedIntoIssueBase), ChildrenWait holds no start, Tasks holds one task, and OpenChildren is
@@ -681,7 +681,8 @@
 // unblocked join, or where it waits for attestation at a step whose work stands and that work failed
 // or requested changes or its join is no longer current. Any other task that waits for attestation
 // at a step whose work stands moves on, carrying its row's report, at reviewing only on an approval
-// of its pull request's head.
+// of its pull request's head; a move out of the owner's acceptance, a sign-off, tells no
+// phase-finished notice.
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
@@ -695,6 +696,15 @@
 // A Settle at time t settles the issue's own objects, in this order:
 //
 //   - The attestations settle (To settle the attestations, above).
+//   - Where Attests and Lingers are false and none of the three holds on the acceptance holds it
+//     (Beneath, Resting and OpenChildren all empty), each task signed off at its owner's acceptance
+//     moves on, in task order: a task running at an accepting place of its line with Wait "", a
+//     place before it, and the acceptance's row completed (the owner's sign-off, as the record
+//     presents it). It moves as a pass of its step moves, carrying the report of the step before
+//     the acceptance, the step the owner accepted (that step's row's Version, Role, Session,
+//     Commit as Head, Verdict, Summary and Report as Body, under its phase's handoff word where the
+//     step's role writes that record), with no phase-finished notice, and the acceptance's run
+//     ends passed.
 //   - Each run of OpenRuns that is over ends, in OpenRuns' order. A run is over where it is of
 //     another generation than Generation, where its Task is no task of the state, where that task
 //     stands in no step at its Place, or, where it stands in that step, while Lingers, unless that
@@ -743,7 +753,8 @@
 // A SettleStart at time t ends, as a Settle's second pass does, each run of OpenRuns that is over,
 // where, before every other clause, a run of Starting's Task at Starting's Place, whatever its
 // Generation and whether or not RetroOpen, is over (the engine's runOver of a place starting
-// again). It runs no other pass of a Settle: no attestation settle, no release and no join.
+// again). It runs no other pass of a Settle: no attestation settle, no sign-off, no release and no
+// join.
 //
 // # The review round
 //

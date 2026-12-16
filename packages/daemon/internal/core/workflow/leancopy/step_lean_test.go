@@ -410,8 +410,11 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 // implementing step, or at its merge; the record's open runs of the issue's own (of this generation
 // or an earlier one, of a task gone from the plan, of the retro with its retro of no phase open, of
 // a place the task left); a task still owed for a run; a tree that lingers or waits, a merge that
-// cannot land, an issue out of the workflow, and the children that hold the retro, each by chance.
-// The events are the settle and the settle before a start of task a at one of its places.
+// cannot land, an issue out of the workflow, and the children that hold the retro, each by chance;
+// and, by chance, task s standing at its owner's acceptance after its review with no wait, signed
+// off by chance, which a settle of a plan that does not attest moves on (settleSignOffs) unless the
+// tree lingers or a hold on the acceptance holds it. The events are the settle and the settle before
+// a start of task a at one of its places; task s is drawn after them, so it changes no event.
 func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6536))
 	claim := genClaim(workflow.Implementer)
@@ -527,6 +530,20 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 			events = append(events, workflow.NewSettleStartAgain(at, "a", a.At, 1, role))
 		}
 		at += core.Time(1 + r.IntN(50))
+	}
+	if r.IntN(3) == 0 {
+		reviewer := genClaim(workflow.Reviewer)
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "s", At: 2, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: reviewer},
+			{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true},
+			{Phase: workflow.Retro, Role: workflow.Implementer, Claim: claim},
+		}})
+		s.Runs = append(s.Runs, caseRun("s", 1, workflow.Reviewer, 1), workflow.Run{Task: "s", Place: 2, Role: workflow.Architect, Claim: genOwner})
+		s.Rows = append(s.Rows, workflow.Row{Task: "s", Place: 1, Role: workflow.Reviewer, Claim: reviewer, Commit: "h2", Summary: "reviewed",
+			Record: "rec-s-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 150})
+		if r.IntN(4) != 0 {
+			s.Rows = append(s.Rows, workflow.Row{Task: "s", Place: 2, Role: workflow.Architect, Completed: 160})
+		}
 	}
 	return s, events
 }
@@ -2184,7 +2201,7 @@ var stepRules = []string{
 	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
 	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
-	"an accepting task moves on after its sign-off",
+	"an accepting task moves on after its sign-off", "the settle's sign-off pass moves a task on a plan that does not attest",
 	"return to the step the fail names", "a fail with no step to return to runs its step again",
 	"stale entry owed again", "stale entry refused while owed",
 	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
@@ -2345,7 +2362,8 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				}
 			}
 			// The sign-off stands as the acceptance step's completed row, so the settle moves the task
-			// on rather than leaving it waiting for a work that never stands (attest.go:850-855).
+			// on rather than leaving it waiting for a work that never stands: the attestation settle on
+			// an attesting plan (attest.go:850-855), the sign-off pass on any other (settleSignOffs).
 			for i, t := range before.Tasks {
 				if i >= len(after.Tasks) || t.At < 1 || t.Line[t.At-1].Phase != workflow.Accepting ||
 					after.Tasks[i].At == t.At {
@@ -2354,6 +2372,9 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				if row, ok := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: t.Line[t.At-1].Role}); ok &&
 					row.Completed != 0 {
 					seen["an accepting task moves on after its sign-off"] = true
+					if !before.Attests && e.Kind == workflow.EventSettle {
+						seen["the settle's sign-off pass moves a task on a plan that does not attest"] = true
+					}
 				}
 			}
 		}
@@ -2869,6 +2890,24 @@ func caseVerifying() workflow.State {
 	return s
 }
 
+// caseSignedOff is task a on the default line with the owner's acceptance after its review, on a
+// plan that does not attest, standing at that acceptance (place 5), signed off: the reviewer's row
+// at place 4 completed, the acceptance's run of no entry kept, and its row completed at the moment
+// of the sign-off, as the loader presents it.
+func caseSignedOff() workflow.State {
+	s := caseAt(4, false)
+	s.Tasks[0].Line = slices.Insert(s.Tasks[0].Line, 4,
+		workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true})
+	s.Tasks[0].At = 5
+	s.MovedAt = 200
+	s.Runs = append(s.Runs, workflow.Run{Task: "a", Place: 5, Role: workflow.Architect, Claim: genOwner})
+	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
+		Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 160,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}},
+		workflow.Row{Task: "a", Place: 5, Role: workflow.Architect, Completed: 200})
+	return s
+}
+
 func stepCases() []stepCase {
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
@@ -3313,6 +3352,51 @@ func stepCases() []stepCase {
 					a.JoinAttempt != 1 {
 					t.Fatalf("the settle left t %s, wait %q, Pass %d, attempt %d; want it rejoined at attempt 1", a.State,
 						a.Wait, a.Pass, a.JoinAttempt)
+				}
+			},
+		},
+		{
+			name:   "sign_off_moves_on",
+			start:  caseSignedOff(),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(400)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of the sign-off", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				wantKinds(t, "a second settle", effects[1])
+				if at, report := states[0].Tasks[0].At, effects[0][0].Owe.Report; at != 6 || report.Word != "review" || report.Role != workflow.Reviewer ||
+					effects[0][2].Step.Place != 5 || effects[0][2].Step.Result != workflow.ResultPassed {
+					t.Fatalf("the sign-off left task a at %d, owed with %+v, ending %+v; want its retro, 6, owed with the review's report, and the acceptance's run, 5, ended passed",
+						at, report, effects[0][2].Step)
+				}
+			},
+		},
+		{
+			name: "sign_off_held",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a sign-off an open child holds", effects[0])
+				if states[0].Tasks[0].At != 5 {
+					t.Fatalf("the held sign-off left task a at %d, want its acceptance, 5", states[0].Tasks[0].At)
+				}
+			},
+		},
+		{
+			name: "sign_off_attesting_silent",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Attests, s.Tasks[0].Wait = true, workflow.WaitAttestation
+				s.Tasks[0].Line = s.Tasks[0].Line[:6]
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the attestation settle of the sign-off", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				if states[0].Tasks[0].At != 6 {
+					t.Fatalf("the attesting sign-off left task a at %d, want its retro, 6", states[0].Tasks[0].At)
 				}
 			},
 		},
