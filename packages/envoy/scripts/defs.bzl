@@ -27,8 +27,8 @@ Everything of the target is on the public test: its tags (no-sandbox where it pr
 and the class tag), its env, env_inherit, data, size, timeout and deadline. No test depends on
 another having run, and no two write one directory, so the scenarios run in any order and at once.
 
-dispatch_release_source: one commit of this repository, fetched for an offline build: a bare
-repository holding the commit alone, a tar of its install (bun install --frozen-lockfile, every
+dispatch_release_source: one commit of this repository, fetched for an offline build: a tar of the
+commit's tree (git archive), a tar of its install (bun install --frozen-lockfile, every
 node_modules directory), and its Go modules as a GOPROXY=file:// tree, each zip pinned by the
 commit's sums. It is the one action of a release that reads the network (requires-network): the
 commit is a string the BUILD file gives from @dispatch_build_pins (bazel/dispatch_pins.bzl), so its
@@ -265,9 +265,13 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src" "$out"
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
-git init -q --bare "$out/repo"
-git -C "$out/repo" fetch -q --depth=1 "$remote" "$commit"
-git -C "$out/repo" archive "$commit" | tar -x -C "$work/src"
+git init -q --bare "$work/repo"
+git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
+# A tar of the commit, not a bare repository: Bazel drops a tree artifact's empty directories, which
+# leaves a bare repo's refs/ missing, so git no longer recognizes it. build-dispatch-build.sh
+# --archive extracts this tar in place of `git archive`.
+git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
+git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
 cd "$work/src"
 # The commit's install, each node_modules directory at its path from the root, which the build
 # extracts in place of `bun install` (build-dispatch-build.sh --node-modules).
@@ -305,7 +309,7 @@ def _is_commit(text):
 
 DispatchReleaseSourceInfo = provider(
     doc = "What dispatch_release_source fetched: the commit, and the directory holding it.",
-    fields = {"commit": "The full sha.", "dir": "The directory: repo/, node_modules.tar and goproxy/."},
+    fields = {"commit": "The full sha.", "dir": "The directory: source.tar, node_modules.tar and goproxy/."},
 )
 
 def _dispatch_release_source_impl(ctx):
@@ -339,7 +343,7 @@ dispatch_release_source = rule(
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the commit's sums."),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "One commit fetched for an offline build: a bare repository holding it, its install and its Go modules.",
+    doc = "One commit fetched for an offline build: a tar of its tree, its install and its Go modules.",
 )
 
 _RELEASE_COMMAND = """
@@ -368,7 +372,7 @@ PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath
   GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" CGO_ENABLED=0 GOTOOLCHAIN=local \\
   GOPROXY="file://$source/goproxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
   DO_NOT_TRACK=1 NO_COLOR=1 \\
-  "$build" --commit "$commit" --repo "$source/repo" --node-modules "$source/node_modules.tar" --out "$work/out" >&2
+  "$build" --commit "$commit" --archive "$source/source.tar" --node-modules "$source/node_modules.tar" --out "$work/out" >&2
 mkdir -p "$output"
 cp -R "$work/out/." "$output/"
 """

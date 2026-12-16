@@ -25,10 +25,12 @@
 #   - a full build from --repo builds a commit of that repository alone, outside this checkout's
 #     history and without its floor tag, and lists every part; without --repo the same commit is
 #     refused as no commit of this checkout;
+#   - --node-modules extracts the caller's install and runs no bun install; --archive builds the
+#     commit from a tar with no git on PATH;
 #   - a run on a directory whose web/index.html names no entry chunk, or two, fails naming that
 #     page: it prints no receipt line and writes no receipt file;
-#   - a --receipt with no value, --receipt '', and --repo with --resolve, exit 2 with the usage
-#     before any work: they print no receipt and create no file.
+#   - a --receipt with no value, --receipt '', --repo with --resolve, and --archive with --repo,
+#     exit 2 with the usage before any work: they print no receipt and create no file.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -373,6 +375,30 @@ installed not-installed --commit "$other_sha" --repo "$other" --out "$work/not-i
   fail "without --node-modules the refusing stand-in's install exited $status without failing the run" not-installed
 printf 'PASS: --node-modules extracts the given install and runs no bun install; without it the build installs\n'
 
+# --- --archive reads the commit's tree from a tar (git archive's output), with no repository and
+# no git on PATH, and --commit gives the sha COMMIT records. A commit no repository holds still
+# builds. --archive with --repo is a usage error. ---
+git -C "$other" archive --format=tar "$other_sha" > "$work/source.tar"
+mkdir -p "$work/nogit-bin"
+ln -sf "$work/bin/bun" "$work/nogit-bin/bun"
+ln -sf "$work/bin/go" "$work/nogit-bin/go"
+for c in tar sha256sum bash sed grep find cp mkdir rm readlink printf cat ls env dirname basename chmod; do
+  p=$(command -v "$c") && ln -sf "$p" "$work/nogit-bin/$c"
+done
+nogit() {
+  local name=$1
+  shift
+  mkdir -p "$work/cwd/$name"
+  status=0
+  (cd "$work/cwd/$name" && env -i "PATH=$work/nogit-bin" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
+    >"$work/$name.out" 2>"$work/$name.err" || status=$?
+}
+nogit archived --commit "$other_sha" --archive "$work/source.tar" --node-modules "$work/install.tar" --out "$work/archived-out"
+[[ "$status" -eq 0 && "$(<"$work/archived-out/COMMIT")" == "$other_sha" ]] ||
+  fail "the build from --archive with no git exited $status, or wrote no COMMIT $other_sha" archived
+! [ -e "$work/nogit-bin/git" ] || fail "the no-git PATH holds git" archived
+printf 'PASS: --archive builds the commit from a tar with no git on PATH\n'
+
 # --- A web/index.html that does not name exactly one entry chunk fails the run. ---
 # page_refused <name> <page>: a run on $work/<name>, a copy of the full build whose web/index.html
 # holds <page>, fails naming that file, prints no line of a receipt and writes no receipt file.
@@ -413,3 +439,6 @@ printf "PASS: --receipt '' exits 2 with the usage, printing no receipt and creat
 run repo-resolve - --commit "$other_sha" --repo "$other" --resolve
 usage_refused repo-resolve "--repo with --resolve"
 printf 'PASS: --repo with --resolve exits 2 with the usage: a commit outside this checkout has no history to resolve against\n'
+run archive-and-repo - --commit "$other_sha" --archive "$work/source.tar" --repo "$other" --out "$work/aar-out"
+usage_refused archive-and-repo "--archive with --repo"
+printf 'PASS: --archive with --repo exits 2 with the usage\n'
