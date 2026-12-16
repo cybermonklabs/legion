@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The relay client measures how long the session's host could not take relayed frames. A refusal
+  episode runs from the host's first refusal to the next frame the host takes itself, or to the
+  relay's close. Its end writes one line to the host's log, and sends one body to the listener on
+  the reply subjects of the frame that ends it, just before that frame's `done` or `nak`:
+  `refusal:<taken|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`. A host names why
+  it refuses with `ConsumerFrame.nak(refusal)` and `ConsumerDelivery.close(refusal)` (`switch`,
+  `shutdown`, `claim_release`, `startup_deferral` or `other`); a throw from its `deliver` is
+  `busy`. The client's answers, their order and its give-up after a frame's third failure do not
+  change, and a listener that predates the summary ignores it.
+time: 2026-12-16T21:56:40Z
+custom:
+    Issue: INFRA-9217

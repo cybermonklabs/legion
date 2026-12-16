@@ -3724,7 +3724,15 @@ describe("envoy OMP extension", () => {
         host = "ses_elsewhere";
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
         expect(agent.active()).toBe(false);
-        expect(answers(inbox)).toEqual(["received", "nak"]);
+        // The switch's close naks every frame of the relay, its refusal summary just before the
+        // first: behind a held card that is the card's frame, and the BTW's own otherwise.
+        const summaries = natsState.published
+          .map(({ data }) => new TextDecoder().decode(data))
+          .filter((body) => body.startsWith("refusal:"));
+        expect(summaries).toEqual([`refusal:closed:0:0:${queued ? 3 : 1}:switch`]);
+        expect(answers(inbox)).toEqual(
+          queued ? ["received", "nak"] : ["received", "refusal:closed:0:0:1:switch", "nak"]
+        );
         expect(
           await settled(
             "the moved refusal request before the held handoff can finish",
@@ -4448,7 +4456,8 @@ describe("envoy OMP extension", () => {
         { reason: "new" },
         sessionContext("ses_after_live_reply")
       );
-      expect(answers(inbox)).toEqual(["received", "nak"]);
+      // The switch's close naks the frame, its refusal summary just before.
+      expect(answers(inbox)).toEqual(["received", "refusal:closed:0:0:1:switch", "nak"]);
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       const resumed = natsState.controls.get("notifications.agent.ses_delivery");
       if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
@@ -4773,7 +4782,8 @@ describe("envoy OMP extension", () => {
         sessionContext("ses_after_slash_flush")
       );
       await settled("the slash refusal to start while the flush is held", posting.promise);
-      expect(answers(inbox)).toEqual(["received", "nak"]);
+      // The switch's close naks the frame, its refusal summary just before.
+      expect(answers(inbox)).toEqual(["received", "refusal:closed:0:0:1:switch", "nak"]);
       expect(
         readLateCommandReceipt(process.env, {
           session_id: "ses_delivery",

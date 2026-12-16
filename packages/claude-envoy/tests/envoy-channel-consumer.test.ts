@@ -124,6 +124,83 @@ test("a terminal session answers a relay frame received at once and done only on
   }
 })
 
+// Each refusal reaches the consumer with its class, which the summary of its episode names on the
+// reply subject of the next frame the session takes (`@legion/envoy-client/consumer-delivery`).
+// The session moved to another id (a `/clear`) before its relay closed: a frame that reaches the
+// old id's relay then is one the session is no longer on.
+test("a relay frame that reaches the session after it moved to another id is refused as switch", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, { connection: nats, notifier: held.notifier, client }),
+  )
+  try {
+    identity.set("ses_claude_cleared")
+    const moved = peerMessage("moved")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: moved.raw, reply: "_INBOX.moved" })
+    await waitFor(async () => nats.repliesOn("_INBOX.moved").includes("nak"), "the moved nak")
+    identity.set(SESSION)
+    const taken = peerMessage("taken-back")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: taken.raw, reply: "_INBOX.taken" })
+    await waitFor(async () => held.written.length === 1, "the taken frame's write")
+    held.pending[0]?.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.taken").includes("done"), "the taken done")
+
+    expect(nats.repliesOn("_INBOX.moved")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.taken")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:switch$/),
+      "done",
+    ])
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+// The server's stop aborts the start signal before its shutdown closes the relay: a frame that
+// reaches the relay in between is refused as shutdown. The frame the session was already writing
+// is still taken, and its done carries that refusal's summary.
+test("a relay frame that reaches the session once its stop began is refused as shutdown", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const stop = new AbortController()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+      startSignal: stop.signal,
+    }),
+  )
+  try {
+    const writing = peerMessage("writing")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: writing.raw, reply: "_INBOX.writing" })
+    await waitFor(async () => held.written.length === 1, "the first frame's write")
+    stop.abort()
+    const late = peerMessage("late")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: late.raw, reply: "_INBOX.late" })
+    await waitFor(async () => nats.repliesOn("_INBOX.late").includes("nak"), "the late nak")
+    held.pending[0]?.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.writing").includes("done"), "the first done")
+
+    expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.writing")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/),
+      "done",
+    ])
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
 /** `legion claude-bridge`'s inbox, which answers each line once the test lets it. */
 async function heldInbox() {
   const lines: {
@@ -227,8 +304,13 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     await waitFor(async () => inbox.lines.length === 3, "the redelivered inbox line")
     expect(inbox.lines[2]?.id).toBe(refused.id)
     inbox.lines[2]?.answer(true)
-    await waitFor(async () => nats.repliesOn("_INBOX.again").length === 2, "done again")
-    expect(nats.repliesOn("_INBOX.again")).toEqual(["received", "done"])
+    await waitFor(async () => nats.repliesOn("_INBOX.again").includes("done"), "done again")
+    // Taking the frame ends the refusal episode its inbox error opened (a failed write, `busy`).
+    expect(nats.repliesOn("_INBOX.again")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
+      "done",
+    ])
   } finally {
     await session.shutdown()
     inbox.close()

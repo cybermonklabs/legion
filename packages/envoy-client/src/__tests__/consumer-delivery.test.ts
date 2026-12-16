@@ -10,7 +10,6 @@ import {
   deliverSubject,
   FOLLOW_CLOCK_ALLOWANCE_MS,
   RELAY_PROGRESS_INTERVAL_MS,
-  type RelayReply,
 } from "../consumer-delivery";
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
@@ -98,6 +97,9 @@ function deliveryLedger(clock: { now: number }, written: { snapshot?: LedgerSnap
   });
 }
 
+/** What the relay publishes on a frame's reply subject: a reply word, or a refusal summary. */
+type Published = Parameters<ConsumerDeliveryOptions["publish"]>[1];
+
 function setup(
   options: {
     readonly clock?: { now: number };
@@ -108,7 +110,7 @@ function setup(
 ) {
   const clock = options.clock ?? { now: T0 };
   const timers = fakeTimers(clock);
-  const replies: Array<readonly [string, RelayReply]> = [];
+  const replies: Array<readonly [string, Published]> = [];
   const handed: ConsumerFrame[] = [];
   const running: Promise<void>[] = [];
   const gaps: ConsumerGapNotice[] = [];
@@ -193,7 +195,7 @@ function setup(
 }
 
 const seqs = (frames: readonly ConsumerFrame[]) => frames.map((frame) => frame.streamSeq);
-const repliesTo = (replies: ReadonlyArray<readonly [string, RelayReply]>, reply: string) =>
+const repliesTo = (replies: ReadonlyArray<readonly [string, Published]>, reply: string) =>
   replies.filter(([to]) => to === reply).map(([, body]) => body);
 
 describe("relay frames", () => {
@@ -283,7 +285,7 @@ describe("relay frames", () => {
 describe("replies", () => {
   test("received goes out before the host works on the frame", () => {
     const { delivery, replies, state } = setup();
-    const seen: Array<ReadonlyArray<readonly [string, RelayReply]>> = [];
+    const seen: Array<ReadonlyArray<readonly [string, Published]>> = [];
     state.deliver = () => {
       seen.push([...replies]);
     };
@@ -391,7 +393,12 @@ describe("replies", () => {
     // The host answers the frame it took, which settles it and forgets its trouble.
     handed.at(-1)?.done();
     await settled();
-    expect(repliesTo(replies, "_INBOX.taken")).toEqual(["received", "done"]);
+    // Taking it also ends the refusal episode its two failures opened.
+    expect(repliesTo(replies, "_INBOX.taken")).toEqual([
+      "received",
+      "refusal:taken:0:0:2:busy",
+      "done",
+    ]);
 
     state.deliver = () => Promise.reject(new Error("render failed"));
     delivery.receive(relay({ seq: 1, delivered: 4, reply: "_INBOX.again" }));
@@ -495,7 +502,7 @@ describe("replies", () => {
       frame.done();
     };
     const payload = String.raw`{"event_id":"evt-1","source":"agent","payload":"\ud800"}`;
-    const answers: Array<RelayReply | undefined> = [];
+    const answers: Array<Published | undefined> = [];
 
     for (const delivered of [1, 2, 3, 4]) {
       const reply = `_INBOX.half-${delivered}`;
@@ -574,7 +581,7 @@ describe("replies", () => {
       shown.push(renderInbound(frame.data, SESSION, frame.subject).content);
       frame.done();
     };
-    const answers: Array<RelayReply | undefined> = [];
+    const answers: Array<Published | undefined> = [];
     for (const delivered of [1, 2, 3, 4, 5, 6]) {
       const reply = `${replyPrefix}-${delivered}`;
       delivery.receive(relay({ seq: 1, delivered, reply, payload }));
@@ -688,9 +695,235 @@ describe("replies", () => {
     delivery.close();
     delivery.receive(relay({ seq: 3, reply: "_INBOX.3" }));
 
-    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "nak"]);
+    // The close's two naks are that session's refusal episode: its summary goes on the first.
+    expect(repliesTo(replies, "_INBOX.1")).toEqual([
+      "received",
+      "refusal:closed:0:0:2:switch",
+      "nak",
+    ]);
     expect(repliesTo(replies, "_INBOX.2")).toEqual(["received", "nak"]);
     expect(repliesTo(replies, "_INBOX.3")).toEqual(["nak"]);
+  });
+});
+
+// The client is the one place a refusal is known, and its reason with it: the listener sees only
+// a `nak`, and gives up on a frame after the client's third failure, so a time it measures alone
+// ends near 3 s however long the host stays unable. Each refusal episode is measured here, on the
+// host's clock (`now`), written to the host's log, and summarized to the listener on the reply
+// subject of the frame that ends it.
+describe("refusal episodes", () => {
+  const tookLines = (logs: readonly string[]) =>
+    logs.filter((line) => line.includes("could not take frames"));
+  const summaries = (replies: ReadonlyArray<readonly [string, Published]>) =>
+    replies.filter(([, body]) => body.startsWith("refusal:"));
+
+  test("a frame the host threw on, then one it takes: one line, and the summary just before that frame's done", async () => {
+    const { delivery, handed, logs, replies, state, settled, timers } = setup();
+    state.deliver = () => Promise.reject(new Error("the host is busy"));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.busy-1" }));
+    await settled();
+    timers.advance(1_000);
+    delivery.receive(relay({ seq: 1, delivered: 2, reply: "_INBOX.busy-2" }));
+    await settled();
+    timers.advance(2_000);
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 1, delivered: 3, reply: "_INBOX.taken" }));
+    await settled();
+    timers.advance(500);
+    handed.at(-1)?.done();
+
+    expect(repliesTo(replies, "_INBOX.busy-1")).toEqual(["received", "nak"]);
+    expect(repliesTo(replies, "_INBOX.busy-2")).toEqual(["received", "nak"]);
+    expect(repliesTo(replies, "_INBOX.taken")).toEqual([
+      "received",
+      "refusal:taken:3500:1000:2:busy",
+      "done",
+    ]);
+    expect(tookLines(logs)).toEqual([
+      "consumer delivery: the host could not take frames for 3500 ms (refusals 2, classes busy, last refusal after 1000 ms, first frame 1, end taken)",
+    ]);
+  });
+
+  // The third failure's `done` is the client giving up, not the host taking the frame: the host
+  // is still unable, so the episode goes on past it, which is what a listener-only time cannot see.
+  test("the give-up's own done does not end the episode; the next frame the host takes does", async () => {
+    const { delivery, handed, logs, replies, state, settled, timers } = setup();
+    state.deliver = () => Promise.reject(new Error("the host is busy"));
+    for (const [delivered, after] of [
+      [1, 0],
+      [2, 1_000],
+      [3, 2_000],
+    ] as const) {
+      timers.advance(after);
+      delivery.receive(relay({ seq: 1, delivered, reply: `_INBOX.try-${delivered}` }));
+      await settled();
+    }
+    expect(repliesTo(replies, "_INBOX.try-3")).toEqual(["received", "done"]);
+    expect(tookLines(logs)).toEqual([]);
+
+    timers.advance(4_000);
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+    handed.at(-1)?.done();
+
+    expect(summaries(replies)).toEqual([["_INBOX.next", "refusal:taken:7000:3000:3:busy"]]);
+    expect(repliesTo(replies, "_INBOX.next")).toEqual([
+      "received",
+      "refusal:taken:7000:3000:3:busy",
+      "done",
+    ]);
+    expect(tookLines(logs)).toEqual([
+      "consumer delivery: the host could not take frames for 7000 ms (refusals 3, classes busy, last refusal after 3000 ms, first frame 1, end taken)",
+    ]);
+  });
+
+  test("a frame the host naks as switched away, then one it takes, is summarized as switch", () => {
+    const { delivery, handed, replies, timers } = setup();
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.moved" }));
+    handed[0]?.nak("switch");
+    timers.advance(2_000);
+    delivery.receive(relay({ seq: 1, delivered: 2, reply: "_INBOX.back" }));
+    handed[1]?.done();
+
+    expect(repliesTo(replies, "_INBOX.moved")).toEqual(["received", "nak"]);
+    expect(repliesTo(replies, "_INBOX.back")).toEqual([
+      "received",
+      "refusal:taken:2000:0:1:switch",
+      "done",
+    ]);
+  });
+
+  test("an episode's classes are listed once each in the fixed order, and a nak naming none is other", async () => {
+    const { delivery, handed, replies, state, settled } = setup();
+    const refusals: ReadonlyArray<(frame: ConsumerFrame | undefined) => void> = [
+      (frame) => frame?.nak(),
+      (frame) => frame?.nak("startup_deferral"),
+      (frame) => frame?.nak("claim_release"),
+      (frame) => frame?.nak("shutdown"),
+      (frame) => frame?.nak("switch"),
+      (frame) => frame?.nak("other"),
+    ];
+    for (const [index, refuse] of refusals.entries()) {
+      delivery.receive(relay({ seq: index + 1 }));
+      refuse(handed.at(-1));
+    }
+    state.deliver = () => Promise.reject(new Error("the host is busy"));
+    delivery.receive(relay({ seq: 7 }));
+    await settled();
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 8, reply: "_INBOX.taken" }));
+    handed.at(-1)?.done();
+
+    expect(summaries(replies)).toEqual([
+      [
+        "_INBOX.taken",
+        "refusal:taken:0:0:7:busy+switch+shutdown+claim_release+startup_deferral+other",
+      ],
+    ]);
+  });
+
+  test("a frame answered done without reaching the host does not end the episode", async () => {
+    const { delivery, handed, replies, state, settled, timers } = setup({
+      ledger: { delivered: (identity) => identity.event_id === "evt-3" },
+    });
+    state.deliver = () => Promise.reject(new Error("the host is busy"));
+    delivery.receive(relay({ seq: 1 }));
+    await settled();
+    timers.advance(1_000);
+    state.deliver = () => undefined;
+    // Not followed, and already written: each is answered done by the relay itself.
+    delivery.receive(relay({ seq: 2, subject: ISSUE, reply: "_INBOX.unfollowed" }));
+    delivery.receive(relay({ seq: 3, reply: "_INBOX.written" }));
+    expect(repliesTo(replies, "_INBOX.unfollowed")).toEqual(["received", "done"]);
+    expect(repliesTo(replies, "_INBOX.written")).toEqual(["received", "done"]);
+
+    timers.advance(1_000);
+    delivery.receive(relay({ seq: 4, reply: "_INBOX.taken" }));
+    handed.at(-1)?.done();
+
+    expect(summaries(replies)).toEqual([["_INBOX.taken", "refusal:taken:2000:0:1:busy"]]);
+  });
+
+  test("closing with an episode open sends the closed summary on the first frame it naks, just before that nak", async () => {
+    const { delivery, logs, replies, state, settled, timers } = setup();
+    state.deliver = () => Promise.reject(new Error("the host is busy"));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.busy" }));
+    await settled();
+    timers.advance(1_000);
+    // The host returns from both without answering them: each stays held.
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 1, delivered: 2, reply: "_INBOX.held" }));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.queued" }));
+    timers.advance(3_000);
+    const before = replies.length;
+
+    delivery.close("shutdown");
+
+    expect(replies.slice(before)).toEqual([
+      ["_INBOX.held", "refusal:closed:4000:4000:3:busy+shutdown"],
+      ["_INBOX.held", "nak"],
+      ["_INBOX.queued", "nak"],
+    ]);
+    expect(tookLines(logs)).toEqual([
+      "consumer delivery: the host could not take frames for 4000 ms (refusals 3, classes busy+shutdown, last refusal after 4000 ms, first frame 1, end closed)",
+    ]);
+  });
+
+  test("closing with an episode open and no frame left to nak writes its line and sends no summary", async () => {
+    const { delivery, logs, replies, state, settled, timers } = setup();
+    state.deliver = () => Promise.reject(new Error("the host is busy"));
+    delivery.receive(relay({ seq: 1 }));
+    await settled();
+    timers.advance(2_000);
+
+    delivery.close();
+
+    expect(summaries(replies)).toEqual([]);
+    expect(tookLines(logs)).toEqual([
+      "consumer delivery: the host could not take frames for 2000 ms (refusals 1, classes busy, last refusal after 0 ms, first frame 1, end closed)",
+    ]);
+  });
+
+  test("closing with no episode open and a frame still held is one refusal of 0 ms, as switch unless named", () => {
+    const { delivery, replies } = setup();
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.held" }));
+
+    delivery.close();
+
+    expect(repliesTo(replies, "_INBOX.held")).toEqual([
+      "received",
+      "refusal:closed:0:0:1:switch",
+      "nak",
+    ]);
+  });
+
+  test("a host clock that stepped back reads 0 ms, never a negative time", async () => {
+    const { clock, delivery, handed, replies, state, settled } = setup();
+    state.deliver = () => Promise.reject(new Error("the host is busy"));
+    delivery.receive(relay({ seq: 1 }));
+    await settled();
+    clock.now -= 5_000;
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.taken" }));
+    handed.at(-1)?.done();
+
+    expect(summaries(replies)).toEqual([["_INBOX.taken", "refusal:taken:0:0:1:busy"]]);
+  });
+
+  // Control: the rows above pass only where a refusal happened, and this one shows a run the host
+  // never refused, its close included, leaves no line and sends no summary.
+  test("control: a run the host never refused writes no line and sends no summary", () => {
+    const { delivery, handed, logs, replies, timers } = setup();
+    delivery.receive(relay({ seq: 1 }));
+    handed[0]?.done();
+    timers.advance(5_000);
+    delivery.receive(relay({ seq: 2 }));
+    handed[1]?.done();
+    delivery.close();
+
+    expect(summaries(replies)).toEqual([]);
+    expect(tookLines(logs)).toEqual([]);
+    expect(replies.map(([, body]) => body)).toEqual(["received", "done", "received", "done"]);
   });
 });
 
@@ -872,7 +1105,12 @@ describe("frames already written", () => {
     await first.settled();
 
     expect(repliesTo(first.replies, "_INBOX.stuck-3")).toEqual(["received", "nak"]);
-    expect(repliesTo(first.replies, "_INBOX.2")).toEqual(["received", "done"]);
+    // The first frame the host takes after its three failures ends that refusal episode.
+    expect(repliesTo(first.replies, "_INBOX.2")).toEqual([
+      "received",
+      "refusal:taken:0:0:3:busy",
+      "done",
+    ]);
     expect(repliesTo(first.replies, "_INBOX.3")).toEqual(["received", "done"]);
 
     // The restart at the ack floor, which stands below the stuck frame: the server hands back

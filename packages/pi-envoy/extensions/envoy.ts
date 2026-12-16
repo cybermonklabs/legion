@@ -46,11 +46,13 @@ import {
   forgetBrokerSession,
 } from "@legion/envoy-client/broker-credential";
 import {
+  type CloseRefusal,
   type ConsumerDelivery,
   type ConsumerFrame,
   type ConsumerGapNotice,
   createConsumerDelivery,
   gapNoticeText,
+  type RefusalClass,
 } from "@legion/envoy-client/consumer-delivery";
 import {
   createDeliveryDedupe,
@@ -2659,7 +2661,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<void> => {
     frame.release();
     if (!(await answered)) {
-      frame.nak();
+      frame.nak(relayOpen(owner) ? "other" : closedRelayRefusal());
       return;
     }
     frame.done();
@@ -2777,10 +2779,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     delivery: DispatchDelivery
   ): Promise<{ readonly body: string } | undefined> => {
     const session = owner.sessionID;
-    const sendAgain = (): undefined => {
+    const sendAgain = (refusal: RefusalClass): undefined => {
       owner.waitingHandoffs.delete(held);
       held.release();
-      relayed.nak();
+      relayed.nak(refusal);
       return undefined;
     };
     const retry = (error: unknown): undefined => {
@@ -2788,13 +2790,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         request: delivery.id,
         error: messageFor(error),
       });
-      return sendAgain();
+      return sendAgain("other");
     };
     const refuse = (error: string): undefined => {
       refuseControllerTarget(owner, relayed, held, delivery, error, session);
       return undefined;
     };
-    if (!relayOpen(owner)) return sendAgain();
+    if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
     const readStored = async () => {
       const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
       if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
@@ -2851,7 +2853,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       return refuse(CONTROLLER_UNMATCHED_REQUEST);
     }
-    if (!relayOpen(owner)) return sendAgain();
+    if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
     // Dispatch has not accepted the request as a user turn. Let the relay send it again after
     // startup instead of taking the controller's first turn slot.
     const startup = publishedInterface?.startupTurn;
@@ -2860,7 +2862,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       startup?.session === session &&
       (startup.sentAt === undefined || Date.now() - startup.sentAt < STARTUP_TURN_CAP_MS)
     ) {
-      return sendAgain();
+      return sendAgain("startup_deferral");
     }
     return { body: stored.body };
   };
@@ -2895,7 +2897,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         finished = true;
         held.release();
         if (handing) releasedWhileHanding = true;
-        else relayed.nak();
+        else relayed.nak("claim_release");
       },
       // A throw belongs to the consumer's failure handling, not the deferred nak path.
       handoff: async (work) => {
@@ -2907,7 +2909,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           throw error;
         } finally {
           handing = false;
-          if (releasedWhileHanding) relayed.nak();
+          if (releasedWhileHanding) relayed.nak("claim_release");
         }
       },
     };
@@ -2950,7 +2952,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         receipt = readMovedBtw(btwFile);
       } catch (error) {
         logger.warn("envoy: could not read a moved BTW receipt", { error: messageFor(error) });
-        relayed.nak();
+        relayed.nak("other");
         return;
       }
       if (receipt === "answered") {
@@ -3079,7 +3081,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               if (!relayOpen(owner)) {
                 owner.waitingHandoffs.delete(held);
                 held.release();
-                relayed.nak();
+                relayed.nak(closedRelayRefusal());
                 return;
               }
               storedShell = body !== undefined && commandKind(body) === "shell";
@@ -3146,7 +3148,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             owner.waitingHandoffs.delete(held);
             held.release();
           }
-          relayed.nak();
+          relayed.nak(closedRelayRefusal());
           if (!shuttingDown && held !== undefined && rendered.delivery !== undefined) {
             cardNotShown(session, identity);
           }
@@ -3437,7 +3439,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       } else if (rendered.delivery?.mode === "btw" && relayed.late === true) {
         if (shuttingDown) {
           held.release();
-          relayed.nak();
+          relayed.nak("shutdown");
           return;
         }
         // A BTW that arrives late (delivered before, or stored before this connection's epoch
@@ -3551,7 +3553,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // host moved to, the one that took it (`cardSession`).
           if (shuttingDown) {
             held.release();
-            relayed.nak();
+            relayed.nak("shutdown");
             return;
           }
           const destination = cardSession();
@@ -3972,6 +3974,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let stoppedRelay: Relay | undefined;
   const relayOpen = (owner: Relay): boolean =>
     !shuttingDown && relay === owner && sessionOpen(owner.sessionID);
+  // Why the host refuses a frame of a relay that is not open (`relayOpen`), or closes one: its
+  // process is stopping, or it is no longer on the frame's session (a switch, a `/clear`).
+  const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch");
   /** Why the last pass could not open its session's inbound, for a registration sent outside a
    *  pass while that session has no relay yet (the start's dial failed before one existed). */
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
@@ -3982,7 +3987,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
     const owner = relay;
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
-      frame.nak();
+      frame.nak(closedRelayRefusal());
       return;
     }
     // The relay's own session, proven open on the line above: the frame is this session's and
@@ -4131,7 +4136,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     owner.waitingHandoffs.clear();
     for (const input of owner.pendingInputs.values()) input.claim.release();
-    owner.delivery.close();
+    owner.delivery.close(closedRelayRefusal());
     const subscription = owner.subscription;
     owner.subscription = undefined;
     subscription?.unsubscribe();

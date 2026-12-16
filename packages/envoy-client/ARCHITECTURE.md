@@ -26,6 +26,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
 
+- A refusal episode's summary goes on the reply subject of the frame that ends it, just before that frame's `done` or `nak`, since the listener forgets a reply subject once its frame is answered.
+  It is no answer: the client's answers, their order and its give-up after a frame's third failure are the same without it.
+  The client measures the episode because only it knows why the host refused, and only it sees past that give-up, which ends what the listener can time of one frame.
+
 - `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
   The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
 

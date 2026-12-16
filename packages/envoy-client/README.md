@@ -164,6 +164,16 @@ stream's end only when it holds none, so a message stored for it before it regis
 A registration answer that reports a gap
 or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
 answers every unsettled frame, and every later one, `nak`.
+The delivery measures each refusal episode: from the host's first refusal (a throw from `deliver`,
+a `nak`, or a frame `close` answers) to the next frame the host itself answers `done`, or to
+`close`. A host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`,
+`shutdown`, `claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is
+`switch`), and a throw is `busy`. A give-up's `done`, and the `done` of a frame the host never
+got, neither add to an episode nor end it. Its end writes one line to the host's `log`, and
+publishes `refusal:<taken|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>` on each
+reply subject of the frame that ends it, just before that frame's `done` or `nak`, so the summary
+reaches the listener's log; a `close` that answers no frame publishes none. The times are whole
+milliseconds on the host's clock (`now`), and the classes are listed once each, in that order.
 No client judges whether the stream stores a topic it registers or follows: the subjects a client
 was built with can be older than the deployed stream's, which during a roll hold a newer build's
 too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a

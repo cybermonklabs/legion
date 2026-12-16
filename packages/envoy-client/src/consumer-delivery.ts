@@ -35,6 +35,39 @@ export function deliverSubject(sessionID: string): string {
  */
 export type RelayReply = "received" | "progress" | "done" | "nak";
 
+/**
+ * Why the host could not take a frame, in the order a refusal summary lists them. `busy`: its
+ * `deliver` threw for the frame. `switch`: it is no longer on the frame's session, or that
+ * session's relay closed while the process lives (a switch, a `/clear`). `shutdown`: its process
+ * is stopping. `claim_release`: it released the frame's delivery claim. `startup_deferral`: a
+ * controller held a person's request back during its startup turn. `other`: any other refusal.
+ */
+const REFUSAL_CLASSES = [
+  "busy",
+  "switch",
+  "shutdown",
+  "claim_release",
+  "startup_deferral",
+  "other",
+] as const;
+
+export type RefusalClass = (typeof REFUSAL_CLASSES)[number];
+
+/** Why a session's relay closed, which classes the frames its close naks. */
+export type CloseRefusal = Extract<RefusalClass, "switch" | "shutdown">;
+
+/**
+ * One refusal episode, told to the listener on a reply subject so that it reaches the listener's
+ * log: `refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`. `end` is `taken` (the
+ * host took a frame) or `closed` (the relay closed); `refused_ms` runs from the episode's first
+ * refusal to its end and `last_refusal_ms` to its last refusal, both whole milliseconds; `classes`
+ * are the episode's distinct classes joined by `+`, in the order `RefusalClass` lists them. No
+ * reply word begins `refusal:`, and a listener that predates it ignores it, as it ignores any other
+ * body.
+ */
+export type RefusalSummary =
+  `refusal:${"taken" | "closed"}:${number}:${number}:${number}:${string}`;
+
 /** How often a held frame's `progress` goes out; the listener's ack wait is 60 s. */
 export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
 
@@ -108,7 +141,9 @@ export interface ConsumerFrame extends RelayFrame {
    */
   readonly late: boolean;
   done(): void;
-  nak(): void;
+  /** `refusal` is why the session cannot take the frame, for its refusal episode; `other` unless
+   *  named. */
+  nak(refusal?: RefusalClass): void;
   release(): void;
 }
 
@@ -128,8 +163,11 @@ export interface ConsumerDeliveryHost {
 export interface ConsumerDeliveryOptions {
   readonly sessionID: string;
   readonly host: ConsumerDeliveryHost;
-  /** Publishes a reply body on a frame's reply subject (core NATS, no reply expected). */
-  readonly publish: (reply: string, body: RelayReply) => void;
+  /**
+   * Publishes a body on a frame's reply subject (core NATS, no reply expected): a reply word, or
+   * the summary of a refusal episode that ends on that frame.
+   */
+  readonly publish: (reply: string, body: RelayReply | RefusalSummary) => void;
   /**
    * The persisted ledger of frames written (`DeliveryLedger.delivered`), which also shows the
    * failure notice of a frame given up on (`DeliveryLedger.liveFailed`).
@@ -141,6 +179,8 @@ export interface ConsumerDeliveryOptions {
    * leaves the snapshot unstored, so the next change offers it again.
    */
   readonly persist: (snapshot: ConsumerDeliverySnapshot) => boolean;
+  /** The host's clock, `Date.now` by default: when an epoch begins, a topic is followed and a
+   *  frame is refused. */
   readonly now?: () => number;
   /** Runs `callback` every `ms` until the returned stop runs; `setInterval` by default. */
   readonly every?: (ms: number, callback: () => void) => () => void;
@@ -221,8 +261,11 @@ export interface ConsumerDelivery {
   snapshot(): ConsumerDeliverySnapshot;
   /** Restores what a host persisted; call it before `setFollowed`. */
   restore(snapshot: ConsumerDeliverySnapshot): void;
-  /** The session is replaced: every unsettled frame is answered `nak`, and so is any later one. */
-  close(): void;
+  /**
+   * The session is replaced: every unsettled frame is answered `nak`, and so is any later one.
+   * `refusal` is why (`switch` unless named), the class of each frame it naks.
+   */
+  close(refusal?: CloseRefusal): void;
 }
 
 function parseIdentity(data: string) {
@@ -273,6 +316,29 @@ interface Entry {
   settled: boolean;
 }
 
+/**
+ * A run of the host's refusals: from its first refusal while none is open, to the next frame the
+ * host takes itself, or to the relay's close. Its times are on the host's clock (`now`).
+ */
+interface RefusalEpisode {
+  readonly startedAt: number;
+  /** The stream sequence of the frame its first refusal was of. */
+  readonly firstSeq: number;
+  readonly classes: Set<RefusalClass>;
+  lastAt: number;
+  refusals: number;
+}
+
+/** The most a number of a refusal summary holds: ten digits, which keeps a summary within the 128
+ *  bytes the listener accepts. */
+const SUMMARY_NUMBER_MAX = 9_999_999_999;
+
+/** `value` as a refusal summary writes it: whole, never below 0 (a host clock can step back), and
+ *  at most `SUMMARY_NUMBER_MAX`. */
+function summaryNumber(value: number): number {
+  return Math.min(Math.max(0, Math.floor(value)), SUMMARY_NUMBER_MAX);
+}
+
 export function createConsumerDelivery(options: ConsumerDeliveryOptions): ConsumerDelivery {
   const { host, ledger, sessionID } = options;
   const render = options.render ?? renderInbound;
@@ -318,6 +384,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const queue: Entry[] = [];
   let blocking: Entry | undefined;
   let pumping = false;
+  // The refusal episode open now. A throw from `deliver`, the host's own `nak` and each `nak` of
+  // `close` add to it; the host's own `done` ends it `taken`, and `close` ends it `closed`. The
+  // answers the relay gives on its own account (a give-up's `done`, a frame already written or not
+  // followed, a frame that arrives after `close`) neither add to it nor end it: they say nothing
+  // of whether the host can take a frame.
+  let episode: RefusalEpisode | undefined;
 
   const safely = (what: string, call: () => void) => {
     try {
@@ -332,10 +404,43 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   };
   const log = (message: string, error?: unknown) =>
     safely("log", () => host.log(`consumer delivery: ${message}`, error));
-  const send = (reply: string, body: RelayReply) =>
+  const send = (reply: string, body: RelayReply | RefusalSummary) =>
     safely(`reply ${body}`, () => options.publish(reply, body));
   const tellGap = (kind: ConsumerGapNotice["kind"]) =>
     safely("gap notice", () => host.gap({ kind, message: GAP_MESSAGES[kind] }));
+
+  // `at` is the host's clock now, read once by a caller that refuses several frames at one instant.
+  const refused = (entry: Entry, refusal: RefusalClass, at = now()) => {
+    episode ??= {
+      startedAt: at,
+      firstSeq: entry.frame.streamSeq,
+      classes: new Set(),
+      lastAt: at,
+      refusals: 0,
+    };
+    episode.lastAt = at;
+    episode.refusals += 1;
+    episode.classes.add(refusal);
+  };
+
+  // Ends the open episode at `at`: one line in the host's log, and its summary on each of
+  // `replies`, the reply subjects of the frame whose answer follows at once. The summary must go
+  // before that answer, since the listener forgets a frame's reply subject once the frame is
+  // answered `done` or `nak`.
+  const endEpisode = (end: "taken" | "closed", replies: readonly string[], at = now()) => {
+    const ended = episode;
+    if (ended === undefined) return;
+    episode = undefined;
+    const refusedMs = summaryNumber(at - ended.startedAt);
+    const lastMs = Math.min(summaryNumber(ended.lastAt - ended.startedAt), refusedMs);
+    const refusals = summaryNumber(ended.refusals);
+    const classes = REFUSAL_CLASSES.filter((refusal) => ended.classes.has(refusal)).join("+");
+    log(
+      `the host could not take frames for ${refusedMs} ms (refusals ${refusals}, classes ${classes}, last refusal after ${lastMs} ms, first frame ${ended.firstSeq}, end ${end})`
+    );
+    const summary: RefusalSummary = `refusal:${end}:${refusedMs}:${lastMs}:${refusals}:${classes}`;
+    for (const reply of replies) send(reply, summary);
+  };
 
   const switchStream = (id: string) => {
     if (streamID === id) return;
@@ -409,6 +514,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // client: the session consumer has no delivery limit.
   const failed = (entry: Entry, error: unknown) => {
     if (entry.settled) return;
+    refused(entry, "busy");
     const trouble = troubled.get(entry.key) ?? { failures: 0, givenUp: false };
     troubled.set(entry.key, trouble);
     if (trouble.givenUp) {
@@ -480,8 +586,14 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ...entry.frame,
       receivedAtMonotonicMs: entry.receivedAtMonotonicMs,
       late: entry.late,
-      done: () => settle(entry, "done"),
-      nak: () => settle(entry, "nak"),
+      done: () => {
+        if (!entry.settled) endEpisode("taken", entry.replies);
+        settle(entry, "done");
+      },
+      nak: (refusal = "other") => {
+        if (!entry.settled) refused(entry, refusal);
+        settle(entry, "nak");
+      },
       release: () => release(entry),
     };
     blocking = entry;
@@ -708,10 +820,14 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       // What a host restored is already stored: only a change after it is written.
       persisted = JSON.stringify(snapshot());
     },
-    close() {
+    close(refusal = "switch") {
       closed = true;
       queue.length = 0;
-      for (const entry of [...entries.values()]) settle(entry, "nak");
+      const unsettled = [...entries.values()];
+      const at = now();
+      for (const entry of unsettled) refused(entry, refusal, at);
+      endEpisode("closed", unsettled[0]?.replies ?? [], at);
+      for (const entry of unsettled) settle(entry, "nak");
       blocking = undefined;
     },
   };
