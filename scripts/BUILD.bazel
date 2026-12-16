@@ -342,10 +342,16 @@ bun_script_test(
 patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients-settings-drops.patch ||
   { echo 'control issue-create-clients-settings-drops: the patch does not apply' >&2; exit 1; }
 """,
+    # The command's own words, as //packages/dispatch:typecheck_app runs it: Bazel splits each word
+    # of command as a shell would, so a `bash -c` script in one word would lose all but its first.
     command = [
-        "bash",
-        "-c",
-        "bun x --bun tsc -p web/tsconfig.app.json --noEmit || { echo 'control issue-create-clients-settings-drops: the mutant dashboard does not type-check' >&2; exit 1; }",
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
     ],
     data = [
         "e2e/issue-create-clients.sh",
@@ -369,9 +375,13 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients
   { echo 'control issue-create-clients-signin-scopes: the mutant cipher-client does not type-check' >&2; exit 1; }
 """,
     command = [
-        "bash",
-        "-c",
-        "bun x --bun tsc -p web/tsconfig.app.json --noEmit || { echo 'control issue-create-clients-signin-scopes: the mutant dashboard does not type-check' >&2; exit 1; }",
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
     ],
     data = [
         "e2e/issue-create-clients.sh",
@@ -411,7 +421,7 @@ control_inventory_test(
         "//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill",
     ],
     excluded = {
-        "scripts/e2e/testdata/daemon-go-job-planted.patch": "daemon-go-job.sh's planted failure, which a person passes with --patch: it adds two test files and changes no file of this tree",
+        "scripts/e2e/testdata/daemon-go-job-planted.patch": "daemon-go-job.sh's planted failure, which a person passes with --patch: it only adds two test files, so only a new file of one of those names stops it applying, and go_control_test refuses a patch that adds files",
         "scripts/e2e/testdata/hook-prompt-two-builds-legacy.patch": "hook-prompt-two-builds.sh applies it to the archived base tree, never to this tree",
     },
     patches = glob([
