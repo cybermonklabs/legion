@@ -424,6 +424,21 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
+	// A legacy second row under another spelling of the repository, stored before writes landed on
+	// a stored spelling, is dropped here, before this write moves the row it lands on, so the pull
+	// request's moves read as one chain: the dropped row's issue to the surviving row's, then the
+	// surviving row's to this write's. Dropping after the write would compare the dropped row's
+	// issue with the issue this write had just given, and append this write's own move a second
+	// time. In this transaction a failure rolls both back, which leaves the two rows as they were:
+	// the next write of either key is handed the same pair and drops it again.
+	var moved []model.Event
+	if repo != head.Repo {
+		dropped, err := rekeyAndDropHead(ctx, tx, broker, head.Repo, repo, head.Number)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		moved = dropped
+	}
 	head.Repo = repo
 	// The issue the pull request is credited to before this write, the move's "from": its head
 	// row's, read under the row's lock, or, where it has no head row yet, the one it is credited to
@@ -516,6 +531,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
+	written.moved = append(moved, written.moved...)
 	return written, nil
 }
 
@@ -1064,50 +1080,24 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 	return applied, nil
 }
 
-// upsertHeadKeepingOneRow writes head (UpsertPullRequestHead) and then drops the row the same pull
-// request is stored under exactly as head.Repo where that is not the row the write landed on. The
+// upsertHeadKeepingOneRow writes head (UpsertPullRequestHead), which drops the row the same pull
+// request is stored under exactly as head.Repo where that is not the row the write lands on. The
 // write lands on the first row stored for the pull request under its repository in any letter case
 // (storedHeadSpelling), so a second row under another spelling of the name, stored before writes
 // landed on a stored spelling, would be refreshed by no write and offered to the reconcile at every
 // pass (ListStalePullRequestHeads); dropped, it leaves one pull request one row and one
 // attribution, and the next write under its key lands on the row that stays.
 //
-// Before the drop, the dropped row's lifetime bounds and former heads move onto the surviving row
-// (rekeyAndDropHead), in the drop's own transaction, so the cascade of the drop takes no former
-// head that is still a head of the open lifetime.
-//
-// The write comes before the drop, so a failure between them leaves two rows rather than none: the
-// next pass is handed the dropped row's key again and drops it again, while losing the row would
-// leave the pull request unknown until another event arrived. A delivery that wrote the head before
-// writes no head and drops no row (upsertPullRequestHead answers no key): the row stays for those
-// same passes, as after a failed drop.
-//
-// Where the dropped row credited another issue than the surviving row, that issue loses the pull
-// request with the drop, so the drop appends the move from the one to the other, in its
-// transaction, through broker (rekeyAndDropHead), and publishes it after the commit.
+// The drop takes the dropped row's lifetime bounds and former heads onto the surviving row first
+// (rekeyAndDropHead), so the cascade of the drop takes no former head that is still a head of the
+// open lifetime, and it appends the move of the pull request from the dropped row's issue to the
+// surviving row's where the two differ, before the write's own move
+// (upsertPullRequestHeadInTx). Drop and write are one transaction, so a failure leaves the two
+// rows as they were and the next write of either key drops the pair again; losing the surviving
+// row would leave the pull request unknown until another event arrived.
 func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
-	survivingRepo, err := upsertPullRequestHead(ctx, pool, broker, head)
-	if err != nil {
-		return err
-	}
-	if survivingRepo == "" || survivingRepo == head.Repo {
-		return nil
-	}
-	var moved []model.Event
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err == nil {
-		defer rollbackOnItsOwnContext(ctx, tx)
-		if moved, err = rekeyAndDropHead(ctx, tx, broker, head.Repo, survivingRepo, head.Number); err == nil {
-			err = tx.Commit(ctx)
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("drop the head of %s#%d, kept as %s#%d: %w", head.Repo, head.Number, survivingRepo, head.Number, err)
-	}
-	for _, event := range moved {
-		broker.Publish(event)
-	}
-	return nil
+	_, err := upsertPullRequestHead(ctx, pool, broker, head)
+	return err
 }
 
 // rekeyAndDropHead deletes the row (dropped, number) in tx, once its lifetime bounds and its former

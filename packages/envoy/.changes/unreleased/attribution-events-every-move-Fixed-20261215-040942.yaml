@@ -15,9 +15,11 @@ body: |-
     the copy marks it stale too, so stored text older than a read of GitHub never undoes that
     read; a re-read GitHub answers gone leaves stale inputs and their mark as they are, so the
     newer issue stands until GitHub answers again, and backs the row off for 15 minutes to a day,
-    so such rows cannot starve the backfill. A merge's completion writes under the pull request's
-    lock and marks text it fetched before an edit stale. Dropping a legacy head row stored under a
-    second spelling appends the move from its issue to the surviving row's. A pull request with no
+    so such rows cannot starve the backfill, with no change row for the wait itself. A merge's
+    completion writes under the pull request's lock and marks text it fetched before an edit
+    stale. Dropping a legacy head row stored under a second spelling runs inside the head write
+    and appends the move from its issue to the surviving row's before the write's own move. A
+    pull request with no
     head row has its moves made on and appended from its owner row, and its first head row moves
     from that row's issue. Migration `20261215043907_delivery_pull_requests_head_repo` stores the
     head branch's repository beside the attribution inputs, read against the base of the same

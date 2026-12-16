@@ -971,9 +971,9 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 }
 
 // completePullRequest finishes writing one merged pull request's complete row -- session
-// trailers, attribution inputs with the head repository, its issue (storedPullIssue: the head
-// row's whatever write left it, else its owner row's), and the upsert -- once its GitHub facts
-// (FetchPullRequest's answer) are in hand. The shared tail both intake's live
+// trailers, attribution inputs with the head repository, its issue (storeCompletedPullRequest:
+// the head row's whatever write left it, else its owner row's), and the upsert -- once its GitHub
+// facts (FetchPullRequest's answer) are in hand. The shared tail both intake's live
 // handlePullRequestEnvelope and reconcile's completePartialPullRequest call, so "a live webhook
 // completes a PR" and "reconcile completes a partial row" write through the exact same last
 // steps, never two copies that can drift from each other. A commit fetch that fails, for any

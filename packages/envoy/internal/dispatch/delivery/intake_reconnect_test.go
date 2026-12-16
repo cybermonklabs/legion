@@ -386,7 +386,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	}
 	// The pull request was read whole when it was opened, which credited it to deployedIssue. The
 	// merge's envelope below names no head repository, so its head write is incomplete and keeps
-	// that issue, and the merge's completion stores the head row's issue (storedPullIssue): the
+	// that issue, and the merge's completion stores the head row's issue (storeCompletedPullRequest): the
 	// issue the deploy's event is written on.
 	deployed := deployedIssue
 	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(handlerFinishedNumber, &deployed, sourceTitleBody)); err != nil {

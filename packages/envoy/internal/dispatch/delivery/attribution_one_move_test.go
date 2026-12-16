@@ -728,59 +728,90 @@ func TestACompletionOfTextOlderThanTheHeadRowDoesNotMoveItBack(t *testing.T) {
 // does (storedHeadSpelling) and drops the other (upsertHeadKeepingOneRow). The issue the dropped
 // row credited loses the pull request, so the drop appends the move from that issue to the
 // surviving row's, once.
+//
+// The second case is a write that also moves the surviving row, to a third issue: the two moves
+// are one chain, the dropped row's issue to the surviving row's and then to the write's, each
+// appended once. A drop that read the surviving row after the write would read the write's own
+// move as its own and append that pair a second time.
 func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 	t.Parallel()
-	m := newEveryMove(t)
-	const number = 2392
-	pull := &firstSourcePull{
-		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
-	}
-	m.merge(number, pull)
-	stored := time.Now().Add(-time.Hour)
-	if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", number, firstSourceHead(number), pull.branch, "main",
-		"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
-		t.Fatalf("store the legacy head row: %v", err)
-	}
-	var survivor string
-	if err := m.pool.QueryRow(m.ctx, `select repo from pull_request_heads where lower(repo) = 'acme/gadgets' and number = $1 order by repo limit 1`,
-		number).Scan(&survivor); err != nil {
-		t.Fatalf("read which spelling survives: %v", err)
-	}
-	dropped := "Acme/Gadgets"
-	if survivor == dropped {
-		dropped = "acme/gadgets"
-	}
-	kept := readHead(t, m.ctx, m.pool, survivor, number)
-	left := readHead(t, m.ctx, m.pool, dropped, number).IssueKey
-	if sameText(kept.IssueKey, left) {
-		t.Fatalf("the two head rows credit %q alike; the test needs them to differ", creditedTo(left))
-	}
-	before := m.moves()
+	for _, tc := range []struct {
+		name   string
+		number int
+		// moves is whether the write moves the surviving row to a third issue.
+		moves bool
+	}{
+		{"the write keeps the surviving row's issue", 2392, false},
+		{"the write moves the surviving row too", 2393, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newEveryMove(t)
+			pull := &firstSourcePull{
+				title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
+			}
+			m.merge(tc.number, pull)
+			stored := time.Now().Add(-time.Hour)
+			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
+				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+				t.Fatalf("store the legacy head row: %v", err)
+			}
+			var survivor string
+			if err := m.pool.QueryRow(m.ctx, `select repo from pull_request_heads where lower(repo) = 'acme/gadgets' and number = $1 order by repo limit 1`,
+				tc.number).Scan(&survivor); err != nil {
+				t.Fatalf("read which spelling survives: %v", err)
+			}
+			dropped := "Acme/Gadgets"
+			if survivor == dropped {
+				dropped = "acme/gadgets"
+			}
+			kept := readHead(t, m.ctx, m.pool, survivor, tc.number)
+			left := readHead(t, m.ctx, m.pool, dropped, tc.number).IssueKey
+			if sameText(kept.IssueKey, left) {
+				t.Fatalf("the two head rows credit %q alike; the test needs them to differ", creditedTo(left))
+			}
+			writes := kept.IssueKey
+			if tc.moves {
+				third := m.issues.other
+				writes = &third
+			}
+			before := m.moves()
 
-	written := time.Now()
-	if err := upsertHeadKeepingOneRow(m.ctx, m.pool, m.broker, PullRequestHead{
-		Repo: dropped, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main", State: "merged",
-		IssueKey: kept.IssueKey, AttributionSource: kept.AttributionSource, AttributionComplete: true,
-		AttributionReason: "the head branch " + pull.branch, URL: firstSourceURL(number), EventAt: &written, CheckedAt: &written,
-	}); err != nil {
-		t.Fatalf("write #%d under %s: %v", number, dropped, err)
-	}
-	if got := headRepos(t, m.ctx, m.pool, number); len(got) != 1 || got[0] != survivor {
-		t.Fatalf("after the write the head rows are %v, want [%s]", got, survivor)
-	}
-	want := map[string]int{}
-	for issue, count := range before {
-		want[issue] = count
-	}
-	want[creditedTo(left)]++
-	want[creditedTo(kept.IssueKey)]++
-	if got := m.moves(); !sameCounts(got, want) {
-		t.Fatalf("after the drop the issues carry %v attribution events, want %v: the drop's move, once", got, want)
-	}
-	found := attributionEvents(t, m.ctx, m.pool, creditedTo(left))
-	move := found[len(found)-1].Payload
-	if move.Repo != survivor || move.Number != number || creditedTo(move.From) != creditedTo(left) ||
-		creditedTo(move.To) != creditedTo(kept.IssueKey) || move.Reason == "" {
-		t.Fatalf("the drop's move = %+v, want %s#%d from %s to %s with a reason", move, survivor, number, creditedTo(left), creditedTo(kept.IssueKey))
+			written := time.Now()
+			if err := upsertHeadKeepingOneRow(m.ctx, m.pool, m.broker, PullRequestHead{
+				Repo: dropped, Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main", State: "merged",
+				IssueKey: writes, AttributionSource: string(sourceBranch), AttributionComplete: true,
+				AttributionReason: "the head branch " + pull.branch, URL: firstSourceURL(tc.number), EventAt: &written, CheckedAt: &written,
+			}); err != nil {
+				t.Fatalf("write #%d under %s: %v", tc.number, dropped, err)
+			}
+			if got := headRepos(t, m.ctx, m.pool, tc.number); len(got) != 1 || got[0] != survivor {
+				t.Fatalf("after the write the head rows are %v, want [%s]", got, survivor)
+			}
+			if got := creditedTo(readHead(t, m.ctx, m.pool, survivor, tc.number).IssueKey); got != creditedTo(writes) {
+				t.Fatalf("after the write the surviving row is credited to %q, want %q", got, creditedTo(writes))
+			}
+			// The chain: the dropped row's issue to the surviving row's, then, where the write
+			// moves it, the surviving row's to the write's. Each issue counts once a move it is in.
+			want := map[string]int{}
+			for issue, count := range before {
+				want[issue] = count
+			}
+			want[creditedTo(left)]++
+			want[creditedTo(kept.IssueKey)]++
+			if tc.moves {
+				want[creditedTo(kept.IssueKey)]++
+				want[creditedTo(writes)]++
+			}
+			if got := m.moves(); !sameCounts(got, want) {
+				t.Fatalf("after the drop the issues carry %v attribution events, want %v: the drop's move and the write's, each once", got, want)
+			}
+			found := attributionEvents(t, m.ctx, m.pool, creditedTo(left))
+			move := found[len(found)-1].Payload
+			if move.Repo != survivor || move.Number != tc.number || creditedTo(move.From) != creditedTo(left) ||
+				creditedTo(move.To) != creditedTo(kept.IssueKey) || move.Reason == "" {
+				t.Fatalf("the drop's move = %+v, want %s#%d from %s to %s with a reason", move, survivor, tc.number, creditedTo(left), creditedTo(kept.IssueKey))
+			}
+		})
 	}
 }

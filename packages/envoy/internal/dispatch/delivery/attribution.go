@@ -618,11 +618,11 @@ func spellingOrder(column, anchor string) string {
 // followedHeadJoin attaches, as h, the head row the delivery row aliased alias follows: of the
 // head rows of its number whose repository is the row's own compared without case, as
 // LeaveLinkedHeadsUnread compares them, the first by spellingOrder anchored on the row's own
-// spelling. The delivery row follows that one, the same one at every read (storedPullIssue,
-// attributionBatchQuery, followHeadIssue, lockStoredPullRequests). storedPullIssue follows that
-// row's issue whatever write left it, and the walk where the head row is merged or a read of every
-// source decided it (attribution_complete, wants): an open head row an incomplete write left holds
-// an issue no full read chose, or none.
+// spelling. The delivery row follows that one, the same one at every read
+// (storeCompletedPullRequest, attributionBatchQuery, followHeadIssue, lockStoredPullRequests).
+// The merge's completion follows that row's issue whatever write left it, and the walk where the
+// head row is merged or a read of every source decided it (attribution_complete, wants): an open
+// head row an incomplete write left holds an issue no full read chose, or none.
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
 				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete from pull_request_heads h
