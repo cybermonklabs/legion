@@ -60,3 +60,11 @@ go_test(
         "//tools/bazelci/bep",
     ],
 )
+
+# The pinned copy of ci-reading.py version 23, which .github/scripts/ci_run_reading.py loads (checked
+# against the same sha256 readingPins holds) to read GitHub as the window reading reads it.
+# keep
+exports_files(
+    ["pinned/ci-reading-v23.py"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
