@@ -313,12 +313,16 @@ if [ "$compare_read" = whole ]; then
   jq '[.commits.nodes[].message]' "$reads" > "$commits_json"
 else
   # THE COMMITS. git lists every commit the comparison holds: `git log <base branch>..<head>`, the
-  # range GitHub's comparison lists, oldest first. It reads them from a clone of the base branch's
-  # commits alone (--filter=tree:0: no tree, no file), read anonymously from GITHUB_SERVER_URL, as
-  # the repository is public, into which it fetches the pull request's head
-  # (refs/pull/<number>/head) the same way, and the event's head by its id when that ref has moved
-  # past it. A read that fails, or a list whose records do not all parse or do not add up to
-  # `git rev-list --count`, is UNKNOWN: refused with exit 2, never passed.
+  # range GitHub's comparison lists, oldest first. It clones the base branch's commits, read
+  # anonymously from GITHUB_SERVER_URL, as the repository is public, and fetches into that clone
+  # the pull request's head (refs/pull/<number>/head), then the event's head by its id when that
+  # ref has moved past it. The clone and each fetch ask for no tree and no file (--filter=tree:0).
+  # The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
+  # it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
+  # read that met a missing object would fetch it by itself, the event's head with every tree of
+  # its history, and the fetch by id would never run. A read that fails, or a list whose records
+  # do not all parse or do not add up to `git rev-list --count`, is UNKNOWN: refused with exit 2,
+  # never passed.
   echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
     "commits, so git reads them instead"
   clone="$work/clone.git"
@@ -328,14 +332,14 @@ else
   fi
   git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
     "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
-  if ! git -C "$clone" cat-file -e "$head^{commit}" 2> /dev/null &&
+  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" cat-file -e "$head^{commit}" 2> /dev/null &&
     ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin "$head" 2> "$work/git-error"; then
     git_unknown "#$number's head $head"
   fi
   range="refs/heads/$base_ref..$head"
-  if ! git -C "$clone" log -z --reverse --date-order --no-show-signature --format='%H%n%B' \
-    "$range" > "$work/git-commits" 2> "$work/git-error" ||
-    ! listed_commits=$(git -C "$clone" rev-list --count "$range" 2> "$work/git-error"); then
+  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
+    --no-mailmap --format='%H%n%B' "$range" > "$work/git-commits" 2> "$work/git-error" ||
+    ! listed_commits=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --count "$range" 2> "$work/git-error"); then
     git_unknown "the commits from $base_ref to $head"
   fi
   # Each record: the sha, then the message, which git ends with a newline that GitHub's message

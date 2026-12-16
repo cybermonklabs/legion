@@ -311,11 +311,15 @@ check "names it" "$(contains "$out" 'dist does not exist')"
 
 echo "case: a repository git cannot list, or a search grep cannot finish, exits 2"
 root=$(fixture ls-files-fails)
-failing_git "$work/ls-files-fails" ls-files
-PATH="$work/ls-files-fails:$PATH" run_check "$root"
+# The stand-in lives outside the fixture: the search case below runs the script from inside the
+# same fixture, and Bazel's test wrapper puts `.` first on PATH, so a `git` there would answer it.
+failing_git "$work/ls-files-fails-bin" ls-files
+PATH="$work/ls-files-fails-bin:$PATH" run_check "$root"
+said=$(contains "$out" "^check-private-names: git ls-files failed, so the repository's files are unknown$")
 check "a repository git ls-files cannot list exits 2" "$(is "$status" 2)"
-check "says its files are unknown" \
-  "$(contains "$out" "^check-private-names: git ls-files failed, so the repository's files are unknown$")"
+check "says its files are unknown" "$said"
+# A failed check prints what the script printed, so a CI log shows which refusal it met.
+[ "$status" = 2 ] && [ "$said" = true ] || printf '    the ls-files run printed:\n%s\n' "$out"
 # A grep that fails as a broken search does (exit 2) whenever it is handed -H, which only the
 # search's own grep is.
 mkdir -p "$work/search-fails"
@@ -328,9 +332,10 @@ GREP
 } > "$work/search-fails/grep"
 chmod +x "$work/search-fails/grep"
 PATH="$work/search-fails:$PATH" run_check "$root"
+said=$(contains "$out" '^check-private-names: the search with xargs failed (exit 124)$')
 check "a search grep cannot finish exits 2" "$(is "$status" 2)"
-check "names the search that failed" \
-  "$(contains "$out" '^check-private-names: the search with xargs failed (exit 124)$')"
+check "names the search that failed" "$said"
+[ "$status" = 2 ] && [ "$said" = true ] || printf '    the search run printed:\n%s\n' "$out"
 
 echo "case: a relative path from a subdirectory is read from that subdirectory"
 root=$(fixture relative-subdir)
@@ -644,6 +649,35 @@ done
 long_body=$(printf '%.0s–' {1..50000})
 run_pr_text "fix(dispatch): keep the inbox order" "$long_body" "fix: keep the order"
 check "a body larger than one environment variable may hold is read" "$(is "$status" 0)"
+
+echo "case: a head in neither the base branch nor the pull request's ref is fetched by its id, and git fetches nothing by itself"
+# A push after the event moves refs/pull/7/head to a commit that does not hold the event's head,
+# which the remote still holds (here under refs/keep/event-head). The clone is partial, so a read
+# that met the missing head would fetch it by itself, with every tree of its history, and the
+# script's fetch by id would never run. GIT_TRACE writes each git command and fetch to a file.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+pr_start
+pr_git_commit "fix: keep the order"
+pr_git_commit "$co_authored"
+pr_push
+event_head=$(pr_git rev-parse HEAD)
+pr_git push -q --force "$pr_remote" HEAD:refs/keep/event-head
+pr_git commit -q --amend --allow-empty -m "fix: a later push"
+pr_git push -q --force "$pr_remote" HEAD:refs/pull/7/head
+jq -c '.commits[] | {total_commits: 2, commits: [.]}' "$work/compare" > "$work/compare.next"
+mv "$work/compare.next" "$work/compare"
+echo 1 > "$work/cut.commits"
+: > "$work/git-trace"
+GIT_TRACE="$work/git-trace" run_pr_text
+trace=$(< "$work/git-trace")
+check "the event's head, past its pull request's ref, is read: a commit naming the company fails" \
+  "$(is "$status" 1)"
+check "names its line" "$(contains "$out" 'commits:4: names the company')"
+check "the trace holds the script's clone, so it saw the run" \
+  "$(contains "$trace" 'built-in: git clone -q --bare --filter=tree:0 ')"
+check "git fetched no missing object by itself" "$(is "$(contains "$trace" 'fetch.*--stdin')" false)"
+check "the script fetched the event's head by its id, with no tree" \
+  "$(contains "$trace" "built-in: git fetch -q --filter=tree:0 --no-tags origin $event_head\$")"
 
 echo "case: a pull request's issue comments, reviews and review comments, public on its page"
 clean_pr
