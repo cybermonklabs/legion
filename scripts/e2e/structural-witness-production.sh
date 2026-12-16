@@ -370,7 +370,7 @@ fi
 driver_command=(bash "$checkout/$driver_path" --commit "$serving" "${passthrough[@]}" --out "$out/witness")
 echo "== ${driver_command[*]}"
 driver_exit=0
-"${driver_command[@]}" || driver_exit=$?
+bash "$checkout/$driver_path" --commit "$serving" "${passthrough[@]}" --out "$out/witness" || driver_exit=$?
 
 if [ "$dry_run" -eq 1 ]; then
   if [ "$driver_exit" -eq 0 ]; then
