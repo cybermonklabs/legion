@@ -39,6 +39,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -896,14 +897,17 @@ type r4SettleRule struct {
 }
 
 // r4SettleRules are the request effects a worker carries on after the request answers, by the
-// table of the row that starts it: the outbox's publication of an event (a pending event, or one
-// backing off to a later attempt, is not in flight, as for the core's settle), each cursor worker
+// table of the row that starts it: the outbox's publication of an event, each cursor worker
 // passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing, the
 // coverage counts' fold, a document's settlement while its timer may be armed
 // (r4SettlementArmed) and the check states settler's settle of a mark due (r4CheckStateMarkDue).
+// A pending event is not in flight, but one backing off to a later attempt is: it retries and can
+// land in a later window, and the poll of a window's end is that window's only exit. The core's
+// settle leaves a backed-off event out, so that a case that makes one does not hang the settle
+// (quiesceResult).
 var r4SettleRules = map[string][]r4SettleRule{
 	"events": {
-		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') = 'true' or next_attempt_at > now()",
+		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') is not distinct from 'true'",
 			unsettled: func(row map[string]any, _ identifierEffectSnapshot) bool {
 				published, has := row["published_at"]
 				payload, _ := row["payload"].(map[string]any)
@@ -2944,6 +2948,135 @@ func TestR4SettleWaitsForEachCheckStateMarkDue(t *testing.T) {
 		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
 			t.Errorf("%s owes no settle: %+v", name, got)
 		}
+	}
+}
+
+// TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict holds the events outbox rule's two
+// readings to one definition on a real events table: a published or pending event is settled, and
+// an event never tried, due again or backing off to a later attempt is not. The image check reads
+// each row as a window's snapshot holds it (row_to_json), at PostgreSQL's clock, and the wait a
+// window's end polls (r4UnsettledRows, r4SettleWait.settled), opened from an image read while the
+// event was still in flight, reads the row as it stands through the rule's settled SQL. Both must
+// give that verdict, or a window's end could find a row settled by its poll and open the wait
+// again until its bound. The wait polls coalesce((select settled ...), true), so a settled SQL
+// that is null for an event reads it settled: the control that adds a back-off clause fails on the
+// backed-off event alone where that clause is null-safe, and on the never-tried event too where
+// it is not.
+func TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict(t *testing.T) {
+	t.Parallel()
+	var rule r4SettleRule
+	for _, each := range r4SettleRules["events"] {
+		if each.worker == "outbox" {
+			rule = each
+		}
+	}
+	if rule.settled == "" || rule.unsettled == nil {
+		t.Fatal("the events table has no outbox settle rule")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the rule's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	for _, statement := range []string{
+		`create table events (id bigint primary key, published_at timestamptz, payload jsonb not null, next_attempt_at timestamptz)`,
+		`insert into events values
+			(1, now() - interval '1 second', '{}', null),
+			(2, null, '{"pending": true}', null),
+			(3, null, '{}', null),
+			(4, null, '{}', now() - interval '1 second'),
+			(5, null, '{}', now() + interval '1 minute')`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	events := map[string]struct {
+		name    string
+		settled bool
+	}{
+		"1": {"published", true},
+		"2": {"pending", true},
+		"3": {"never-tried", false},
+		"4": {"unpublished-due", false},
+		"5": {"backed-off", false},
+	}
+	rows, err := pool.Query(ctx, `select id::text, row_to_json(e)::text, now() from events e order by id`)
+	if err != nil {
+		t.Fatalf("read the events: %v", err)
+	}
+	images := map[string]map[string]any{}
+	var clock time.Time
+	for rows.Next() {
+		var id, text string
+		if err := rows.Scan(&id, &text, &clock); err != nil {
+			t.Fatalf("read an event: %v", err)
+		}
+		decoded, err := decodeStrictJSON([]byte(text))
+		image, ok := decoded.(map[string]any)
+		if err != nil || !ok {
+			t.Fatalf("decode event %s: %T %v", id, decoded, err)
+		}
+		images[id] = image
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the events: %v", err)
+	}
+	after := identifierEffectSnapshot{At: clock, Rows: map[string]identifierSnapshotTable{"events": {PrimaryKey: []string{"id"}}}}
+	waits := func(t *testing.T, image func(id string) map[string]any) map[string]r4SettleWait {
+		t.Helper()
+		var changed []r4TableRow
+		for _, id := range slices.Sorted(maps.Keys(events)) {
+			changed = append(changed, r4TableRow{Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": image(id)}})
+		}
+		out := map[string]r4SettleWait{}
+		for _, wait := range r4UnsettledRows(&identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"events": changed}}, after, 0) {
+			if !strings.HasSuffix(wait.name, "(outbox)") || len(wait.values) != 1 || !strings.Contains(wait.query, rule.settled) {
+				t.Fatalf("a wait that is not the outbox rule's own: %s %s %v", wait.name, wait.query, wait.values)
+			}
+			id, _ := wait.values[0].(string)
+			out[id] = wait
+		}
+		return out
+	}
+	opened := waits(t, func(id string) map[string]any { return images[id] })
+	var misread []string
+	for id, event := range events {
+		if _, waited := opened[id]; waited == event.settled {
+			misread = append(misread, event.name)
+		}
+	}
+	if len(misread) != 0 {
+		t.Fatalf("the image check must open a wait for each event in flight and for no other; it reads these otherwise: %v", misread)
+	}
+
+	inFlight := waits(t, func(id string) map[string]any {
+		return map[string]any{"id": json.Number(id), "published_at": nil, "payload": map[string]any{}, "next_attempt_at": nil}
+	})
+	if len(inFlight) != len(events) {
+		t.Fatalf("an image of each event in flight must open its wait: opened %d of %d", len(inFlight), len(events))
+	}
+	sqlDisagreements := func(t *testing.T, settled string) []string {
+		t.Helper()
+		var out []string
+		for id, wait := range inFlight {
+			wait.query = strings.Replace(wait.query, rule.settled, settled, 1)
+			if wait.settled(t, pool) != events[id].settled {
+				out = append(out, events[id].name)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := sqlDisagreements(t, rule.settled); len(got) != 0 {
+		t.Fatalf("the wait's settled SQL must read each event as its verdict; it reads these otherwise: %v", got)
+	}
+	if got := sqlDisagreements(t, rule.settled+" or coalesce(next_attempt_at > now(), false)"); !slices.Equal(got, []string{"backed-off"}) {
+		t.Fatalf("a settled SQL that reads a backed-off event settled must fail on that event alone, so this controls nothing: %v", got)
+	}
+	if got := sqlDisagreements(t, rule.settled+" or next_attempt_at > now()"); !slices.Equal(got, []string{"backed-off", "never-tried"}) {
+		t.Fatalf("a back-off clause that is null for a never-tried event must read it settled through the wait's coalesce as well: %v", got)
 	}
 }
 

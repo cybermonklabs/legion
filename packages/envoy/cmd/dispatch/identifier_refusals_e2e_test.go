@@ -4056,8 +4056,10 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		if !s.natsDisabled && hasEvents {
 			// The outbox (internal/dispatch/outbox/batch_read.go readBatchSQL) publishes every
 			// non-pending event that is fresh or due again, whatever its notify column. An event
-			// backing off until a later next_attempt_at is not in flight, and a case that makes
-			// one must not hang here; a retry inside a case window is reported by the snapshot diff.
+			// backing off until a later next_attempt_at is left out, so that a case that makes one
+			// does not hang this settle; a retry of it inside a later window is a write that window's
+			// snapshot diff reports as unexplained. An R4 window's end waits for such an event instead
+			// (r4SettleRules), since its poll is that window's only exit.
 			var unpublished int
 			if err := s.Pool.QueryRow(ctx, `
 				SELECT COUNT(*) FROM events

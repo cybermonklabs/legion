@@ -541,6 +541,17 @@ func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title s
 	return out.Key
 }
 
+// r4NativeStartProbeStack starts an ephemeral stack of input's build for one probe, with the
+// fixture sessions a role stack's start registers (startIdentifierRoleStackWith), so each request
+// the probe sends meets them as it would on a role stack. The caller stops it as the probe ends.
+func r4NativeStartProbeStack(t *testing.T, h *identifierRefusalsHarness, role string, input identifierRoleInput) *r4NativeEphemeralStack {
+	t.Helper()
+	eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{Role: role, Input: input, Rig: h.Rig})
+	eph.Stack.ensureListenerSession(t, idRefSharedAgentSess)
+	eph.Stack.ensureListenerSession(t, idRefBrokerSession)
+	return eph
+}
+
 type r4NativeOutputForm struct {
 	name      string
 	value     string
@@ -1512,7 +1523,8 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		obs r4Observation
 		log map[string]r4OutputsRequestLog
 	}
-	follow := func(s *identifierRoleStack, ask, sess, label string) (sent, []string) {
+	follow := func(t *testing.T, s *identifierRoleStack, ask, sess, label string) (sent, []string) {
+		t.Helper()
 		ans, observed, lines, log := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v1/asks/" + ask + "/followers/" + url.PathEscape(sess),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-" + label + "-" + strings.ToLower(s.Role)),
@@ -1545,7 +1557,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			caseID := "r4/outputs/successor-link/" + form.name
 			hasCR := r4NativeHoldsLoneCR(form.sess)
 			tokens := r4NativeLoneCRTokens("session_id", form.sess)
-			hOut, hLines := follow(head, hAsk, form.sess, "foll")
+			hOut, hLines := follow(t, head, hAsk, form.sess, "foll")
 			if hasCR {
 				// H refuses the lone CR itself, which no earlier build refuses: this answer and its
 				// line have no B counterpart, so they bind to H's own request.
@@ -1560,14 +1572,14 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			} else if got := hOut.ans.header.Get("Link"); got != filled(hAsk, form.sess) {
 				t.Errorf("H %s Link=%q, want %q", form.name, got, filled(hAsk, form.sess))
 			}
-			wOut, _ := follow(warn, wAsk, form.sess, "foll")
+			wOut, _ := follow(t, warn, wAsk, form.sess, "foll")
 			sides := []struct {
 				role, ask string
 				out       sent
 			}{{"W", wAsk, wOut}}
 			var bOut sent
 			if base != nil {
-				bOut, _ = follow(base, bAsk, form.sess, "foll")
+				bOut, _ = follow(t, base, bAsk, form.sess, "foll")
 				sides = append(sides, struct {
 					role, ask string
 					out       sent
@@ -1601,7 +1613,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			}
 			// The v1 refusal every build gives with this {session_id}: B fills its successor Link with
 			// the escaped value, H answers the route's unfilled one.
-			hRef, hRefLines := follow(head, malformedAsk, form.sess, "foll-ask-id")
+			hRef, hRefLines := follow(t, head, malformedAsk, form.sess, "foll-ask-id")
 			if code, _ := r4NativeJSONErrorField(t, hRef.ans.body); hRef.ans.status != http.StatusBadRequest || code != "ASK_ID_INPUT" {
 				t.Errorf("H %s malformed-ask refusal status=%d code=%q, want 400 ASK_ID_INPUT", form.name, hRef.ans.status, code)
 			}
@@ -1609,7 +1621,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 				t.Errorf("H %s malformed-ask refusal Link=%q, want exact unfilled %q", form.name, got, wantUnfilled)
 			}
 			r4NativeAssertNoLeakOnH(t, caseID+"/ask-id-refusal", hRef.ans.body, hRef.ans.header, hRefLines, tokens, nil)
-			wRef, _ := follow(warn, malformedAsk, form.sess, "foll-ask-id")
+			wRef, _ := follow(t, warn, malformedAsk, form.sess, "foll-ask-id")
 			unfilled := []r4PermittedTransform{
 				{RuleID: "D08", Location: r4HeaderLocation("foll", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: wantUnfilled},
 			}
@@ -1620,7 +1632,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 				r4OutputsLogControls(t, caseID+"/ask-id-refusal", wRef.log, hRef.log, wh.IDBinder)
 				return
 			}
-			bRef, _ := follow(base, malformedAsk, form.sess, "foll-ask-id")
+			bRef, _ := follow(t, base, malformedAsk, form.sess, "foll-ask-id")
 			if got := bRef.ans.header.Get("Link"); got != filled(malformedAsk, form.sess) {
 				t.Errorf("B %s malformed-ask refusal Link=%q, want %q", form.name, got, filled(malformedAsk, form.sess))
 			}
@@ -2453,8 +2465,13 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		obs            r4Observation
 	}
 
-	probe := func(t *testing.T, s *identifierRoleStack) fbObs {
+	// No pass ever settles the dead-letter and decide rows a probe seeds, so each role's probe runs
+	// on a stack of its own that ends with it, where no later case's settle waits on them.
+	probe := func(t *testing.T, role string, input identifierRoleInput) fbObs {
 		t.Helper()
+		eph := r4NativeStartProbeStack(t, h, role+"-d30", input)
+		defer eph.stop(t)
+		s := eph.Stack
 		issueKey := r4NativeCreateIssueForced(t, s, "D30 fallback destination")
 
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D30 fallback refused comment"})
@@ -2604,7 +2621,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			decideLine:     decideLine,
 			allLines:       lines,
 			obs: r4Observation{
-				Role: s.Role,
+				Role: role,
 				Logs: map[string][]r4LogEntry{
 					"fallback": {
 						{Attrs: map[string]any{"msg": rf["msg"], "destination": rf["destination"], "error": rf["error"]}},
@@ -2629,14 +2646,13 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		}
 	}
 
-	head := h.ensureHeadStack(t)
-	wOut := probe(t, r4NativeEnsureWarningStack(t, h))
+	wOut := probe(t, "W-r4", h.Inputs.Warning)
 	var bObs *r4Observation
 	if h.Inputs.Mode == idRefModeComplete {
-		bOut := probe(t, h.ensureBaseStack(t))
+		bOut := probe(t, "B", h.Inputs.Base)
 		bObs = &bOut.obs
 	}
-	hOut := probe(t, head)
+	hOut := probe(t, h.Inputs.Head.Role, h.Inputs.Head)
 
 	rf := parseSlogTextLine(hOut.refusedLine)
 	wf := parseSlogTextLine(hOut.withdrawnLine)
@@ -2976,13 +2992,6 @@ func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness)
 }
 
 func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeOutputForm) {
-	head := h.ensureHeadStack(t)
-	warn := r4NativeEnsureWarningStack(t, h)
-	var base *identifierRoleStack
-	if h.Inputs.Mode == idRefModeComplete {
-		base = h.ensureBaseStack(t)
-	}
-
 	holderID := form.value
 	roleName := "r4-d32-outbox-role-" + form.name
 
@@ -2994,8 +3003,14 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		obs        r4Observation
 	}
 
-	probe := func(t *testing.T, s *identifierRoleStack) obxObs {
+	// The role's holder has no session record, so the outbox retries the probe's event for ever; each
+	// role's probe runs on a stack of its own that ends with it, where no later case's window meets
+	// a retry.
+	probe := func(t *testing.T, role string, input identifierRoleInput) obxObs {
 		t.Helper()
+		eph := r4NativeStartProbeStack(t, h, role+"-d32", input)
+		defer eph.stop(t)
+		s := eph.Stack
 		issueKey := r4NativeCreateIssueForced(t, s, "D32 outbox holder")
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
 		rAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
@@ -3027,8 +3042,6 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 			t.Fatalf("%s D32 create comment status=%d", s.Role, cAns.status)
 		}
 
-		// The stack keeps retrying earlier forms' events, each logging its own waits line, so this
-		// form's line is the one naming this event and this form's role.
 		waitsFor := func(line string, eventID int64) bool {
 			f := parseSlogTextLine(line)
 			return f["msg"] == "dispatch outbox: event waits for its role's holder" &&
@@ -3090,7 +3103,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 			waitsLine:  waitsLine,
 			allLines:   lines,
 			obs: r4Observation{
-				Role: s.Role,
+				Role: role,
 				Logs: map[string][]r4LogEntry{
 					"holder": {
 						{Attrs: map[string]any{"msg": lf["msg"], "role": lf["role"], "holder": lf["holder"], "holder_state": lf["holder_state"]}},
@@ -3113,13 +3126,13 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		}
 	}
 
-	wOut := probe(t, warn)
+	wOut := probe(t, "W-r4", h.Inputs.Warning)
 	var bObs *r4Observation
-	if base != nil {
-		bOut := probe(t, base)
+	if h.Inputs.Mode == idRefModeComplete {
+		bOut := probe(t, "B", h.Inputs.Base)
 		bObs = &bOut.obs
 	}
-	hOut := probe(t, head)
+	hOut := probe(t, h.Inputs.Head.Role, h.Inputs.Head)
 
 	if form.hasLoneCR {
 		tokens := r4NativeLoneCRTokens("holder", holderID)
