@@ -908,7 +908,9 @@ judge() {
 # empty summary, so a merge group's run stays complete.
 keep_times() {
   local part_empty=()
-  [ -f "$legdir/empty-part" ] && part_empty=(--empty-part)
+  if [ -f "$legdir/empty-part" ]; then
+    part_empty=(--empty-part)
+  fi
   bash "$script_dir/test-times.sh" leg "$legdir/ordinary/verdict.json" "$RUNNER_TEMP/test-times-leg" "${part_empty[@]}"
 }
 

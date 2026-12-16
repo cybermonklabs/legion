@@ -59,30 +59,34 @@ keep() {
   printf '%s\n' "$3" > "$FIX/artifacts/$1/$2/test-times.json"
 }
 
-# selected <run> <legs> <read>: run <run>'s ci-targets holds a selection.json of <legs> legs of
-# test-arm64 and test-times-read.json <read>.
+# selected <run> <read> <leg>...: run <run>'s ci-targets holds test-times-read.json <read> and a
+# selection.json naming each <leg> (<job>-<number>, as targets writes it).
 selected() {
-  mkdir -p "$FIX/artifacts/$1/ci-targets"
-  jq -n --argjson n "$2" '{legs: {"test-arm64": ([range(1; $n + 1) | {key: tostring, value: {}}] | from_entries)}}' \
-    > "$FIX/artifacts/$1/ci-targets/selection.json"
-  printf '%s\n' "$3" > "$FIX/artifacts/$1/ci-targets/test-times-read.json"
+  local run=$1 read=$2
+  shift 2
+  mkdir -p "$FIX/artifacts/$run/ci-targets"
+  printf '%s\n' "$@" | jq -R . | jq -s '{legs: (reduce .[] as $leg ({};
+    ($leg | capture("^(?<job>.*)-(?<n>[0-9]+)$")) as $m | .[$m.job] += {($m.n): {}}))}' \
+    > "$FIX/artifacts/$run/ci-targets/selection.json"
+  printf '%s\n' "$read" > "$FIX/artifacts/$run/ci-targets/test-times-read.json"
 }
 
-# fixture <name>: merge group runs 300 (complete, two legs) and 200 (complete), and scheduled runs
-# 350 (one of its two legs kept none) and 100. GitHub starts a merge_group run of its own queue
-# alone and a scheduled run of the default branch alone, so no run of either event is a fork's.
+# fixture <name>: merge group runs 300 (complete, an arm64 and a browser leg) and 200 (complete),
+# and scheduled runs 350 (one of its two legs kept none) and 100. GitHub starts a merge_group run
+# of its own queue alone and a scheduled run of the default branch alone, so neither is a fork's.
 fixture() {
   FIX="$work/fix.$1"
   rm -rf "$FIX"
   mkdir -p "$FIX/artifacts"
   printf '{"workflow_runs": [{"id": 300}, {"id": 200}]}\n' > "$FIX/runs-merge_group.json"
   printf '{"workflow_runs": [{"id": 350}, {"id": 100}]}\n' > "$FIX/runs-schedule.json"
-  selected 350 2 '{"targets": {}}'
+  selected 350 '{"targets": {}}' test-arm64-1 test-arm64-2
   keep 350 test-times-test-arm64-1 '{"targets": {"//new:test": {"uncached_seconds": 9}}}'
-  selected 300 2 '{"targets": {"//old:test": {"uncached_seconds": 40}, "//kept:test": {"uncached_seconds": 7}}}'
+  selected 300 '{"targets": {"//old:test": {"uncached_seconds": 40}, "//kept:test": {"uncached_seconds": 7}}}' \
+    test-arm64-1 test-browser-1
   keep 300 test-times-test-arm64-1 '{"targets": {"//old:test": {"uncached_seconds": 30}}}'
   keep 300 test-times-test-browser-1 '{"targets": {"//web:test": {"uncached_seconds": 300}}}'
-  selected 200 1 '{"targets": {}}'
+  selected 200 '{"targets": {}}' test-arm64-1
   keep 200 test-times-test-arm64-1 '{"targets": {"//older:test": {"uncached_seconds": 5}}}'
   : > "$FIX/calls"
 }
@@ -122,7 +126,8 @@ check "reads merge group run 300, not scheduled run 350, which lacks a leg" \
 check "overlays the previous rows with the legs'" \
   "$(is "$(jq -c '.targets' "$work/got/test-times.json")" \
     '{"//old:test":{"uncached_seconds":30},"//kept:test":{"uncached_seconds":7},"//web:test":{"uncached_seconds":300}}')"
-check "names nothing" "$(is "$out" "")"
+check "names the newer run it passed over" \
+  "$(contains "$out" "::notice::test times: newer runs passed over: run 350 kept no test times for its leg(s) test-arm64-2")"
 
 echo "case: fetch passes over a run with a summary that is no table"
 fixture not-table
@@ -144,7 +149,8 @@ check "and, with no other run to read, names why" "$(contains "$out" "run 300 ke
 
 echo "case: a run's own selection carries rows forward"
 fixture carry
-selected 300 2 '{"targets": {"//old:test": {"uncached_seconds": 40}, "//kept:test": {"uncached_seconds": 7}, "//web:test": {"uncached_seconds": 1}}}'
+selected 300 '{"targets": {"//old:test": {"uncached_seconds": 40}, "//kept:test": {"uncached_seconds": 7}, "//web:test": {"uncached_seconds": 1}}}' \
+  test-arm64-1 test-browser-1
 rm -rf "$work/got"
 times fetch "$work/got"
 check "a leg's measurement replaces the row it read, and the rows no leg measured stay" \
@@ -166,6 +172,6 @@ for why in "list:the runs of ci.yaml could not be listed" \
   check "writes no table and no run" "$(is "$(find "$work/got" -type f | wc -l)" 0)"
   check "names why in a notice" "$(contains "$out" "::notice::test times: ${why#*:}")"
 done
-check "names the run that lacked a leg" "$(contains "$out" "run 350 kept 1 of its 2 legs' test times")"
+check "names the run that lacked a leg" "$(contains "$out" "run 350 kept no test times for its leg(s) test-arm64-2")"
 
 summary "test-times.sh"

@@ -93,7 +93,7 @@ base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
 cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
-  "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/"
+  "$script_dir/fetch-depth-if-shallow.sh" "$script_dir/test-times.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
@@ -857,6 +857,8 @@ check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS
 check "verdict asks the reader about exactly the part" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
+check "keeps a summary of the times its tests ran, for the next selection" \
+  "$(is "$(jq -c 'has("targets")' "$temp/test-times-leg/test-times.json")" true)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
 
 new_case "the ordinary run reports predicted and actual test work and wall time"

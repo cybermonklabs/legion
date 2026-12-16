@@ -30,28 +30,38 @@ CANDIDATES=10
 notice() { echo "::notice::test times: $*" >&2; }
 
 # summary <run> <dir>: run <run>'s summary into <dir>/test-times.json. Returns 1, saying why on
-# stderr, where it kept no selection or not every leg's test times, or one cannot be read.
+# stderr, where it kept no selection, or no summary of a leg its selection names, or one that
+# cannot be read. Each leg is matched by its own identity, <job>-<leg>, so one leg's summary
+# cannot stand in for another's.
 summary() {
-  local run=$1 dir=$2 download legs kept status=1
+  local run=$1 dir=$2 download legs leg missing files status=1
   download=$(mktemp -d)
   while :; do
     if ! gh run download "$run" -R "$repo" -n ci-targets -p 'test-times-*' -D "$download" > /dev/null 2>&1; then
       echo "run $run kept no selection" >&2
       break
     fi
-    if ! legs=$(jq -er '.legs | [.[] | length] | add | numbers' "$download/ci-targets/selection.json" 2> /dev/null) ||
+    if ! legs=$(jq -er '.legs | to_entries | map(.key as $job | .value | keys[] | "\($job)-\(.)") | sort | .[]' \
+      "$download/ci-targets/selection.json" 2> /dev/null) || [ -z "$legs" ] ||
       [ ! -f "$download/ci-targets/test-times-read.json" ]; then
       echo "run $run kept no selection with the times it read" >&2
       break
     fi
-    kept=$(find "$download" -mindepth 1 -maxdepth 1 -type d -name 'test-times-test-*' | wc -l)
-    if [ "$kept" -ne "$legs" ]; then
-      echo "run $run kept $kept of its $legs legs' test times" >&2
+    missing=""
+    files=("$download/ci-targets/test-times-read.json")
+    while read -r leg; do
+      if [ -f "$download/test-times-$leg/test-times.json" ]; then
+        files+=("$download/test-times-$leg/test-times.json")
+      else
+        missing+="$leg "
+      fi
+    done <<< "$legs"
+    if [ -n "$missing" ]; then
+      echo "run $run kept no test times for its leg(s) ${missing% }" >&2
       break
     fi
     if ! jq -s 'if all(.[]; (.targets | type) == "object") then {targets: (map(.targets) | add)} else error("no targets") end' \
-      "$download/ci-targets/test-times-read.json" "$download"/test-times-test-*/test-times.json \
-      > "$dir/test-times.json" 2> /dev/null; then
+      "${files[@]}" > "$dir/test-times.json" 2> /dev/null; then
       echo "run $run kept test times that are no table" >&2
       break
     fi
@@ -79,13 +89,18 @@ fetch() {
   fi
   for run in $runs; do
     if summary "$run" "$dir" 2>> "$why"; then
+      # Every newer run this passed over is named: a run whose summary is incomplete, or
+      # unreadable, is a run whose measurements this selection does not have.
+      [ -s "$why" ] && notice "newer runs passed over: $(paste -sd '; ' "$why")"
       printf '%s\n' "$run" > "$dir/run"
+      rm -f "$why"
       return 0
     fi
   done
   rm -f "$dir/test-times.json"
   notice "no completed merge group or scheduled run of main kept every leg's test times$(
-    [ -s "$why" ] && printf ' (%s)' "$(paste -sd ';' "$why")"); each selected test runs at its estimate"
+    [ -s "$why" ] && printf ' (%s)' "$(paste -sd '; ' "$why")"); each selected test runs at its estimate"
+  rm -f "$why"
 }
 
 leg() {
