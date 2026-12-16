@@ -1,6 +1,8 @@
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_CAPABILITIES_HEADER,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -62,8 +64,8 @@ declare global {
 // nothing: a 404 from a process older than the route (one of the two during a roll), a 401, a 5xx,
 // and a network failure, which rejects and which the caller swallows. A page that names no entry
 // chunk offers nothing either: the build ID it falls back to (`runningBuild`) is never a live entry
-// path, so under `bun run dev` every focus would offer a reload. The check names the page's build,
-// as every request of the page does (`DispatchApiClient.answered`).
+// path, so under `bun run dev` every focus would offer a reload. The check names the page's build
+// and what its code can do, as every request of the page does (`DispatchApiClient.answered`).
 //
 // The request is held to the read deadline, its body included, so a check Dispatch never answers
 // gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
@@ -71,7 +73,10 @@ async function deploymentChanged(): Promise<boolean> {
   const running = runningBuild();
   const response = await fetch(DASHBOARD_BUILDS_PATH, {
     cache: "no-store",
-    ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
+    headers: {
+      ...(running === "" ? {} : { [DISPATCH_WEB_BUILD_HEADER]: running }),
+      [DISPATCH_WEB_CAPABILITIES_HEADER]: WEB_CAPABILITY_DOCUMENT_DELETE,
+    },
     signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
   });
   if (response.status !== 200) {

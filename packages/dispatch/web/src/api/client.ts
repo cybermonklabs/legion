@@ -35,6 +35,8 @@ import {
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_CAPABILITIES_HEADER,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
@@ -1353,7 +1355,9 @@ export class DispatchApiClient {
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
     // sends it, and no other client's bytes change. It also names the page's build, which
     // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
+    // none. And it names what the page's code can do, with a build or without: Dispatch reads a
+    // page that names its build and not `document-delete` as an earlier page, whose writes to a
+    // document deleted since it refuses.
     const build = runningBuild();
     const sent = {
       credentials: "same-origin",
@@ -1362,6 +1366,7 @@ export class DispatchApiClient {
         ...new Headers(init.headers),
         ["Dispatch-Trees", "1"],
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
+        [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITY_DOCUMENT_DELETE],
       ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {

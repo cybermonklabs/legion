@@ -70,8 +70,10 @@ class OpenSocket extends EventTarget {
 // The server reads the page's schema when it accepts the socket, from the query, and again when
 // the provider authenticates, from the token. A server that predates `schema_creatable` ignores
 // that query parameter and compares the whole token with its own version, so the token stays the
-// version alone: any other token would make every socket of that server read-only.
-test("a connection presents its schema version and creatable version, and its version as its token", async () => {
+// version alone: any other token would make every socket of that server read-only. The query also
+// names what the page's code can do, with a count of deletes or without: a socket that names no
+// capability is an earlier page's, which the server refuses at a count above 0.
+test("a connection presents its schema version, its creatable version and its capabilities, and its version as its token", async () => {
   const artifact = artifactId();
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = OpenSocket as unknown as typeof WebSocket;
@@ -96,6 +98,7 @@ test("a connection presents its schema version and creatable version, and its ve
     const query = new URL(socket.url).searchParams;
     expect(query.get("schema_version")).toBe("2");
     expect(query.get("schema_creatable")).toBe("1");
+    expect(query.get("web_capabilities")).toBe("document-delete");
     // A Hocuspocus Auth message (2) carrying a Token (0).
     const token = frame(artifact, [2, 0], varBytes(new TextEncoder().encode("2")));
     await waitFor(() => expect(socket.sent).toContainEqual(token));

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch's page names what its code can do on every request it makes, the deployment check
+  included, as `Dispatch-Web-Capabilities: document-delete`, and on its live socket and every
+  document socket as the query parameter `web_capabilities=document-delete`, also where the page
+  names no build. A server tells this page by it from a page of an earlier build, whose write of
+  document text to a document deleted since it refuses with `409 EARLIER_PAGE_REFUSED`.
+time: 2026-12-16T00:44:57Z
+custom:
+    Issue: INFRA-9179

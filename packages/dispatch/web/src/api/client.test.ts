@@ -216,9 +216,11 @@ test("a request aborted during a no-route wait rejects at once with the abort an
 });
 
 // Every request the page makes names its build, so Dispatch's request log tells the requests of
-// a tab of one build from another's: a read, a write, a write answered with no route and sent
-// again, and an upload, which goes through the upload transport rather than fetch.
-test("every request names the page's entry chunk in Dispatch-Web-Build", async () => {
+// a tab of one build from another's, and names what its code can do, so Dispatch tells this page
+// from an earlier one, which it keeps from a deleted document: a read, a write, a write answered
+// with no route and sent again, and an upload, which goes through the upload transport rather
+// than fetch.
+test("every request names the page's entry chunk in Dispatch-Web-Build and document-delete in Dispatch-Web-Capabilities", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
@@ -243,14 +245,15 @@ test("every request names the page's entry chunk in Dispatch-Web-Build", async (
       { key: "upload-1" }
     );
     expect(
-      [...stub.requests.map((request) => request.init), ...uploads].map((init) =>
-        new Headers(init?.headers).get("Dispatch-Web-Build")
-      )
+      [...stub.requests.map((request) => request.init), ...uploads].map((init) => {
+        const headers = new Headers(init?.headers);
+        return [headers.get("Dispatch-Web-Build"), headers.get("Dispatch-Web-Capabilities")];
+      })
     ).toEqual([
-      "/assets/index-current.js",
-      "/assets/index-current.js",
-      "/assets/index-current.js",
-      "/assets/index-current.js",
+      ["/assets/index-current.js", "document-delete"],
+      ["/assets/index-current.js", "document-delete"],
+      ["/assets/index-current.js", "document-delete"],
+      ["/assets/index-current.js", "document-delete"],
     ]);
   } finally {
     script.remove();
@@ -258,11 +261,14 @@ test("every request names the page's entry chunk in Dispatch-Web-Build", async (
 });
 
 // A page that names no entry chunk and has no build id - bun's test runner defines none - names no
-// build, rather than an empty one.
-test("a page with no build names none", async () => {
+// build, rather than an empty one. What its code can do does not depend on its build, so it still
+// names that.
+test("a page with no build names none, and still names its capabilities", async () => {
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
   ]);
   await createApiClient(stub.fetch).whoAmI();
-  expect(new Headers(stub.requests[0]?.init?.headers).get("Dispatch-Web-Build")).toBeNull();
+  const headers = new Headers(stub.requests[0]?.init?.headers);
+  expect(headers.get("Dispatch-Web-Build")).toBeNull();
+  expect(headers.get("Dispatch-Web-Capabilities")).toBe("document-delete");
 });

@@ -10,7 +10,11 @@
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
-import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
+import {
+  DOCUMENT_DELETED_CLOSE_CODE,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
+} from "@legion/contracts/dispatch-api-limits";
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
@@ -154,9 +158,11 @@ export function createDocumentConnection({
     }
   };
   // The server decides admission from these when it accepts the socket. A server that predates
-  // `schema_creatable` ignores that parameter, and one that predates `delete_count` ignores
-  // that one. The count is left out, not sent as a word, when the read that opened this
-  // connection answered none: the server then admits the socket as it did before the parameter.
+  // `schema_creatable` ignores that parameter, and one that predates `delete_count` or
+  // `web_capabilities` ignores those. The count is left out, not sent as a word, when the read
+  // that opened this connection answered none, as only a server of the build before the count
+  // answers. The capability goes with every socket, with a count or without: a server that reads
+  // it takes a socket without it for an earlier page's, which it refuses at a count above 0.
   const websocket = new HocuspocusProviderWebsocket({
     WebSocketPolyfill,
     connect: false,
@@ -164,6 +170,7 @@ export function createDocumentConnection({
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
+      [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
     },
     url,
   });

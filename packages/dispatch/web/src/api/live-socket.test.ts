@@ -200,8 +200,12 @@ test("the snapshot is written with setQueryData and resolves the first load", as
   const { observer, unsubscribe } = observe();
   try {
     const { socket, sub } = await opened();
+    // A page with no build - bun's test runner defines none - names none, and still names what its
+    // code can do.
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    expect(socket.url).toBe(`${protocol}//${window.location.host}/ws/live`);
+    expect(socket.url).toBe(
+      `${protocol}//${window.location.host}/ws/live?web_capabilities=document-delete`
+    );
     expect(socket.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
 
     socket.receive(snapshot(sub));
@@ -990,14 +994,16 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
 });
 
 // A browser sets no header on a websocket, so the socket names the page's build in its address,
-// which is how Dispatch tells a socket of one build from another's.
-test("the socket names the page's entry chunk in its address", async () => {
+// which is how Dispatch tells a socket of one build from another's, and what the page's code can
+// do, which is how Dispatch tells it from an earlier page's.
+test("the socket names the page's entry chunk and its capabilities in its address", async () => {
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);
   try {
     const address = new URL(sockets.latest().url);
     expect(address.pathname).toBe("/ws/live");
     expect(address.searchParams.get("web_build")).toBe("/assets/index-current.js");
+    expect(address.searchParams.get("web_capabilities")).toBe("document-delete");
   } finally {
     stop();
     script.remove();

@@ -530,7 +530,10 @@ test("shows a reloadable update notice when one build other than the tab's is li
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+      headers: {
+        "Dispatch-Web-Build": "/assets/index-current.js",
+        "Dispatch-Web-Capabilities": "document-delete",
+      },
       signal: expect.any(AbortSignal),
     });
 
@@ -1157,7 +1160,10 @@ for (const [when, builds] of noNotice) {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
         cache: "no-store",
-        headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+        headers: {
+          "Dispatch-Web-Build": "/assets/index-current.js",
+          "Dispatch-Web-Capabilities": "document-delete",
+        },
         signal: expect.any(AbortSignal),
       });
     } finally {
@@ -1194,7 +1200,10 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     ).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "dev-build" },
+      headers: {
+        "Dispatch-Web-Build": "dev-build",
+        "Dispatch-Web-Capabilities": "document-delete",
+      },
       signal: expect.any(AbortSignal),
     });
   } finally {
@@ -1203,6 +1212,36 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     devScript.remove();
     view.unmount();
     Reflect.deleteProperty(globals, "__DISPATCH_BUILD__");
+  }
+});
+
+// What the page's code can do does not depend on its build, so a page with neither an entry chunk
+// nor a build id - bun's test runner defines none - names that on its check all the same.
+test("the check of a page with no build names its capabilities and no build", async () => {
+  jest.useFakeTimers();
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering({
+      status: 200,
+      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+    })
+  );
+  const view = render(<DeploymentResilience />);
+
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await settleCheck();
+
+    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      cache: "no-store",
+      headers: { "Dispatch-Web-Capabilities": "document-delete" },
+      signal: expect.any(AbortSignal),
+    });
+  } finally {
+    realClock();
+    fetch.mockRestore();
+    view.unmount();
   }
 });
 
