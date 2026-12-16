@@ -387,15 +387,16 @@ const clipAnswered = new WeakMap<
 const unreportedAnswered = new WeakSet<InboxOpenRenewal>();
 
 /** The element that takes over a tagged element's words takes its tag, as a code block's coloured
- *  copy does and as a GitHub snippet's lines do in place of their link's paragraph, and back. It
- *  is tracked as the element was: the last release removes that tag too, and a later open of the
- *  same result never counts a target that already painted under an earlier open. The element it
- *  took over loses its tag: one still on the page, as a tight list item around a snippet is, no
- *  longer draws those words, so Chromium would make no entry for it while the open waited on it;
- *  and one put back after the open has ended must time nothing. One put back while the open waits,
- *  in the body `returnedIn`, may hold a paint the watch took under this tag before it gave the
- *  words up, and Chromium makes one entry for a box: so that body is renewed, which hands the
- *  words to a fresh element. */
+ *  copy does and as a GitHub snippet's lines do in place of their link's paragraph. It is tracked
+ *  as the element was: the last release removes that tag too, and a later open of the same result
+ *  never counts a target that already painted under an earlier open. The element it took over
+ *  loses its tag: one still on the page, as a tight list item around a snippet is, no longer draws
+ *  those words, so Chromium would make no entry for it while the open waited on it. Words handed
+ *  back to an element of the body `returnedIn`, as a withdrawn snippet hands them back to its
+ *  paragraph, take no tag there: that element may hold a paint the watch took under the tag before
+ *  it gave the words up, and Chromium makes one entry for a box. While the open waits, that body is
+ *  renewed instead, which hands the words to a fresh element; a body that left the open's scope,
+ *  and so dropped its tag, takes none. */
 export function continueInboxOpenTarget(
   element: HTMLElement,
   next: HTMLElement,
@@ -404,12 +405,15 @@ export function continueInboxOpenTarget(
   if (!tagged.delete(element)) return;
   const identifier = element.getAttribute("elementtiming");
   element.removeAttribute("elementtiming");
+  if (returnedIn !== undefined) {
+    if (identifier !== null) renewInboxOpenBodies([returnedIn]);
+    return;
+  }
   if (identifier !== null) next.setAttribute("elementtiming", identifier);
   tagged.add(next);
   holders.set(next, holders.get(element) ?? element);
   // A frame painted before `next` took the words says nothing of its paint.
   renewedAt.set(next, performance.now());
-  if (returnedIn !== undefined) renewInboxOpenBodies([returnedIn]);
 }
 
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {

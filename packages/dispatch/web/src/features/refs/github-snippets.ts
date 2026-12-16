@@ -517,14 +517,16 @@ function withdrawFigure(figure: HTMLElement, source: HTMLElement, continued?: Wo
  * every other paragraph, and one whose link has no snippet, as it was. A paragraph of its own is
  * replaced by the figure, which carries a copy of a task item's box first in its header; in a tight
  * list item, which holds the paragraph's words itself, the link alone is, with the emphasis it is
- * drawn in (`outer`), so the item, its box and the list around it stay as they were. Each figure
- * is a drawing of what it replaced (`drawnSources`), so a repaint that keeps that keeps the figure,
- * and its lines are coloured as a code block of the file's language is. `request` is
- * `requestGitHubSnippet`, which a test names a stand-in for. A caller that holds the element that
- * draws a paragraph's words by identity follows it through `continued`: from the paragraph's
- * holder to the figure's lines as the figure is drawn, from those lines to their coloured clone,
- * and back to the holder, from the lines or a group of the header, as the figure is withdrawn.
- * Answers the cancel of every answer and colouring still owed.
+ * drawn in (`outer`), so the item, its box and the list around it stay as they were. What the
+ * figure replaces is found when the answer comes, so the figure stands where the paragraph is
+ * then, though a renewal for an Inbox open moved the paragraph's words into a fresh holder
+ * meanwhile. Each figure is a drawing of what it replaced (`drawnSources`), so a repaint that
+ * keeps that keeps the figure, and its lines are coloured as a code block of the file's language
+ * is. `request` is `requestGitHubSnippet`, which a test names a stand-in for. A caller that holds
+ * the element that draws a paragraph's words by identity follows it through `continued`: from the
+ * paragraph's holder to the figure's lines as the figure is drawn, from those lines to their
+ * coloured clone, and back to the holder, from the lines or a group of the header, as the figure
+ * is withdrawn. Answers the cancel of every answer and colouring still owed.
  */
 export function drawGitHubSnippets(
   root: HTMLElement,
@@ -540,29 +542,34 @@ export function drawGitHubSnippets(
   for (const holder of root.querySelectorAll(PARAGRAPH_HOLDERS)) {
     const standalone = standaloneGitHubLineLink(holder);
     if (standalone === undefined) continue;
-    const { box, href, link } = standalone;
-    const replaced: HTMLElement = holder.nodeName === "P" ? standalone.holder : standalone.outer;
+    const { box, href, link, outer } = standalone;
+    const paragraph = holder.nodeName === "P";
     let figure: HTMLElement | undefined;
+    let replaced: HTMLElement | undefined;
     let stopHighlighting: (() => void) | undefined;
     cancels.push(
       request(link, (snippet) => {
         if (snippet === null) {
           stopHighlighting?.();
-          if (figure !== undefined && root.contains(figure)) {
+          if (figure !== undefined && replaced !== undefined && root.contains(figure)) {
             withdrawFigure(figure, replaced, continued);
           }
           figure = undefined;
           return;
         }
-        if (!root.contains(replaced)) return;
+        // A renewal moves the paragraph's nodes into its fresh holder rather than copying them, so
+        // the link's parent is what holds the paragraph now.
+        const current = outer.parentElement;
+        if (current === null || !root.contains(current)) return;
+        replaced = paragraph ? current : outer;
         figure = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
-        if (replaced === holder && box !== undefined) {
+        if (paragraph && box !== undefined) {
           figure.querySelector("figcaption")?.prepend(box.cloneNode(true));
         }
         drawnSources.set(figure, replaced);
         replaced.replaceWith(figure);
         const lines = figure.querySelector<HTMLElement>("pre");
-        if (lines !== null) continued?.(standalone.holder, lines);
+        if (lines !== null) continued?.(current, lines);
         stopHighlighting = drawCodeHighlights(figure, continued);
       })
     );
