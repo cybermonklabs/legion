@@ -44,10 +44,7 @@ import (
 // An address that decodes to nothing, a node of
 // another issue or of none, and a node who may not see (the kind's predicate, which refs.Node
 // binds) all answer one 404 NOT_FOUND (nodeNotFound), the same words for each, so the answer says
-// nothing of whether such a node exists. An issue no row holds stands over no node, so under such
-// a key the address is answered that 404 and is not read at all (issueHeld): a request for an issue
-// its caller may not see runs under a key no row holds (serveAsAbsent), and must read no node of
-// that issue an address in its path or its body names.
+// nothing of whether such a node exists.
 //
 // A block of a document whose block index is owed is read as documentBlockNode reads it: the node
 // of a decision or a reading the store holds and the caller may see (refs.OwedBlockNode), or 409
@@ -55,15 +52,6 @@ import (
 // under key. A block the caller may not see, of such a document, answers that 409 as a block id the
 // document does not hold answers it, so the owed path keeps refs.Node's rule too.
 func FindNodeUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
-	held, err := issueHeld(ctx, q, key)
-	if err != nil || !held {
-		return model.GraphNode{}, cmp.Or(err, nodeNotFound(key, id))
-	}
-	return findNodeUnderHeldIssue(ctx, q, who, key, id)
-}
-
-// findNodeUnderHeldIssue is FindNodeUnderIssue for an issue key a row holds.
-func findNodeUnderHeldIssue(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
 	ctx = refs.WithResultNodes(ctx)
 	kind, address, ok := decodeNodeAddress(id)
 	if !ok {
