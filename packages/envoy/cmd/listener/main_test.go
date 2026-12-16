@@ -5191,38 +5191,57 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 }
 
 // TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing is the shutdown that cancels the monitor
-// while a probe is reading: the tick's own probe, or the probe right after a rebuild. What the
-// probe answers once the shutdown has begun is not the listener's health: the shutdown cuts the
-// probe's reads, which run under the monitor's context, and goes on to stop the caches' watchers
+// during a tick's work: during the tick's own probe, during a rebuild that the cancel cuts short
+// with no error, or during the probe right after a rebuild. A rebuild can return no error after
+// the cancel because its durable check reads a read the cancel cut as success (durableProbe).
+// What the monitor reads once the shutdown has begun is not the listener's health: the shutdown
+// cuts the reads, which run under the monitor's context, and goes on to stop the caches' watchers
 // and drain the connection once its wait for the monitor runs out. So the monitor returns without
-// logging the failure, counting it or terminating, as it does for a rebuild the shutdown cut. The
-// threshold is one, so a counted failure would terminate; each row allows only the lines the
-// monitor wrote before the cancel.
+// probing again, logging the result, counting it or terminating, as it does for a rebuild the
+// shutdown cut with an error. The threshold is one, so a counted failure would terminate; each
+// row allows only the lines the monitor wrote before the cancel, and names the probes it runs.
 func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 	t.Parallel()
 	stuck := errors.New("interest watcher stopped")
 	for _, row := range []struct {
 		name string
-		// probe is the monitor's probe; cancel is the shutdown.
-		probe func(ctx context.Context, cancel func(), call int32) error
-		// rebuild is the monitor's rebuild, nil for none.
+		// probe is the monitor's probe, given the shutdown and its own 1-based number.
+		probe func(cancel func(), call int32) error
+		// rebuild is the monitor's rebuild, given the shutdown; nil for none.
 		rebuild func(cancel func()) func() error
+		probes  int32
 		allowed []string
 	}{
 		{
 			name: "the tick's probe",
-			probe: func(ctx context.Context, cancel func(), _ int32) error {
+			probe: func(cancel func(), _ int32) error {
 				cancel()
 				return stuck
 			},
 			rebuild: func(func()) func() error { return nil },
+			probes:  1,
 		},
 		{
-			name:  "the probe after a rebuild",
-			probe: func(context.Context, func(), int32) error { return stuck },
+			name:  "a rebuild the shutdown cut short with no error",
+			probe: func(func(), int32) error { return stuck },
 			rebuild: func(cancel func()) func() error {
 				return func() error { cancel(); return nil }
 			},
+			probes:  1,
+			allowed: []string{"self-health probe failed"},
+		},
+		{
+			name: "the probe after a rebuild",
+			probe: func(cancel func(), call int32) error {
+				if call == 2 {
+					cancel()
+				}
+				return stuck
+			},
+			rebuild: func(func()) func() error {
+				return func() error { return nil }
+			},
+			probes:  2,
 			allowed: []string{"self-health probe failed", "self-health rebuild started"},
 		},
 	} {
@@ -5237,7 +5256,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 				go func() {
 					defer close(done)
 					runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
-						func() error { return row.probe(ctx, cancel, calls.Add(1)) },
+						func() error { return row.probe(cancel, calls.Add(1)) },
 						func(error) bool { return true },
 						func() bool { return true },
 						row.rebuild(cancel),
@@ -5247,6 +5266,9 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 					)
 				}()
 				testwait.Receive(t, "the monitor to return after the shutdown cut its probe", done)
+				if got := calls.Load(); got != row.probes {
+					t.Fatalf("probes = %d, want %d: the monitor probed after the shutdown began", got, row.probes)
+				}
 				if got := terminates.Load(); got != 0 {
 					t.Fatalf("terminate calls = %d, want 0: a shutdown is not a failure to restart from", got)
 				}
@@ -5278,7 +5300,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 // two, so a second probe would terminate.
 //
 // Control: take the tick without reading the monitor's context, and about half of the trials
-// probe again after the stop and terminate.
+// probe again after the stop.
 func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -5287,7 +5309,6 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 		probedAfterStop, terminatedAfterStop := 0, 0
 		for range trials {
 			ctx, cancel := context.WithCancel(context.Background())
-			var logs logtest.Buffer
 			var probes, checks, terminates atomic.Int32
 			held, release := make(chan struct{}), make(chan struct{})
 			connected := func() bool {
@@ -5300,7 +5321,7 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", &logs),
+				runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", io.Discard),
 					func() error { probes.Add(1); return stuck },
 					func(error) bool { return true },
 					connected,

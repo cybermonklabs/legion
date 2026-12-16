@@ -656,6 +656,10 @@ func runSelfHealthMonitor(
 						return
 					}
 					logger.Error("self-health rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", rebuildErr.Error()))
+				} else if ctx.Err() != nil {
+					// The rebuild's durable check reads a read the cancel cut as success
+					// (durableProbe), so a cut rebuild can return no error either.
+					return
 				} else {
 					logger.Info("self-health rebuild started", slog.Int("consecutive", terminalFailures))
 					// Whatever this probe reads, transient or terminal, the count keeps its
