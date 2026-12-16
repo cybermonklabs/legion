@@ -303,7 +303,7 @@ func ConflictNotice(pr *PullRequest) string {
 // without moving the issue out of its phase: it asks the agent of the
 // task's implementation step (workflow's implementationAgent: the implementer of the default
 // steps), or in merging the merger, to merge Base
-// forward onto Head in the issue workspace and push (MergeForwardAsk), and tells the worker of the
+// forward onto Head in the task's working copy and push its branch (MergeForwardAsk), and tells the worker of the
 // phase the issue stays in, where that is another role, to stop writing that workspace while the
 // merge runs (MergeForwardHold). Once a new head lands it tells that worker so
 // (MergeForwardLanded). Where the merger is asked for a head the agent of the implementation step
@@ -409,8 +409,8 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 //
 // The ask names the pull request, the head, the base and the phase the issue stays in, gives why
 // the daemon acted, and tells the role asked (the agent of the task's implementation step, or in
-// merging the merger) to merge the base forward in the issue workspace every role of the issue
-// shares, as its role's text says for a forward merge, and to push the issue branch, with no
+// merging the merger) to merge the base forward in the task's working copy, the directory the
+// task's `Working copy:` line names, as its role's text says for a forward merge, and to push the task's branch, with no
 // handoff and no completion for the merge. Where the record holds that ask as made at the asked
 // agent's own step, in the phase the row names (implementing on today's steps), it also says that
 // the agent's own assignment there and its completion stand: the act starts no phase entry there.

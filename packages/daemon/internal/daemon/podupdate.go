@@ -6190,12 +6190,12 @@ func roundOpenedFor(reasons string) string {
 // true, its disk is a kept volume that is still there and holds what the roles did not push. The
 // issue's spec requires this message. Another agent reads it, so it follows ASD-STE100.
 //
-// Where the issue's record has left the repository the round's pod was built from, "its issue
+// Where the issue's record has left the repository the round's pod was built from, "its task's
 // branch at origin" would send a role to the wrong place, whatever the disk and whatever drift
-// opened the round: every push a role made before the pod went is on the issue branch of the
+// opened the round: every push a role made before the pod went is on its task's branch in the
 // repository the pod was built from, and the new pod's origin is the one the issue's record holds
 // now. So where moved is a move (roundMove), the last sentence names both repositories and sends
-// a role to the old one's issue branch (pushedWorkMessage), and what it says of a kept volume
+// a role to its task's branch in the old one (pushedWorkMessage), and what it says of a kept volume
 // names the old repository's workspace (keptDiskMessage). Where the record could not be read
 // (repositoryMove.unread), the same sentences name the pod's repository and say that the daemon
 // does not know the new pod's origin.
@@ -6214,13 +6214,13 @@ The daemon starts each role again, in the same session, on a new pod. %s`,
 }
 
 // pushedWorkMessage is the sentence of a message of a round (podWentMessage, workspaceTakenMessage)
-// that says where each role reads the work that it pushed, which is its issue branch
+// that says where each role reads the work that it pushed, which is its task's branch
 // at origin. Where moved is a move (roundMove), every push a role made before the pod went is on
-// the issue branch of the repository the pod was built from, and the new pod's origin is the
+// its task's branch in the repository the pod was built from, and the new pod's origin is the
 // repository the issue's record holds now, so the sentence names both repositories and sends a
-// role to the old one's issue branch. Where the record could not be read
-// (repositoryMove.unread), the new pod's origin is unknown, so the sentence sends a role to the
-// issue branch of the pod's repository and says that the daemon could not read the record.
+// role to its task's branch in the old one. Where the record could not be read
+// (repositoryMove.unread), the new pod's origin is unknown, so the sentence sends a role to its
+// task's branch in the pod's repository and says that the daemon could not read the record.
 func pushedWorkMessage(moved repositoryMove) string {
 	switch {
 	case moved == (repositoryMove{}):

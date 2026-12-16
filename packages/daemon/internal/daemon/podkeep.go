@@ -720,7 +720,7 @@ func keptEnded(stays, reasons string) string {
 // when the notice is queued (roundMove). Where it is a move, or the record could not be read
 // (repositoryMove.unread), "at origin" would send a role to the wrong place: the read ran in the
 // round's pod, whose origin was the repository the pod was built from, and every push a role made
-// before the replacement is on that repository's issue branch, while the new pod's origin is the
+// before the replacement is on that repository's branch of the task, while the new pod's origin is the
 // record's repository. So each sentence that names the work no branch holds names it by the pod's
 // repository (podOrigin), what the notice says of a kept volume names that repository's workspace
 // (keptDiskMessage), and the sentence of the pushed work names both repositories

@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  In the one pass after the third round, the implementer, the tester and the reviewer keep their turns short and end a turn to wait for another's answer, since the daemon holds the other roles' phase tasks while one role of the issue is in a turn.
-  The first-commit procedure and the reviewer's cleanup push, head check and review directory use the branch and directory of the task's `Working copy:` line, so a task on its own branch no longer pushes to the issue's branch.
+  In the one pass after the third round, the implementer, the tester and the reviewer keep their turns short and end a turn with a `WAITING` line, and with no subagent or background job of their own running, to wait for another's answer: while a role other than the architect is in a turn, or any role runs background work, in the working copy they share, the daemon holds the implementer's and the tester's phase tasks there.
+  Every text that sent a task on its own branch to the issue's working copy or branch now names the branch and the directory of the task's `Working copy:` line: the first-commit procedure, the reviewer's working copy, cleanup push and head check, the merge-forward ask and its holds, the phase-ended message, the pod-keep, replaced-pod and update-round messages, and the repository-correction sentence.
 time: 2026-12-16T11:49:18Z
 custom:
     Issue: INFRA-6331
