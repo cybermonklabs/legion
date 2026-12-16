@@ -17840,8 +17840,9 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // A displayed Dispatch delivery keeps its producer identity and transcript position. The
-    // view verifies its words against the stored message rather than drawing a second Send.
+    // A displayed Dispatch delivery keeps its producer identity and transcript position, and is the
+    // message's tagged turn in its words alone, as Claude Code and Codex publish one. The view
+    // verifies those words against the stored message rather than drawing a second Send.
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")
@@ -17867,19 +17868,21 @@ describe("envoy OMP extension", () => {
       return card;
     }
 
-    for (const [name, envelope, messageID] of [
+    for (const [name, envelope, messageID, body] of [
       [
         "an issue message to the session",
         targetedDispatchEnvelope("steer", "card-stream-issue"),
         "11111111-1111-4111-8111-111111111111",
+        "Delivery steer card-stream-issue",
       ],
       [
         "a person's direct message Dispatch did not accept as a turn",
         directDispatchEnvelope("steer", "card-stream-direct"),
         DIRECT_MESSAGE_ID,
+        DIRECT_MESSAGE_BODY,
       ],
     ] as const) {
-      test(`${name} streams its card, which names the message, in its place`, async () => {
+      test(`${name} streams its card as the message's tagged turn in its words, in its place`, async () => {
         const card = await writeCard(`card-stream-${name}`, envelope);
 
         expect(card.details).toMatchObject({ dispatchMessageId: messageID });
@@ -17889,6 +17892,7 @@ describe("envoy OMP extension", () => {
         expect(frames[1]?.message).toMatchObject({
           at: 10,
           dispatchMessageId: messageID,
+          parts: [{ text: body, type: "text" }],
           role: "user",
           streaming: false,
         });

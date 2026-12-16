@@ -6,6 +6,7 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
+  type AgentStreamMessage,
   type AgentStreamReplayNeededFrame,
   agentStreamFramesSubject,
   PICTURE_PLACEHOLDER,
@@ -18,6 +19,7 @@ import {
   type AgentStreamEvent,
   AgentStreamPublisher,
   type AgentStreamSettingsState,
+  agentStreamCard,
 } from "./agent-stream";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 import { messageTag } from "./injected-user-turns";
@@ -1863,44 +1865,6 @@ describe("an Envoy card the session displays", () => {
     ]);
   });
 
-  test("keeps a delivered Dispatch card's identity and actual take position live and on native restore", () => {
-    const { published, publisher } = harness();
-    publisher.noteViewer();
-    const delivered = card(20, rendered({ payload: "The person's message." }), {
-      dispatchMessageId: "44444444-4444-4444-8444-444444444444",
-      event_id: "dispatch-1",
-    });
-    const before = assistant(10, [{ text: "Before the card", type: "text" }]);
-    const after = assistant(30, [{ text: "After the card", type: "text" }]);
-    publisher.record(SUBJECT, before, false);
-    publisher.record(SUBJECT, delivered, true);
-    publisher.record(SUBJECT, structuredClone(delivered), false);
-    publisher.record(SUBJECT, after, false);
-    expect(published[1]).toMatchObject({
-      kind: "message",
-      message: {
-        at: 20,
-        dispatchMessageId: "44444444-4444-4444-8444-444444444444",
-        id: "c20:dispatch-1",
-        parts: [{ text: "Envoy message from agent:\n\nThe person's message.", type: "text" }],
-        role: "user",
-        streaming: false,
-      },
-    });
-    const placement = (frames: readonly AgentStreamFrame[]) =>
-      frames.flatMap((frame) => {
-        if (frame.kind !== "message") return [];
-        const { at, dispatchMessageId, id, parts } = frame.message;
-        return [[id, at, dispatchMessageId, parts]];
-      });
-    const replay = publisher.replay("s1").frames;
-    expect(placement(replay).map(([id]) => id)).toEqual(["a10", "c20:dispatch-1", "a30"]);
-    const restored = harness().publisher;
-    restored.restore([before, delivered, after]);
-    restored.noteViewer();
-    expect(placement(restored.replay("s1").frames)).toEqual(placement(replay));
-  });
-
   test("an agent's copy of a shell report supplies no second Dispatch take", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
@@ -1962,6 +1926,199 @@ describe("an Envoy card the session displays", () => {
       expect(serialized).not.toContain(privateValue);
     }
     expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
+  });
+});
+
+/** The Dispatch message every delivered card below brings. */
+const DELIVERED_ID = "44444444-4444-4444-8444-444444444444";
+
+/** The card pi-envoy shows a Dispatch message `body` to session `s1` in (`renderInbound`), written
+ *  by `actor` on issue CORE-1; `bodyTruncated` says the event carried the body's first part alone. */
+function dispatchMessageCard(
+  body: string,
+  actor: { readonly id: string; readonly kind: string },
+  bodyTruncated = false
+): string {
+  return renderInbound(
+    JSON.stringify({
+      dedupe_key: "dispatch-1",
+      event_id: "dispatch-1",
+      issued_at: 1,
+      payload: JSON.stringify({
+        event: {
+          actor,
+          issue_key: "CORE-1",
+          payload: {
+            author: actor,
+            body,
+            ...(bodyTruncated && { body_truncated: true }),
+            created_at: "2026-09-12T00:00:00Z",
+            deliveries: [],
+            id: DELIVERED_ID,
+            in_reply_to: null,
+            issue_key: "CORE-1",
+            target: "session:s1",
+          },
+          type: "message.created",
+        },
+        delivery: { attempt: 1, mode: "steer" },
+      }),
+      payload_summary: body,
+      source: "dispatch",
+      source_event_id: "1",
+      topic: "notifications.agent.s1",
+      trace_id: "dispatch-1",
+    }),
+    "s1"
+  ).content;
+}
+
+// A card that delivers a Dispatch message is published as Claude Code and Codex publish one: the
+// message's tagged user turn, whose one text part is the message's words. The view checks them
+// against its stored copy and draws that copy where the session took it, whoever wrote it.
+describe("a card that delivers a Dispatch message", () => {
+  const architect = { id: "01a0aaaa-bbbb-7ccc-dddd-eeeeeeeeeeee", kind: "session" };
+  const body = "Ship the fix.\n\nThen tell me what changed.";
+
+  test("is that message's tagged user turn in its words alone, live, replayed and restored", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const delivered = card(
+      20,
+      [
+        { text: dispatchMessageCard(body, architect), type: "text" },
+        { data: "the picture's bytes", mimeType: "image/png", type: "image" },
+      ],
+      { dispatchMessageId: DELIVERED_ID, event_id: "dispatch-1" }
+    );
+    const before = assistant(10, [{ text: "Before the card", type: "text" }]);
+    const after = assistant(30, [{ text: "After the card", type: "text" }]);
+    publisher.record(SUBJECT, before, false);
+    publisher.record(SUBJECT, delivered, true);
+    publisher.record(SUBJECT, structuredClone(delivered), false);
+    publisher.record(SUBJECT, after, false);
+
+    const turn: AgentStreamMessage = {
+      at: 20,
+      dispatchMessageId: DELIVERED_ID,
+      id: "c20:dispatch-1",
+      parts: [{ text: body, type: "text" }],
+      role: "user",
+      streaming: false,
+    };
+    expect(published[1]?.kind === "message" && published[1].message).toEqual(turn);
+    expect(published[2]?.kind === "message" && published[2].message).toEqual(turn);
+    const messages = (frames: readonly AgentStreamFrame[]) =>
+      frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+    const replay = messages(publisher.replay("s1").frames);
+    expect(replay.map(({ id }) => id)).toEqual(["a10", "c20:dispatch-1", "a30"]);
+    expect(replay[1]).toEqual(turn);
+    const restored = harness().publisher;
+    restored.restore([before, delivered, after]);
+    restored.noteViewer();
+    expect(messages(restored.replay("s1").frames)).toEqual(replay);
+  });
+
+  // A body the event carried in part would never be the stored body, so its card is no take of
+  // the message: it is the card it is, with the note that says so, as Claude Code leaves it untagged.
+  test("whose body Dispatch cut is the card it is, untagged", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const cut = dispatchMessageCard("Ship the", architect, true);
+    publisher.record(
+      SUBJECT,
+      card(20, cut, { dispatchMessageId: DELIVERED_ID, event_id: "dispatch-1" }),
+      false
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toEqual({
+      at: 20,
+      id: "c20:dispatch-1",
+      parts: [{ text: `Envoy message from dispatch:\n\n\`\`\`\n${cut}\n\`\`\``, type: "text" }],
+      role: "user",
+      streaming: false,
+    });
+  });
+
+  test("that holds no Dispatch message is the card it is, untagged", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      card(20, rendered({ payload: "The person's message." }), {
+        dispatchMessageId: DELIVERED_ID,
+        event_id: "dispatch-1",
+      }),
+      false
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toEqual({
+      at: 20,
+      id: "c20:dispatch-1",
+      parts: [{ text: "Envoy message from agent:\n\nThe person's message.", type: "text" }],
+      role: "user",
+      streaming: false,
+    });
+  });
+
+  test("of a million characters is published within a second", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const long = `${"x".repeat(1_000_000)} the end`;
+    const written = dispatchMessageCard(long, architect);
+    expect(written.length).toBeGreaterThan(1_000_000);
+    const delivered = card(20, written, {
+      dispatchMessageId: DELIVERED_ID,
+      event_id: "dispatch-1",
+    });
+
+    const started = performance.now();
+    publisher.record(SUBJECT, delivered, false);
+    const elapsed = performance.now() - started;
+
+    const frame = published[0];
+    expect(frame?.kind === "message" && frame.message.dispatchMessageId).toBe(DELIVERED_ID);
+    const text = textOf(frame) ?? "";
+    expect(text.startsWith("xxxxxxxx")).toBe(true);
+    expect(text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
+  });
+});
+
+// What the live view shows of an Envoy card, which Oh My Pi's publisher, Claude Code's and
+// Codex's read alike: who sent it, the words of a sender with the card's notes, or the body of
+// the Dispatch message the card holds whole.
+describe("the projection of an Envoy card", () => {
+  test("names an agent's message by its sender, with its words and its note under them", () => {
+    const peer = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const named = "01a0aaaa-bbbb-7ccc-dddd-eeeeeeeeeeee";
+    expect(agentStreamCard(rendered({ payload: `Ask ${named}.`, source_session: peer }))).toEqual({
+      dispatchBody: undefined,
+      from: peer,
+      origin: `Envoy message from ${peer}`,
+      words: `Ask ${named}.\n\nnote: body names session ${named}; the sender is ${peer}`,
+    });
+  });
+
+  test("gives a Dispatch message's body, and no sender's words, for its card", () => {
+    expect(
+      agentStreamCard(dispatchMessageCard("Line one\nline two", { id: "bob", kind: "user" }))
+    ).toEqual({
+      dispatchBody: "Line one\nline two",
+      from: "dispatch",
+      origin: "Envoy message from dispatch",
+      words: undefined,
+    });
+  });
+
+  test("gives no body for a Dispatch message whose card holds part of it", () => {
+    const cut = agentStreamCard(dispatchMessageCard("Line", { id: "bob", kind: "user" }, true));
+    expect(cut?.dispatchBody).toBeUndefined();
+    expect(cut?.words).toBeUndefined();
+  });
+
+  test("reads no card in text that opens with no card", () => {
+    expect(agentStreamCard("The session id changed.")).toBeUndefined();
   });
 });
 

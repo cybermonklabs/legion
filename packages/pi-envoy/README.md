@@ -183,10 +183,14 @@ shows the rest. Every card the session displays also reaches Dispatch's live vie
 on the agent stream (`@legion/pi-shared/agent-stream`), as a user message that says who sent it
 and holds those words, with the card's `note` and `body_note` under them; a card with no such
 words, such as a Dispatch notification, an empty message or one of the plugin's own notices, shows
-there whole and verbatim. A card that delivers a Dispatch message to the session, or the agent's
-copy of a person's `!command` report, names that message in its `details` (`dispatchMessageId`)
-and stays out of the stream, since the live view shows the message from Dispatch's store and the
-report from its own frame.
+there whole and verbatim. A card that delivers a Dispatch message to the session names that
+message in its `details` (`dispatchMessageId`), whoever wrote it: a person, another session or an
+issue. Where the card holds the message's whole body, the stream carries it as that message's
+tagged user turn whose only text is the body, the shape Claude Code and Codex publish, so the live
+view checks the words against its stored copy and draws the message where the session took it; a
+card whose event carried the body in part streams as the card it is, untagged. The agent's copy
+of a person's `!command` report names its message too and stays out of the stream, since the
+report's own frame already places that message.
 
 `envoy_inbox` returns the 50 most recent delivered envelopes as metadata (`event_id`, `at`, `from`,
 and `summary`) for recovery after an interrupt. `envoy_role_get` returns the current holder and

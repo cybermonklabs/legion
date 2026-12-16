@@ -370,10 +370,12 @@ function fencedCardWords(text: string): string | undefined {
 
 /** The one data part a runtime event or an Envoy card becomes, or undefined for any other
  *  message. The wire marks an event by its id alone (`AgentStreamMessage.id`), and keeps its
- *  `user` role for webs that predate the data part. */
+ *  `user` role for webs that predate the data part. A tagged turn is the words of the Dispatch
+ *  message it names, whatever its id: an Oh My Pi card that delivered one keeps its card id. */
 function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
   const card = isAgentStreamPiCardId(message.id);
   if (message.role !== "user" || (!card && !isAgentStreamEventId(message.id))) return undefined;
+  if (typeof message.dispatchMessageId === "string") return undefined;
   const [first = "", ...rest] = message.parts.flatMap((part) =>
     part.type === "text" ? [part.text] : []
   );
@@ -547,13 +549,11 @@ export function sessionSettingsView(
   };
 }
 
-/** One streamed user message a person's Dispatch message became: the Dispatch message it says it
- *  delivered, and what the session sent, its text parts joined in the order they arrived. */
+/** One streamed user message a Dispatch message became: the Dispatch message it says it delivered,
+ *  and what the session sent, its text parts joined in the order they arrived. */
 export interface DispatchTurn {
   readonly dispatchMessageId: string;
   readonly text: string;
-  /** The session took the message as an Envoy card (`isAgentStreamPiCardId`), not as its turn. */
-  readonly card?: true;
 }
 
 /**
@@ -658,18 +658,16 @@ export function matchTurnBody(turn: DispatchTurn, body: string): true | string |
 }
 
 /**
- * The Dispatch message each streamed user message delivered, by streamed message id: a person's
- * direct message the session took as its own user turn is tagged with its Dispatch id, and the
- * view stops showing Dispatch's stored copy only on a body or completed report match
- * (`matchTurnBody`). A turn the session left untagged is not in the map, so its stored copy keeps
- * showing beside it (`packages/pi-envoy/README.md`, "A person's message from Dispatch", says
- * which turns go untagged). An Envoy card that delivered a stored message names it the same way;
- * its words follow the plugin's heading, which is no part of the body, so the text here starts
- * after it (`splitAgentStreamPiCardText`, a forward read). The bus is open
- * to any client, so a tag counts only as the publisher's contract puts it, a string on a user
- * message; any other is ignored rather than taking the message with it, since a message shown
- * twice beats one lost. The text is read from the frame's own parts, which on a user message are
- * text alone (`isRenderableFrame`), and is checked against the stored body before takeover.
+ * The Dispatch message each streamed user message delivered, by streamed message id: a message the
+ * session took as its own user turn, or as an Envoy card, is tagged with its Dispatch id, and every
+ * runtime publishes it alike, its words alone. The view stops showing Dispatch's stored copy only
+ * on a body or completed report match (`matchTurnBody`). A turn the session left untagged is not
+ * in the map, so its stored copy keeps showing beside it (`packages/pi-envoy/README.md`, "A
+ * person's message from Dispatch", says which turns go untagged). The bus is open to any client,
+ * so a tag counts only as the publisher's contract puts it, a string on a user message; any other
+ * is ignored rather than taking the message with it, since a message shown twice beats one lost.
+ * The text is read from the frame's own parts, which on a user message are text alone
+ * (`isRenderableFrame`), and is checked against the stored body before takeover.
  */
 export function dispatchTurns(
   state: Pick<AgentConversation, "messages">
@@ -677,13 +675,9 @@ export function dispatchTurns(
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role === "user" && typeof message.dispatchMessageId === "string") {
-      const card = isAgentStreamPiCardId(message.id);
-      const texts = message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
-      if (card && texts[0] !== undefined) texts[0] = splitAgentStreamPiCardText(texts[0]).body;
       turns.set(message.id, {
         dispatchMessageId: message.dispatchMessageId,
-        text: texts.join("\n"),
-        ...(card && { card: true as const }),
+        text: message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
       });
     }
   }

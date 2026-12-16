@@ -22,6 +22,7 @@ import {
 import {
   type AgentStreamEvent,
   type AgentStreamSettingsState,
+  agentStreamCard,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
 import {
@@ -45,7 +46,6 @@ import {
   isCommandBookkeeping,
 } from "./claude-rows"
 import { isPrivateAttachment, isSupplementalAttachment } from "./claude-transcript-events"
-import { dispatchCardWords, envoyCardEvent } from "./envoy-card-event"
 
 /** The provider every model of Claude Code's is named under, so a frame carries the same
  *  `provider/id` reference an Oh My Pi session's does (`anthropic/claude-sonnet-5`). */
@@ -378,10 +378,10 @@ function eventText(blocks: readonly ModContentBlock[], firstText?: string): stri
   return content
 }
 
-/** Keep Dispatch event cards whole. For a plain Envoy message, show the sender's words and
- *  notes instead of the model's envelope and suggested reply tool call. `claimedCard` is the text
- *  of the card this session claimed the row as (`appendMessages`): the pane inbox's, or the card
- *  the mod wrote. */
+/** What the live view shows of a card (`agentStreamCard`, which every host shares): a Dispatch
+ *  event's card whole, and for a plain Envoy message the sender's words and notes instead of the
+ *  model's envelope and suggested reply tool call. `claimedCard` is the text of the card this
+ *  session claimed the row as (`appendMessages`): the pane inbox's, or the card the mod wrote. */
 function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedCard?: string) {
   // In a notice, `from` and `summary` can describe the failed delivery, not this row.
   // Check the notice field only in a card this session claimed the row as.
@@ -395,13 +395,11 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedC
         ? text.slice(PLUGIN_PROMPT_FRAME.length)
         : text
       : undefined
-  const projected = raw === undefined ? undefined : envoyCardEvent(raw)
+  const projected = raw === undefined ? undefined : agentStreamCard(raw)
+  const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {
     origin: projected?.origin ?? "Envoy message",
-    content:
-      claimedCard === undefined
-        ? eventText(blocks, projected?.content)
-        : (projected?.content ?? claimedCard),
+    content: claimedCard === undefined ? eventText(blocks, shown) : (shown ?? claimedCard),
   }
 }
 
@@ -791,7 +789,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // tag comes from the card's delivery, never from its words (`ModEvent`'s `dispatchMessageId`).
     const delivered =
       claimedCard !== undefined && dispatchId !== undefined && !personOrigin
-        ? dispatchCardWords(claimedCard)
+        ? agentStreamCard(claimedCard)?.dispatchBody
         : undefined
     if (delivered !== undefined) {
       yield row("user", [{ text: delivered, type: "text" }])

@@ -447,26 +447,22 @@ function mergeTranscript(
     const source =
       storedById.get(turn.dispatchMessageId) ??
       (slot?.kind === "posted" ? slot.message : undefined);
-    if (source?.author.kind !== "user") {
-      // A card names the stored message it delivers. Dispatch draws that message, so a card is no
-      // second row of it; only one whose words are the person's own places it (below).
-      if (turn.card === true && source !== undefined) {
-        holders.set(frame.id, storedRowKey(source));
-        continue;
-      }
+    const match = source === undefined ? undefined : matchTurnBody(turn, source.body);
+    if (source === undefined || match === undefined) {
+      // Any bus client can tag any words with a message id, so only words that say the stored
+      // message take its place and its author. Any other tagged turn, and one no read names yet,
+      // is drawn where the session took it, as the frame says.
       timeline.push(message);
-      continue;
-    }
-    const match = matchTurnBody(turn, source.body);
-    if (match === undefined) {
-      if (turn.card === true) holders.set(frame.id, storedRowKey(source));
-      else timeline.push(message);
       continue;
     }
     if (!observedTakes.has(source.id)) observedTakes.set(source.id, frame.stream);
     const report = match === true ? undefined : match;
     const outputs = shellReports.byCommand.get(source.id)?.outputs;
-    if (slot === undefined && shellCommandFrom(source.body) !== undefined) {
+    if (
+      slot === undefined &&
+      source.author.kind === "user" &&
+      shellCommandFrom(source.body) !== undefined
+    ) {
       const echo = shellEchoes.get(source.id);
       const differs =
         report !== undefined &&
@@ -510,13 +506,10 @@ function mergeTranscript(
     if (first || slot !== undefined) holders.set(frame.id, storedRowKey(source));
     if (first) taken.add(source.id);
     else if (slot !== undefined) continue;
-    // A card's words carry the plugin's heading, so the row shows the stored body it matched.
     const content =
-      turn.card === true
-        ? [{ text: source.body, type: "text" as const }]
-        : slot === undefined
-          ? message.content
-          : localSendContent(message.content, source.body, turn.text, report);
+      slot === undefined
+        ? message.content
+        : localSendContent(message.content, source.body, turn.text, report);
     addUser(
       { ...message, content },
       {

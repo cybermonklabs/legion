@@ -3,7 +3,7 @@ import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { PICTURE_PLACEHOLDER } from "@legion/contracts"
-import { dispatchCardWords, envoyCardEvent } from "../envoy-card-event"
+import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, spilledEnding } from "./codex-cli"
 import {
@@ -326,16 +326,16 @@ function isRealtimeDelegation(words: string): boolean {
  *  nor its words tell the two apart, so the row says that no sender was recorded. */
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
-/** An Envoy message this plugin delivered as `words`, `renderInbound`'s text, as its row: a
- *  card's sender and words (`envoyCardEvent`), or, where the words read as no card, the words
- *  under Envoy; then `ending`, the line a text `codex queue` was handed cut ends with
- *  (`queuedEvent`). */
+/** An Envoy message this plugin delivered as `words`, `renderInbound`'s text, as its row: what the
+ *  live view shows of the card (`agentStreamCard`, which every host shares), its sender and the
+ *  words of a sender, else the card whole; or, where the words read as no card, the words under
+ *  Envoy; then `ending`, the line a text `codex queue` was handed cut ends with (`queuedEvent`). */
 function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTranscriptEvent {
-  const card = envoyCardEvent(words)
+  const card = agentStreamCard(words)
   return {
     at,
     card: true,
-    content: `${card?.content ?? words}${ending}`,
+    content: `${card?.words ?? words}${ending}`,
     id,
     kind: "event",
     origin: card?.origin ?? "Envoy message",
@@ -343,14 +343,14 @@ function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTr
 }
 
 /** A person's Send a card delivers, as their row's tag and words: where its delivery named the
- *  Send (`CodexInboxItem.cardDispatchMessageId`) and its words are a Dispatch message's
- *  (`dispatchCardWords`), which are that Send's stored body. */
+ *  Send (`CodexInboxItem.cardDispatchMessageId`) and the card holds a Dispatch message whole
+ *  (`agentStreamCard`'s `dispatchBody`), which is that Send's stored body. */
 function cardSend(
   tag: string | undefined,
   words: string,
 ): { readonly dispatchMessageId: string; readonly text: string } | undefined {
   if (tag === undefined) return undefined
-  const delivered = dispatchCardWords(words)
+  const delivered = agentStreamCard(words)?.dispatchBody
   return delivered === undefined ? undefined : { dispatchMessageId: tag, text: delivered }
 }
 

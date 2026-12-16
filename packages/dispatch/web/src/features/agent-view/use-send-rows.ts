@@ -240,8 +240,7 @@ function reconcile(
   const seen = new Set<string>();
 
   // Keep the original holder first; only a new tag can go to the first in-flight Send.
-  // If the holder cannot keep it, a body match can defer it for a Send awaiting its read. A card
-  // can deliver any stored message, so only a card whose words match goes to a held Send.
+  // If the holder cannot keep it, a body match can defer it for a Send awaiting its read.
   function deferTurn(streamedId: string, turn: DispatchTurn): DeferredTurn | undefined {
     const prior = previous?.deferred.get(streamedId)?.slot;
     if (prior === undefined && previous?.seen.has(streamedId)) return undefined;
@@ -250,9 +249,7 @@ function reconcile(
     const current = slot?.attemptId === holder?.attemptId ? slot : undefined;
     if (current !== undefined && holdsStreamTurns(current)) {
       const matchesBody = matchTurnBody(turn, sendSlotBody(current)) !== undefined;
-      if ((current.kind === "held" && turn.card !== true) || matchesBody) {
-        return { matchesBody, slot: current };
-      }
+      if (current.kind === "held" || matchesBody) return { matchesBody, slot: current };
     }
     const acknowledged = awaitingRead.find(
       (candidate) => matchTurnBody(turn, candidate.body) !== undefined

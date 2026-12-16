@@ -2839,7 +2839,7 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   await view.storeThread([answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY)]);
   const beforeCard = userFrame(3, at + 560, "Written before the actual card take");
   view.frame(beforeCard);
-  const base = userFrame(4, at + 600, `Envoy message from dispatch:\n\n${body}`, id);
+  const base = userFrame(4, at + 600, body, id);
   const card = { ...base, message: { ...base.message, id: `c${at + 600}:delivery` } };
   view.frame(card);
   const reply = assistantFrame(5, at + 700, "Reply after the card");
@@ -2868,6 +2868,110 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   expect(screen.getAllByText(body)).toHaveLength(1);
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
+
+/** A card the session took that delivers Dispatch message `id` in `words`, at `at`: the message's
+ *  tagged turn, under Oh My Pi's card id (`c<at>:<card>`) or Claude Code's row id. */
+function deliveredCard(seq: number, at: number, words: string, id: string, cardId: boolean) {
+  const turn = userFrame(seq, at, words, id);
+  return cardId ? { ...turn, message: { ...turn.message, id: `c${at}:dispatch-1` } } : turn;
+}
+
+const ARCHITECT = {
+  id: "architect-session",
+  kind: "session",
+  origin: { session_title: "Architect" },
+} as const;
+
+// Whoever wrote the message a card delivers, the session took it at the card: the view draws the
+// stored message there, not at Dispatch's time, and keeps the take for when the card leaves the
+// replay. Dispatch's time here is later than every row, where the stored copy alone would stand.
+test.each([
+  ["another session's", { author: ARCHITECT, issue_key: "CORE-1" }],
+  ["an issue's", { author: { id: "legion", kind: "system" }, issue_key: "CORE-1" }],
+] as const)(
+  "%s message taken as a card is drawn at the card and keeps that take",
+  async (_, author) => {
+    const at = Date.parse("2026-09-27T21:16:15Z");
+    const id = "delivered-card";
+    const body = "Ship the fix, then say what changed.";
+    const stored = message(id, body, { ...author, created_at: "2026-09-27T21:17:00Z" });
+    const view = renderLiveView({
+      agentState: {},
+      messages: [{ message: stored, replies: [] }],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [],
+    });
+    await screen.findByText(body);
+    const before = assistantFrame(1, at + 100, "A tool's result before the card");
+    const card = deliveredCard(2, at + 600, body, id, true);
+    const reply = assistantFrame(3, at + 700, "The answer to the card");
+    view.frame(before);
+    view.frame(card);
+    view.frame(reply);
+    await screen.findByText("The answer to the card");
+    await waitFor(() =>
+      expect(drawnTurns()).toEqual([before.message.id, `dispatch:${id}`, reply.message.id])
+    );
+    expect(screen.getAllByText(body)).toHaveLength(1);
+    expect(screen.getByText(body).closest("[data-message-id]")).toHaveAttribute(
+      "data-testid",
+      "agent-message-other"
+    );
+    expect(screen.queryByTestId("agent-message-event")).toBeNull();
+
+    view.frame({ kind: "conversation-cleared", seq: 4, v: 1 });
+    const later = assistantFrame(5, at + 3_000, "Later than the card");
+    view.frame(later);
+    await screen.findByText("Later than the card");
+    expect(drawnTurns()).toEqual([`dispatch:${id}`, later.message.id]);
+  }
+);
+
+// A card whose words are not the stored message's is no take of it: the stored copy stays at
+// Dispatch's time, with its author, and the card is drawn where the session took it, never
+// hidden. Its words are unverified, since any bus client can tag any words with a message id, so
+// they go under no author's name.
+test.each([
+  ["another session's", ARCHITECT, true],
+  ["another person's", { id: "alice", kind: "user" }, false],
+] as const)(
+  "a card naming %s message in other words is drawn in place under no author",
+  async (_, author, cardId) => {
+    const at = Date.parse("2026-09-27T21:16:15Z");
+    const id = "other-words";
+    const words = "Words the stored message does not hold.";
+    const stored = message(id, "The stored words.", { author, created_at: "2026-09-27T21:17:00Z" });
+    const view = renderLiveView({
+      agentState: {},
+      messages: [{ message: stored, replies: [] }],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [],
+    });
+    await screen.findByText("The stored words.");
+    const before = assistantFrame(1, at + 100, "A tool's result before the card");
+    const card = deliveredCard(2, at + 600, words, id, cardId);
+    const reply = assistantFrame(3, at + 700, "The answer to the card");
+    view.frame(before);
+    view.frame(card);
+    view.frame(reply);
+    await screen.findByText("The answer to the card");
+    await waitFor(() =>
+      expect(drawnTurns()).toEqual([
+        before.message.id,
+        card.message.id,
+        reply.message.id,
+        `dispatch:${id}`,
+      ])
+    );
+    const row = screen.getByText(words).closest("[data-message-id]");
+    expect(row).toHaveAttribute("data-testid", "agent-message-user");
+    expect(row?.textContent).toBe(words);
+    expect(screen.getByText("The stored words.").closest("[data-message-id]")).toHaveAttribute(
+      "data-testid",
+      "agent-message-other"
+    );
+  }
+);
 
 test("a take evicted before reload keeps its observed position without press slots, even with a different Dispatch clock", async () => {
   const { held } = holdSends();

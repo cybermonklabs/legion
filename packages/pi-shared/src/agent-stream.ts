@@ -84,9 +84,9 @@ export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-s
  * Beside the session's own turns it carries each Envoy card the session displays (an
  * `envoy-message` custom message: the brief a session launcher sends, another agent's
  * message, a Dispatch notification), as a user message saying who sent it and what they wrote, so
- * the live view shows the conversation the terminal shows (dispatch://INFRA-5271). A card that
- * delivers a Dispatch message also carries that identity: the view verifies its words against the
- * stored message and uses the card's transcript position without repeating the stored Send.
+ * the live view shows the conversation the terminal shows. A card that delivers a Dispatch message
+ * whole is that message's tagged user turn in its words alone, the shape Claude Code and Codex
+ * publish: the view checks the words against the stored message and draws it at the card's place.
  * Runtime adapters can also pass an `AgentStreamEvent` with a source label and optional public
  * content. It uses a settled version-1 message with a heading, not a new wire role.
  */
@@ -217,9 +217,10 @@ const ENVOY_CARD = "envoy-message";
  * What an `envoy-message` card's `details` carry when the card delivers a Dispatch message to the
  * session (pi-envoy's `handCard` writes it), or answers one (the agent's copy of a person's
  * `!command` report, a notice of the session's own, `LOCAL_ENVOY_NOTICE`): that message's id. A
- * delivering card is streamed with that id, so the live view can check its words against the
- * stored message and place the message where the session took it, live and from history. The
- * report's copy is not streamed: the report's own tagged frame already places the message.
+ * delivering card is streamed as that message's tagged turn (`agentStreamCard`'s `dispatchBody`),
+ * so the live view can check its words against the stored message and place the message where
+ * the session took it, live and from history. The report's copy is not streamed: the report's own
+ * tagged frame already places the message.
  */
 export interface DispatchMessageCardDetails {
   readonly dispatchMessageId: string;
@@ -541,29 +542,66 @@ function fenced(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
-/**
- * What the live view shows of a card's text (`readInboundCard`): who sent it, the words they
- * wrote, and the card's notes about them. A card without those words is fenced whole for older
- * viewers that render everything as Markdown, as is a Dispatch event's card, unless it
- * `delivered` a stored message: then its words are that message's body, which the view checks
- * against the stored copy.
- */
-function cardText(text: string, delivered: boolean): string {
-  const card = readInboundCard(text);
-  const from = card?.from;
-  const words = card === undefined || (card.dispatch && !delivered) ? undefined : card.words?.text;
-  if (words === undefined) return formatAgentStreamPiCardText(from, fenced(text));
-  const notes = [
-    ...(card?.note === undefined ? [] : [`note: ${card.note}`]),
-    ...(card?.bodyNote === undefined ? [] : [`body_note: ${card.bodyNote}`]),
-  ];
-  return formatAgentStreamPiCardText(from, [words, ...notes].join("\n\n"));
+/** What the live view shows of an Envoy card's text (`readInboundCard`), alike on every host. */
+export interface AgentStreamCard {
+  /** Who the card says sent it; undefined for a card that names nobody. */
+  readonly from: string | undefined;
+  /** The heading the card is shown under: `Envoy message from <from>`, or `Envoy message`. */
+  readonly origin: string;
+  /** Its sender's words, then the card's notes; undefined for a card shown whole: a Dispatch
+   *  event's, and one that holds no words of a sender. */
+  readonly words: string | undefined;
+  /** The body of the Dispatch message the card holds whole, which is that message's stored body;
+   *  undefined for any other card, and for one whose event carried the body in part. */
+  readonly dispatchBody: string | undefined;
 }
 
-/** A card's text (`cardText`), then one placeholder for each picture it carries. */
-function* cardTexts(content: unknown, delivered: boolean): Iterable<string> {
+/** What the live view shows of `text`, an Envoy card's text, or undefined for text that is no card
+ *  `renderInbound` wrote. */
+export function agentStreamCard(text: string): AgentStreamCard | undefined {
+  const card = readInboundCard(text);
+  if (card === undefined) return undefined;
+  const from = card.from || undefined;
+  const said = card.words?.text;
+  return {
+    dispatchBody: card.dispatch && card.bodyNote === undefined ? said : undefined,
+    from,
+    origin: from === undefined ? "Envoy message" : `Envoy message from ${from}`,
+    words:
+      card.dispatch || said === undefined
+        ? undefined
+        : [
+            said,
+            ...(card.note === undefined ? [] : [`note: ${card.note}`]),
+            ...(card.bodyNote === undefined ? [] : [`body_note: ${card.bodyNote}`]),
+          ].join("\n\n"),
+  };
+}
+
+/** The card a card message's content holds: its first text block, since the extension sends a
+ *  card's text, then its pictures. */
+function cardHead(content: unknown): string | undefined {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  for (const raw of content) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const part = raw as HostPart;
+    if (part.type === "text" && typeof part.text === "string") return part.text;
+  }
+  return undefined;
+}
+
+/** A card's text under its sender: the words `card` read in it, else the card fenced whole for
+ *  older viewers that render everything as Markdown. */
+function cardText(text: string, card: AgentStreamCard | undefined): string {
+  return formatAgentStreamPiCardText(card?.from, card?.words ?? fenced(text));
+}
+
+/** A card's text (`cardText`, with `card` read from its first text block), then one placeholder
+ *  for each picture it carries. */
+function* cardTexts(content: unknown, card: AgentStreamCard | undefined): Iterable<string> {
   if (typeof content === "string") {
-    yield cardText(content, delivered);
+    yield cardText(content, card);
     return;
   }
   if (!Array.isArray(content)) return;
@@ -572,8 +610,7 @@ function* cardTexts(content: unknown, delivered: boolean): Iterable<string> {
     if (typeof raw !== "object" || raw === null) continue;
     const part = raw as HostPart;
     if (part.type === "text" && typeof part.text === "string") {
-      // The card is its first text block: the extension sends a card's text, then its pictures.
-      yield read ? part.text : cardText(part.text, delivered);
+      yield read ? part.text : cardText(part.text, card);
       read = true;
     } else if (typeof part.type === "string") {
       yield blockPlaceholder(part.type);
@@ -691,19 +728,21 @@ function frameFor(
     };
   }
   if (message.role === "custom" || message.role === "event") {
-    // A delivering card names its Dispatch message, as a tagged turn does; the view checks it.
     if (entry.key.length > AGENT_STREAM_LIMITS.historyBytes) return undefined;
-    const deliveredId =
-      message.role === "custom"
-        ? stringField(message.host.details, "dispatchMessageId")
-        : undefined;
+    const head = message.role === "custom" ? cardHead(message.host.content) : undefined;
+    const card = head === undefined ? undefined : agentStreamCard(head);
+    const deliveredId = stringField(message.host.details, "dispatchMessageId");
+    const delivered =
+      deliveredId === undefined || card?.dispatchBody === undefined
+        ? undefined
+        : { dispatchMessageId: deliveredId, words: card.dispatchBody };
     const parts: EventTextPart[] = [];
     const frame = {
       kind: "message",
       message: {
         at: entry.at,
         id: entry.key.slice(2),
-        ...(deliveredId === undefined ? {} : { dispatchMessageId: deliveredId }),
+        ...(delivered === undefined ? {} : { dispatchMessageId: delivered.dispatchMessageId }),
         ...(hasHistory && { historyTie: historyTie(entry) }),
         parts,
         role: "user",
@@ -725,7 +764,9 @@ function frameFor(
     const texts =
       message.role === "event"
         ? eventTexts(message.host)
-        : cardTexts(message.host.content, deliveredId !== undefined);
+        : delivered === undefined
+          ? cardTexts(message.host.content, card)
+          : [delivered.words];
     return fillEventParts(parts, texts, room) ? frame : undefined;
   }
   return {

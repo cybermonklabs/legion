@@ -532,6 +532,47 @@ test("a Claude Dispatch event keeps its entire rendered card live and on replay"
   ).toEqual(kept)
 })
 
+// The card the mod wrote as a row and stamped with the Dispatch message it delivers is read twice:
+// for the card the row's one text block holds (`writtenCardText`), and for what that card says
+// (`agentStreamCard`, which every host shares). Both read a row of a million characters within a
+// second, and the row is the message's tagged turn in the message's words.
+test("a stamped card of a million characters is its message's tagged row within a second", () => {
+  const live = harness({
+    appendedRow: (row) => row === "row-card",
+    tagFor: (row) => (row === "row-card" ? "dispatch-sent" : undefined),
+  })
+  const card = [
+    "envoy:",
+    "  from: dispatch",
+    "  dispatch:",
+    "    owner: TEST-1",
+    "    type: message.created",
+    "    actor:",
+    "      kind: session",
+    "      id: architect-session",
+    "    payload:",
+    `      body: ${"x".repeat(1_000_000)}`,
+  ].join("\n")
+  const started = performance.now()
+  live.feed(
+    appendRow(
+      "prompt",
+      [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
+      {
+        dispatchMessageId: "dispatch-sent",
+        origin: { kind: "plugin", name: "claude-envoy" },
+        uuid: "row-card",
+        wrote: "message",
+      },
+    ),
+  )
+  const took = performance.now() - started
+  const [row] = messages(live.replay())
+  expect(row).toMatchObject({ dispatchMessageId: "dispatch-sent", id: "u:row-card", role: "user" })
+  expect(row === undefined ? "" : textOf(row)).toStartWith("xxxxxxxx")
+  expect(took).toBeLessThan(1_000)
+})
+
 // A card's text is whatever Envoy delivered, and a card can carry the words the prompt at
 // unread rows is built from: a review of this plugin's code, or a message quoting one, holds
 // them (`../hooks/mod-protocol`, `unreadRowPrompt`). The rule before this one read those words off

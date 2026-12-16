@@ -478,7 +478,9 @@ describe("a user message a person's Dispatch message became", () => {
     ]);
   });
 
-  test("a card delivery keeps its tag but matches only its body and its own attachments", () => {
+  // Every runtime publishes a card that delivers a Dispatch message as that message's tagged turn
+  // in its words alone, whatever its id: an Oh My Pi card keeps its card id, and is no event row.
+  test("a card delivery is a tagged turn in its words, drawn as text under any id", () => {
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
     const frame = {
       kind: "message",
@@ -486,10 +488,7 @@ describe("a user message a person's Dispatch message became", () => {
         at: 20,
         dispatchMessageId: "m-card",
         id: "c20:delivery",
-        parts: [
-          { text: "Envoy message from dispatch:\n\nLook at this", type: "text" },
-          { text: "[image]", type: "text" },
-        ],
+        parts: [{ text: body, type: "text" }],
         role: "user",
         streaming: false,
       },
@@ -502,21 +501,16 @@ describe("a user message a person's Dispatch message became", () => {
       mergeHistory(EMPTY_CONVERSATION, [frame]),
     ]) {
       const turn = dispatchTurns(state).get(frame.message.id);
-      expect(turn).toEqual({
-        card: true,
-        dispatchMessageId: "m-card",
-        text: "Look at this\n[image]",
-      });
+      expect(turn).toEqual({ dispatchMessageId: "m-card", text: body });
       if (turn === undefined) throw new Error("Missing card take");
       expect(turnSaysBody(turn, body)).toBe(true);
-      expect(turnSaysBody({ ...turn, text: `${turn.text}\n[approved]` }, body)).toBe(false);
-      expect(turnSaysBody({ ...turn, text: `${turn.text}\n[image]` }, body)).toBe(false);
-      expect(turnSaysBody({ ...turn, text: `${turn.text}\n![ship it](other)` }, body)).toBe(false);
-      expect(toThreadMessages(state)[0]?.stream).toEqual({ at: 20, id: frame.message.id });
+      const [row] = toThreadMessages(state);
+      expect(row?.content).toEqual([{ text: body, type: "text" }]);
+      expect(row?.stream).toEqual({ at: 20, id: frame.message.id });
     }
   });
 
-  test("a million-character claimed card is read forwards within one second", () => {
+  test("a million-character card delivery is read within one second", () => {
     const words = "x".repeat(1_000_000);
     const frame = {
       kind: "message",
@@ -524,7 +518,7 @@ describe("a user message a person's Dispatch message became", () => {
         at: 20,
         dispatchMessageId: "large-card",
         id: "c20:large",
-        parts: [{ text: `Envoy message from dispatch:\n\n${words}`, type: "text" }],
+        parts: [{ text: words, type: "text" }],
         role: "user",
         streaming: false,
       },
@@ -534,6 +528,7 @@ describe("a user message a person's Dispatch message became", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [frame]);
     const started = performance.now();
     expect(dispatchTurns(state).get(frame.message.id)?.text).toBe(words);
+    expect(toThreadMessages(state)[0]?.content).toEqual([{ text: words, type: "text" }]);
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
