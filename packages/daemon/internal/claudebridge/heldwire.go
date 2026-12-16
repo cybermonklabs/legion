@@ -138,7 +138,11 @@ func (b *bridge) holdBehind() {
 }
 
 // reportSession combines delivery and blocked-output identities without issuing attempt reports.
+// Once endHeld has set the count to 0 it reports nothing.
 func (b *bridge) reportSession() {
+	if b.heldEnded {
+		return
+	}
 	count, reason := b.sessionHolds()
 	if b.heldReported && count == b.heldCount && reason == b.heldReason {
 		return
@@ -147,17 +151,31 @@ func (b *bridge) reportSession() {
 	b.cfg.Held.Session(count, reason)
 }
 
-// endHeld retires this process's active count at exit. Unresolved attempt holds remain in
-// Dispatch for settlement or positive take evidence from a later bridge.
+// endHeld sets the session's held count to 0, once, when Claude Code has ended: no process of
+// the session holds a Send any more. It clears no attempt's hold: a take made durable after it
+// still clears its own (unhold), and every other remains in Dispatch for settlement or positive
+// take evidence from a later bridge.
 func (b *bridge) endHeld() {
+	if b.cfg.Held == nil || b.heldEnded {
+		return
+	}
+	b.heldEnded = true
+	b.cfg.Held.Session(0, HeldNone)
+}
+
+// closeHeld closes the reporter as Run returns, after endHeld where Claude Code's end did not run
+// it: told to stop, within what is left of the bridge's stop bound (exitBound), which the shim's
+// kill follows; otherwise within heldCloseTimeout.
+func (b *bridge) closeHeld() {
 	if b.cfg.Held == nil {
 		return
 	}
-	b.heldSends = nil
-	b.outputBlocks, b.outputHoldBound, b.outputHoldVisible = nil, nil, false
-	b.heldReported = false
-	b.reportSession()
-	b.cfg.Held.Close()
+	b.endHeld()
+	bound := b.exitBound
+	if bound == nil {
+		bound = b.cfg.clock().After(heldCloseTimeout)
+	}
+	b.cfg.Held.Close(bound)
 }
 
 // Recovery restores unresolved frames to the session count even without a Dispatch target.
