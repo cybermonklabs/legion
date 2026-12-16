@@ -15,9 +15,10 @@ import (
 // A message of the Dispatch consumer the intake gives up tells the daemon's issue reconcile the key
 // of the issue it was about, once the give-up commits (ConsumerSpec.DispatchGivenUp), so the
 // reconcile reads that issue from Dispatch at once in place of the event given up: one whose
-// handling failed to the bound, and one that does not decode. A message of the GitHub consumer
-// given up tells nothing: no issue's status, label or parent rides on it. A give-up whose
-// transaction does not commit tells nothing either.
+// handling failed to the bound, one that does not decode, and one whose subject names the issue in
+// either form, read by the one reader the decoder reads a subject by (subjectforms.IssueEventKey).
+// A message of the GitHub consumer given up tells nothing: no issue's status, label or parent rides
+// on it. A give-up whose transaction does not commit tells nothing either.
 func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -35,6 +36,8 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated", data: capturedIssueUpdatedEnvelope(t), seq: 9101, told: []string{"CAPTURE-3"}},
 		{name: "a Dispatch message that does not decode", consumer: dispatchConsumerName("CAPTURE"),
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated", data: []byte(`{`), seq: 9102, told: []string{"CAPTURE-3"}},
+		{name: "a Dispatch event whose subject names the issue under its project", consumer: dispatchConsumerName("CAPTURE"),
+			subject: "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", data: capturedIssueUpdatedEnvelope(t), seq: 9105, told: []string{"CAPTURE-3"}},
 		{name: "a GitHub message that does not decode", consumer: githubConsumerName("CAPTURE"),
 			subject: "notifications.github.sjawhar.legion.pr.42", data: []byte(`{`), seq: 9103},
 	} {

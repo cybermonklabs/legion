@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -34,6 +35,10 @@ const issueRepairedLine = "workflow: the issue reconcile repaired the daemon's c
 // (reconcileListing), the move's own path keeps the record where it stands, or a newer fact had
 // already moved the record past what the reconcile read.
 const issueLeftLine = "workflow: the issue reconcile changed nothing of a record behind what Dispatch showed it"
+
+// leftOutOfAdmissionLine is the Info line the issue reconcile writes for a stale issue its listing
+// left out of admission's decision, which it owes a read of again.
+const leftOutOfAdmissionLine = "workflow: the issue reconcile's listing left a stale issue out of admission's decision; it reads it again"
 
 // issueReconcileOwed is what the issue reconcile's next pass owes (reconcileOwed): the issues whose
 // Dispatch event the intake gave up, by key, and whether every issue of the project is owed a read.
@@ -191,8 +196,10 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // is the path the boot's listing takes, so the reconcile adds no second writer and no second
 // decision: a lost backlog stops the issue, a lost done closes it in the record, a lost label removal
 // takes a waiting root out of the line, and a session's lost status is set back, each as the
-// delivered event would, and the reconcile writes nothing to Dispatch. A pass with no stale record
-// opens no transaction and reads no event log.
+// delivered event would. The reconcile makes no Dispatch write of its own; the writes the path
+// makes are the delivered event's own, queued through the outbox (a session's set-back queues a
+// record.ReassertStatusWrite row, as workflow's sessionStatusWrite does for that event). A pass
+// with no stale record opens no transaction and reads no event log.
 //
 // Only the reads of what Dispatch shows take the attempt bound, each its own. The reads of the
 // issues' event logs and the transaction run under ctx, the refresher's, as the boot's listing runs
@@ -203,9 +210,16 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // fact applied before or after it: each field changed is logged at Warn (issueRepairedLine), naming
 // the issue, the field and both values, and counted (issueRepairs), the count riding on the line. A
 // stale record the transaction changed nothing of is logged at Info (issueLeftLine): a summary
-// admission holds for the consumer is applied at its release, which counts no repair. It answers
-// what the pass could not read or apply, for the refresher to owe again: every issue, where the
-// listing or the apply failed, and each issue whose own read failed. cause names what started it.
+// admission holds for the consumer is applied at its release, which counts no repair.
+//
+// It answers what the pass could not read or apply, for the refresher to owe again: every issue,
+// where the listing, the records or the apply failed; each issue whose own read failed, and, where
+// a read answered nothing at all (dispatch.Unreachable of a read that is no answer about that
+// issue), each issue after it, since the reads that follow would meet the same outage and hold the
+// refresher's one goroutine through a bound each; and each stale issue the listing left out of
+// admission's decision, whose own event log it could not read (listedWriteLeftOut) or whose own
+// status write has not settled (outsidePendingOwnWrites), which the transaction therefore holds no
+// record of (listingWatch). cause names what started it.
 func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
 	var issues []dispatch.IssueSummary
 	var left issueReconcileOwed
@@ -221,19 +235,33 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		issues = listed
 	}
-	for _, key := range keys {
+	owe := func(key string) {
+		if left.issues == nil {
+			left.issues = map[string]bool{}
+		}
+		left.issues[key] = true
+	}
+	for at, key := range keys {
 		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 		issue, err := w.dispatch.IssueRow(read, key)
 		cancel()
 		if err != nil {
+			var transient *dispatch.TransientError
+			answered := !errors.As(err, &transient)
 			if ctx.Err() == nil {
-				w.log.Warn("workflow: the issue reconcile could not read an issue from Dispatch; it reads it again", "cause", cause, "issue", key, "error", err)
+				w.log.Warn("workflow: the issue reconcile could not read an issue from Dispatch; it reads it again", "cause", cause,
+					"issue", key, "answered", answered, "left", len(keys)-at-1, "error", err)
 			}
-			if left.issues == nil {
-				left.issues = map[string]bool{}
+			owe(key)
+			if answered {
+				continue
 			}
-			left.issues[key] = true
-			continue
+			// Dispatch answered nothing at all, which says nothing of this issue: every read after
+			// it would meet the same outage and spend a bound of the refresher's one goroutine.
+			for _, rest := range keys[at+1:] {
+				owe(rest)
+			}
+			break
 		}
 		issues = append(issues, summaryOf(issue))
 	}
@@ -281,6 +309,13 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	}
 	for _, key := range stales {
 		summary := stale[key]
+		if _, decided := watch.before[key]; !decided {
+			// The listing left the issue out of admission's decision, so nothing applied what it
+			// showed and no later listing is due: the pass owes it again.
+			w.log.Info(leftOutOfAdmissionLine, "issue", key, "dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause)
+			owe(key)
+			continue
+		}
 		changed := issueChanges(watch.before[key], watch.after[key])
 		if len(changed) == 0 {
 			w.log.Info(issueLeftLine, "issue", key, "dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause)

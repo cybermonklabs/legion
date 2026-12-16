@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"sync"
@@ -54,6 +56,7 @@ type droppingDispatch struct {
 	mu       sync.Mutex
 	listings int
 	rowReads map[string]int
+	rowErrs  map[string]error
 	logDelay time.Duration
 	onLog    func(key string)
 }
@@ -73,6 +76,9 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 		d.rowReads = map[string]int{}
 	}
 	d.rowReads[key]++
+	if err := d.rowErrs[key]; err != nil {
+		return dispatch.Issue{}, err
+	}
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
 		return dispatch.Issue{}, &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue " + key}
@@ -82,13 +88,18 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo}, nil
 }
 
-// EventsAfter answers the events of key's log after after, as Dispatch's events route does.
+// EventsAfter answers the events of key's log after after, as Dispatch's events route does, or
+// fails with the error logErrs holds for key.
 func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
 	d.mu.Lock()
 	if d.logReads == nil {
 		d.logReads = map[string]int{}
 	}
 	d.logReads[key]++
+	if err := d.logErrs[key]; err != nil {
+		d.mu.Unlock()
+		return nil, err
+	}
 	var events []json.RawMessage
 	for _, raw := range d.logs[key] {
 		var event struct {
@@ -179,7 +190,10 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 	return issue
 }
 
-// assertNoWrite holds the stand-in Dispatch to no write at all: the reconcile only reads.
+// assertNoWrite holds the stand-in Dispatch to no write made in the pass itself: the reconcile
+// calls no write of the client. A write the path queues through the outbox, a session's set-back
+// among them, is the delivered event's own, and the rig runs no outbox, so no row of one reaches
+// this stand-in (the reconcile's own doc says so).
 func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	t.Helper()
 	d.mu.Lock()
@@ -571,7 +585,8 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 
 // A session's backlog of a running root, whose event the daemon lost, is set back by the reconcile
 // as its delivered event is (workflow's sessionStatusWrite): the root keeps working, where a
-// person's backlog would stop it.
+// person's backlog would stop it, and the set-back's own status write is queued through the outbox,
+// as the delivered event queues it. The reconcile itself calls no write of the Dispatch client.
 func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -588,6 +603,35 @@ func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
+	if got, want := reassertRows(t, rig.w.pool, reconcileRunning), record.ReassertStatusWrite("in_progress", "backlog", 2); len(got) != 1 || got[0] != want {
+		t.Fatalf("the re-assert rows of %s after the reconcile = %+v, want the set-back's one write of in_progress back over the backlog at 2, %+v",
+			reconcileRunning, got, want)
+	}
+	rig.client.assertNoWrite(t)
+}
+
+// reassertRows is each status write of issue the outbox holds that sets a status back
+// (record.ReassertStatusRow), in the order the rows were written.
+func reassertRows(t *testing.T, pool *store.Pool, issue string) []record.StatusWrite {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
+		issue, string(record.OutboxKindDispatchStatus), string(record.ReassertStatusRow))
+	if err != nil {
+		t.Fatalf("read the re-assert rows of %s: %v", issue, err)
+	}
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		t.Fatalf("read the re-assert rows of %s: %v", issue, err)
+	}
+	writes := make([]record.StatusWrite, 0, len(payloads))
+	for _, payload := range payloads {
+		var write record.StatusWrite
+		if err := json.Unmarshal(payload, &write); err != nil {
+			t.Fatalf("decode a re-assert row of %s from %s: %v", issue, payload, err)
+		}
+		writes = append(writes, write)
+	}
+	return writes
 }
 
 // The attempt bound bounds each read of what Dispatch shows alone: a pass whose reads of the stale
@@ -632,5 +676,82 @@ func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {
 	}
 	if lines := loggedMessages(t, rig.logs.String(), issueLeftLine); len(lines) != 1 || lines[0]["issue"] != reconcileRunning {
 		t.Fatalf("the pass's lines of a record it changed nothing of = %v, want one naming %s", lines, reconcileRunning)
+	}
+}
+
+// A stale issue the listing leaves out of admission's decision — its own event log read answered
+// with a 5xx (listedWriteLeftOut) — is owed again: no fact of it reached admission, the given-up
+// event is never delivered a second time, and no later read is due of its own. The pass says so at
+// Info, counts no repair, and the read it owes applies the move once Dispatch answers.
+func TestAStaleIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+	rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
+
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+
+	if !left.issues[reconcileRunning] || left.all {
+		t.Fatalf("the pass left %+v owed, want %s alone: its listing left the issue out of admission", left, reconcileRunning)
+	}
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || !got.Slot {
+		t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
+	}
+	if lines := rig.repairsLogged(t); len(lines) != 0 || rig.w.issueRepairs.Load() != 0 {
+		t.Fatalf("the pass logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
+	}
+	if lines := loggedMessages(t, rig.logs.String(), leftOutOfAdmissionLine); len(lines) != 1 || lines[0]["issue"] != reconcileRunning {
+		t.Fatalf("the pass's lines of an issue the listing left out = %v, want one naming %s:\n%s", lines, reconcileRunning, rig.logs.String())
+	}
+
+	rig.client.logErrs = nil
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" || got.Slot {
+		t.Fatalf("%s after the owed read = %+v, want Dispatch's backlog applied", reconcileRunning, got)
+	}
+	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
+}
+
+// A read of one issue Dispatch does not answer at all says nothing of that issue, and every read
+// after it would meet the same outage and spend a bound of the refresher's one goroutine: the pass
+// stops there and owes that issue and every one after it. A read Dispatch answers with a refusal is
+// about its own issue, so the pass goes on to the next and repairs it.
+func TestAReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
+	t.Parallel()
+	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
+	unlabel := func(summary *dispatch.IssueSummary) { summary.HandedOver = false }
+	for _, tc := range []struct {
+		name     string
+		err      error
+		reads    int
+		repaired bool
+	}{
+		{name: "Dispatch answers nothing", err: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}, reads: 1},
+		{name: "Dispatch refuses the read", err: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"},
+			reads: 2, repaired: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueReconcileRig(t)
+			rig.client.move(t, reconcileRunning, "status", backlog)
+			rig.client.move(t, reconcileWaiting, "labels", unlabel)
+			rig.client.rowErrs = map[string]error{reconcileRunning: tc.err}
+
+			left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning, reconcileWaiting})
+
+			_, rows, _ := rig.client.reads()
+			if len(rows) != tc.reads {
+				t.Fatalf("the pass read the rows %v, want %d of them", rows, tc.reads)
+			}
+			if !left.issues[reconcileRunning] {
+				t.Fatalf("the pass left %+v owed, want the issue whose read failed among them", left)
+			}
+			if got := viewOf(t, rig.w.pool, reconcileWaiting); got.HandedOver == tc.repaired {
+				t.Fatalf("%s after the pass = %+v, want its label repaired %t", reconcileWaiting, got, tc.repaired)
+			}
+			if owed := left.issues[reconcileWaiting]; owed == tc.repaired {
+				t.Fatalf("the pass left %+v owed, want %s owed %t", left, reconcileWaiting, !tc.repaired)
+			}
+		})
 	}
 }

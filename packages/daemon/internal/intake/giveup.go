@@ -7,14 +7,14 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -530,7 +530,12 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 	dispatch := dispatchConsumerName(spec.Project)
 	var issues []string
 	for _, failure := range given {
-		if issue, ok := issueOfSubject(failure.Subject); ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
+		// The issue an event's subject names, read in both forms by the one reader the decoder reads
+		// a delivery's subject by (subjectforms.IssueEventKey, decodeMessage): the key alone, and the
+		// key under its project. A subject that names no issue, a project's event among them, is no
+		// issue's loss.
+		issue, _, ok := subjectforms.IssueEventKey(failure.Subject)
+		if ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
 			issues = append(issues, issue)
 		}
 	}
@@ -541,21 +546,6 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 			}
 		})
 	}
-}
-
-// issueTopicPrefix is what the subject of every Dispatch event of an issue begins with, the issue's
-// key and the event's type following it (dispatchConsumerConfig's filter).
-const issueTopicPrefix = "notifications.dispatch.issue."
-
-// issueOfSubject is the key of the issue a Dispatch issue event's subject names, and whether it names
-// one: an issue key holds no dot, so it runs from the prefix to the next one.
-func issueOfSubject(subject string) (string, bool) {
-	rest, found := strings.CutPrefix(subject, issueTopicPrefix)
-	if !found {
-		return "", false
-	}
-	issue, _, _ := strings.Cut(rest, ".")
-	return issue, claim.IsIssueKey(issue)
 }
 
 // logGiveUp writes giveUpLine for given, at error, with the record as it keeps it, its subject as
