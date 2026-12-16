@@ -309,18 +309,25 @@ export function rawKeepsAgreed(
       };
 }
 
-/** Whether the word that `typing` types into `written` at `word` stands in a paragraph past that
- *  paragraph's start and changes no other block of `written`: each keeps its identity
- *  (`blockImages`), reading and holder. */
+/** Whether the word that `typing` types into `written` at `word` stands in a paragraph past the
+ *  start of that paragraph's words, both as `written` holds them and once typed, and changes no
+ *  other block of `written`: each keeps its identity (`blockImages`), reading and holder. The
+ *  typed word can change its own paragraph's marks, as where it ends a bare web address that let
+ *  a mark close, so where the words start is read in `written` too. */
 function typedInsideWords(written: string, typing: SourceEdit, word: number): boolean {
   const before = outline(written);
   const typed = editedText(written, [typing]);
   const after = outline(typed);
   if (before === undefined || after === undefined) return false;
+  const was = before.find(
+    (block) => block.kind === "paragraph" && block.at <= typing.start && typing.start <= block.end
+  );
   const words = after.find(
     (block) => block.kind === "paragraph" && block.at <= word && word < block.end
   );
-  if (words === undefined || words.wordsAt === word) return false;
+  if (words === undefined || words.wordsAt === word || was?.wordsAt === typing.start) {
+    return false;
+  }
   const { image } = blockImages(typed, after, placeAfter([typing]));
   const images = new Map<ReadBlock, ReadBlock>();
   const taken = new Set<ReadBlock>();

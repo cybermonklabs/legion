@@ -8,7 +8,7 @@ import {
   type SourceEdit,
 } from "./textarea-list-edits";
 import { taskBoxAt } from "./textarea-list-marker";
-import { boxReadsIntent, keepsOtherLines } from "./textarea-list-newline-box-check";
+import { boxReadsIntent, keepsOtherLines, splitFault } from "./textarea-list-newline-box-check";
 import type {
   Failure,
   Named,
@@ -49,8 +49,8 @@ import { holdsBlocks } from "./textarea-list-tree";
  * words.
  */
 
-/** Both readings of `text`, from the one reading of the text the source keeps for both, and the
- *  node of the box's reading each block of it that holds no other stands for. */
+/** Both readings of `text`, from the one reading of the text the source keeps for both, the node
+ *  of the box's reading each block of it that holds no other stands for, and that reading. */
 function readings(text: string): Readings | undefined {
   const blocks = boxBlocks(text);
   const box = outline(text, blocks);
@@ -70,7 +70,7 @@ function readings(text: string): Readings | undefined {
     const node = block.holds ? undefined : nodes.get(block.at);
     if (node !== undefined) leaves.set(block, node);
   }
-  return { box, leaves, raw };
+  return { box, leaves, raw, tree: blocks };
 }
 
 /** The blocks of `before`, the box's reading of `text`, the text before the key, that `intent`
@@ -145,7 +145,7 @@ function formFailure(
 }
 
 /** Why the key changes nothing where no form passes, from `failed`, the check each form failed:
- *  none where a form's caret, or the line a removal leaves, stands where the intent puts neither
+ *  none where a form errs in its caret, the marker the key writes or the line a removal leaves
  *  (`misplaced`), the plan's own error; `typedWord` where a form that passed the first three
  *  checks failed the typed word, a later block it changes; `heldCode`
  *  where micromark's reading of `plain`, the plain form (`raw`), still holds indented code open at
@@ -243,9 +243,11 @@ function leftEmptyAt(
  *  still holds indented code open at the empty marker's place, or at the item a lift leaves empty
  *  (`leftEmptyAt`); or a change on an empty item, or a
  *  new item whose marker line holds no words, would change a later block that no form keeps. The
- *  plan changes nothing on its own where Shift+Tab would (`emptyItemPlan`). Any other case throws
- *  `unlisted`'s error. Each text is read once, both views together: the text
- *  before the key, each form and each typed word, nine readings at most. */
+ *  plan changes nothing on its own where Shift+Tab would (`emptyItemPlan`). A split whose new
+ *  marker's lead or cut stands elsewhere than the caret before the key puts them (`splitFault`),
+ *  and any other case where no form passes, throws `unlisted`'s error. Each text is read once,
+ *  both views together: the text before the key, each form and each typed word, nine readings at
+ *  most. */
 export function checkedNewline(text: string, plan: NewlinePlan, caret: number): NewlineEdit {
   const { intent } = plan;
   const before = readings(text);
@@ -260,6 +262,8 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
   if (before === undefined || names === undefined) {
     throw unlisted(text, caret, intent, ["the box reads no block the intent names"]);
   }
+  const fault = splitFault(text, before, names, caret);
+  if (fault !== undefined) throw unlisted(text, caret, intent, [`the intent: check 1, ${fault}`]);
   if (first === undefined || plan.edits.length === 0) {
     const reason = first === undefined ? unplaced.reason : "the form writes no edit";
     throw unlisted(text, caret, intent, [`the plain form: check 1, ${reason}`]);

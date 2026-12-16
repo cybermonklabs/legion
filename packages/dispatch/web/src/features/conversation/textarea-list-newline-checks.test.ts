@@ -602,6 +602,52 @@ test("the newline contract refuses a split that drops an NBSP at its cut", () =>
   expect(() => checkedNewline("- one\u00a0two", plan, 6)).toThrow();
 });
 
+// Nor may it move a blank that is words across its cut: an NBSP or an em space stays on its own
+// side, in the item the editor's Enter puts it in, and so does a code span's blank, which is code.
+// Each plan cuts where the key does, its caret where its new item's words start.
+for (const [name, text, caret, edits, at] of [
+  [
+    "an NBSP after the cut kept in the split item",
+    "- one\u00a0two",
+    5,
+    [{ end: 6, start: 6, text: "\n- " }],
+    9,
+  ],
+  [
+    "an NBSP before the cut moved into the new item",
+    "- one\u00a0two",
+    6,
+    [{ end: 5, start: 5, text: "\n- " }],
+    8,
+  ],
+  [
+    "an em space after the cut kept in the split item",
+    "- one\u2003two",
+    5,
+    [{ end: 6, start: 6, text: "\n- " }],
+    9,
+  ],
+  [
+    "a code span's blank after the cut kept in the split item",
+    "- a `b c` d",
+    6,
+    [{ end: 7, start: 7, text: "`\n- `" }],
+    11,
+  ],
+  [
+    "a code span's blank before the cut moved into the new item",
+    "- a `b c` d",
+    7,
+    [{ end: 6, start: 6, text: "`\n- `" }],
+    11,
+  ],
+] as const) {
+  test(`the newline contract refuses a split that moves a blank across its cut: ${name}`, () => {
+    const plan = wordsSplit(0, 2, caret, edits, at);
+    expect(() => checkedNewline(text, plan, caret)).toThrow("words are not kept");
+  });
+}
+
 test("the newline contract refuses a box intent that drops a mark", () => {
   const plan: NewlinePlan = {
     caret: 6,
@@ -640,12 +686,144 @@ for (const caret of [10, 12]) {
   });
 }
 
-// Before the new marker, the typed word joins the words above and the new item reads as words: it
-// changes a later block, which no form keeps, so the key changes nothing.
-test("the newline contract changes nothing where the word typed at the caret takes in the new item", () => {
+// Before the new marker, the typed word joins the words above and the new item reads as words: the
+// caret stands where the intent puts none, the plan's own error, so the contract throws rather than
+// change nothing.
+test("the newline contract throws where the word typed at the caret takes in the new item", () => {
   const plan = wordsSplit(0, 2, 5, [{ end: 6, start: 5, text: "\n-  " }], 6);
-  expect(checkedNewline("- one two", plan, 5)).toEqual({ caret: 5, end: 5, start: 5, text: "" });
+  expect(() => checkedNewline("- one two", plan, 5)).toThrow("does not begin");
 });
+
+/** A split of the item whose marker starts at `item`, whose words start at `words`, at `cut`, by
+ *  `edits` that write its new marker `lead` characters into its line, with the caret at `caret`;
+ *  `bare` and `box` as the intent names them. */
+function splitPlan(
+  item: number,
+  words: number,
+  cut: number,
+  edits: readonly SourceEdit[],
+  caret: number,
+  { bare = false, box = false, lead = 0 } = {}
+): NewlinePlan {
+  return {
+    caret,
+    edits,
+    intent: { bare, box, cut, item, kind: "split", lead, start: false, words },
+  };
+}
+
+// The caret the key leaves stands where the intent puts it: past the new item's box, before the
+// blank a split moves into the new item, at the end of a lifted item's marker line and of a new
+// marker line that holds no words. Each row is the key's own plan for the press with its caret
+// moved: before the new item's box, past the moved blank, before or in the new marker, on the line
+// of the next item, at the start of the lifted item's words. Each was written, or changed nothing
+// where a word typed there changes another block; both hide the plan's error, so the contract
+// throws.
+for (const [text, caret, plan, carets] of [
+  [
+    "- [ ] a b",
+    8,
+    splitPlan(0, 2, 8, [{ end: 8, start: 8, text: "\n- [ ] " }], 15, { box: true }),
+    [11],
+  ],
+  [
+    "- a\n  - ",
+    8,
+    {
+      caret: 6,
+      edits: [{ end: 6, start: 4, text: "" }],
+      intent: {
+        item: 6,
+        kind: "lift",
+        moved: [{ at: 6, marker: "-", to: { item: 0, kind: "beside" } }],
+      },
+    },
+    [2],
+  ],
+  ["- one two", 5, splitPlan(0, 2, 5, [{ end: 6, start: 5, text: "\n-  " }], 8), [6, 7, 9]],
+  [
+    "- one\n- two",
+    5,
+    splitPlan(0, 2, 5, [{ end: 5, start: 5, text: "\n- " }], 8, { bare: true }),
+    [6, 7, 9, 10, 11, 12, 13, 14],
+  ],
+  [
+    "[^1]: - a",
+    9,
+    splitPlan(6, 8, 9, [{ end: 9, start: 9, text: "\n    - " }], 16, { bare: true, lead: 4 }),
+    [10, 11, 12, 13, 14, 15],
+  ],
+  [
+    "1. x\n2. y",
+    4,
+    splitPlan(0, 3, 4, [{ end: 4, start: 4, text: "\n2. " }], 8, { bare: true }),
+    [9, 10, 11, 12, 13],
+  ],
+  [
+    "- a\n  b\n- c",
+    7,
+    splitPlan(0, 2, 7, [{ end: 7, start: 7, text: "\n- " }], 10, { bare: true }),
+    [11, 12, 13, 14],
+  ],
+  [
+    "- one\n\n  para",
+    5,
+    splitPlan(0, 2, 5, [{ end: 6, start: 6, text: "\n- " }], 9, { bare: true }),
+    [8],
+  ],
+] as const) {
+  test(`the newline contract keeps the key's own caret: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(checkedNewline(text, plan, caret).caret).toBe(plan.caret);
+    for (const moved of carets) {
+      expect(() => checkedNewline(text, { ...plan, caret: moved }, caret)).toThrow(
+        "does not begin"
+      );
+    }
+  });
+}
+
+// The words are cut where the caret before the key splits them, and the new marker stands as many
+// characters into its line as what goes before a marker of the item's list: a plan whose cut and
+// edits agree with each other elsewhere, as `- on` / `- e two` for a caret after `one`, or whose
+// marker stands a column off where both readings still read the same list, errs, and the contract
+// throws.
+for (const [name, text, caret, plan, reason] of [
+  [
+    "a cut one letter early",
+    "- one two",
+    5,
+    splitPlan(0, 2, 4, [{ end: 4, start: 4, text: "\n- " }], 7),
+    "the intent's cut",
+  ],
+  [
+    "a definition's new line at five columns",
+    "[^1]: - a",
+    9,
+    splitPlan(6, 8, 9, [{ end: 9, start: 9, text: "\n     - " }], 17, { bare: true, lead: 5 }),
+    "the new marker's lead",
+  ],
+  [
+    "a definition's new line in an item at seven columns",
+    "- x\n  [^1]: - a",
+    15,
+    splitPlan(12, 14, 15, [{ end: 15, start: 15, text: "\n       - " }], 25, {
+      bare: true,
+      lead: 7,
+    }),
+    "the new marker's lead",
+  ],
+  [
+    "a marker one column in",
+    "- a",
+    3,
+    splitPlan(0, 2, 3, [{ end: 3, start: 3, text: "\n - " }], 7, { bare: true, lead: 1 }),
+    "the new marker's lead",
+  ],
+] as const) {
+  test(`the newline contract throws on a split that errs in its intent: ${name}`, () => {
+    expect(() => checkedNewline(text, plan, caret)).toThrow(reason);
+  });
+}
 
 // A footnote's definition that an item holds on a later line stands at that item's content column,
 // and so does it in the item a split moves it into, where it stays a definition.
@@ -717,4 +895,49 @@ for (const blank of ["\u3000", "\u00a0", "\u2003"]) {
       text: `- **Bold**${blank}\n- **text**`,
     });
   });
+}
+
+// A block a split moves into the new item moves as far as its first line: past the backslash that
+// escapes a table's header row, which would else read as the delimiter row of the new item's
+// words, and from the column of a tab whose columns the item's indent shares. The editor's Enter
+// there gives the new item the words after the caret and the table or HTML block, and the word
+// typed at the caret reads as the editor's.
+for (const [text, caret, written] of [
+  [
+    "- Alpha | Xeno | Yak\n  -|-\n  -|-",
+    7,
+    { caret: 10, text: "- Alpha\n-  | Xeno | Yak\n   \\-|-\n   -|-" },
+  ],
+  [
+    "- Alpha | Xeno | Yak\n  -|-\n  -|-",
+    9,
+    { caret: 12, text: "- Alpha |\n-  Xeno | Yak\n   \\-|-\n   -|-" },
+  ],
+  [
+    "- a | x | y\n  --|--\n  --|--\n  1 | 2",
+    5,
+    { caret: 8, text: "- a |\n-  x | y\n   \\--|--\n   --|--\n   1 | 2" },
+  ],
+  ["- z\n-  a\n\t <div>\n\t x", 8, { caret: 11, text: "- z\n-  a\n- \n    <div>\n    x" }],
+] as const) {
+  test(`the newline key moves a block into the new item as far as its first line: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
+// At the start of a bare web address in bold words, the editor's new item holds the address as a
+// link, and the words typed there stay in it. A word typed before the address in the textarea ends
+// the address, and with it the backslash that let the bold close: the word begins the new item's
+// words but changes them, so the key changes nothing, wherever the caret stands in the address.
+for (const [text, carets] of [
+  ["- **see https://x.y\\**\n- |\n  **more**", [8, 9, 10, 11, 12, 13, 14]],
+  ["- **see https://x.y\\**\n- | **more**", [8, 11, 14]],
+  ["- **see https://x.y\\**\n-  **more**", [11, 12]],
+  ["- **see https://x.y\\**\n- \n  **more**", [11, 12]],
+] as const) {
+  for (const caret of carets) {
+    test(`the newline key changes nothing before a bare address that a typed word ends: ${JSON.stringify(text)} at ${caret}`, () => {
+      expect(pressedNewline(text, caret)).toEqual({ caret, text });
+    });
+  }
 }

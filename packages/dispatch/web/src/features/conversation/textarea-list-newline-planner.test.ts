@@ -262,6 +262,20 @@ function textsRead(text: string, caret: number): string[] {
   }
 }
 
+/** The distinct texts of more than one line that any parse of the newline key with the caret at
+ *  `caret` reads, the box's and every other, but for a probe of one of them (`probes`). */
+function distinctTextsRead(text: string, caret: number): string[] {
+  const read = spyOn(markdown, "fromMarkdown");
+  try {
+    listNewlineEdit(text, caret);
+    const sources = new Set(read.mock.calls.map(([value]) => String(value)));
+    const whole = [...sources].filter((source) => source.includes("\n"));
+    return whole.filter((source) => !whole.some((other) => probes(source, other)));
+  } finally {
+    read.mockRestore();
+  }
+}
+
 // A key press reads at most nine texts: the text, and each form the contract judges with and
 // without the word it types. The new marker's columns are read on its line alone.
 test("the newline key reads at most nine texts where the plain form moves later lines", () => {
@@ -273,4 +287,16 @@ test("the newline key reads at most nine texts where it lifts an empty item afte
   const chain = "  - - \n    1. 1.\n  b\n";
   const text = `- a\n${chain.repeat(4)}- Last ${crypto.randomUUID()}`;
   expect(textsRead(text, 40).length).toBeLessThanOrEqual(9);
+});
+
+// Inside bold words whose line opens with block syntax, the line the split leaves is judged in the
+// reading of the form the contract reads next, so the press reads no text cut at the split: every
+// text it reads, the escape pass's readings with no item columns among them, ends as the text
+// does, and they are nine at most.
+test("the newline key reads no cut of the text inside bold words where it tries its forms", () => {
+  const last = `       --- m ${crypto.randomUUID()}`;
+  const text = `+ a\n  1. 1.\n  > q\n  * **d e**\n    <div>\n  1. a\n     # h\n    1. \`f g\`\n${last}`;
+  const read = distinctTextsRead(text, 25);
+  expect(read.filter((each) => !each.endsWith(last))).toEqual([]);
+  expect(read.length).toBeLessThanOrEqual(9);
 });

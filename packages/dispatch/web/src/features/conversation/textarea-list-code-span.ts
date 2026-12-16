@@ -1,6 +1,6 @@
 import type { SourceEdit } from "./textarea-list-edits";
-import { codeBetween, stripsSpace } from "./textarea-list-inline";
-import { type Inline, lineEndAt } from "./textarea-list-reading";
+import { type CodeSpan, codePlace, codeSpanAt } from "./textarea-list-inline";
+import type { Inline } from "./textarea-list-reading";
 
 /** How the newline key rewrites a code span that the split cuts or moves to the start of the new
  *  item's words, so that GFM reads the same code there as the Proof editor holds. */
@@ -17,59 +17,6 @@ import { type Inline, lineEndAt } from "./textarea-list-reading";
 function shortCodeFence(code: string): string | undefined {
   const runs = new Set(code.match(/`+/g)?.map((run) => run.length));
   return ["`", "``"].find((fence) => !runs.has(fence.length));
-}
-
-/** A code span among an item's words: where its source starts and ends in the box's text, the
- *  length of its fence, the run of backticks at each end (`run`), and the code GFM reads
- *  (`value`). */
-export interface CodeSpan {
-  readonly start: number;
-  readonly end: number;
-  readonly run: number;
-  readonly value: string;
-}
-
-/** The code span among the words `nodes`, or inside their marks, that opens at `at` in `text`, if
- *  any; none where its end has no place in the source. */
-export function codeSpanAt(
-  text: string,
-  nodes: readonly Inline[],
-  at: number
-): CodeSpan | undefined {
-  for (const node of nodes) {
-    if (node.type === "inlineCode" && node.position?.start.offset === at) {
-      const end = node.position?.end.offset;
-      if (end === undefined) return undefined;
-      const run = /^`*/.exec(text.slice(at, end))?.[0].length ?? 0;
-      return { end, run, start: at, value: node.value };
-    }
-    const inner = "children" in node ? codeSpanAt(text, node.children, at) : undefined;
-    if (inner !== undefined) return inner;
-  }
-  return undefined;
-}
-
-/** Where `at`, a place in the source of the code span `span`, stands in the code GFM reads
- *  (`value`): that code's lines (`lines`), the one that holds the place (`line`) and how far
- *  into it (`at`), with the space (`pad`) CommonMark strips from each end of the code where it
- *  holds a space or a line ending at both ends and is not all of them (`stripsSpace`). Each line
- *  of the code is a line of the span's source less what its containers, its quotes and its
- *  item's content column, take from its start, and every column past them is code; the code's
- *  first and last lines lose what CommonMark strips too. So a place stands as far from the end of
- *  its line in the code as from the end of that line in the source, or from the end of the code
- *  on the span's last line, which holds the same characters, tabs included. A place at or before
- *  the end of the opening fence stands at the code's start. */
-export function codePlace(text: string, span: CodeSpan, at: number) {
-  const { end, run, start } = span;
-  const own = codeBetween(text, start + run, end - run);
-  const pad = stripsSpace(own) ? " " : "";
-  const lines = span.value.split(/\r?\n/);
-  if (at <= start + run) return { at: 0, line: 0, lines, pad };
-  // A line ending that CommonMark strips from the code's start opens none of its lines.
-  const stripped = pad !== "" && /^\r?\n/.test(own) ? 1 : 0;
-  const line = text.slice(start + run, at).split("\n").length - 1 - stripped;
-  const lineEnd = Math.min(lineEndAt(text, at), end - run - pad.length);
-  return { at: Math.max(0, (lines[line] ?? "").length - (lineEnd - at)), line, lines, pad };
 }
 
 /** The edit that writes the code of the code span `span` from `from` on, the span's start or a

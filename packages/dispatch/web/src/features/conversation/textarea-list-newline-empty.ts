@@ -15,6 +15,7 @@ import type { NewlineIntent, NewlinePlan } from "./textarea-list-newline-contrac
 import {
   type Block,
   codeFence,
+  type Item,
   lineStart,
   lineView,
   type PrefixPiece,
@@ -25,14 +26,16 @@ import { holdsBlocks, type Located } from "./textarea-list-tree";
 /** The newline key on an empty item, and the marker line a split at the start of an item's words
  *  empties, which must not read as a thematic break. */
 
-/** An unclosed fence in the previous item's final block ends at this marker's line because the
- *  marker closes its container. Blank separators would instead become code content, so close the
- *  fence at its holder's content column before writing those separators: the item's, or that of
- *  the innermost footnote definition inside it that holds the fence. */
+/** An unclosed fence in the last block that stands right before this marker's line, the item
+ *  before it in its list or the block before its list, down through the items, quotes and
+ *  definitions that end there, ends at that line because the marker closes its container. Blank
+ *  separators would instead become code content, so close the fence at its holder's content
+ *  column before writing those separators: the item's, or that of the innermost footnote
+ *  definition inside it that holds the fence. */
 function removedFenceClosure(text: string, start: number, found: Located): string | undefined {
-  let holder = found.previous;
-  if (holder === undefined) return undefined;
-  let block: Block | undefined = holder.children.at(-1);
+  let holder: Item | undefined = found.previous;
+  let block: Block | undefined =
+    found.previous === undefined ? found.before : found.previous.children.at(-1);
   let quotes = found.quotes;
   // The definitions inside the last item the walk reaches that hold the fence.
   let definitions = 0;
@@ -51,6 +54,7 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
       break;
     }
   }
+  if (holder === undefined) return undefined;
   const at = block?.position?.start.offset;
   const end = block?.position?.end.offset;
   if (
@@ -174,7 +178,7 @@ export function emptyItemPlan(
   const above =
     start > 0 && holdsWords(text, lineStart(text, start - 1), found.quotes, head.definitions);
   const next = text.indexOf("\n", head.end) + 1;
-  const closing = found.parent === undefined ? removedFenceClosure(text, start, found) : undefined;
+  const closing = removedFenceClosure(text, start, found);
   const before = closing === undefined ? (above ? blank : "") : `${closing}\n${blank}`;
   const edits: SourceEdit[] = before === "" ? [] : [{ end: start, start, text: before }];
   edits.push({ end: head.end, start: from, text: indent });

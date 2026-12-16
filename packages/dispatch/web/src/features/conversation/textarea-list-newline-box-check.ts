@@ -1,15 +1,29 @@
 import { sourceLine } from "./textarea-list-box-reading";
-import { codePlace, codeSpanAt } from "./textarea-list-code-span";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
-import { textLength } from "./textarea-list-inline";
 import {
+  afterOpeners,
+  codeBetween,
+  codePlace,
+  codeSpanAt,
+  completedBreakRun,
+  splitMarks,
+  textLength,
+  trailingBreakAt,
+  unitEdge,
+} from "./textarea-list-inline";
+import {
+  innerLead,
+  type ListMarker,
   lineColumn,
+  markerAt,
   markerToken,
   numberedMarker,
   TASK_BOX_WIDTH,
   taskBoxState,
+  uncheckedBox,
 } from "./textarea-list-marker";
 import type { Failure, Named, Readings, SplitIntent } from "./textarea-list-newline-contract";
+import { boxBelowMarker, itemPlace, markerLineBox, openingWords } from "./textarea-list-place";
 import {
   type BlockImages,
   blockImages,
@@ -23,10 +37,12 @@ import {
 import {
   type Block,
   type Inline,
+  type Item,
   lineEndAt,
   lineStart,
   linesBetween,
 } from "./textarea-list-reading";
+import { itemAt } from "./textarea-list-tree";
 
 /** Check 1 of the newline key's contract (`checkedNewline`): the box reads the intent, and no line
  *  outside the items it names changes but as the intent names. */
@@ -35,11 +51,12 @@ import {
 const EMPTY_BOX = "[]";
 
 /** What check 1's bytes read (`keepsOtherLines`): the text before the key and the plain form its
- *  edits write (`result`), where each offset of the first stands in the second (`place`), the
- *  blocks the intent affects (`affected`), the blocks it names (`names`) and `before`, the box's
- *  reading of the text before the key. */
+ *  edits (`edits`) write (`result`), where each offset of the first stands in the second
+ *  (`place`), the blocks the intent affects (`affected`), the blocks it names (`names`) and
+ *  `before`, the box's reading of the text before the key. */
 interface ByteRule {
   readonly text: string;
+  readonly edits: readonly SourceEdit[];
   readonly result: string;
   readonly place: (offset: number) => number;
   readonly affected: readonly ReadBlock[];
@@ -64,16 +81,31 @@ function writtenLines({ affected, names, text }: ByteRule): ReadonlySet<number> 
   return written;
 }
 
+/** The column a block that starts at `at` in `text` starts at: that of the piece of its line that
+ *  starts there with bytes of its own (`sourceLine`), which, where a tab's columns go partly to the
+ *  line's indent and partly to the block's own, as an HTML block's, is short of where the tab ends;
+ *  or else where `at` stands. */
+function startColumn(text: string, at: number): number {
+  const piece = sourceLine(text, lineStart(text, at)).pieces.find(
+    (each) => each.start === at && each.bytes !== ""
+  );
+  return piece?.column ?? lineColumn(text, at);
+}
+
 /** How many columns the lines of `block`, an affected block, move: those of the split item as far
- *  as its first block, which the key writes on a new marker line where it splits at the start. */
-function moveOf({ before, names, place, result, text }: ByteRule, block: ReadBlock): number {
+ *  as its first block, which the key writes on a new marker line where it splits at the start. A
+ *  backslash the key puts in right at the block's start escapes it and moves no column. */
+function moveOf({ before, edits, names, place, result, text }: ByteRule, block: ReadBlock): number {
   const { intent, item } = names;
   const lead =
     intent.kind === "split" && block === item
       ? (before.find((each) => each.holder === item) ?? item)
       : block;
-  const at = place(lead.at);
-  const start = lineColumn(result, at) - lineColumn(text, lead.at);
+  const escapes = edits.filter(
+    (edit) => edit.start === lead.at && edit.end === lead.at && edit.text === "\\"
+  ).length;
+  const at = place(lead.at) - escapes;
+  const start = startColumn(result, at) - startColumn(text, lead.at);
   // A tab after an empty item's marker can take up the columns a move adds, so the column the
   // block starts at shows the move where its line's content column does not.
   return start !== 0
@@ -159,6 +191,7 @@ export function keepsOtherLines(
   const rule: ByteRule = {
     affected,
     before,
+    edits,
     names,
     place: placeAfter(edits),
     result: editedText(text, edits),
@@ -187,11 +220,17 @@ export function keepsOtherLines(
 
 /** One character of a paragraph's words as a reading reads them, or one node it holds whole (an
  *  HTML tag, a picture, a hard break) with what it reads as (`reads`), under the marks over it
- *  (`marks`), each by its node and what it names, a link's address among them, sorted and joined.
- *  A line break inside the words reads as the space the Proof editor holds there, in a code span
- *  too, as a reading of the box reads it (`outline`). */
+ *  (`marks`), each by its node and what it names, a link's address among them, sorted and joined,
+ *  which only tells two runs' marks apart; whether a character is a code span's is `code`. A line
+ *  break inside the words reads as the space the Proof editor holds there, in a code span too, as
+ *  a reading of the box reads it (`outline`). */
 type Run =
-  | { readonly kind: "character"; readonly character: string; readonly marks: string }
+  | {
+      readonly kind: "character";
+      readonly character: string;
+      readonly marks: string;
+      readonly code: boolean;
+    }
   | {
       readonly kind: "atom";
       readonly node: Inline;
@@ -214,12 +253,12 @@ function inlineRuns(nodes: readonly Inline[], marks: readonly string[] = []): Ru
   for (const node of nodes) {
     if (node.type === "text") {
       for (const character of node.value.replace(/[ \t]*\r?\n[ \t]*/g, " ")) {
-        all.push({ character, kind: "character", marks: joined });
+        all.push({ character, code: false, kind: "character", marks: joined });
       }
     } else if (node.type === "inlineCode") {
       const code = [...marks, "inlineCode"].sort().join("+");
       for (const character of node.value.replace(/\r?\n/g, " ")) {
-        all.push({ character, kind: "character", marks: code });
+        all.push({ character, code: true, kind: "character", marks: code });
       }
     } else if ("children" in node) {
       all.push(...inlineRuns(node.children, [...marks, nodeReading(node)]));
@@ -258,7 +297,7 @@ function spaceOrTab(run: Run | undefined, marked: boolean): boolean {
   return (
     run?.kind === "character" &&
     /^[ \t]$/.test(run.character) &&
-    (marked ? !run.marks.split("+").includes("inlineCode") : run.marks === "")
+    (marked ? !run.code : run.marks === "")
   );
 }
 
@@ -269,12 +308,34 @@ function droppable(run: Run): boolean {
   return spaceOrTab(run, true);
 }
 
+/** Whether `kept`, the blanks a split writes, are `lost`, the blanks that stood at its cut, in
+ *  their order, but for spaces and tabs it drops (`droppable`): each kept blank is a lost one of
+ *  the same reading on its side of the cut (`side`, true before it), or a space or a tab that may
+ *  cross it, as a line break the paragraph read as one space with the blanks before it can. */
+function blanksKept(
+  lost: readonly Run[],
+  kept: readonly Run[],
+  side: (index: number, of: "lost" | "kept") => boolean
+): boolean {
+  let at = 0;
+  for (const [index, run] of kept.entries()) {
+    while (at < lost.length && runReading(lost[at]) !== runReading(run)) {
+      if (!droppable(lost[at])) return false;
+      at++;
+    }
+    if (at === lost.length) return false;
+    if (side(at, "lost") !== side(index, "kept") && !droppable(lost[at])) return false;
+    at++;
+  }
+  return lost.slice(at).every(droppable);
+}
+
 /** Whether `left` and `rest`, the runs of the words a split leaves in the split item and writes in
  *  the new item, are `whole`, the runs of the paragraph it cut, the first `cut` of them in the
  *  split item and the others in the new item, but for the blanks at the cut (`blankRun`): there
- *  the split may drop spaces and tabs (`droppable`) and write the blanks it keeps on either side
- *  and outside their marks, in their order. Every other run keeps its character or atom and its
- *  marks. */
+ *  the split may drop spaces and tabs (`droppable`) and write the blanks it keeps outside their
+ *  marks, in their order, a blank that is words on the side of the cut it stood on
+ *  (`blanksKept`). Every other run keeps its character or atom and its marks. */
 function keptAcross(
   whole: readonly Run[],
   left: readonly Run[],
@@ -300,17 +361,9 @@ function keptAcross(
   }
   const lost = whole.slice(head, whole.length - tail);
   const kept = split.slice(head, split.length - tail);
-  if (!lost.every(blankRun) || !kept.every(blankRun)) return false;
-  let at = 0;
-  for (const run of kept) {
-    while (at < lost.length && runReading(lost[at]) !== runReading(run)) {
-      if (!droppable(lost[at])) return false;
-      at++;
-    }
-    if (at === lost.length) return false;
-    at++;
-  }
-  return lost.slice(at).every(droppable);
+  const side = (index: number, of: "lost" | "kept") =>
+    head + index < (of === "lost" ? cut : left.length);
+  return lost.every(blankRun) && kept.every(blankRun) && blanksKept(lost, kept, side);
 }
 
 /** Whether a split that leaves `html`, an HTML block, on a line of the split item and writes
@@ -436,13 +489,21 @@ function firstIn(blocks: readonly ReadBlock[], holder: ReadBlock): ReadBlock | u
   return blocks.find((each) => each.holder === holder);
 }
 
+/** The block right after `block` in its holder among `blocks`, a reading's; undefined where it
+ *  stands last there. */
+function nextSibling(blocks: readonly ReadBlock[], block: ReadBlock): ReadBlock | undefined {
+  const siblings = blocks.filter((each) => each.holder === block.holder);
+  return siblings[siblings.indexOf(block) + 1];
+}
+
 /** Check 1 on `block`, the item a split names, whose holder's image `expected` holds: the split
- *  item and the item the split adds are two items that read as it did, right in `expected`. In a
- *  split at the start, the old marker is the new empty item, before the split item, and the marker
- *  the key writes, `lead` characters past the start of the line of the caret, leads the split
- *  item; in any other split the new item stands after the split item. The split item keeps its
- *  task state, and the item the split adds takes an unchecked box where the intent asks for one
- *  and none otherwise. */
+ *  item and the item the split adds are two items that read as it did, right in `expected`, found
+ *  by the intent, not by the caret. In a split at the start, the old marker is the new empty item
+ *  and the split item is the block right after it, led by the marker the key writes; in any other
+ *  split the new item, whose marker is the one the key writes, is the block right after the split
+ *  item. That marker stands `lead` characters past the start of its line, where `lead` is not
+ *  negative, or the plan errs (`misplaced`). The split item keeps its task state, and the item the
+ *  split adds takes an unchecked box where the intent asks for one and none otherwise. */
 function matchSplitItem(
   check: CheckOne,
   matched: Matched,
@@ -450,11 +511,11 @@ function matchSplitItem(
   block: ReadBlock,
   expected: ReadBlock | undefined
 ): Failure | undefined {
-  const { before, caret, form, names, place, text, written } = check;
-  const marker = lineStart(written, caret) + split.lead;
-  const kept = split.start ? form.holders.get(marker) : form.image(block, expected);
-  const fresh = form.holders.get(split.start ? place(block.at) : marker);
-  if (kept === undefined || fresh === undefined || kept === fresh) {
+  const { after, before, form, names, text, written } = check;
+  const placed = form.image(block, expected);
+  const next = placed === undefined ? undefined : nextSibling(after, placed);
+  const [kept, fresh] = split.start ? [next, placed] : [placed, next];
+  if (kept === undefined || fresh === undefined) {
     return failure(
       names.item,
       "the split item and the item the split adds are not two items",
@@ -470,8 +531,10 @@ function matchSplitItem(
       );
     }
   }
-  if (split.start ? fresh.at > kept.at : kept.at > fresh.at) {
-    return failure(names.item, "the item the split adds stands on the wrong side", block);
+  const marker = split.start ? kept : fresh;
+  if (split.lead >= 0 && marker.at - lineStart(written, marker.at) !== split.lead) {
+    const reason = "the marker the key writes stands elsewhere than its lead";
+    return { ...failure(names.item, reason, block), misplaced: true };
   }
   matched.images.set(block, kept);
   matched.added = fresh;
@@ -642,7 +705,7 @@ function matchBlock(
   const reading = movedReading(block.reading, marker);
   const spaced = (whole: readonly Run[]): readonly Run[] => [
     ...whole.slice(0, TASK_BOX_WIDTH),
-    { character: " ", kind: "character", marks: "" },
+    { character: " ", code: false, kind: "character", marks: "" },
     ...whole.slice(TASK_BOX_WIDTH),
   ];
   const relaxed =
@@ -709,9 +772,9 @@ function movedBesideKept(check: CheckOne, matched: Matched): Failure | undefined
   return undefined;
 }
 
-/** The split item and the item a split adds stand in one list, with no block between them, and
- *  the new empty item of a task's split at the start holds an unchecked box alone. Nothing to
- *  check where the intent is no split. */
+/** The split item and the item a split adds, which stand next to each other (`matchSplitItem`),
+ *  stand in one list, and the new empty item of a task's split at the start holds an unchecked box
+ *  alone. Nothing to check where the intent is no split. */
 function splitItemsKept(
   check: CheckOne,
   matched: Matched,
@@ -732,19 +795,6 @@ function splitItemsKept(
   }
   if (fresh.list !== kept.list) {
     return failure(names.item, "the item the split adds stands in another list");
-  }
-  const [from, to] = split.start ? [fresh.at, kept.at] : [kept.at, fresh.at];
-  if (
-    after.some(
-      (each) =>
-        each.holder === kept.holder &&
-        each !== kept &&
-        each !== fresh &&
-        each.at > from &&
-        each.at < to
-    )
-  ) {
-    return failure(names.item, "a block stands between the split item and the item the split adds");
   }
   return undefined;
 }
@@ -803,6 +853,177 @@ function listStartsKept(
     }
   }
   return undefined;
+}
+
+/** Where a word typed at the start of `item`, an item of the form, begins: at its first block
+ *  where that block is an item on its marker line, as the inner marker a joined new marker line
+ *  takes; past the box of a paragraph that opens there and the one blank after that box, and past
+ *  the opening delimiters of the marks its words open with (`afterOpeners`); at the end of its
+ *  marker line where that line holds nothing past the marker. */
+function itemOpening(check: CheckOne, item: ReadBlock): number {
+  const { after, leafOf, written } = check;
+  const first = firstIn(after, item);
+  const end = lineEndAt(written, item.at);
+  if (first === undefined || first.at > end) return end;
+  if (first.kind !== "paragraph") return first.at;
+  const head = markerAt(written, item.at);
+  const box =
+    head === undefined || head.wordsStart !== first.at
+      ? undefined
+      : markerLineBox(written, head, false);
+  const from = first.at + Math.min(box?.length ?? 0, TASK_BOX_WIDTH + 1);
+  const node = leafOf(first);
+  return node?.type === "paragraph" ? afterOpeners(written, node.children, from) : from;
+}
+
+/** Where a word typed at the start of the words of `fresh`, the item a split inside the words
+ *  adds, begins, as the editor's caret stands there: before the blanks that followed the cut,
+ *  which the key keeps right after the new item's box, or after the padding of its marker that the
+ *  split item's content column gives (`newMarkerOf`), and which a link keeps inside its brackets
+ *  past its opening delimiters, where the new item's words start (`wordsAt`); there too where the
+ *  key keeps no blank. Undefined where the new item opens with no words. */
+function newWordsCaret(check: CheckOne, fresh: ReadBlock, split: SplitIntent): number | undefined {
+  const { after, before, leafOf, names, text, written } = check;
+  const opening = firstIn(after, fresh);
+  const words = opening?.wordsAt;
+  const node = names.paragraph === undefined ? undefined : leafOf(names.paragraph);
+  if (opening === undefined || words === undefined || node?.type !== "paragraph") return undefined;
+  if (
+    splitMarks(text, node.children, split.cut).marks.some((mark) => !mark.flanking && !mark.code)
+  ) {
+    return words;
+  }
+  const box = firstIn(before, names.item);
+  const head = markerAt(text, names.item.at);
+  let kept: number | undefined;
+  if (split.box && box !== undefined) {
+    const blanks = /^[ \t]*/.exec(text.slice(box.at + TASK_BOX_WIDTH, lineEndAt(text, box.at)));
+    const own = text.slice(box.at, box.at + TASK_BOX_WIDTH + (blanks?.[0].length ?? 0));
+    kept = opening.at + uncheckedBox(own).length;
+  } else if (head !== undefined) {
+    const token = markerToken(written, fresh.at) ?? "";
+    kept = fresh.at + token.length + Math.max(1, head.width - token.length);
+  }
+  return kept !== undefined && /\s/u.test(written[kept] ?? "") ? kept : words;
+}
+
+/** Where the intent puts the caret in the form: past the space a box intent puts after the box; at
+ *  the end of the line a removal empties or a lifted item's marker line; where a word typed at the
+ *  start of the split item begins, for a split at the start (`itemOpening`), but for a task whose
+ *  words open on the line after its kept box (`lead` negative), where the key leaves the caret in
+ *  those words; there in the new item for a split whose new marker line holds no words; and at the
+ *  start of the new item's words for any other split (`newWordsCaret`). Undefined where the intent
+ *  names no place. */
+function namedCaret(check: CheckOne, matched: Matched): number | undefined {
+  const { names, place, written } = check;
+  const { intent } = names;
+  if (intent.kind === "box") return place(intent.words + TASK_BOX_WIDTH);
+  if (intent.kind !== "split") return lineEndAt(written, place(intent.item));
+  const item = intent.start ? matched.images.get(names.item) : matched.added;
+  if (item === undefined || intent.lead < 0) return undefined;
+  if (intent.start || intent.bare) return itemOpening(check, item);
+  return newWordsCaret(check, item, intent);
+}
+
+/** The caret the form leaves stands where the intent puts it (`namedCaret`): anywhere else the
+ *  plan errs, and no refusal takes that (`misplaced`). */
+function caretPlaced(check: CheckOne, matched: Matched): Failure | undefined {
+  const named = namedCaret(check, matched);
+  if (named === undefined || named === check.caret) return undefined;
+  return {
+    check: 1,
+    later: false,
+    misplaced: true,
+    reason: `a word typed at the caret does not begin where the intent puts it: the caret stands at ${check.caret}, the intent's place is ${named}`,
+  };
+}
+
+/** Where the newline key splits the words `nodes` of the item `item`, whose marker `head` reads,
+ *  for `caret`, the caret before the key, as it moves that caret: on the marker line, to where the
+ *  words open on the next line (`openingWords`), or else past what stands before them
+ *  (`itemPlace`); on a later line, past its quotes and indent (`contentStart`); then out of a unit
+ *  to its nearer edge (`unitEdge`), out of a mark's delimiters (`splitMarks`), and past a run of
+ *  hard breaks it stands right after (`completedBreakRun`). */
+function caretPlace(
+  text: string,
+  item: Item,
+  head: ListMarker,
+  nodes: readonly Inline[],
+  caret: number
+): number {
+  const line = lineStart(text, caret);
+  const opening = openingWords(text, item, head);
+  const offset =
+    line !== lineStart(text, head.at)
+      ? Math.max(caret, sourceLine(text, line).contentStart)
+      : (opening ?? itemPlace(text, head, caret));
+  const below = boxBelowMarker(text, item, head);
+  const box = below?.box ?? markerLineBox(text, head, below === undefined && opening !== undefined);
+  const boxEnd = (below?.at ?? head.wordsStart) + (box?.length ?? 0);
+  const { place } = splitMarks(
+    text,
+    nodes,
+    unitEdge(text, nodes, offset, box !== undefined, boxEnd)
+  );
+  const completed = completedBreakRun(text, nodes, place);
+  return completed === undefined ? place : splitMarks(text, nodes, completed.place).place;
+}
+
+/** The places where the newline key may cut the words `nodes` of the item `item`, whose marker
+ *  `head` reads, for `caret`, the caret before the key: where it moves that caret (`caretPlace`),
+ *  and where it splits at an edge of what that place stands in: the start of a hard break of
+ *  spaces it stands before or among (`trailingBreakAt`), with which the new item's words open; the
+ *  end of the link it stands in where nothing but blanks of the link's words follows it, after
+ *  which the new item starts; and the places for a caret at the start of the mark it stands in
+ *  where nothing but blanks of the mark's words stands before it, where the editor's caret stands. */
+function caretCuts(
+  text: string,
+  item: Item,
+  head: ListMarker,
+  nodes: readonly Inline[],
+  caret: number
+): Set<number> {
+  const place = caretPlace(text, item, head, nodes, caret);
+  const cuts = new Set([place]);
+  const spaces = trailingBreakAt(text, nodes, place);
+  if (spaces !== undefined) cuts.add(spaces.start);
+  const inner = splitMarks(text, nodes, place).marks.at(-1);
+  if (inner === undefined) return cuts;
+  const blank = (from: number, to: number) => /^\s*$/u.test(codeBetween(text, from, to));
+  if (!inner.flanking && !inner.code && blank(place, inner.wordsEnd)) cuts.add(inner.end);
+  if (blank(inner.wordsStart, place)) {
+    for (const cut of caretCuts(text, item, head, nodes, inner.start)) cuts.add(cut);
+  }
+  return cuts;
+}
+
+/** Why the intent of a split errs, the plan's own error that no refusal takes, or undefined: the
+ *  marker the key writes stands `lead` characters into its line, which for a split inside or at
+ *  the end of the words is what goes before a new marker of the item's list (`innerLead`) and for
+ *  a split at the start that, or what stands before the item's own marker on its line; and the
+ *  words are cut where the caret before the key, `caret`, splits them (`caretCuts`). `before`
+ *  reads `text`, the text before the key. */
+export function splitFault(
+  text: string,
+  before: Readings,
+  names: Named,
+  caret: number
+): string | undefined {
+  const { intent, item, paragraph } = names;
+  if (intent.kind !== "split") return undefined;
+  const node = itemAt(before.tree, item.at);
+  const head = markerAt(text, item.at);
+  if (node === undefined || head === undefined) return "the split item has no marker";
+  const start = lineStart(text, head.at);
+  const leads = [innerLead(text, start, head).length, ...(intent.start ? [head.at - start] : [])];
+  if (intent.lead >= 0 && !leads.includes(intent.lead)) {
+    return `the new marker's lead ${intent.lead} is none of ${leads.join(", ")}`;
+  }
+  const words = paragraph === undefined ? undefined : before.leaves.get(paragraph);
+  const nodes = words?.type === "paragraph" ? words.children : [];
+  const cuts = caretCuts(text, node, head, nodes, caret);
+  if (cuts.has(intent.cut)) return undefined;
+  return `the intent's cut ${intent.cut} is none of the caret's cuts ${[...cuts].join(", ")}`;
 }
 
 /** What check 1 gives check 2 (`BoxRead`): the blocks of the form check 2 compares, the affected
@@ -873,23 +1094,23 @@ function matchPlacements(
 /** Check 1: whether `after`, the box's reading of `written`, a form of the result that the key
  *  writes from `text`, is the intent `names` holds, matched to `before`, the box's reading of
  *  `text`, by identity (`blockImages`). Identity follows the operation's lineage (`place`, where
- *  each offset of `text` stands in `written`), never a marker that stays at an offset: in a split
- *  at the start, the old marker is the new empty item and the marker the key writes, `lead`
- *  characters past the start of the line of `caret`, the caret the form leaves, leads the split
- *  item (`matchSplitItem`). A block the intent moves goes where it says, one level only
+ *  each offset of `text` stands in `written`), never a marker that stays at an offset, nor the
+ *  caret: in a split at the start, the old marker is the new empty item and the block right after
+ *  it is the split item; in any other split the new item is the block right after the split item
+ *  (`matchSplitItem`). A block the intent moves goes where it says, one level only
  *  (`placements`), an item a lift moves with the marker the intent names for it (`MovedBlock`),
  *  so in the list of the item it goes beside (`movedBesideKept`). No block is dropped, duplicated
  *  or put where none stood (`noExtraBlock`). Each block the intent does not name keeps its kind,
  *  its words and its holder, which is compared as the image of the holder it had, never as a depth
  *  (`matchBlock`). Groups left in original lists stay intact and separate (`listsKept`). The
- *  paragraph a split cuts keeps its words (`matchSplitWords`). The new item stands right after the
- *  split item in its list, or the new empty item right before it (`splitItemsKept`), and the box of
- *  a lifted empty task may become unchecked. Each affected item holds the task state GFM reads that
- *  the intent gives it (`taskStatesKept`): its own, an unchecked box for a new item where the
- *  intent asks for one and none otherwise, and no state compared for a box alone, which GFM reads
- *  as words (`boxAlone`). Each list starts with the kind, delimiter and number the intent gives its
- *  first item (`listStartsKept`). Returns what check 2 compares (`read`, `comparedBlocks`); the
- *  first failure where the box reads anything else (`failed`). */
+ *  paragraph a split cuts keeps its words (`matchSplitWords`). The new item stands in the split
+ *  item's list (`splitItemsKept`), and the box of a lifted empty task may become unchecked. Each
+ *  affected item holds the task state GFM reads that the intent gives it (`taskStatesKept`): its
+ *  own, an unchecked box for a new item where the intent asks for one and none otherwise, and no
+ *  state compared for a box alone, which GFM reads as words (`boxAlone`). Each list starts with
+ *  the kind, delimiter and number the intent gives its first item (`listStartsKept`). The caret,
+ *  `caret`, stands where the intent puts it (`caretPlaced`). Returns what check 2 compares
+ *  (`read`, `comparedBlocks`); the first failure where the box reads anything else (`failed`). */
 export function boxReadsIntent(
   text: string,
   written: string,
@@ -930,7 +1151,8 @@ export function boxReadsIntent(
     splitItemsKept(check, matched, split) ??
     noExtraBlock(check, matched) ??
     taskStatesKept(check, matched) ??
-    listStartsKept(check, matched, split);
+    listStartsKept(check, matched, split) ??
+    caretPlaced(check, matched);
   return failed === undefined
     ? comparedBlocks(check, matched)
     : { failure: failed, kind: "failed" };

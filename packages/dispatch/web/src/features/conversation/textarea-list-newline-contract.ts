@@ -66,12 +66,14 @@ export interface NewlinePlan {
   readonly ownLine?: { readonly edits: readonly SourceEdit[]; readonly caret: number };
 }
 
-/** The blocks of a text as the box (`box`) and as micromark (`raw`) read it, and the node of the
- *  box's reading that each block of `box` that holds no other stands for (`leaves`). */
+/** The blocks of a text as the box (`box`) and as micromark (`raw`) read it, the node of the
+ *  box's reading that each block of `box` that holds no other stands for (`leaves`), and the box's
+ *  reading itself (`tree`). */
 export interface Readings {
   readonly box: readonly ReadBlock[];
   readonly raw: readonly ReadBlock[];
   readonly leaves: ReadonlyMap<ReadBlock, Block>;
+  readonly tree: readonly Block[];
 }
 
 /** The blocks of the box's reading of the text before the key that the intent names: the item it
@@ -91,8 +93,9 @@ export interface Named {
 /** Why a form fails the contract: the check it fails, 1 to 4, what failed there, and whether it
  *  changes a block that stood after the named item, outside it (`later`). A preceding failure can
  *  be reported while the later-block comparison still finds such a change. `misplaced` marks a
- *  check-1 failure that a word typed at the caret shows: the caret, or the line a removal leaves,
- *  stands where the intent puts neither, an error of the plan that no refusal takes. */
+ *  check-1 failure that is an error of the plan, which no refusal takes: the caret stands where the
+ *  intent puts none, the marker the key writes stands elsewhere than its `lead`, or the line a
+ *  removal leaves stands outside the removed item's holder. */
 export interface Failure {
   readonly check: number;
   readonly reason: string;

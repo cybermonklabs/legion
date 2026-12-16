@@ -135,6 +135,36 @@ for (const [before, after] of [
   });
 }
 
+// The fence closes at its holder's content column wherever the item that leaves it open stands
+// right before the empty item's line: in another list before the empty item's own, in the item
+// before it in a sublist, and inside a definition's list, also where a blank line follows. The
+// editor's Enter there keeps the code as it was and writes its closing fence, and the blank lines
+// the key puts in stay out of the code.
+for (const [before, caret, after, at] of [
+  ["1. y\n   ```\n* \n* x", 14, "1. y\n   ```\n   ```\n\n\n\n* x", 20],
+  ["- y\n  ```\n* \n* x", 12, "- y\n  ```\n  ```\n\n\n\n* x", 17],
+  ["- y\n  ```\n1. \n2. x", 13, "- y\n  ```\n  ```\n\n\n\n2. x", 17],
+  ["- y\n  ```\n* \n\n* x", 12, "- y\n  ```\n  ```\n\n\n\n* x", 17],
+  ["- a\n  - y\n    ```\n  - \n  - x", 22, "- a\n  - y\n    ```\n    ```\n\n  \n\n  - x", 29],
+  ["- a\n  - y\n    ```\n  * \n  * x", 22, "- a\n  - y\n    ```\n    ```\n\n  \n\n  * x", 29],
+  [
+    "[^1]: - y\n      ```\n    * \n    * x",
+    26,
+    "[^1]: - y\n      ```\n      ```\n\n    \n\n    * x",
+    35,
+  ],
+  [
+    "    + x[^1]\n  1. <b>t</b> y\n     :::n\n     ```\n  * \n* x[^1]\n  ```",
+    47,
+    "    + x[^1]\n  1. <b>t</b> y\n     :::n\n     ```\n     ```\n\n\n\n* x[^1]\n  ```",
+    57,
+  ],
+] as const) {
+  test(`the newline key closes an open fence before an empty item wherever its holder stands: ${JSON.stringify(before)}`, () => {
+    expect(pressedNewline(before, caret)).toEqual({ caret: at, text: after });
+  });
+}
+
 // Where the empty item opens a quote right after a list, its quote's first line, the key ends the
 // quote's list as above, a task's box and all: the quoted blank line it puts before that line
 // opens the same quote, which keeps the line and stays after the list. So it is in quotes nested

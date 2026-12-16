@@ -1,16 +1,12 @@
 import { sourceLine } from "./textarea-list-box-reading";
-import {
-  codeOnOneLine,
-  codePlace,
-  codeSpanAt,
-  codeSpansPastLine,
-  newItemCodeSpan,
-} from "./textarea-list-code-span";
+import { codeOnOneLine, codeSpansPastLine, newItemCodeSpan } from "./textarea-list-code-span";
 import type { SourceEdit } from "./textarea-list-edits";
 import {
   afterOpeners,
   type BreakRun,
   closingPlace,
+  codePlace,
+  codeSpanAt,
   literalSplitRun,
   literalTextAt,
   loneBackslashEnds,

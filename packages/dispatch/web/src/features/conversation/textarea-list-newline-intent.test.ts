@@ -49,7 +49,9 @@ function endSplit(
 // result alike: a plan that splits `a` writes, also where the new item takes the split item's
 // child. A later item that a bare new marker line would take in is a refusal, and the key changes
 // nothing. A plan that writes a line outside the affected items fails in every form and is no
-// refusal the contract names, so the contract throws rather than change nothing.
+// refusal the contract names, so the contract throws rather than change nothing. Each plan is
+// judged with the caret before the key at its cut, the end of `a`, which the contract compares
+// with that cut.
 for (const [name, text, plan, outcome] of [
   [
     "a new empty item",
@@ -131,12 +133,13 @@ for (const [name, text, plan, outcome] of [
   ],
 ] as const) {
   test(`the newline contract judges a split plan by its intent: ${name}`, () => {
+    const at = plan.intent.kind === "split" ? plan.intent.cut : 0;
     if (outcome === "throws") {
-      expect(() => checkedNewline(text, plan, 1)).toThrow();
+      expect(() => checkedNewline(text, plan, at)).toThrow();
     } else if (outcome === "unchanged") {
-      expect(checkedNewline(text, plan, 1)).toEqual({ caret: 1, end: 1, start: 1, text: "" });
+      expect(checkedNewline(text, plan, at)).toEqual({ caret: at, end: at, start: at, text: "" });
     } else {
-      expect(applyNewlineEdit(text, checkedNewline(text, plan, 1))).toEqual(outcome);
+      expect(applyNewlineEdit(text, checkedNewline(text, plan, at))).toEqual(outcome);
     }
   });
 }
@@ -198,7 +201,9 @@ test("the newline contract reports a plan that rewrites a line outside the affec
     ],
     6
   );
-  expect(() => checkedNewline("- a\n- b", plan, 1)).toThrow();
+  expect(() => checkedNewline("- a\n- b", plan, 3)).toThrow(
+    "writes a line the intent does not write"
+  );
 });
 
 /** A plan that splits the item whose marker starts at `item` at the start of its words, which

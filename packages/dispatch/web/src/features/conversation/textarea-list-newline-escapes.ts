@@ -1,8 +1,9 @@
 import { boxBlocks, micromarkBlocks, sourceLine } from "./textarea-list-box-reading";
-import { codeSpanAt, newItemCodeSpan } from "./textarea-list-code-span";
+import { newItemCodeSpan } from "./textarea-list-code-span";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
+import { codeSpanAt } from "./textarea-list-inline";
 import { lineColumn, markerAt, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
-import type { SplitContext, SplitForm } from "./textarea-list-newline-split-context";
+import type { LineOpenings, SplitContext, SplitForm } from "./textarea-list-newline-split-context";
 import { markerLineBox } from "./textarea-list-place";
 import {
   type Block,
@@ -164,29 +165,33 @@ function interruptingWordsEscape(
  *  and `-|-`, `:-|-:` or `|-|-|` makes a line above it that holds a `|` a table's header; on a
  *  marker line, `#` makes the item a heading, `-` opens an item in it and `- ---` is a thematic
  *  break. Where a backslash before the line's words, or before a number's `.` or `)`, changes the
- *  blocks GFM reads in the text up to the line's end as the key writes it, judged with the lines
- *  before the line and with GFM's tables (`escapeChangesBlocks`), the backslash goes there, as the
- *  editor's writer escapes a line that would read otherwise (`lineReadsAsText` in
- *  `packages/envoy/internal/dispatch/pmdoc/escape.go`). It goes there too where what stays is list
- *  markers alone, as `2. ` once the words after it go: right under the paragraph's words the box
- *  reads them as empty items (`emptyItemChain`), though GFM reads them as
- *  words, and the writer escapes a bullet or a number's `.` or `)` that opens a line's words. Not
- *  on a lazy line (`lazy`), short of the item's quotes or content column: a blank line before it
- *  would leave the item, so the box reads no empty item of the item there, and markers alone stay
- *  more of its words in both readings. Undefined where the line reads as words, as where its
- *  words before `cut` open with none of the characters that open a block. */
+ *  blocks GFM reads in the text as `edits` write it, judged with GFM's tables
+ *  (`escapeChangesBlocks`) in the reading the key keeps of that text (`micromarkBlocks`), which
+ *  the contract reads next, the backslash goes there, as the editor's writer escapes a line that
+ *  would read otherwise (`lineReadsAsText` in `packages/envoy/internal/dispatch/pmdoc/escape.go`).
+ *  The line after it there is the new marker line, which underlines no line and heads no table, so
+ *  the line reads there as it does with the lines before it alone. It goes there too where what
+ *  stays is list markers alone, as `2. ` once the words after it go: right under the paragraph's
+ *  words the box reads them as empty items (`emptyItemChain`), though GFM reads them as words, and
+ *  the writer escapes a bullet or a number's `.` or `)` that opens a line's words. Not on a lazy
+ *  line (`lazy`), short of the item's quotes or content column: a blank line before it would leave
+ *  the item, so the box reads no empty item of the item there, and markers alone stay more of its
+ *  words in both readings. Undefined where the line reads as words, as where its words before
+ *  `cut` open with none of the characters that open a block. */
 function leftLineEscape(
   text: string,
-  words: number,
-  cut: number,
-  closing: string,
-  lazy: boolean
+  { closing, cut, lazy, words }: NonNullable<LineOpenings["left"]>,
+  edits: readonly SourceEdit[]
 ): number | undefined {
   const line = text.slice(words, cut);
   if (!BLOCK_OPENER.test(line)) return undefined;
   const at = words + (NUMBER_DIGITS.exec(line)?.[0].length ?? 0);
   if (!lazy && emptyItemChain(`${line}${closing}`)) return at;
-  return escapeChangesBlocks(`${text.slice(0, cut)}${closing}`, at) ? at : undefined;
+  const written = editedText(text, edits);
+  const place = placeAfter(edits)(at);
+  return escapeChangesBlocks(written, place, markdownBlocks, micromarkBlocks(written))
+    ? at
+    : undefined;
 }
 
 /** Whether the words from `words` to `cut`, blanks after it aside, are one inline HTML tag of the
@@ -383,9 +388,7 @@ function leftLineEscapes(
 ): number {
   const { left } = form.openings;
   const at =
-    left === undefined || tagAt !== undefined
-      ? undefined
-      : leftLineEscape(text, left.words, left.cut, left.closing, left.lazy);
+    left === undefined || tagAt !== undefined ? undefined : leftLineEscape(text, left, edits);
   if (at === undefined) return 0;
   putEdit(edits, { end: at, start: at, text: "\\" });
   return 1;
