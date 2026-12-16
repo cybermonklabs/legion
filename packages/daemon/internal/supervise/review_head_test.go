@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -771,11 +772,13 @@ func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItNeitherAdoptsN
 }
 
 // linkedRead is the pull requests a test's record links beside the issue's own, at their heads,
-// which the machine reads through Deps.ReviewLinked: a test makes the read fail and answer again.
+// which the machine reads through Deps.ReviewLinked: a test makes the read fail and answer again,
+// and reads which claim each read was asked for.
 type linkedRead struct {
 	mu     sync.Mutex
 	linked []reviewround.Linked
 	err    error
+	asked  []claim.Token
 }
 
 func (r *linkedRead) fail(err error) {
@@ -784,13 +787,20 @@ func (r *linkedRead) fail(err error) {
 	r.err = err
 }
 
-func (r *linkedRead) answer(context.Context, string) ([]reviewround.Linked, error) {
+func (r *linkedRead) answer(_ context.Context, _ string, _ claim.Role, token claim.Token) ([]reviewround.Linked, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.asked = append(r.asked, token)
 	if r.err != nil {
 		return nil, r.err
 	}
 	return r.linked, nil
+}
+
+func (r *linkedRead) askedFor() []claim.Token {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.asked)
 }
 
 // Each prompt to a reviewer gives a Legion footer for each pull request its task names beside its

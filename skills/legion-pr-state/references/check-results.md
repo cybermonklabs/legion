@@ -68,7 +68,8 @@ Also read it before a tester's, reviewer's or accepting architect's neutral clea
    A cleanup that can affect one of those checks is not neutral for this procedure.
    Keep each uncertain, disputed or behaviour-changing hunk out of the cleanup commits.
    Uncertainty or disagreement alone returns no work and fails no round.
-   Return a demonstrated behaviour defect to implementation: the tester fails the round, and the reviewer requests changes.
+   Return a demonstrated behaviour defect to implementation.
+   The tester fails the round, and the reviewer requests changes; in the one pass after the third round, they give the change to the implementer on Envoy instead.
    Run no check on your own behaviour change as a substitute for returning it.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.

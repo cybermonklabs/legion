@@ -676,13 +676,13 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 	return pr.HeadSHA, nil
 }
 
-// reviewLinked is each pull request issue's reviewer's task names beside its own, at the head the
-// local record holds for it (workflow.Engine.ReviewLinked), read in one read-only transaction: the
-// footers each prompt to the reviewer gives (supervise.Deps.ReviewLinked) and each message the
-// daemon holds for it ends with (deliverHeld). It does not call GitHub.
-func (w *workflowRuntime) reviewLinked(ctx context.Context, issue string) (linked []reviewround.Linked, err error) {
+// reviewLinked is each pull request the task of the claim token, a reviewer of issue, names beside
+// its own, at the head the local record holds for it (workflow.Engine.ReviewLinked), read in one
+// read-only transaction: the footers each prompt to the reviewer gives (supervise.Deps.ReviewLinked)
+// and each message the daemon holds for it ends with (deliverHeld). It does not call GitHub.
+func (w *workflowRuntime) reviewLinked(ctx context.Context, issue string, role claim.Role, token claim.Token) (linked []reviewround.Linked, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		linked, err = w.engine.ReviewLinked(ctx, tx, issue)
+		linked, err = w.engine.ReviewLinked(ctx, tx, issue, role, token)
 		return err
 	})
 	if err != nil {

@@ -1705,21 +1705,22 @@ func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *
 	return pulls, nil
 }
 
-// ReviewLinked is each pull request the reviewer's task of issue key names beside its own, at the
-// head the record holds for it (reviewround.Linked): the open pull requests the issue links, read
-// on the scope of the task that works them, the task that merges (mergingScope, worksLinks), as a
-// review of one is judged (review, pullRequestScope), and named as the task names them (prName,
-// linkedNames). Each prompt to the reviewer gives a Legion footer for each, filled in with that
-// head (supervise's Deps.ReviewLinked, the daemon's deliverHeld), since the round takes a review of
-// one only where its footer names that pull request's head (refusesRound). None for an issue the
-// record does not hold.
-func (e *Engine) ReviewLinked(ctx context.Context, tx pgx.Tx, key string) ([]reviewround.Linked, error) {
+// ReviewLinked is each linked pull request the round of the task of token, a claim of role on
+// issue key, judges beside its own pull request, at the head the record holds for it
+// (reviewround.Linked): the claim's task (scopeOfRole), as a review is judged on its task's scope
+// (review, pullRequestScope). Only the task that works the issue's links judges them (worksLinks),
+// and its round skips a draft (mergesInRound), so the reviewer of any other task, and every draft,
+// gets none. Each is named as the task names it (prName, linkedNames). Each prompt to the reviewer
+// gives a Legion footer for each, filled in with that head (supervise's Deps.ReviewLinked, the
+// daemon's deliverHeld), since the round takes a review of one only where its footer names that
+// pull request's head (refusesRound). None for an issue the record does not hold.
+func (e *Engine) ReviewLinked(ctx context.Context, tx pgx.Tx, key string, role claim.Role, token claim.Token) ([]reviewround.Linked, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	s, err := e.mergingScope(ctx, tx, *issue)
-	if err != nil {
+	s, err := e.scopeOfRole(ctx, tx, *issue, role, token)
+	if err != nil || !worksLinks(s) {
 		return nil, err
 	}
 	own, err := e.scopePullRequestRow(ctx, tx, s)
@@ -1730,9 +1731,11 @@ func (e *Engine) ReviewLinked(ctx context.Context, tx pgx.Tx, key string) ([]rev
 	if err != nil {
 		return nil, err
 	}
-	linked := make([]reviewround.Linked, 0, len(pulls.scoped))
+	var linked []reviewround.Linked
 	for _, pr := range pulls.scoped {
-		linked = append(linked, reviewround.Linked{Name: prName(pr.Repo, pr.Number), Head: pr.HeadSHA})
+		if mergesInRound(pr, false) {
+			linked = append(linked, reviewround.Linked{Name: prName(pr.Repo, pr.Number), Head: pr.HeadSHA})
+		}
 	}
 	return linked, nil
 }

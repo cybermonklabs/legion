@@ -1632,16 +1632,17 @@ type Deps struct {
 	// or a role of type review the deployment or the issue's plan defines. nil asks nothing and
 	// holds nothing back.
 	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	// ReviewLinked is each pull request issue's reviewer's task names beside its own, at the head
-	// the daemon's record holds for it now (internal/daemon's workflowRuntime.reviewLinked): the
-	// open pull requests issue links. Each prompt to a reviewer gives a Legion footer for each of
-	// them, filled in with its head (Delivery.message, reviewround.Contract), since the round takes
-	// a review of one only where its footer names that pull request's head; read at each send, so
-	// the footer names the head the record holds when the prompt goes. A move of one replaces no
-	// process: the reviewer's process reads its own pull request's head alone. It is asked only of
-	// a reviewer, and a record that does not answer holds the prompt, as ReviewHead's does. nil
-	// gives no footer of a linked pull request.
-	ReviewLinked func(ctx context.Context, issue string) ([]reviewround.Linked, error)
+	// ReviewLinked is each pull request the task of the reviewer claim token of issue names beside
+	// its own, at the head the daemon's record holds for it now (internal/daemon's
+	// workflowRuntime.reviewLinked): the ready pull requests issue links, for the task whose round
+	// judges them (the task that merges), and none for another task. Each prompt to a reviewer gives
+	// a Legion footer for each of them, filled in with its head (Delivery.message,
+	// reviewround.Contract), since the round takes a review of one only where its footer names that
+	// pull request's head; read at each send, so the footer names the head the record holds when the
+	// prompt goes. A move of one replaces no process: the reviewer's process reads its own pull
+	// request's head alone. It is asked only of a reviewer, and a record that does not answer holds
+	// the prompt, as ReviewHead's does. nil gives no footer of a linked pull request.
+	ReviewLinked func(ctx context.Context, issue string, role claim.Role, token claim.Token) ([]reviewround.Linked, error)
 	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
 	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
 	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits

@@ -370,10 +370,10 @@ type plan struct {
 	// including the preliminary-review and no-run cases (workflowRuntime.recordedReviewPR);
 	// nil without a workflow.
 	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	// reviewLinked is the pull requests a reviewer's task names beside its own, at the heads in the
-	// store, whose footers each prompt to the reviewer gives (workflowRuntime.reviewLinked); nil
-	// without a workflow.
-	reviewLinked func(ctx context.Context, issue string) ([]reviewround.Linked, error)
+	// reviewLinked is the pull requests a reviewer claim's task names beside its own, at the heads
+	// in the store, whose footers each prompt to the reviewer gives (workflowRuntime.reviewLinked);
+	// nil without a workflow.
+	reviewLinked func(ctx context.Context, issue string, role claim.Role, token claim.Token) ([]reviewround.Linked, error)
 	// reviewCommits binds that same pull request's recorded head and the forge's base tip to one
 	// launch of a review claim raised at raised (workflowRuntime.reviewCommits); nil without a
 	// workflow.

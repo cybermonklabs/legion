@@ -216,7 +216,7 @@ func (m *Machine) reviewLinked(ctx context.Context) ([]reviewround.Linked, error
 	if m.claim.Role != claim.RoleReviewer || m.deps.ReviewLinked == nil {
 		return nil, nil
 	}
-	return m.deps.ReviewLinked(ctx, m.claim.Issue)
+	return m.deps.ReviewLinked(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
 }
 
 // ReviewHeadHolds is reviewHeadHolds for a message the daemon holds for a review role outside its

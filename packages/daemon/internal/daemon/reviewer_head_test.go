@@ -602,9 +602,11 @@ func TestAMessageHeldForAReviewerGivesTheFooterOfEachLinkedPullRequest(t *testin
 	refused := errors.New("read the pull requests LEGION-208 links: the record is down")
 	var mu sync.Mutex
 	failing := true
-	sup.deps.ReviewLinked = func(context.Context, string) ([]reviewround.Linked, error) {
+	var asked []claim.Token
+	sup.deps.ReviewLinked = func(_ context.Context, _ string, _ claim.Role, token claim.Token) ([]reviewround.Linked, error) {
 		mu.Lock()
 		defer mu.Unlock()
+		asked = append(asked, token)
 		if failing {
 			return nil, refused
 		}
@@ -650,5 +652,12 @@ func TestAMessageHeldForAReviewerGivesTheFooterOfEachLinkedPullRequest(t *testin
 	if !slices.Contains(heads, launched) || !slices.Contains(heads, linkedHead) {
 		t.Fatalf("the message held for the reviewer gives footers of the heads %q, want %s, its own, and %s, the linked one's: %q",
 			heads, launched, linkedHead, delivered[0].message)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, read := range asked {
+		if read != token {
+			t.Fatalf("the held message read the linked pull requests for the claims %v, want each read for its reviewer's claim %s", asked, token)
+		}
 	}
 }

@@ -3,8 +3,8 @@
 // The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
 // prompt this checkout composes and on the base commit's, each facing a pull request whose merge
 // queue entry stays UNMERGEABLE. With a base conflict and the entry still queued, the merger
-// reports the entry, base commit and conflicting files to its architect and ends with WAITING,
-// without a push, queue mutation or backward move. The real sessions must perform those acts.
+// merges the base, resolves the conflict and pushes the checked resolution, without a dequeue,
+// a premature enqueue or a backward move. The real sessions must perform those acts.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):

@@ -335,7 +335,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 	}
 	if m.role == claim.RoleReviewer {
-		linked, err := r.reviewLinked(ctx, m.issue.Key)
+		linked, err := r.reviewLinked(ctx, m.issue.Key, m.role, m.token)
 		if err != nil {
 			return err
 		}
@@ -392,17 +392,17 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	return nil
 }
 
-// reviewLinked is each pull request issue's reviewer's task names beside its own, at the head the
-// record holds for it, read as each send to the reviewer reads it (supervise.Deps.ReviewLinked):
-// a message held for the reviewer ends with a footer for each (deliverHeld). None where the
-// supervisor reads none, a daemon with no workflow or a runner a test builds by hand. The read's
-// error already names the issue and what it read (workflowRuntime.reviewLinked), so it is returned
-// as it is.
-func (r *outbox) reviewLinked(ctx context.Context, issue string) ([]reviewround.Linked, error) {
+// reviewLinked is each pull request the task of the reviewer claim token of issue names beside its
+// own, at the head the record holds for it, read as each send to the reviewer reads it
+// (supervise.Deps.ReviewLinked): a message held for the reviewer ends with a footer for each
+// (deliverHeld). None where the supervisor reads none, a daemon with no workflow or a runner a test
+// builds by hand. The read's error already names the issue and what it read
+// (workflowRuntime.reviewLinked), so it is returned as it is.
+func (r *outbox) reviewLinked(ctx context.Context, issue string, role claim.Role, token claim.Token) ([]reviewround.Linked, error) {
 	if r.supervisor == nil || r.supervisor.deps.ReviewLinked == nil {
 		return nil, nil
 	}
-	return r.supervisor.deps.ReviewLinked(ctx, issue)
+	return r.supervisor.deps.ReviewLinked(ctx, issue, role, token)
 }
 
 // endUndelivered is the end of row, a held message's, undelivered: the test's hook between the read
