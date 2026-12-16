@@ -96,9 +96,9 @@ test("a block ask's card draws the document's stored math on a page that cannot 
   }
 });
 
-// A server that sends no stored tree with a document's text (one older than this change) gets
-// main's card: the document's Markdown, parsed by the page.
-test("a block ask whose document read holds no stored tree draws its document's Markdown as main does", async () => {
+// A server that sends no stored tree with a document's text gets the card that parses the
+// document's Markdown in the page.
+test("a block ask whose document read holds no stored tree draws its document's Markdown, parsed by the page", async () => {
   const client = heldReads(signedInClient());
   client.setQueryData(["artifact", "artifact-design", "text-with-blocks"], BLOCK_QUESTION_READ);
   const ask: AskWithTrees = {
@@ -134,7 +134,7 @@ test("a block ask whose document read holds no stored tree draws its document's 
   }
 });
 
-test("a block ask's formula-free card parses its document's Markdown as main does, on a page that cannot create math", async () => {
+test("a block ask's formula-free card parses its document's Markdown in the page, on a page that cannot create math", async () => {
   const markdown = ":::ask{#decision-2}\nPick **one**.\n\nWhich?\n\n- Ship\n- Hold\n:::\n";
   const client = heldReads(signedInClient());
   client.setQueryData(["artifact", "artifact-design", "text-with-blocks"], {

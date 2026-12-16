@@ -82,8 +82,8 @@ function holdsFormula(tree: DisplayTree): boolean {
 }
 
 /** The question of the decision block `blockId` of `text`, a document read with its blocks, as a
- *  card of a build of `schema` draws it: the Markdown its block holds, which the page parses as
- *  `main` does, and the stored reading of that question (`tree`) only where the build creates
+ *  card of a build of `schema` draws it: the Markdown its block holds, which the page parses in
+ *  its own grammar, and the stored reading of that question (`tree`) only where the build creates
  *  math or the stored reading holds a formula, which only it can draw. Undefined where the
  *  document holds no such block. */
 export function blockQuestionOf(
