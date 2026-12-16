@@ -1,0 +1,121 @@
+name: scratch bus envelope refusal
+run-name: "scratch: TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation repeated under CPU load (never merged)"
+
+# A throwaway reproduction on branches named ci/bus-envelope-refusal-*, deleted after: it runs the one
+# test, built with -race, many times on ubuntu-24.04-arm (the runner of the test-arm64 leg it failed in),
+# with that runner's CPUs taken by busy loops at nice 0 and the test at a higher nice, so the test and
+# its in-process NATS server get a known small share of each CPU. Every leg applies
+# .github/scratch/bus-envelope-ack-timing.patch, which only logs, for each fitting publish, how long the
+# publish took and when the server's acknowledgement reached a second connection subscribed to the
+# account's inboxes.
+on:
+  push:
+    branches: ['ci/bus-envelope-refusal-*']
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    name: nice ${{ matrix.nice }} hogs ${{ matrix.hogs }} count ${{ matrix.count }} (${{ matrix.copy }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nice: 0, hogs: false, count: 10, copy: 1 }
+          - { nice: 10, hogs: true, count: 5, copy: 1 }
+          - { nice: 15, hogs: true, count: 3, copy: 1 }
+          - { nice: 19, hogs: true, count: 2, copy: 1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Apply the timing patch
+        run: git apply .github/scratch/bus-envelope-ack-timing.patch && git diff --stat
+      - name: Build the bus package's race test binary
+        run: go test -race -c -o "$RUNNER_TEMP/bus.test" ./internal/bus/
+        working-directory: packages/envoy
+      - name: Run the test under load
+        working-directory: packages/envoy/internal/bus
+        env:
+          NICE: ${{ matrix.nice }}
+          HOGS: ${{ matrix.hogs }}
+          COUNT: ${{ matrix.count }}
+        run: |
+          set -uo pipefail
+          name=TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation
+          log="$RUNNER_TEMP/run.log"
+          echo "nproc $(nproc); $(grep -m1 MemTotal /proc/meminfo)"
+          hogs=()
+          if [ "$HOGS" = true ]; then
+            for _ in $(seq "$(nproc)"); do
+              sh -c 'while :; do :; done' &
+              hogs+=("$!")
+            done
+          fi
+          start=$(date -u +%s)
+          nice -n "$NICE" "$RUNNER_TEMP/bus.test" -test.run "^${name}\$" -test.count="$COUNT" -test.timeout=100m -test.v >"$log" 2>&1
+          status=$?
+          end=$(date -u +%s)
+          if [ "${#hogs[@]}" -gt 0 ]; then kill "${hogs[@]}"; fi
+          pass=$(grep -c "^--- PASS: $name " "$log")
+          fail=$(grep -c "^--- FAIL: $name " "$log")
+          {
+            echo "### nice $NICE, busy loops $HOGS, count $COUNT"
+            echo
+            echo "exit $status after $((end - start)) s; iterations: PASS $pass, FAIL $fail"
+            if [ $((pass + fail)) -ne "$COUNT" ]; then
+              echo
+              echo "UNKNOWN: only $((pass + fail)) of $COUNT iterations reported a result"
+            fi
+            echo
+            echo "Iteration seconds (min / max):"
+            grep -E "^--- (PASS|FAIL): $name " "$log" | sed -E 's/.*\(([0-9.]+)s\)$/\1/' | sort -n | awk 'NR==1{min=$1} {max=$1} END{print (NR ? min " / " max : "none")}'
+            echo
+            echo "First failure of each failed iteration, digits as N:"
+            echo '```'
+            awk -v name="$name" '
+              /publish_physical_payload_test.go:[0-9]+: / && !/ack-timing/ { if (!have) { first = $0; have = 1 } }
+              $0 ~ "^--- (PASS|FAIL): " name " " { if ($2 == "FAIL:") { sub(/^[ \t]+/, "", first); gsub(/[0-9]+/, "N", first); print first } have = 0 }
+            ' "$log" | sort | uniq -c | sort -rn
+            echo '```'
+            echo
+            echo "Every fitting live publish (ack_ms -1: no acknowledgement seen within 2 min; core has none):"
+            echo '```'
+            grep -o 'ack-timing .*' "$log" | awk '
+              { for (i = 2; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+                key = v["transport"] " failed=" v["failed"]; n[key]++
+                if (v["returned_ms"] + 0 > maxr[key]) maxr[key] = v["returned_ms"] + 0
+                if (v["ack_ms"] + 0 > maxa[key]) maxa[key] = v["ack_ms"] + 0 }
+              END { for (k in n) printf "%s: %d publishes, longest publish %d ms, latest acknowledgement %d ms\n", k, n[k], maxr[k], maxa[k] }
+            ' | sort
+            echo
+            grep -o 'ack-timing .*failed=true.*' "$log" || echo "no fitting publish failed"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ $((pass + fail)) -ne "$COUNT" ]; then tail -n 80 "$log"; fi
+          [ "$fail" -eq 0 ] && [ $((pass + fail)) -eq "$COUNT" ]
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: run-nice${{ matrix.nice }}-hogs${{ matrix.hogs }}-count${{ matrix.count }}-${{ matrix.copy }}
+          path: ${{ runner.temp }}/run.log
+          if-no-files-found: error
+          retention-days: 14

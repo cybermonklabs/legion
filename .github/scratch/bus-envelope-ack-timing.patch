@@ -1,0 +1,67 @@
+diff --git a/packages/envoy/internal/bus/publish_physical_payload_test.go b/packages/envoy/internal/bus/publish_physical_payload_test.go
+index f658cf9f7008e..8f6b2066b5160 100644
+--- a/packages/envoy/internal/bus/publish_physical_payload_test.go
++++ b/packages/envoy/internal/bus/publish_physical_payload_test.go
+@@ -55,6 +55,32 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
+ 	if err := observer.Flush(); err != nil {
+ 		t.Fatalf("flush the subscription: %v", err)
+ 	}
++	// scratch timing: every stream acknowledgement the server sends this account's inboxes, with
++	// the moment the observer read it, so a row can tell an acknowledgement that came late from
++	// one the client lost.
++	type seenAck struct {
++		seq uint64
++		at  time.Time
++	}
++	var acksMu sync.Mutex
++	var acks []seenAck
++	if _, err := observer.Subscribe("_INBOX.>", func(m *nats.Msg) {
++		var answer struct {
++			Stream string `json:"stream"`
++			Seq    uint64 `json:"seq"`
++			Type   string `json:"type"`
++		}
++		if json.Unmarshal(m.Data, &answer) == nil && answer.Type == "" && answer.Stream != "" && answer.Seq > 0 {
++			acksMu.Lock()
++			acks = append(acks, seenAck{seq: answer.Seq, at: time.Now()})
++			acksMu.Unlock()
++		}
++	}); err != nil {
++		t.Fatalf("subscribe the inboxes: %v", err)
++	}
++	if err := observer.Flush(); err != nil {
++		t.Fatalf("flush the inbox subscription: %v", err)
++	}
+ 	transports := []struct {
+ 		name, topic, subject    string
+ 		stored, explicit, msgID bool
+@@ -146,11 +172,29 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
+ 						}
+ 						defer cancel()
+ 						var ack StoredAck
++						began := time.Now()
+ 						if transport.explicit {
+ 							ack, err = client.PublishStoredAckKeptFor(ctx, transport.subject, item, msgID, keep)
+ 						} else {
+ 							ack, err = client.PublishAckWithinKeptFor(ctx, item, keep)
+ 						}
++						returned := time.Since(began)
++						if size == "at-limit" && ended == nil {
++							// A stored envelope is the stream's next message, stored+1, whether or not
++							// the client read its acknowledgement. A core publish has none.
++							want := stored + 1
++							seen := -time.Millisecond
++							for waited := time.Now(); transport.stored && seen < 0 && time.Since(waited) < 2*time.Minute; time.Sleep(10 * time.Millisecond) {
++								acksMu.Lock()
++								for _, a := range acks {
++									if a.seq == want && a.at.After(began) {
++										seen = a.at.Sub(began)
++									}
++								}
++								acksMu.Unlock()
++							}
++							t.Logf("ack-timing transport=%s failed=%t returned_ms=%d ack_ms=%d seq=%d err=%v", transport.name, err != nil, returned.Milliseconds(), seen.Milliseconds(), want, err)
++						}
+ 						sent := size == "at-limit" && ended == nil
+ 						switch {
+ 						case size != "at-limit":
