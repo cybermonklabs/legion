@@ -1369,14 +1369,20 @@ A row's pages are online unless the row declares otherwise, whatever network the
 A Bazel test in the sandbox runs in a network namespace that holds loopback alone, and there
 Chromium and WebKit would report themselves offline: Chromium is set online per page through
 DevTools network conditions, and WebKit through the group targets' `GIO_USE_NETWORK_MONITOR=base`.
+Chromium keeps those conditions per DevTools session and puts them back into each new document,
+so a session a row opens itself (`context.newCDPSession`, to set fonts or slow the CPU) is held to
+the declaration as it opens, and detaching one sends the declaration to the sessions left.
 
 A row whose outcome turns on the state declares it: `declareOnline(context, online)`, or
 `context.setOffline(offline)`, which the fixture takes as the same declaration. The chunk-recovery
 rows of `shell.e2e.ts` and `shell.stub.e2e.ts` declare online, so a "no reload" among them cannot
 pass because the browser happened to be offline, and the offline row declares offline as the entry
-chunk fails. Each document of a page's main frame reports `navigator.onLine` as it starts, and the
-row fails after its body when one differs from its declaration; the check's own row in
-`shell.stub.e2e.ts` shows it firing.
+chunk fails. A row that throttles Chromium itself ends the throttle with `declareOnline`, not with
+all-zero conditions, which hand the page back to the namespace's interfaces. Each document of a
+page's main frame reports `navigator.onLine` as it starts, and the row fails after its body when
+one is no state the row declared between the document's navigation start and its report; the
+check's own row in `shell.stub.e2e.ts` shows it firing, and flips a page of its own server both
+ways.
 
 ## The Playwright configuration
 

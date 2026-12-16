@@ -770,7 +770,7 @@ _E2E_IMPORTS = {
     "e2e/keyboard.stub.e2e.ts": ["e2e/agents.ts","e2e/clipboard.ts","e2e/keyboard-palette.ts","e2e/keyboard.ts","e2e/stub/stub-test.ts"],
     "e2e/keyboard.ts": ["e2e/api.ts"],
     "e2e/keyed-send.e2e.ts": ["e2e/agents.ts","e2e/api.ts","e2e/keyed-writes.ts","e2e/ref-picker.ts","e2e/test.ts","e2e/users.ts"],
-    "e2e/keyed-writes.e2e.ts": ["e2e/api.ts","e2e/filters.ts","e2e/frames.ts","e2e/keyed-writes.ts","e2e/pick-writes.ts","e2e/plain-http-origin.ts","e2e/psql.ts","e2e/scroll-box-stops.ts","e2e/test.ts","e2e/users.ts","web/src/features/writes/keyed-write.ts","web/src/features/writes/write-storage.ts","web/src/features/writes/write-words.ts"],
+    "e2e/keyed-writes.e2e.ts": ["e2e/api.ts","e2e/filters.ts","e2e/frames.ts","e2e/keyed-writes.ts","e2e/online.ts","e2e/pick-writes.ts","e2e/plain-http-origin.ts","e2e/psql.ts","e2e/scroll-box-stops.ts","e2e/test.ts","e2e/users.ts","web/src/features/writes/keyed-write.ts","web/src/features/writes/write-storage.ts","web/src/features/writes/write-words.ts"],
     "e2e/keyed-writes.ts": ["web/src/features/writes/write-storage.ts"],
     "e2e/labels-escape-focus.e2e.ts": ["e2e/api.ts","e2e/test.ts","e2e/users.ts"],
     "e2e/labels.e2e.ts": ["e2e/api.ts","e2e/filters.ts","e2e/test.ts","e2e/users.ts"],
