@@ -40,6 +40,9 @@ func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 	case s.place > 0:
 		task.Place = record.TaskPlace{Kind: record.PlaceStep, Position: s.place}
 	}
+	if s.state == record.TaskStopped {
+		task.StoppedReason = "task " + s.task + " of " + key + " was stopped by its owner"
+	}
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 		{Issue: key, Generation: 1, Task: s.task, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: 1, Task: s.task, Position: 2, Role: "tester", Type: "testing"}})
@@ -62,11 +65,9 @@ func seedImplementerPass(t *testing.T, h *harness, key string, pass int) {
 	}
 }
 
-// holdForTheStop records key, whose plan rows stand its task running at the tester's step, seeded
-// at testing over those rows, then held from testing for the owner's stop, as that stop leaves it
-// (workflow's stopTask stops the task where it runs and holds the issue from the phase it stood in;
-// recordtest.SeedAt). A task stopped before the issue stands at testing could only stand there
-// again through a start, which begins at its first step.
+// holdForTheStop records key, whose plan rows stand its task stopped at the tester's step, held
+// from testing for the stop, as the owner's stop leaves it (workflow's stopTask holds the issue
+// from the phase the task stood in): seeded at testing over those rows, then held (recordtest.SeedAt).
 func holdForTheStop(t *testing.T, h *harness, key string) {
 	t.Helper()
 	seedIssueAt(t, h, key, phase.Testing)
@@ -106,7 +107,7 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 			name:  "the plan's one task, stopped by its owner, its issue held for the stop",
 			issue: "LEGION-210",
 			seed: func(t *testing.T) {
-				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 4})
+				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", state: record.TaskStopped, place: 2, pass: 4})
 				holdForTheStop(t, h, "LEGION-210")
 			},
 			// The issue is held for the stop, so the key names the phase it stands in, held.
