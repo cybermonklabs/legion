@@ -61,6 +61,13 @@ const (
 	// view proved open at least that long. kinds leaves it out, so Read and Judge skip it and the
 	// transaction log's records and verdicts are the same with it or without it; Each reads it.
 	EvidenceMessage = "dispatch: transaction open past the evidence threshold"
+	// SpanOpenMessage and SpanEndMessage are the records a serving process writes only where a
+	// test run sets the span threshold (store.WithTransactionSpansAfter): a candidate's client span,
+	// from the start of the call that opened it to the server's answer that no transaction is open,
+	// that reached the threshold, written by a timer of its own, and that span's end. kinds leaves
+	// both out, so Read and Judge skip them; Each reads them.
+	SpanOpenMessage = "dispatch: transaction span open"
+	SpanEndMessage  = "dispatch: transaction span ended"
 )
 
 // The attributes of the records.
@@ -134,6 +141,31 @@ const (
 	UnresolvedKey = "unresolved"
 	// IntervalKey is, on a start record, CoverageInterval in milliseconds.
 	IntervalKey = "interval_ms"
+	// ThresholdKey is, on an evidence record and on a span record, the threshold of its setting,
+	// in whole milliseconds.
+	ThresholdKey = "threshold_ms"
+	// InitiatingPathKey is, on an evidence record and on a span record, every frame captured of
+	// the stack that opened the client's work, by function name, from the first frame PathKey
+	// names on, " < " between two.
+	InitiatingPathKey = "initiating_path"
+	// ExemptKey is, on a span record, whether the call that opened the span ran under the store's
+	// withoutTransactionWatch mark (the migration runner's, a concurrent index build's), which the
+	// transaction log leaves out.
+	ExemptKey = "exempt"
+	// SpanKey is a span's id, "<process>/<pid>/<seq>": the writing process, the backend's pid and
+	// the span's number in the process.
+	SpanKey = "span"
+	// SpanStartKey and SpanEndKey are the wall times of a span's start and end, RFC 3339 in UTC to
+	// the microsecond.
+	SpanStartKey = "span_start"
+	SpanEndKey   = "span_end"
+	// LengthUSKey is a span's end less its start on the serving process's monotonic clock, in
+	// whole microseconds.
+	LengthUSKey = "length_us"
+	// OpenSpansKey is, on a stop record while the span threshold is set, how many spans wrote
+	// their open record and no end record, and OpenSpanIDsKey their ids, "; " between two.
+	OpenSpansKey   = "open_spans"
+	OpenSpanIDsKey = "open_span_ids"
 )
 
 // The values of EndKey.
@@ -141,6 +173,16 @@ const (
 	Commit   = "commit"
 	Rollback = "rollback"
 	Unknown  = "unknown"
+)
+
+// The values of EndKey on a span's end record beside Commit, Rollback and Unknown, which a
+// ReadyForQuery that says no transaction is open gives: SpanClosed where the client wrote
+// Terminate or closed the connection while the span was open, and SpanTransportError where a read
+// or a write on the connection failed, or the server ended the session, while it was open, with
+// ErrorKey. Neither bounds the transaction.
+const (
+	SpanClosed         = "closed"
+	SpanTransportError = "transport_error"
 )
 
 // The values of SeenKey.

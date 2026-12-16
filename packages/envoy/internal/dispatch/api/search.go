@@ -1331,11 +1331,20 @@ func searchFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
+// searchMeaningTransactionTimeout turns off, for a meaning transaction, the transaction_timeout a
+// login's or a database's default gives every session: the search by meaning is a path left out
+// of the server's transactions under 5 s, bounded by its own statement bound instead
+// (searchStatementBound, and at a cut its share of it), and a measured run's default of a few
+// seconds would end it with SQLSTATE 25P04. At the present it goes in the one Exec of settings
+// beginSearchScan already sends, so it costs no round trip; at a cut each setting is an Exec of
+// its own, so there it costs one. Every deployment's default is 0, which it leaves as it is.
+const searchMeaningTransactionTimeout = `set local transaction_timeout = 0`
+
 // beginMeaningScan opens a bounded meaning transaction for search and related-item checks.
 // present is true for a search of the present that runs a BM25 read before the meaning statement.
 func (s *server) beginMeaningScan(ctx context.Context, present bool) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchRead(ctx, searchMeaningScan, bound, present)
+	return s.beginSearchRead(ctx, append(slices.Clip(searchMeaningScan), searchMeaningTransactionTimeout), bound, present)
 }
 
 // beginSearchRead applies BM25's settings only to a search of the present: the read's plan

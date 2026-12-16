@@ -137,14 +137,14 @@ func meaningCatalogShortName(function string) string {
 
 // meaningCatalogSettings is the statement beginSearchScan sends first on a transaction
 // beginMeaningScan opens under bound for a search of the present or a related-item check:
-// searchMeaningScan's settings after the bound's statement_timeout (searchScanSettings), joined
-// into one Exec as beginSearchScan joins them. For a search of the present, beginSearchRead
-// appends the bm25 read's plan settings and bound to them in that same Exec
-// (meaningCatalogOwnSettings takes them off). It is what a transaction of the catalog is
-// recognised by, beside the frames that opened it, and what says the bound its meaning statement
-// ran under: readBM25 gives the meaning statement what the read left of it.
+// searchMeaningScan's settings and searchMeaningTransactionTimeout after the bound's
+// statement_timeout (searchScanSettings), joined into one Exec as beginSearchScan joins them. For
+// a search of the present, beginSearchRead appends the bm25 read's plan settings and bound to them
+// in that same Exec (meaningCatalogOwnSettings takes them off). It is what a transaction of the
+// catalog is recognised by, beside the frames that opened it, and what says the bound its meaning
+// statement ran under: readBM25 gives the meaning statement what the read left of it.
 func meaningCatalogSettings(bound time.Duration) string {
-	return strings.Join(searchScanSettings(searchMeaningScan, bound), "; ")
+	return strings.Join(searchScanSettings(append(slices.Clip(searchMeaningScan), searchMeaningTransactionTimeout), bound), "; ")
 }
 
 // meaningCatalogOwnSettings is first, the statement a scan's transaction starts with, less the

@@ -119,6 +119,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.TransactionEvidenceAfter, err = transactionEvidenceAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.TransactionSpansAfter, err = transactionSpansAfter(env); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -276,6 +279,23 @@ func transactionEvidenceAfter(env settingValues) (time.Duration, error) {
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= longtx.After {
 		return 0, fmt.Errorf("DISPATCH_TRANSACTION_EVIDENCE_AFTER=%q (expected a positive Go duration below %s, such as 2.5s; leave it unset for no evidence record)", raw, longtx.After)
+	}
+	return value, nil
+}
+
+// transactionSpansAfter reads DISPATCH_TRANSACTION_SPANS_AFTER, a Go duration with whitespace at
+// either end ignored: how long a candidate's client span must stay open before the store's
+// transaction watch logs its span records. Unset or empty, it is 0, none. A value that is not a
+// positive duration below longtx.After refuses the boot, naming the variable, as
+// DISPATCH_TRANSACTION_EVIDENCE_AFTER's does.
+func transactionSpansAfter(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_TRANSACTION_SPANS_AFTER"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 || value >= longtx.After {
+		return 0, fmt.Errorf("DISPATCH_TRANSACTION_SPANS_AFTER=%q (expected a positive Go duration below %s, such as 1s; leave it unset for no span record)", raw, longtx.After)
 	}
 	return value, nil
 }

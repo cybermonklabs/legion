@@ -292,6 +292,11 @@ type bootConfig struct {
 	// logs its evidence record (store.WithTransactionEvidenceAfter), zero for none. It needs no
 	// test hooks: it adds the observer's reads and records and changes no request.
 	TransactionEvidenceAfter time.Duration
+	// TransactionSpansAfter is DISPATCH_TRANSACTION_SPANS_AFTER (transactionSpansAfter): how long
+	// a candidate's client span must stay open before the store's transaction watch logs its span
+	// records (store.WithTransactionSpansAfter), zero for none. It needs no test hooks: it adds a
+	// backend-start read to each connection and the span records, and changes no request.
+	TransactionSpansAfter time.Duration
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.

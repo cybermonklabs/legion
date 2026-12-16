@@ -75,7 +75,7 @@ const (
 // observerIdentity reads the start of the backend it runs on, in microseconds since the Unix
 // epoch, as the transaction fixtures and longtx.TxID count it. The observer's own connection reads
 // it once as it connects (watchedConn.identify), so a read on a replacement connection can tell
-// whether that backend is gone.
+// whether that backend is gone, and so does every connection while the span threshold is set.
 const observerIdentity = `select (extract(epoch from backend_start) * 1000000)::bigint from pg_stat_get_activity(pg_backend_pid())`
 
 // errObserverStopped is a read asked for once the observer has stopped.
@@ -365,8 +365,9 @@ func (o *transactionObserver) lifecycle(message string, attrs ...slog.Attr) {
 
 // stop ends the observer once every connection it watches has closed, as Pool.Close calls it:
 // each read still queued is a coverage record, each evidence look still queued is dropped with
-// no record, and the stop record counts the candidates left unclassified. It closes no pool:
-// Pool.Close closes the observer's after it.
+// no record, and the stop record counts the candidates left unclassified and, while the span
+// threshold is set, names each span that wrote its open record and no end record. It closes no
+// pool: Pool.Close closes the observer's after it.
 func (o *transactionObserver) stop() {
 	o.mu.Lock()
 	if o.stopped {
@@ -385,7 +386,12 @@ func (o *transactionObserver) stop() {
 	for _, c := range queued {
 		c.unobserved()
 	}
-	o.lifecycle(longtx.StoppedMessage, slog.Int64(longtx.UnresolvedKey, o.watch.unresolved.Load()))
+	attrs := []slog.Attr{slog.Int64(longtx.UnresolvedKey, o.watch.unresolved.Load())}
+	if o.watch.spansAfter > 0 {
+		open, ids := o.watch.spans.named()
+		attrs = append(attrs, slog.Int64(longtx.OpenSpansKey, open), slog.String(longtx.OpenSpanIDsKey, ids))
+	}
+	o.lifecycle(longtx.StoppedMessage, attrs...)
 }
 
 // unobserved is a read queued for c that the observer stopped before making.

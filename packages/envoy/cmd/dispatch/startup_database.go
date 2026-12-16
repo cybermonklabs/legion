@@ -31,9 +31,10 @@ import (
 // (store.WithPoolBudget), whose scaled pool sizes (store.PoolSizes) it logs so a test can read
 // them, and DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it passes no
 // pool options and keeps production's pool sizes and DATABASE_URL's idle time and health-check
-// period, else pgxpool's 30m and 1m. DISPATCH_TRANSACTION_EVIDENCE_AFTER, which needs no test
-// hooks, passes store.WithTransactionEvidenceAfter, and once the store has opened one line names
-// its threshold, so a measured run reads that the setting took effect.
+// period, else pgxpool's 30m and 1m. DISPATCH_TRANSACTION_EVIDENCE_AFTER and
+// DISPATCH_TRANSACTION_SPANS_AFTER, which need no test hooks, pass store.WithTransactionEvidenceAfter
+// and store.WithTransactionSpansAfter, and once the store has opened one line names each threshold
+// set, so a measured run reads that the setting took effect.
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
 	var opts []store.OpenOption
 	if boot.PoolBudget > 0 {
@@ -45,6 +46,9 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.TransactionEvidenceAfter > 0 {
 		opts = append(opts, store.WithTransactionEvidenceAfter(boot.TransactionEvidenceAfter))
 	}
+	if boot.TransactionSpansAfter > 0 {
+		opts = append(opts, store.WithTransactionSpansAfter(boot.TransactionSpansAfter))
+	}
 	database, err := store.OpenServer(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err
@@ -55,14 +59,23 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
-	if boot.TransactionEvidenceAfter > 0 {
-		slog.Info(transactionEvidenceMessage, "threshold_ms", boot.TransactionEvidenceAfter.Milliseconds())
+	if boot.TransactionEvidenceAfter > 0 || boot.TransactionSpansAfter > 0 {
+		var thresholds []any
+		if boot.TransactionEvidenceAfter > 0 {
+			thresholds = append(thresholds, "threshold_ms", boot.TransactionEvidenceAfter.Milliseconds())
+		}
+		if boot.TransactionSpansAfter > 0 {
+			thresholds = append(thresholds, "spans_after_ms", boot.TransactionSpansAfter.Milliseconds())
+		}
+		slog.Info(transactionEvidenceMessage, thresholds...)
 	}
 	return database, nil
 }
 
 // transactionEvidenceMessage is the line a serving process logs once its store has opened with
-// DISPATCH_TRANSACTION_EVIDENCE_AFTER set, naming the threshold in whole milliseconds.
+// DISPATCH_TRANSACTION_EVIDENCE_AFTER or DISPATCH_TRANSACTION_SPANS_AFTER set, naming each
+// threshold set in whole milliseconds: threshold_ms the evidence threshold, spans_after_ms the span
+// threshold.
 const transactionEvidenceMessage = "dispatch: transaction evidence threshold"
 
 func (startup *startupState) openDatabase() {
