@@ -212,12 +212,16 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// Its lines go where the client owning conn writes, and where slog.Default() points at each
 	// line when no client owns it: every caller of this function wants that one reading.
 	logger := loggerOwning(conn)
-	js, err := jetstream.New(conn)
+	owner := clientOwning(conn)
+	// A call through the handle under a context with no deadline waits the owning client's request
+	// wait (jetStreamWait: RequestTimeout unless the client set WithRequestWait, and RequestTimeout
+	// for a connection no client owns), the 10 s every store's legacy handle waits in production;
+	// the jetstream package would otherwise bound it by 5 s of its own.
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(owner.jetStreamWait()))
 	if err != nil {
 		return KeyValue{}, err
 	}
 	request := "KV_" + kv.Bucket() + " handle open"
-	owner := clientOwning(conn)
 	if owner != nil && owner.streamMessageReads {
 		kv, err = newStreamMessageReads(owner, conn, kv)
 		if err != nil {
@@ -352,7 +356,7 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 // create under the context it is given and ends the subscription with it (WatchKeys), and no option
 // reaches the push context the create goes through (jetstream/kv.go:891-903). So the wait is a
 // timer that ends that context only while the create is in flight, and the context is shown a
-// deadline (clock.WithShownDeadline), so nats.go adds no five seconds of its own.
+// deadline (clock.WithShownDeadline), so nats.go adds no wait of its own.
 //
 // A watcher the create returns before the wait passes lives until ctx ends. One it returns after
 // ctx ended goes to the caller to retire, as it does with no wait, and a context error is then
@@ -1268,10 +1272,11 @@ func existsOnMismatch(err error) error {
 // jetstream handle, whose calls take a context, where Get's goes through the legacy handle, whose
 // calls take none and wait out its JetStream MaxWait on the wall clock. So the read ends with ctx,
 // and a caller that bounds each of its calls on a clock of its own hands that bound in, shown to
-// nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream package bounds a call
-// whose context reports none by a wait of its own, on the wall clock. A ctx that has ended sends
-// nothing, and one that ends first is the read's error, context.DeadlineExceeded or
-// context.Canceled, which a refusal the server reported for the read replaces (refusedAfterOn).
+// nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream handle bounds a call
+// whose context reports none by the owning client's request wait (wrapKeyValue), on the wall
+// clock. A ctx that has ended sends nothing, and one that ends first is the read's error,
+// context.DeadlineExceeded or context.Canceled, which a refusal the server reported for the read
+// replaces (refusedAfterOn).
 //
 // Everything else is Get's: the key's check before anything is sent, and the answer in Get's
 // vocabulary (legacyAnswer), a key the bucket does not hold, or whose newest entry is a delete or
