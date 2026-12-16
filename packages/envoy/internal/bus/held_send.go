@@ -175,15 +175,13 @@ func (s *heldSend) wait(requestCtx context.Context) (result heldResult, answered
 		case result = <-s.result:
 			return result, true, false
 		case <-publishing:
-			publishing, spent = nil, nil
+			publishing = nil
 		case <-spent:
-			if s.gate.CompareAndSwap(gateOpen, gateShut) {
-				return s.leave(true)
-			}
-			// The publish passed the gate as the bound ran out, and may have gone out.
-			publishing, spent = nil, nil
+			s.gate.CompareAndSwap(gateOpen, gateShut)
+			return s.leave(true)
 		case <-requestCtx.Done():
-			return s.leave(s.gate.CompareAndSwap(gateOpen, gateShut))
+			s.gate.CompareAndSwap(gateOpen, gateShut)
+			return s.leave(true)
 		}
 	}
 }
