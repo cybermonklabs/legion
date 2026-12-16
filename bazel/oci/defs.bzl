@@ -111,7 +111,7 @@ def _oci_context_impl(ctx):
     args.add("--")
     args.add_all(srcs, map_each = _source_pair)
     ctx.actions.run(
-        executable = ctx.executable._oci_context,
+        executable = ctx.attr._oci_context[DefaultInfo].files_to_run,
         arguments = [command, args],
         inputs = inputs,
         outputs = [tar],
@@ -172,7 +172,7 @@ def _named_context(ctx, key, target):
     args.add("--")
     args.add_all(files, map_each = _source_pair)
     ctx.actions.run(
-        executable = ctx.executable._oci_context,
+        executable = ctx.attr._oci_context[DefaultInfo].files_to_run,
         arguments = [command, args],
         inputs = files,
         outputs = [directory],
@@ -252,7 +252,7 @@ def _oci_archive_impl(ctx):
     args.add("--out", ctx.outputs.out)
     args.add("--metadata", ctx.outputs.metadata)
     ctx.actions.run(
-        executable = ctx.executable._archive_builder,
+        executable = ctx.attr._archive_builder[DefaultInfo].files_to_run,
         arguments = [args],
         inputs = [buildx_json, context.tar, ctx.file.dockerfile] + directories + arg_files.values(),
         outputs = [ctx.outputs.out, ctx.outputs.metadata],
