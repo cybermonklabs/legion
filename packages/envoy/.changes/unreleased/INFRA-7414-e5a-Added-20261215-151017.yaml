@@ -6,10 +6,12 @@ body: |-
   refused `409 PRIVATE_SWITCH_UNAVAILABLE` in this release; a later release lifts it. Only the
   owner or an administrator (`DISPATCH_ADMINS`), each a full member, changes the record. An
   administrator signed in as themselves reaches every project's access record, a private one's
-  included, and none of its content unless its list names them; an agent credential acting for one
-  reaches only the projects its own list names. Administrators, signed in as themselves, list the
-  members (`GET /api/v2/members`) and make a person full or restricted (`PUT
-  /api/v2/members/{email}`); a person who owns a project or a group is not made restricted.
+  included, and none of its content unless its list names them. Through an agent credential of
+  theirs they write only a project that credential's own list names, and they read a private
+  project's record only where it names it, as every full member's credential does.
+  Administrators, signed in as themselves, list the members (`GET /api/v2/members`) and make a
+  person full or restricted (`PUT /api/v2/members/{email}`); a person who owns a project or a
+  group is not made restricted.
   A personal agent token's mint takes `projects`, the projects it lists, each one its maker sees: a
   restricted member's token lists at least one, and a full member's token reads a private project
   only where it lists it. `GET /api/v1/whoami` and `GET /api/v2/me` answer the caller's
