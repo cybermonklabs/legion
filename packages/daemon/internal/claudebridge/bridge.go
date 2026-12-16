@@ -608,6 +608,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// later open does where this one fails (launch.startRecord). What the open decides
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
 	b.launch = b.newLaunch()
+	b.observedLast = b.launch.lastRow()
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
 	// The stopped turns and the lost rows a crash or a failed write left to repair are written now,
 	// while no Claude Code of this start can write the transcript (repair.go, lostrows.go).

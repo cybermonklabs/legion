@@ -66,17 +66,17 @@ type stdoutRow struct {
 	Origin          json.RawMessage `json:"origin"`
 }
 
-// contentBlock is a block of a message's content as the repair reads it.
-type contentBlock struct {
+// repairBlock is a block of a message's content as the repair reads it.
+type repairBlock struct {
 	Type      string `json:"type"`
 	ID        string `json:"id"`
 	ToolUseID string `json:"tool_use_id"`
 }
 
-// blocksIn is the blocks of message's content, none where it holds a string or nothing.
-func blocksIn(message json.RawMessage) []contentBlock {
+// repairBlocksIn is the blocks of message's content, none where it holds a string or nothing.
+func repairBlocksIn(message json.RawMessage) []repairBlock {
 	var m struct {
-		Content []contentBlock `json:"content"`
+		Content []repairBlock `json:"content"`
 	}
 	_ = json.Unmarshal(message, &m)
 	return m.Content
@@ -117,7 +117,7 @@ func (b *bridge) observeRow(l *heldOutput, data []byte) []JournalRecord {
 		b.observedInit = false
 		b.observedHeld = append(b.observedHeld, record)
 		return nil
-	case slices.ContainsFunc(blocksIn(row.Message), func(c contentBlock) bool { return c.Type == "tool_result" }):
+	case slices.ContainsFunc(repairBlocksIn(row.Message), func(c repairBlock) bool { return c.Type == "tool_result" }):
 		record.Reason = observedToolResult
 	default:
 		record.Reason = observedUser
@@ -352,7 +352,7 @@ func newLostRows(files []transcriptFileRows, observed []JournalRecord) *lostRows
 		if o.Reason != observedAssistant || json.Unmarshal(o.Line, &row) != nil {
 			continue
 		}
-		for _, block := range blocksIn(row.Message) {
+		for _, block := range repairBlocksIn(row.Message) {
 			if block.Type == "tool_use" && block.ID != "" {
 				l.answers[block.ID] = o.RowUUID
 			}
@@ -450,7 +450,7 @@ func cmpOr(s, or string) string {
 // that holds its call, where that answer resolves; otherwise the row Claude Code showed before it.
 func (l *lostRows) parentOf(o JournalRecord, row stdoutRow) (parent, source string, file int, ok bool) {
 	if o.Reason == observedToolResult {
-		for _, block := range blocksIn(row.Message) {
+		for _, block := range repairBlocksIn(row.Message) {
 			if answer, known := l.answers[block.ToolUseID]; block.Type == "tool_result" && known {
 				if parent, file, ok := l.resolve(answer); ok {
 					return parent, "tool_use", file, true
@@ -577,4 +577,17 @@ func (f transcriptFileRows) labelled(uuid string) (repairRow, bool) {
 		}
 	}
 	return repairRow{}, false
+}
+
+// lastRow is the uuid of the last row of the session's main transcript as Claude Code started,
+// the row Claude Code showed before the first one it shows: of the files' tails, the longest one's.
+func (l launch) lastRow() string {
+	var row string
+	size := int64(-1)
+	for _, t := range l.tails {
+		if t.Row != "" && t.Size > size {
+			row, size = t.Row, t.Size
+		}
+	}
+	return row
 }
