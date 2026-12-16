@@ -75,7 +75,6 @@ func (c *Counter) reportUntagged(request *http.Request, installation string) {
 		"stack", callerFrames(stack[:depth]))
 }
 
-// logOf is log, slog.Default() where it is nil.
 func logOf(log *slog.Logger) *slog.Logger {
 	if log == nil {
 		return slog.Default()

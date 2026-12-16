@@ -452,8 +452,12 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 		}
 	}
 	c.mu.Unlock()
-	if kind, _ := ctx.Value(callerKey{}).(string); kind == "" {
-		c.reportUntagged(request, call.Installation)
+	if call.Caller == Other {
+		// Other is also a kind a caller may name (WithCaller(ctx, Other)); only a context that
+		// names none is an untagged path.
+		if kind, _ := ctx.Value(callerKey{}).(string); kind == "" {
+			c.reportUntagged(request, call.Installation)
+		}
 	}
 	if record := c.recorder.Load(); record != nil {
 		(*record)(call)

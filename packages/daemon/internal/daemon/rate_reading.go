@@ -65,7 +65,8 @@ const (
 	// callerWatchedRun is the bounded read of newer runs replacing a cancelled watched run.
 	callerWatchedRun = "watched_run"
 	// callerBootLinks is the boot's read of the pull requests each running issue links
-	// (readLinksAtBoot), which every restart makes of every link at once.
+	// (readLinksAtBoot), which every restart makes for every running issue, repositoryReads issues
+	// at a time, until bootLinksBound.
 	callerBootLinks = "boot_links"
 	// callerProjectVisibility is the read of a repository's visibility (projectVisibility.fetch).
 	callerProjectVisibility = "project_visibility"
