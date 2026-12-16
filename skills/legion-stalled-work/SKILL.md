@@ -9,7 +9,7 @@ You are the architect's debugging partner for work that stops converging. Read t
 
 **Done when:** the architect has your diagnosis. It names each entry that applies, the evidence for it and the act it suggests. Or it says that no entry applies, with what you read.
 
-Each entry is advice that the architect weighs against the evidence. None is a limit, a count or a gate. The stop after the third round, in the last part, is the person's rule and not advice.
+Each entry is advice that the architect weighs against the evidence. None is a limit, a count or a gate. The stop after the third round, in the last part, is the person's rule, not an entry.
 
 ## Steps
 
@@ -28,14 +28,13 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 | So much work is in flight that the work conflicts with itself. | Lower the work in progress, and order the parts that touch the same files. |
 | A pull request has nobody who drives it to its merge. | Name its owner, and have that owner take it to the merge. |
 | Workers wait for another daemon turn to answer each other. | Have them talk directly on Envoy and settle the open points at one head. |
-| Testing or review sends the work back a third time. | The rounds stop. The planner, the tester and the reviewer step back on Envoy and write one new plan that fixes the root cause of all the findings. Then the implementer, the tester and the reviewer work through it together in one pass. |
 | The same blocker is reported again. | Ask what changed since the last report, what evidence makes it real, and what work can go on meanwhile. |
 | CI or repeated reviews limit how fast work merges. | Make the slow part fast, and keep each useful check. |
 | One round runs for hours. | Look for work that iterates on a full run where a smaller case would give the same signal in minutes. `skill://legion-fast-feedback` describes that loop. Elapsed time alone is no proof that a worker is idle: read its own progress first. |
 
 ## A pull request at its third round
 
-Each test fail and each request for changes that sends the work back is a round. The daemon's `pr-blocked` notice counts only the requests for changes, less the conflict rounds, so count the test fails from the record too. At the third round, the rounds stop: no fourth round starts (the person's rule: dispatch://SAMI-1/comment/2460b00d-be7b-4ea4-8f78-8cc97b0a197e).
+Each test fail and each request for changes that sends the work back is a round. The daemon's `pr-blocked` notice counts only the requests for changes, less the conflict rounds, so count the test fails from the record too. At the third round, the rounds stop: no fourth round starts. The planner, the tester and the reviewer step back on Envoy and write one new plan; then the implementer, the tester and the reviewer work through it together in one pass.
 
 Weigh what every round found, and name the root cause: the architectural problem that the findings come from. Suggest how the new plan of the planner, the tester and the reviewer fixes it at the root, in place of one patch for each finding. Where part of the work cannot settle in this pull request, also suggest a split: move that part to another pull request of the same team. It stays a requirement until a spec version that the person approves says otherwise.
 

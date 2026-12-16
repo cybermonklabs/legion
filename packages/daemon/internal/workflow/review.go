@@ -2526,7 +2526,7 @@ func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) stri
 	fmt.Fprintf(&b, "Task %s of %s reached review_round_cap=%d with %d counted review rounds. "+
 		"Legion prompts each agent of the task's planning, implementation, testing and review steps: %s.",
 		w.Task, issue, value, counted, listed(topics, "and"))
-	b.WriteString(" The rounds stop here: start no further round of testing or review, and patch no finding on its own.")
+	b.WriteString(" The rounds stop here: no further send-back round starts, and no finding is patched on its own.")
 	replanners, planned := capReplanners(w, agents)
 	if !planned {
 		b.WriteString(" The task has no planner step, so the architect, who writes its plan, takes the planner's part.")
@@ -2543,12 +2543,13 @@ func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) stri
 	}
 	switch pass := capNamed(agents, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview); len(pass) {
 	case 0:
-		b.WriteString(" When that plan is written, the agents of the task's implementation, testing and review steps work through it together on Envoy, in one pass, to the end.")
+		b.WriteString(" When that plan is written, the agents of the task's implementation, testing and review steps work through it together on Envoy, in one pass, until the head is right.")
 	case 1:
-		fmt.Fprintf(&b, " When that plan is written, %s works through it on Envoy, in one pass, to the end.", pass[0])
+		fmt.Fprintf(&b, " When that plan is written, %s works through it on Envoy, in one pass, until the head is right.", pass[0])
 	default:
-		fmt.Fprintf(&b, " When that plan is written, %s work through it together on Envoy, in one pass, to the end.", listed(pass, "and"))
+		fmt.Fprintf(&b, " When that plan is written, %s work through it together on Envoy, in one pass, until the head is right.", listed(pass, "and"))
 	}
+	b.WriteString(" A defect found in the pass is fixed inside it, with no fail and no request for changes; the pass ends with a pass and an approval on a head whose CI passed.")
 	b.WriteString(" This prompt moves no phase and holds no step.")
 	return b.String()
 }
