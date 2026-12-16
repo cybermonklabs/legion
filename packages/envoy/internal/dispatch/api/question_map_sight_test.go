@@ -2,10 +2,17 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor drives what a question-map validator
@@ -86,32 +93,75 @@ func TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor(t *testing.T) {
 // TestAQuestionMapConditionalReadCostsNoStatementOfItsOwn records what a conditional read of the
 // question map costs each caller in a process whose memory of its callers is live, which is every
 // deployed one: the sight a tag binds is read off that memory, so a 304 sends the one statement
-// over the revision tables that it sent before any sight was bound, for a full member and for a
-// restricted one alike.
+// over the revision tables that it sent before any sight was bound, for a full member, for a
+// restricted one, and for an agent's session presenting a broker token. The route looks its
+// caller up under the credential that caller presented, the key resolveViewer kept its viewer
+// under (callerCredential): a broker token always names its session, which a recorded actor
+// (model.Actor.Recorded) drops, so a lookup by the recorded actor would miss for every agent and
+// resolve its viewer again on each of its conditional reads.
 //
-// Control: make questionMapSightAAD read no memory (drop its rememberedViewer call so it always
-// resolves): both callers' 304s then send two statements, and "sent %d statements" fails for each.
+// Each write that sets the callers up notifies the memory, and one that reached it after a
+// caller's first read would drop the viewer that read kept; so a marker sent after them is waited
+// for first, which Postgres delivers after them. The broker's verifier keeps its proofs' replay
+// rows on the untraced pool, as the rig's sign-in reads its people there: what proving a
+// credential costs is the same on every route, and none of it is the map's.
+//
+// Controls, each a scratch change that fails the test:
+//   - make questionMapSightAAD read no memory (drop its rememberedViewer call so it always
+//     resolves): every caller's 304 then sends two statements, and "sent %d statements" fails for
+//     the first caller, alice, before requireOnlyRevisionTablesSQL ends the test;
+//   - make getReferenceQuestions hand questionMapSightAAD the recorded caller (who) in place of
+//     actor: the browsers' lookups still find their slots, the agent's misses, its 304 resolves
+//     its viewer again, and "sent %d statements" fails for the agent alone.
 func TestAQuestionMapConditionalReadCostsNoStatementOfItsOwn(t *testing.T) {
 	t.Parallel()
-	const listed = "costed-member@example.com"
-	srv := newConditionalQuestionMapServer(t, testServerOptions{})
+	const listed, token, marker = "costed-member@example.com", "a-token-of-an-agents-session", "s:ses-cost-test-marker"
+	database := storetest.Open(t)
+	broker := ciphertokentest.NewStubBroker(t)
+	srv := newConditionalQuestionMapServer(t, testServerOptions{
+		store:        database,
+		brokerTokens: func(*store.Store) *ciphertoken.Verifier { return stubBrokerTokens(t, broker)(database) },
+	})
 	issue := createInteractionIssue(t, srv.handler, "QMC", "A map read for its cost", "# Spec\n\n"+questionBlockText("q1", "First question?"))
 	specID := issue.PrimaryArtifactID
 	awaitIndexedAskBlock(t, srv.handler, specID, "q1", "First question?")
 	seedMember(t, srv.database, srv.served.deps, listed, "restricted", "QMC")
-	for _, login := range []string{"alice", listed} {
-		tag, _ := requireFreshTag(t, srv, login, "artifact", specID, login+"'s first read")
-		response, statements := srv.poll(t, login, "artifact", specID, tag)
+	agent := newBrokerCaller(t)
+	broker.Says(token, personScopedTokenAnswer(agent.jkt))
+	seedExec(t, srv.database, "send a marker after the callers' writes", `select pg_notify($1, $2)`, answerNamesChannel, marker)
+	srv.heard(t, marker)
+	target := "/api/v1/references/questions?kind=artifact&id=" + url.QueryEscape(specID)
+	browser := func(login string) func() *http.Request {
+		return func() *http.Request {
+			request := httptest.NewRequest(http.MethodGet, target, nil)
+			request.Header.Set("X-Dispatch-User", login)
+			return request
+		}
+	}
+	for _, caller := range []struct {
+		name    string
+		request func() *http.Request
+	}{
+		{"alice", browser("alice")},
+		{listed, browser(listed)},
+		{"an agent's session", func() *http.Request { return agent.presenting(t, http.MethodGet, target, token, nil) }},
+	} {
+		fresh, _ := srv.pollRequest(t, caller.request())
+		tag := fresh.Header().Get("ETag")
+		if fresh.Code != http.StatusOK || !strings.HasPrefix(tag, `"qm3.`) {
+			t.Fatalf("%s's first read: %d ETag=%q %s, want 200 and a tag", caller.name, fresh.Code, tag, fresh.Body.String())
+		}
+		response, statements := srv.pollRequest(t, caller.request(), tag)
 		if response.Code != http.StatusNotModified {
-			t.Fatalf("%s's tag: %d %s, want 304", login, response.Code, response.Body.String())
+			t.Fatalf("%s's tag: %d %s, want 304", caller.name, response.Code, response.Body.String())
 		}
 		if len(statements) != 1 {
 			sent := make([]string, 0, len(statements))
 			for _, statement := range statements {
 				sent = append(sent, statement.SQL)
 			}
-			t.Errorf("%s's 304 sent %d statements, want one over the revision tables: %q", login, len(statements), sent)
+			t.Errorf("%s's 304 sent %d statements, want one over the revision tables: %q", caller.name, len(statements), sent)
 		}
-		requireOnlyRevisionTablesSQL(t, statements, login+"'s 304")
+		requireOnlyRevisionTablesSQL(t, statements, caller.name+"'s 304")
 	}
 }

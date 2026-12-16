@@ -598,3 +598,107 @@ func TestTheAnswerHoldHidesACompositeThatHoldsAHiddenSession(t *testing.T) {
 		}
 	}
 }
+
+// TestTheAnswerHoldHidesASessionWhoseIDHoldsAColon drives a session id that holds a colon, which
+// text.IsSessionID accepts and the cut on ":" splits apart (answerSegments): HIDDEN's session
+// "ses:colon-of-HIDDEN", and beside it "ses:colon-of-SEEN", which sightOutsider sees. Each is
+// written as a "session:<id>" route target and inside a link "/agents/<id>/live", and held for
+// sightOutsider once through a live memory and once through none, as
+// TestTheAnswerHoldHidesACompositeThatHoldsAHiddenSession holds its composites. Each string
+// holding HIDDEN's session answers "" whole; each holding SEEN's is answered as written.
+//
+// Control: make answerSegments answer the cut on every separator alone (drop the loop over the
+// parts between slashes and hashes, as the hold read before): no segment is then the id whole,
+// and each line for HIDDEN's session fails, under both memories, with the string as written.
+func TestTheAnswerHoldHidesASessionWhoseIDHoldsAColon(t *testing.T) {
+	t.Parallel()
+	const hidden, seen = "ses:colon-of-HIDDEN", "ses:colon-of-SEEN"
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	seedExec(t, database, "place a session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, hidden, sightHidden)
+	seedExec(t, database, "place a session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, sightSeen)
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	viewer := resolvedViewer(t, database, sightOutsider)
+	for _, memory := range []struct {
+		what  string
+		names *AnswerNames
+	}{{"through a live memory", names}, {"through no memory", nil}} {
+		held := &server{deps: Deps{Store: database, AnswerNames: memory.names}}
+		for _, written := range []struct{ what, before, after string }{
+			{"a route target", sessionTargetPrefix, ""},
+			{"a link", "/agents/", "/live"},
+		} {
+			for _, session := range []string{hidden, seen} {
+				body := `{"route":"` + written.before + session + written.after + `"}`
+				answer, changed, err := held.holdAnswer(context.Background(), viewer, false, "", []byte(body))
+				switch {
+				case err != nil:
+					t.Errorf("%s, %s holding %s: %v", memory.what, written.what, session, err)
+				case session == hidden && (!changed || strings.TrimSpace(string(answer)) != `{"route":""}`):
+					t.Errorf("%s, %s holding HIDDEN's session %s answers changed=%t %s, want {\"route\":\"\"}", memory.what, written.what, session, changed, answer)
+				case session == seen && (changed || string(answer) != body):
+					t.Errorf("%s, %s holding a session of SEEN answers changed=%t %s, want %s as written", memory.what, written.what, changed, answer, body)
+				}
+			}
+		}
+	}
+}
+
+// TestTheAnswerHoldHidesASessionKnownOnlyByAPairItReached drives a session the store knows only by
+// a pair it reached in HIDDEN (session_reached_projects), as a session is known once the listener
+// has listed it with HIDDEN's key and then stopped listing it: no session_projects pair, no owner
+// and no listener record names it. access.SessionClause hides a session with neither a pair nor a
+// listener record from every viewer but its own while a project is private, so the hold answers
+// it "" to sightOutsider and to sightControl, whose list names HIDDEN, and as written to the
+// session itself (sightControl's viewer naming that session). It is held once through a live
+// memory, whose scan reads the sessions the store knows (everyKnownSessionStatement), and once
+// through none, which takes every session-shaped string for a candidate and leaves the statement
+// (hiddenSessionsStatement) to say whether the store knows it.
+//
+// Controls, each a scratch change that fails the test:
+//   - drop session_reached_projects from everyKnownSessionStatement: through the live memory the
+//     scan finds no candidate, and the lines for sightOutsider and sightControl fail with the
+//     session named;
+//   - drop the session_reached_projects arm of hiddenSessionsStatement: the same lines fail under
+//     both memories, the statement taking the session for one the store does not know.
+func TestTheAnswerHoldHidesASessionKnownOnlyByAPairItReached(t *testing.T) {
+	t.Parallel()
+	const session = "ses-reached-only-in-HIDDEN"
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	seedExec(t, database, "record a pair the session reached in HIDDEN",
+		`insert into session_reached_projects (session_id, project_key) values ($1, $2)`, session, sightHidden)
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	own := resolvedViewer(t, database, sightControl)
+	own.Session = session
+	body := `{"recorder":"` + session + `"}`
+	for _, memory := range []struct {
+		what  string
+		names *AnswerNames
+	}{{"through a live memory", names}, {"through no memory", nil}} {
+		held := &server{deps: Deps{Store: database, AnswerNames: memory.names}}
+		for _, reader := range []struct {
+			what   string
+			viewer model.Viewer
+			hidden bool
+		}{
+			{sightOutsider, resolvedViewer(t, database, sightOutsider), true},
+			{sightControl, resolvedViewer(t, database, sightControl), true},
+			{"the session itself", own, false},
+		} {
+			answer, changed, err := held.holdAnswer(context.Background(), reader.viewer, false, "", []byte(body))
+			switch {
+			case err != nil:
+				t.Errorf("%s, to %s: %v", memory.what, reader.what, err)
+			case reader.hidden && (!changed || strings.TrimSpace(string(answer)) != `{"recorder":""}`):
+				t.Errorf("%s, to %s the session answers changed=%t %s, want {\"recorder\":\"\"}", memory.what, reader.what, changed, answer)
+			case !reader.hidden && (changed || string(answer) != body):
+				t.Errorf("%s, to %s the session answers changed=%t %s, want %s as written", memory.what, reader.what, changed, answer, body)
+			}
+		}
+	}
+}

@@ -134,7 +134,11 @@ func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.
 // acting credential, which names the person and the session, and then, in the order Resolve
 // reads them, the credential's project list, whether a broker proved it and whether an agent acts
 // for the person - so two credentials of one person that Resolve can read apart never share a
-// slot. It is "" for a caller that proved none.
+// slot. It is "" for a caller that proved none. who is the caller as optionalActor answers it, its
+// credential included, at the store (resolveViewer) and at the lookup (questionMapSightAAD) alike:
+// a recorded actor (model.Actor.Recorded) carries no credential, so it would read as one that lists
+// no project and no broker proved, and a broker token, which always names its session, would never
+// find its own slot.
 func callerCredential(who model.Actor) string {
 	credential, _ := graphstore.ActingCredential(who).([]byte)
 	if credential == nil {
@@ -148,12 +152,13 @@ func callerCredential(who model.Actor) string {
 	return fmt.Sprintf("%s\nprojects=%q\nbroker=%t\nagent=%t", credential, projects, broker, who.Kind != "user" || who.Act != nil)
 }
 
-// questionMapSightAAD is aad bound as well to what the caller whose request r carries sees, where
-// that caller does not see every row: a tag then opens only for a caller that sees the projects it
-// saw when the tag was sealed, so one whose access has changed since - a project it was added to
-// or taken off, or a member kind written - is answered the map anew, held to what it sees now,
-// rather than 304. A caller that sees every row binds nothing more, so its tags are sealed and
-// opened as they were before this.
+// questionMapSightAAD is aad bound as well to what caller, the caller whose request r carries,
+// sees, where that caller does not see every row: a tag then opens only for a caller that sees
+// the projects it saw when the tag was sealed, so one whose access has changed since - a project
+// it was added to or taken off, or a member kind written - is answered the map anew, held to what
+// it sees now, rather than 304. A caller that sees every row binds nothing more, so its tags are
+// sealed and opened as they were before this. caller is the actor optionalActor answers, its
+// credential included, which is what the viewer was remembered under (callerCredential).
 //
 // The three revision stamps a tag names do not cover this: they move on a write to the document,
 // its owner and its project's access rule, and a caller's own standing is none of those. A person
@@ -164,8 +169,12 @@ func callerCredential(who model.Actor) string {
 // its own: the read that answered the tag resolved that caller already. Where this process
 // remembers none - its first answer to that caller, or the first after such a write - the viewer
 // is resolved here, which is one statement, and the answer after it is the cheap one again.
-func (s *server) questionMapSightAAD(r *http.Request, who model.Actor, aad []byte) []byte {
-	viewer, held := s.deps.AnswerNames.rememberedViewer(callerCredential(who))
+// Between a write's commit and its notification reaching this process the remembered viewer is
+// the one before the write, and a tag sealed for it still opens; a viewer whose resolve a
+// notification crossed is not kept (AnswerNames.rememberViewer), so that window is the whole of
+// it.
+func (s *server) questionMapSightAAD(r *http.Request, caller model.Actor, aad []byte) []byte {
+	viewer, held := s.deps.AnswerNames.rememberedViewer(callerCredential(caller))
 	if !held {
 		var resolved bool
 		if _, viewer, resolved, _ = s.requestViewer(r); !resolved {
