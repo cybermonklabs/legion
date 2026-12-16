@@ -397,8 +397,9 @@ var plantedDocumentDigits = func() string {
 	return hex.EncodeToString(sum[:])
 }()
 
-// defaultRulesAlone is gitleaks' default rule set with no allowlist of this package's: what the
-// release's own rules match, which CredentialRules runs with the document token allowed.
+// defaultRulesAlone is gitleaks' default rule set as the release writes it, its global allowlists
+// included, with no allowlist of this package's: what the release's own rules match, which
+// CredentialRules runs with its own allowlists in place of those global ones.
 func defaultRulesAlone(t *testing.T) *RuleSet {
 	t.Helper()
 	rules, err := LoadRules([]byte(config.DefaultConfig))
@@ -694,5 +695,64 @@ func TestTheCredentialRulesAllowATokenIdInTheScansSplitLines(t *testing.T) {
 				t.Errorf("the credentials form found %v in %s, want %v", found, tc.name, want)
 			}
 		})
+	}
+}
+
+// hashRun is 16 URL-safe base64 characters of a hash of seed: a run of the shape gitleaks' rule
+// generic-api-key takes as a secret after a key's name, of the key of nothing.
+func hashRun(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	return base64.RawURLEncoding.EncodeToString(sum[:12])
+}
+
+// The credential rules refuse a secret that starts with true, holds false or ends with null.
+// gitleaks' global allowlist passes each, since its regex `(?i)^true|false|null$` binds its
+// alternation looser than its anchors, and each row checks that gitleaks' default rules as the
+// release writes them pass it, so the row reaches that allowlist. Plain configuration passes: a
+// flag set to true, false or null, and a placeholder where a secret goes.
+func TestTheCredentialRulesRefuseASecretThatStartsWithTrueHoldsFalseOrEndsWithNull(t *testing.T) {
+	holdsFalse := hashRun("holds false")[:8] + "false" + hashRun("holds false")[8:]
+	defaults, rules := defaultRulesAlone(t), credentialRules(t)
+	for _, tc := range []struct{ name, line, rule string }{
+		{"a PGPASSWORD that starts with true", "PGPASS" + "WORD=True" + hashRun("starts with true") + " psql -h db.example", "generic-api-key"},
+		{"a token that starts with true", "export API_TO" + "KEN=true" + hashRun("a token that starts with true"), "generic-api-key"},
+		{"a --password= flag that holds false", "mysqladmin --pass" + "word=" + holdsFalse + " status", "generic-api-key"},
+		{"a curl -u password that holds false", "curl -u deploy:" + holdsFalse + " https://api.example/v1", "curl-auth-user"},
+		{"an api_key that ends with null", "api" + "_key: " + hashRun("ends with null") + "null", "generic-api-key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := tc.line + "\n"
+			alone, err := defaults.Credentials(bound(t), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(alone) != 0 {
+				t.Fatalf("gitleaks' default rules alone found %v, want none: the row does not reach their global allowlist", alone)
+			}
+			found, err := rules.Credentials(bound(t), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []CredentialFinding{{Rule: tc.rule, Line: 1}}; !slices.Equal(found, want) {
+				t.Errorf("the credentials form found %v, want %v", found, want)
+			}
+			if err := CheckCredentials(bound(t), "the rebuilt case", text); err == nil {
+				t.Errorf("CheckCredentials cleared %s, want it refused", tc.name)
+			}
+		})
+	}
+	for _, line := range []string{
+		"enabled=true",
+		`{"verified": false, "token": null}`,
+		"auth_required = false",
+		"api_key: null",
+		`PGPASSWORD="$PGPASSWORD" psql -h db.example`,
+		`curl -u "$DEPLOY_USER:$DEPLOY_TOKEN" https://api.example/v1`,
+		"password: ${{ secrets.DB_PASSWORD }}",
+		"api_key: {{ .Values.apiKey }}",
+	} {
+		if err := CheckCredentials(bound(t), "the rebuilt case", line+"\n"); err != nil {
+			t.Errorf("CheckCredentials of %q = %v, want it cleared", line, err)
+		}
 	}
 }

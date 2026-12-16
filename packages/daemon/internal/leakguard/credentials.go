@@ -18,9 +18,13 @@ import (
 // (dispatchAgentTokenRule). Those rules detect credentials and private keys and nothing else: no
 // private name, no customer, none of the deployment's rules and no shared check. Nobody here keeps
 // a list of gitleaks' credential shapes; the release packages/daemon/go.mod pins, which
-// .github/scripts/check-gitleaks-version.sh holds, decides what the default set holds. The values
-// it allows that a rule matches are three shapes no secret has (credentialAllowlists): a Dispatch
-// document token, a personal token's id in a Dispatch act, and an SSH key's fingerprint.
+// .github/scripts/check-gitleaks-version.sh holds, decides what the default set holds. gitleaks'
+// global allowlists are dropped, and each rule's own allowlists stay: the global ones are for a
+// repository's files, where a placeholder such as $VAR or `true` is no leak, and their regex
+// `(?i)^true|false|null$` anchors only its first and last words, so it lets through any secret that
+// starts with true, holds false or ends with null. The values the set allows that a rule matches
+// are three shapes no secret has (credentialAllowlists): a Dispatch document token, a personal
+// token's id in a Dispatch act, and an SSH key's fingerprint.
 //
 // It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
 // never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
@@ -30,12 +34,13 @@ func CredentialRules() (*RuleSet, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, allowlist := range credentialAllowlists() {
+	allowlists := credentialAllowlists()
+	for _, allowlist := range allowlists {
 		if err := allowlist.Validate(); err != nil {
 			return nil, fmt.Errorf("the allowlist of %s: %w", allowlist.Description, err)
 		}
-		rules.detector.Config.Allowlists = append(rules.detector.Config.Allowlists, allowlist)
 	}
+	rules.detector.Config.Allowlists = allowlists
 	return rules, nil
 }
 
@@ -57,13 +62,13 @@ secretGroup = 1
 keywords = ["dsp_"]
 `
 
-// credentialAllowlists are the allowlists CredentialRules adds to gitleaks' own, each a shape
-// gitleaks' rule generic-api-key matches after a keyword (token, key) and an assignment, and that
-// no secret has: the rule reads the word before the assignment as a key's name and what follows
-// as its secret. Each reads the rule's whole match (regexTarget "match"), not the secret it found,
-// and allows a match that is the shape and nothing around it: so any other secret, on the same
-// line as such a shape or not, is matched as before. Each is a global allowlist, so it holds for
-// every rule, and every rule stays. Each call makes new ones, since Validate writes into them.
+// credentialAllowlists are the global allowlists of CredentialRules, each a shape gitleaks' rule
+// generic-api-key matches after a keyword (token, key) and an assignment, and that no secret has:
+// the rule reads the word before the assignment as a key's name and what follows as its secret.
+// Each reads the rule's whole match (regexTarget "match"), not the secret it found, and allows a
+// match that is the shape and nothing around it: so any other secret, on the same line as such a
+// shape or not, is matched as before. Each is a global allowlist, so it holds for every rule, and
+// every rule stays. Each call makes new ones, since Validate writes into them.
 //
 //   - A Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits, the token a
 //     document's version, text and blocks carry, which a rebuilt case's captured Dispatch text
