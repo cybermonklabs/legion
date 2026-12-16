@@ -300,15 +300,15 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 // which names the handoff record test-1; then, while that turn still ran, a move back
 // the tester did not make sent the work back, the ready transition of implementing
 // (TriggerImplementationReady) entered testing again on entry `second`, and the owner stopped the
-// task at step 2. The issue is held for its stopped task, where the tester works no phase, so the
-// tester's completion of entry `first` is refused HANDOFF_NOT_CURRENT_PHASE, unspent, and writes
-// nothing: not the TASK_STOPPED a late report of the step the stop ended is answered with, which
-// is spent and writes the report's record as the row's last one (spendLateHandoff) over the run
-// of entry `second`. The controls, the completion of entry `second` and one of no entry, are the
-// late reports of the step the stop ended, and are answered so.
-func TestACompletionOfAnEntryRaisedBeforeItsTaskStoppedIsNotAnsweredAsLate(t *testing.T) {
+// task at step 2. The workflow core keeps no stopped state and reads a task the record holds
+// stopped as held (workflowcore's line.go), so the issue stands in held, where the tester works
+// no phase, and every one of the three completions is refused HANDOFF_NOT_CURRENT_PHASE. What the
+// entry fence decides is whether the completion is spent: the fence refuses the completion of
+// entry `first` unspent, before the rule of the phase, and the controls, the completion of entry
+// `second` and one of no entry, reach that rule and are spent. None of them writes.
+func TestACompletionOfAnEntryRaisedBeforeItsTaskWasHeldIsUnspent(t *testing.T) {
 	t.Parallel()
-	const stopped = "task a of LEGION-208 was stopped by its owner. Step 2 (tester) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended."
+	const held = "the tester does not run phase held of LEGION-208; this completion changed nothing"
 	for _, tc := range []struct {
 		name  string
 		entry func(first, second int64) int64
@@ -349,14 +349,13 @@ func TestACompletionOfAnEntryRaisedBeforeItsTaskStoppedIsNotAnsweredAsLate(t *te
 			report.Entry = tc.entry(first, second)
 			result := complete(t, pool, engine, "late", report)
 			if tc.late {
-				assertLateReport(t, pool, engine, claim.RoleTester, result, "TASK_STOPPED", stopped, "test-1", before)
+				assertLateReport(t, pool, engine, claim.RoleTester, result, "HANDOFF_NOT_CURRENT_PHASE", held, "test-1", before)
 				if result.Unspent {
 					t.Fatalf("the late report of entry %d, the stop's entry %d, was left unspent, want it spent", report.Entry, second)
 				}
 				return
 			}
-			assertLateReport(t, pool, engine, claim.RoleTester, result, "HANDOFF_NOT_CURRENT_PHASE",
-				"the tester does not run phase held of LEGION-208; this completion changed nothing", "", before)
+			assertLateReport(t, pool, engine, claim.RoleTester, result, "HANDOFF_NOT_CURRENT_PHASE", held, "", before)
 			if !result.Unspent {
 				t.Fatalf("the refused completion of entry %d, the stop's entry %d, was spent, want it unspent", report.Entry, second)
 			}

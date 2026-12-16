@@ -12,21 +12,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A stopped task's late report is the report of the step the stop ended alone, read by place and
-// never by phase: in `implementer linter checker` the linter and the checker both run as step, and
-// the owner stops task a at step 3, the checker's.
+// A held task's late reports are refused whichever step they are of: in `implementer linter
+// checker` the linter and the checker both run as step, and the owner stops task a at step 3, the
+// checker's. The workflow core keeps no stopped state and reads a task the record holds stopped as
+// held (workflowcore's line.go), so the phase the issue stands in, held, is a phase no role works.
 //
-// (a) The checker's report of the run the stop ended is refused TASK_STOPPED
-// (intake.LateReportOfStoppedTask), names step 3, moves nothing, and keeps its handoff record as
-// the checker's last one.
+// (a) The checker's report of the run the stop ended is refused HANDOFF_NOT_CURRENT_PHASE, naming
+// the held phase, and moves nothing.
 //
-// (b) The linter's report of its step 2, a run that ended before the stop, is no report of the
-// stopped step, though its step runs as step too: it is not refused TASK_STOPPED, and it moves
-// nothing, the issue held for its stopped task as before. The linter works no step of the held
-// phase (record.WorkingRoles names the checker, whose step the stop ended), and its step 2 ran
-// unreported (the workflow core's ranUnreported), so its report is taken as the late report of a run the daemon moved
-// the issue on from: no refusal, and nothing moves.
-func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
+// (b) The linter's report of its step 2, a run that ended before the stop, is refused the same
+// way, though its run ended before the hold and its step runs as step too: the rule reads the
+// phase the issue stands in, not which step the stop ended. Each refusal moves nothing: the issue
+// stands held for its stopped task, with its task as it stood.
+func TestAHeldTasksLateReportsAreRefusedWhicheverStepTheyAreOf(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -68,22 +66,15 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 
 	t.Run("a: the checker's report of the run the stop ended is refused", func(t *testing.T) {
 		before := reportedOf(t, pool, engine, root.Key, "checker", true)
-		assertLateReport(t, pool, engine, "checker", complete(t, pool, engine, "checker-late", reportOf("checker", checker, "check-1")), "TASK_STOPPED",
-			"task a of LEGION-208 was stopped by its owner. Step 3 (checker) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended.",
+		assertLateReport(t, pool, engine, "checker", complete(t, pool, engine, "checker-late", reportOf("checker", checker, "check-1")), "HANDOFF_NOT_CURRENT_PHASE",
+			"the checker does not run phase held of LEGION-208; this completion changed nothing",
 			"check-1", before)
 	})
 
-	t.Run("b: the linter's report of its step 2 is no report of the stopped step", func(t *testing.T) {
-		issue, task := issueOf(t, pool, engine, root.Key), taskOf(t, pool, engine, root.Key)
-		if result := complete(t, pool, engine, "linter-late", reportOf("linter", linter, "lint-1")); result.Refusal != nil {
-			t.Fatalf("the linter's report of its step 2 = %+v, want it taken: the stop ended step 3, the checker's, so it is no report of the stopped step", result.Refusal)
-		}
-		if after := issueOf(t, pool, engine, root.Key); after.Phase != issue.Phase || !reflect.DeepEqual(after.Hold, issue.Hold) || !reflect.DeepEqual(after.Running, issue.Running) {
-			t.Fatalf("the linter's report moved %s to %s with hold %+v and running steps %+v, want it as it stood: %s with hold %+v and running steps %+v",
-				root.Key, after.Phase, after.Hold, after.Running, issue.Phase, issue.Hold, issue.Running)
-		}
-		if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
-			t.Fatalf("task a after the linter's report = %+v, want %+v as it stood", after, task)
-		}
+	t.Run("b: the linter's report of its step 2 is refused as the checker's is", func(t *testing.T) {
+		before := reportedOf(t, pool, engine, root.Key, "linter", true)
+		assertLateReport(t, pool, engine, "linter", complete(t, pool, engine, "linter-late", reportOf("linter", linter, "lint-1")), "HANDOFF_NOT_CURRENT_PHASE",
+			"the linter does not run phase held of LEGION-208; this completion changed nothing",
+			"lint-1", before)
 	})
 }

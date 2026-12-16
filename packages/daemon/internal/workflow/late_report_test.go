@@ -22,7 +22,7 @@ func reportOf(role claim.Role, token claim.Token, handoff string) intake.Handoff
 
 // reported is what a refused report must leave as it found: the issue, its task where it has plan
 // rows, the reporting role's phases row, the number of outbox rows and, of those, the late-report
-// notices of the issue, which a refusal of a stopped task's report queues none of.
+// notices of the issue, which a refusal of a held task's report queues none of.
 type reported struct {
 	issue       record.Issue
 	task        *record.PlanTask
@@ -43,7 +43,7 @@ func reportedOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, ro
 }
 
 // lateReportNotice is the notice kind of a late report (internal/core/workflow's NoticeLateReport),
-// which the refusal of a stopped task's report does not queue: it tells no one, as the engine's
+// which the refusal of a held task's report does not queue: it tells no one, as the engine's
 // refusal told no one.
 const lateReportNotice record.NoticeKind = "late-report"
 
@@ -68,14 +68,14 @@ func assertLateReport(t *testing.T, pool *pgxpool.Pool, engine *Engine, role cla
 }
 
 // For an issue with plan rows, the first report of a run an event ended is taken: it moves
-// nothing, and is recorded on the role's row. A report of a step whose task was stopped there is
-// refused, and the answer says why and what to do (TASK_STOPPED, by its owner or because a failed
-// step had no step to return to). The refusal moves nothing, writes nothing and tells no one
-// (assertRefusalWrote). Its text does not
-// name how the run ended: the step record Dispatch holds does (dispatch steps). A report of a task
-// whose issue left the workflow is refused HANDOFF_NOT_CURRENT_PHASE, and a report of another run
-// HANDOFF_STALE_GENERATION.
-func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
+// nothing, and is recorded on the role's row. Once the owner's stop holds the issue, no report of
+// it is taken: the workflow core keeps no stopped state and reads a task the record holds stopped
+// as held (workflowcore's line.go), a phase no role works, so each report is refused
+// HANDOFF_NOT_CURRENT_PHASE in the core's words, whichever step it is of and however the stop
+// ended that step. The refusal moves nothing, writes nothing and tells no one
+// (assertRefusalWrote). A report of a task whose issue left the workflow is refused the same code
+// for the phase done, and a report of another run HANDOFF_STALE_GENERATION.
+func TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("a review that requested changes ended the reviewer's step", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -100,10 +100,10 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 	})
 
 	// The owner stops the task at the step a review's request for changes sent it back to, before
-	// the reviewer's report of the run that request ended arrives. That run is one an event ended
-	// before the stop, so its report is taken as the row above takes it: recorded on the reviewer's
-	// row, moving nothing, the issue still held for its stopped task. The report of the step the
-	// stop ended, the implementer's, is still refused as late.
+	// the reviewer's report of the run that request ended arrives. The stop holds the issue, and
+	// the core reads its task as held, so the reviewer's report of the run the request ended is
+	// refused with the implementer's: a held phase is a phase no role works, whether the run the
+	// report is of ended with the stop or before it.
 	t.Run("a review that requested changes, then the owner's stop at the step it went back to", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -125,19 +125,13 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 			t.Fatalf("%s after the stop stands in %s with hold %+v, want held %+v", root.Key, held.Phase, held.Hold, stopped)
 		}
 
-		if result := complete(t, pool, engine, "late", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
-			t.Fatalf("the reviewer's report of the run the changes request ended, after the stop = %+v, want it taken", result.Refusal)
-		}
-		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
-			t.Fatalf("the taken report moved %s to %s with hold %+v, want it held %+v still", root.Key, held.Phase, held.Hold, stopped)
-		}
-		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
-			t.Fatalf("the reviewer's row = %+v, want the taken report recorded on it", row)
-		}
+		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
+		assertLateReport(t, pool, engine, claim.RoleReviewer, complete(t, pool, engine, "late", reportOf(claim.RoleReviewer, reviewer, "review-1")), "HANDOFF_NOT_CURRENT_PHASE",
+			"the reviewer does not run phase held of LEGION-208; this completion changed nothing", "review-1", before)
 
-		before := reportedOf(t, pool, engine, root.Key, claim.RoleImplementer, true)
-		assertLateReport(t, pool, engine, claim.RoleImplementer, complete(t, pool, engine, "late-implementer", reportOf(claim.RoleImplementer, implementer, "implement-2")), "TASK_STOPPED",
-			"task a of LEGION-208 was stopped by its owner. Step 1 (implementer) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended.",
+		before = reportedOf(t, pool, engine, root.Key, claim.RoleImplementer, true)
+		assertLateReport(t, pool, engine, claim.RoleImplementer, complete(t, pool, engine, "late-implementer", reportOf(claim.RoleImplementer, implementer, "implement-2")), "HANDOFF_NOT_CURRENT_PHASE",
+			"the implementer does not run phase held of LEGION-208; this completion changed nothing",
 			"implement-2", before)
 	})
 
@@ -146,18 +140,18 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		engine := returnEngine()
 		tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
 		root := stoppedAtTesting(t, pool, engine)
-		const stopped = "task a of LEGION-208 was stopped by its owner. Step 2 (tester) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended."
+		const held = "the tester does not run phase held of LEGION-208; this completion changed nothing"
 
-		// A late report that names no handoff record has none to count as used, and says so by
-		// saying nothing of one.
+		// A late report that names no handoff record is refused as one that names one: the held
+		// phase is read before any record the report carries.
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "late-bare", reportOf(claim.RoleTester, tester, "")), "TASK_STOPPED", stopped, "", before)
+		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "late-bare", reportOf(claim.RoleTester, tester, "")), "HANDOFF_NOT_CURRENT_PHASE", held, "", before)
 
 		before = reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "late", reportOf(claim.RoleTester, tester, "test-1")), "TASK_STOPPED", stopped, "test-1", before)
+		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "late", reportOf(claim.RoleTester, tester, "test-1")), "HANDOFF_NOT_CURRENT_PHASE", held, "test-1", before)
 	})
 
-	t.Run("a failed step with no step to return to stopped the task", func(t *testing.T) {
+	t.Run("a failed step with no step to return to held the task", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -167,8 +161,8 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
 		// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
-		// gives, or a role of the deployment standing before the implementer, stops the task here
-		// (returnTarget).
+		// gives, or a role of the deployment standing before the implementer, reaches the engine's
+		// stop of a return with nowhere to go (returnTarget), which holds the issue.
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 			t.Fatalf("store the implementer step's type as review: %v", err)
 		}
@@ -181,8 +175,8 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 
 		result := complete(t, pool, engine, "late", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 
-		assertLateReport(t, pool, engine, claim.RoleReviewer, result, "TASK_STOPPED",
-			"task a of LEGION-208 was stopped: step 3 (reviewer) failed and no earlier step of the type implementation can take the work. Step 3 (reviewer) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended.",
+		assertLateReport(t, pool, engine, claim.RoleReviewer, result, "HANDOFF_NOT_CURRENT_PHASE",
+			"the reviewer does not run phase held of LEGION-208; this completion changed nothing",
 			"review-1", before)
 	})
 
