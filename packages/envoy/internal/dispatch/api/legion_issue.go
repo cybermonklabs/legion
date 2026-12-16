@@ -240,7 +240,8 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 
 // holdLegionIssueToSight holds state, read from the daemon's admission block and wait, to what
 // ctx's viewer sees: a blocker key of an issue of a project the viewer does not see, or of no
-// issue, is dropped from blocked_by and needs; a wait on an ask the viewer does not see is none;
+// issue but whose prefix names such a project (issueKeyHiddenSQL), is dropped from blocked_by and
+// needs; a wait on an ask the viewer does not see is none;
 // and the place in the waiting line is counted again over the keys of the line the viewer may
 // read, since the daemon's line holds the issues of every project it runs, and both its place and
 // its length would count them. A daemon runs issues of more than one project and names them
