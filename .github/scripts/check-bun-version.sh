@@ -85,7 +85,7 @@ from pathlib import Path
 
 import yaml
 
-from ci_images import split_reference
+from ci_images import from_image, same_repository, split_reference
 
 
 class LineLoader(yaml.SafeLoader):
@@ -522,13 +522,6 @@ def joined_lines(text: str):
 mirror_upstreams: dict[str, str] | None = None
 
 
-def from_image(instruction: str) -> str:
-    """The image a FROM names: its first word after FROM that is no flag, so
-    `FROM --platform=linux/amd64 <image>` is read at the image and not at the flag."""
-    words = [word for word in instruction.split()[1:] if not word.startswith("--")]
-    return words[0] if words else ""
-
-
 def mirror_rows() -> dict[str, str]:
     """digest -> upstream, from CI_IMAGES. Read once, and only when a FROM names the package: a
     repository that mirrors nothing never has to hold the file."""
@@ -578,14 +571,14 @@ for dockerfile in dockerfiles:
                     f"{dockerfile}:{number}: ARG BUN_VERSION={one_line(default)}, but {PIN_FILE} "
                     f"locks {pinned} — raise both together"
                 )
-        elif upper.startswith("FROM ") and "oven/bun" in stripped.lower():
+        elif upper.startswith("FROM ") and "oven/bun" in from_image(stripped).lower():
             image = from_image(stripped)
             if BUN_ARG not in reference_parts(image)[2]:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} hardcodes its Bun tag — use "
                     f"oven/bun:${{BUN_VERSION}} and ARG BUN_VERSION={pinned}"
                 )
-        elif upper.startswith("FROM ") and MIRROR_REGISTRY in stripped.lower():
+        elif upper.startswith("FROM ") and same_repository(from_image(stripped), MIRROR_REGISTRY):
             image = from_image(stripped)
             digest = reference_parts(image)[3]
             upstream = mirror_rows().get(digest) if digest else None

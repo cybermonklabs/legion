@@ -74,6 +74,19 @@
 #      `docker.io/golang:1.27.1-alpine` and `docker.io/library/golang:1.27.1-alpine` are one
 #      repository to both of them.
 #   4. a reference in CI's reach that names a registry other than ghcr.io/cybermonklabs/legion/ci,
+#      and a job's `services:` or `container:` image that names the package other than as
+#      ghcr.io:443/cybermonklabs/legion/ci: a GitHub-hosted runner runs `docker login` with the
+#      job's token before it pulls a job's container or service image whose registry host is
+#      exactly ghcr.io or containers.pkg.github.com, a login this public package does not need
+#      and which fails the job before its first step (actions/runner's
+#      ContainerOperationProvider.UpdateRegistryAuthForGitHubToken). test-x86_64 (2) of run
+#      49666402693 logged in for its postgres service, then failed three logins for its nats
+#      service within 80 s and ran no test; the runner shows only the login's exit code.
+#      ghcr.io:443 is the same registry at its own port, which the runner logs in for no more
+#      than for any other host, so Docker pulls the same bytes anonymously, and
+#      tools/bazelci/runtimeinputs keys an image the same under either spelling. The runner pulls
+#      a step's `docker://` image with no login, and a step's own command pulls every other
+#      image, so every other reference may name the package either way,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
 #      a tag is a name the registry can move, so only a digest names the bytes a job ran. Outside
 #      a Dockerfile the digest need not be a row's: a row's digest moves when its image moves,
@@ -306,6 +319,7 @@ from ci_images import (
     DIGEST,
     UPSTREAM,
     built_image,
+    canonical_host,
     recipe_sha256,
     row_kind,
     row_tag,
@@ -354,6 +368,9 @@ MODE = os.environ["CI_IMAGES_MODE"]
 
 REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 REPOSITORY = "cybermonklabs/legion/ci"
+# The package as a job's `services:` and `container:` images name it: before it pulls such an
+# image the runner logs in to a registry host of exactly ghcr.io or containers.pkg.github.com.
+RUNNER_REGISTRY = "ghcr.io:443/cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "image-publish.yaml's ci-images job"
@@ -1107,33 +1124,54 @@ if not workflows:
 problems.extend(unread_reach)
 reach_names = {str(path) for path in reach}
 
-references: list[tuple[str, int, str, str]] = []  # file, line, text, how
+references: list[tuple[str, int, str, str, bool]] = []  # file, line, text, how, the runner pulls it
 
 
-def note(path: Path, line: int, text: str, how: str) -> None:
-    references.append((str(path), line, text, how))
+def note(path: Path, line: int, text: str, how: str, runner: bool = False) -> None:
+    references.append((str(path), line, text, how, runner))
+
+
+def package_of(host: str, repository: str) -> str:
+    """The repository a reference names, its host read under either spelling, as every other
+    reader of a reference and tools/bazelci/runtimeinputs read it; another port is another
+    registry."""
+    return f"{canonical_host(host)}/{repository}" if host else repository
 
 
 def is_dockerfile(path: Path) -> bool:
     return path.name == "Dockerfile" or path.name.endswith(".Dockerfile")
 
 
-def judge(path: str, line: int, text: str, how: str) -> None:
-    """Rules 4, 5, 6 and 7: one reference, read against the package and the rows."""
+def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
+    """Rules 4, 5, 6 and 7: one reference, read against the package and the rows. A reference the
+    runner pulls, a job's `services:` or `container:` image, names the package as
+    RUNNER_REGISTRY; any other reference names the one package under either spelling, which
+    ci_images.canonical_host reads, and no other registry."""
+    registry = RUNNER_REGISTRY if runner else REGISTRY
     parts = split_reference(text)
     if parts is None:
         problems.append(
             f"{path}:{line}: {how} is {one_line(text)}, which this check cannot read as an image "
-            f"reference. Write {REGISTRY}@<digest>."
+            f"reference. Write {registry}@<digest>."
         )
         return
     host, repository, tag, digest = parts
     named = f"{host}/{repository}" if host else repository
-    if named != REGISTRY:
+    package = package_of(host, repository)
+    if runner and package == REGISTRY and named != RUNNER_REGISTRY:
+        problems.append(
+            f"{path}:{line}: {how} names {one_line(named)}, and before the runner pulls an image "
+            f"of the registry host ghcr.io it logs in there with the job's token: a login this "
+            f"public package does not need, which fails the job before its first step when it "
+            f"fails. Write {RUNNER_REGISTRY}@<digest>, the same package, which the runner pulls "
+            f"with no login (rule 4 of this check's header says why)."
+        )
+        return
+    if package != REGISTRY:
         problems.append(
             f"{path}:{line}: {how} names {one_line(named)}, and every image a CI job fetches is "
             f"a copy in {REGISTRY}. Add a row for it to {CI_IMAGES}, which {MIRROR_JOB} "
-            f"copies, and name that row's digest here."
+            f"copies, and name that row's digest here as {registry}@<digest>."
         )
         return
     if not digest:
@@ -1395,10 +1433,10 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(
                     f"{path}:{line}: {how} is {one_line(image)}, which this check cannot read. "
-                    f"Write {REGISTRY}@<digest>."
+                    f"Write {RUNNER_REGISTRY}@<digest>."
                 )
                 continue
-            note(path, line, image, how)
+            note(path, line, image, how, runner=True)
         for step in holder.get("steps", []) or []:
             if not isinstance(step, dict):
                 continue
@@ -1471,13 +1509,12 @@ if MODE == PACKAGE:
     # no row holds, read once, and named at the first reference that names it. A row's digest is
     # read with its row.
     pins: dict[str, tuple[str, int, str]] = {}
-    for path, line, text, how in references:
+    for path, line, text, how, _ in references:
         parts = split_reference(text)
         if parts is None:
             continue
         host, repository, _, digest = parts
-        named = f"{host}/{repository}" if host else repository
-        if named == REGISTRY and digest and digest not in row_digests:
+        if package_of(host, repository) == REGISTRY and digest and digest not in row_digests:
             pins.setdefault(digest, (path, line, how))
     if readable or pins:
         reads = package_reads(readable, list(pins))
@@ -1602,8 +1639,8 @@ if MODE == PACKAGE:
     )
 
 
-for path, line, text, how in references:
-    judge(path, line, text, how)
+for path, line, text, how, runner in references:
+    judge(path, line, text, how, runner)
 
 for key, why in sorted(IMAGE_FROM.items()):
     if key not in used_image_from:
