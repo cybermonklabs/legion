@@ -707,7 +707,7 @@ def refuted(c, control, rule, claim, oracle, observe=dict):
 
 
 def unread(c):
-    """Row (b): Claude Code's whole turn waits unread in the bridge's stdout pipe at SIGKILL."""
+    """unread-own: Claude Code's whole turn waits unread in the bridge's stdout pipe at SIGKILL."""
     c.prepare()
     c.response_gate = threading.Event()
     # The reader is held before the frame is handed over, so the bridge consumes neither the
@@ -770,7 +770,7 @@ def unread(c):
 
 
 def unsynced(c):
-    """Rows (c1) and (c2): a tool effect runs once, the journal cannot write the take, output and
+    """unsynced-effect: a tool effect runs once, the journal cannot write the take, output and
     failed-write records, and the kill comes while their sync is in flight; the restore keeps the
     capture's response records and loses the rest."""
     c.prepare()
@@ -823,7 +823,7 @@ def unsynced(c):
     def lost_output_safe():
         require(c.effects() == 1, f'native tool effect count is {c.effects()}, not 1')
         c.assert_pending()
-    refuted(c, 'remove-producer-responses', 'producer-response coverage (C3) removed from the restored journal',
+    refuted(c, 'remove-producer-responses', "the capture's response records removed from the restored journal",
             'lost-output attempt stays undecided and its native effect runs once', lost_output_safe,
             lambda: dict(effects=c.effects(), replay_handovers=len(replays),
                          replay_line_equal=bool(replays) and replays[0]['line'] == h['line']))
@@ -855,8 +855,8 @@ def unsynced(c):
 
 
 def healthy(c):
-    """Row (a): Claude Code is stopped after the handover, before any model request; the restart
-    replays the exact line once, into a transcript that lacks it."""
+    """healthy-replay: Claude Code is stopped after the handover, before any model request; the
+    restart replays the exact line once, into a transcript that lacks it."""
     c.prepare()
     c.tool = True
     c.frame['blocks'] = [{'type': 'text', 'text': c.token}, {'type': 'text', 'text': SECOND_BLOCK}]
@@ -935,7 +935,7 @@ def healthy(c):
         c.last_answer = got
         require(taken(got), 'healthy frame was not replayed and taken; actual inbox answer ' + repr(got))
         require(len(c.appended_handovers()) == 1, 'no replay handover')
-    refuted(c, 'remove-capture-start', 'positive capture-start witness (C1) removed from the restored journal',
+    refuted(c, 'remove-capture-start', "the capture's start record removed from the restored journal",
             'healthy cut is replayed once and taken', replay_claim)
     require(c.last_answer.get('code') == 'undecided', 'witness-less cut was not left undecided: ' + repr(c.last_answer))
     require(len(c.appended_handovers()) == 0 and not c.own() and c.effects() == 1,
@@ -945,8 +945,8 @@ def healthy(c):
 
 
 def failed_read(c):
-    """Row (d): the restored transcript cannot be read; the restart keeps the attempt owed and hands
-    nothing over until a read succeeds."""
+    """native-read-failure: the restored transcript cannot be read; the restart keeps the attempt
+    owed and hands nothing over until a read succeeds."""
     c.prepare()
     c.response_gate = threading.Event()
     c.control('arm_pipe')
@@ -976,8 +976,8 @@ def failed_read(c):
 
 
 def fold(c):
-    """Row (e): the frame is folded into Claude Code's own running turn while the bridge's reader
-    is held; the restart takes it from the queued_command attachment that names it."""
+    """fold-attachment: the frame is folded into Claude Code's own running turn while the bridge's
+    reader is held; the restart takes it from the queued_command attachment that names it."""
     c.prepare()
     c.background = True
     bg = dict(id='bg-start', uuid=str(uuid.uuid4()), content='CF_START_BG')
@@ -1012,8 +1012,9 @@ def fold(c):
 
 
 def background_response(c):
-    """Row (j): a model response of Claude Code's own background turn is released after the
-    handover, and the kill comes before Claude Code took the Send; the restart leaves it undecided."""
+    """background-response: a model response of Claude Code's own background turn is released after
+    the handover, and the kill comes before Claude Code took the Send; the restart leaves it
+    undecided."""
     c.prepare()
     c.background = True
     bg = dict(id='bg-start', uuid=str(uuid.uuid4()), content='CF_START_BG')

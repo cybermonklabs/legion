@@ -51,27 +51,27 @@ The fixture decides no recovery itself: it reads the bridge's answers, the journ
 
 ## Rows
 
-- `healthy-replay` (row a): Claude Code is stopped with SIGSTOP before the hand-over, so the frame waits unread in its stdin, byte for byte the hand-over's line, and it sends no model request.
+- `healthy-replay`: Claude Code is stopped with SIGSTOP before the hand-over, so the frame waits unread in its stdin, byte for byte the hand-over's line, and it sends no model request.
   The committed image holds the capture's start before the hand-over and no model answer after it.
   With the transcript cut there, the restart hands the frame over once, its line byte-identical to the first; the transcript then holds one row of the Send, with its two blocks in order and the cut's leaf among its ancestors; the next model request holds each block once, and so does the request after a later Send; the tool effect runs once.
 
-- `unread-own` (row b): the bridge's reader is held before the hand-over, and Claude Code's whole turn, its echo, its answer and its result, waits unread in the stdout pipe at the kill, while the journal holds the capture's model answers after the hand-over.
+- `unread-own`: the bridge's reader is held before the hand-over, and Claude Code's whole turn, its echo, its answer and its result, waits unread in the stdout pipe at the kill, while the journal holds the capture's model answers after the hand-over.
   With the baseline transcript, the restart answers `undecided`, hands nothing over, and Claude Code writes no row.
   With the transcript as Claude Code left it, the restart takes the Send from its row: one settled line of the exact attempt, the redelivery answered taken, and no line again once the ack is durable.
   After another kill, no line is owed, a redelivery is answered from the journal's take with a settled line of its own, and nothing is handed over.
 
-- `unsynced-effect` (rows c1 and c2): the journal fails every sync that carries a take, output, failed-write or observed-row record, so the tool effect runs once while none of the turn's records is written and the live Send is answered `take_unrecorded`; then those syncs are held, so the kill comes with their write in the file and its sync in flight.
+- `unsynced-effect`: the journal fails every sync that carries a take, output, failed-write or observed-row record, so the tool effect runs once while none of the turn's records is written and the live Send is answered `take_unrecorded`; then those syncs are held, so the kill comes with their write in the file and its sync in flight.
   The capture's model answers, one with a tool use, are committed, and the restore drops the rest.
   With the baseline transcript, the restart answers `undecided`, hands nothing over and the effect count stays 1; with the transcript as Claude Code left it, the restart takes the Send from its row and runs no tool.
 
-- `native-read-failure` (row d): Claude Code writes the Send's row and its model request waits at the provider, so the journal holds no model answer after the hand-over and the cut would be replayed.
+- `native-read-failure`: Claude Code writes the Send's row and its model request waits at the provider, so the journal holds no model answer after the hand-over and the cut would be replayed.
   A directory where a transcript file would be makes the restart's read fail: the restart records `owed`, answers `transcript_unread`, and hands nothing over and decides nothing.
   Once the transcript is readable, the restart takes the Send from its row.
 
-- `fold-attachment` (row e): the Send is handed over while Claude Code runs a turn of its own after a background task, with the bridge's reader held, and Claude Code folds it into that turn as a `queued_command` attachment that names the attempt.
+- `fold-attachment`: the Send is handed over while Claude Code runs a turn of its own after a background task, with the bridge's reader held, and Claude Code folds it into that turn as a `queued_command` attachment that names the attempt.
   With the transcript from before the Send, the restart answers `undecided`; with the transcript as Claude Code left it, it takes the Send from the attachment.
 
-- `background-response` (row j): the Send is handed over while Claude Code's own background turn waits for its model, then the provider answers that turn with a 30 s tool call, and the kill comes while Claude Code holds the Send queued, unstarted.
+- `background-response`: the Send is handed over while Claude Code's own background turn waits for its model, then the provider answers that turn with a 30 s tool call, and the kill comes while Claude Code holds the Send queued, unstarted.
   The journal holds that answer's records after the hand-over, under the hand-over's capture, and no request that carried the Send.
   With the transcript as Claude Code left it, which lacks the Send, the restart answers `undecided`, logs the model response of its capture after the hand-over as why, and hands nothing over.
 
