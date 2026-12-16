@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,6 +171,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 					if response.Code != want {
 						t.Errorf("DISPATCH_TEST_HOOKS=%q: POST %s answered %d %s, want %d", value, hook, response.Code, response.Body.String(), want)
 					}
+				}
+			}
+		})
+		// One set of the safe delete's switches, under the test hooks alone, which the document
+		// service and the API both hold: a PUT of the switches through the router sets the very
+		// switches documentDeps hands the service.
+		t.Run("safe delete switches", func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.SafeDeleteHooks != nil {
+				t.Error("without DISPATCH_TEST_HOOKS the boot holds switches of the safe delete, want production's nil")
+			}
+			for value, want := range map[string]int{"1": http.StatusNoContent, "": http.StatusNotFound} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value})
+				request := signedIn(t, httptest.NewRequest(http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+					strings.NewReader(`{"capability_check_off": true}`)), "alice")
+				request.Header.Set("Sec-Fetch-Site", "same-origin")
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, request)
+				if response.Code != want {
+					t.Errorf("DISPATCH_TEST_HOOKS=%q: PUT /api/v1/artifacts/_test/safe-delete answered %d %s, want %d", value, response.Code, response.Body.String(), want)
+				}
+				if value == "" {
+					continue
+				}
+				if service := documentDeps(boot, "", docs.Deps{}).SafeDeleteHooks; service == nil || service != boot.SafeDeleteHooks || service.CapabilityCheckOn() {
+					t.Errorf("DISPATCH_TEST_HOOKS=1: the document service holds switches %p reading the capability check on %t, want the boot's %p, which the API's PUT turned off",
+						service, service.CapabilityCheckOn(), boot.SafeDeleteHooks)
 				}
 			}
 		})

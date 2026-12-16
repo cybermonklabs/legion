@@ -1,0 +1,264 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// safeDeleteHookRequest is one request to a hook of the safe delete's tests.
+type safeDeleteHookRequest struct {
+	method, path string
+	body         any
+}
+
+// safeDeleteHookRequests is a request to each hook of the safe delete's tests, at its /api/v1 path
+// and at its /api/v2/_test path (testHookV2Pattern), for the document document of the issue issue:
+// the switches, the delete mark's write, each method of a socket pause and the events hook.
+func safeDeleteHookRequests(document, issue string) []safeDeleteHookRequest {
+	var requests []safeDeleteHookRequest
+	for _, hook := range []safeDeleteHookRequest{
+		{http.MethodPut, "/api/v1/artifacts/_test/safe-delete", map[string]any{"capability_check_off": true}},
+		{http.MethodPost, "/api/v1/artifacts/" + document + "/_test/delete-mark", map[string]any{"action": "mark"}},
+		{http.MethodPut, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token", nil},
+		{http.MethodGet, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token?wait=10ms", nil},
+		{http.MethodDelete, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token", nil},
+		{http.MethodPost, "/api/v1/issues/" + issue + "/_test/events", map[string]any{"type": "test.unknown_type", "payload": map[string]any{}}},
+	} {
+		path, query, _ := strings.Cut(hook.path, "?")
+		v2 := testHookV2Pattern(path)
+		if query != "" {
+			v2 += "?" + query
+		}
+		requests = append(requests, hook, safeDeleteHookRequest{hook.method, v2, hook.body})
+	}
+	return requests
+}
+
+// storedDeleteMark is what artifact_deletions holds of one document: whether its row stands, the
+// mark's time as text and its actor's id, each "" where the row holds none, and the count of
+// deletes. It holds values alone, so two reads of one row compare equal.
+type storedDeleteMark struct {
+	held                 bool
+	deletedAt, deletedBy string
+	count                int64
+}
+
+// readDeleteMark is what database holds in artifact_deletions of the document whose id is document.
+func readDeleteMark(t *testing.T, database *store.Store, document string) storedDeleteMark {
+	t.Helper()
+	mark := storedDeleteMark{held: true}
+	err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(deleted_at::text, ''), coalesce(deleted_by->>'id', ''), delete_count
+		from artifact_deletions where artifact_id = $1`, document,
+	).Scan(&mark.deletedAt, &mark.deletedBy, &mark.count)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedDeleteMark{}
+	}
+	if err != nil {
+		t.Fatalf("read the delete mark of %s: %v", document, err)
+	}
+	return mark
+}
+
+// testEventCount is how many events of the type the events hook's requests append the issue holds.
+func testEventCount(t *testing.T, database *store.Store, issue string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select count(*) from events where issue_key = $1 and type = 'test.unknown_type'`, issue).Scan(&count); err != nil {
+		t.Fatalf("count the test events of %s: %v", issue, err)
+	}
+	return count
+}
+
+// The hooks of the safe delete's tests are routes of the test hooks alone: without
+// DISPATCH_TEST_HOOKS neither their /api/v1 paths nor their /api/v2/_test paths are mounted, and
+// each answers 404; with them, a caller with no identity is refused 401 at each, and a person's
+// PUT of the switches sets the switches the server holds. Without the hooks, and before a person
+// calls them, no hook marks the document, appends an event or turns a check off.
+func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
+	t.Parallel()
+	for _, hooks := range []bool{false, true} {
+		handler, database, deps := newTestServer(t, testServerOptions{testHooks: hooks})
+		issue := createArtifactIssue(t, handler)
+		document := createIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nA line.\n")
+		for _, request := range safeDeleteHookRequests(document.ID, issue.Key) {
+			name := request.method + " " + request.path
+			if !hooks {
+				if answer := dispatchRequest(t, handler, request.method, request.path, request.body, "alice"); answer.Code != http.StatusNotFound {
+					t.Errorf("without the test hooks, %s answered %d %s, want 404", name, answer.Code, answer.Body.String())
+				}
+				continue
+			}
+			if answer := dispatchRequest(t, handler, request.method, request.path, request.body, ""); answer.Code != http.StatusUnauthorized {
+				t.Errorf("with the test hooks, %s from a caller with no identity answered %d %s, want 401", name, answer.Code, answer.Body.String())
+			}
+		}
+		if mark := readDeleteMark(t, database, document.ID); mark.held {
+			t.Fatalf("test hooks %v: artifact_deletions holds %+v for the document, want no row", hooks, mark)
+		}
+		if count := testEventCount(t, database, issue.Key); count != 0 {
+			t.Fatalf("test hooks %v: the issue holds %d test events, want none", hooks, count)
+		}
+		if !deps.SafeDeleteHooks.CapabilityCheckOn() {
+			t.Fatalf("test hooks %v: the capability check reads off before any person set it", hooks)
+		}
+		if !hooks {
+			if deps.SafeDeleteHooks != nil {
+				t.Fatal("without the test hooks the server holds switches, want production's nil")
+			}
+			continue
+		}
+		for _, path := range []string{"/api/v1/artifacts/_test/safe-delete", testHookV2Pattern("/api/v1/artifacts/_test/safe-delete")} {
+			set := dispatchRequest(t, handler, http.MethodPut, path,
+				map[string]any{"capability_check_off": true, "event_omission_off": true, "store_delay_ms": 250}, "alice")
+			if set.Code != http.StatusNoContent {
+				t.Fatalf("PUT %s answered %d %s, want 204", path, set.Code, set.Body.String())
+			}
+			switches := deps.SafeDeleteHooks
+			if switches.CapabilityCheckOn() || switches.EventOmissionOn() || !switches.DeleteCountFenceOn() || !switches.EarlierPageListsOn() ||
+				switches.StoreDelay() != 250*time.Millisecond {
+				t.Fatalf("after PUT %s the switches read capability %t, fence %t, lists %t, omission %t, delay %v; want the capability check and the omission off, the others on, 250ms",
+					path, switches.CapabilityCheckOn(), switches.DeleteCountFenceOn(), switches.EarlierPageListsOn(), switches.EventOmissionOn(), switches.StoreDelay())
+			}
+			if cleared := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{}, "alice"); cleared.Code != http.StatusNoContent ||
+				!switches.CapabilityCheckOn() || !switches.EventOmissionOn() || switches.StoreDelay() != 0 {
+				t.Fatalf("PUT %s of no switch answered %d %s and left capability %t, omission %t, delay %v; want 204 and every check on with no delay",
+					path, cleared.Code, cleared.Body.String(), switches.CapabilityCheckOn(), switches.EventOmissionOn(), switches.StoreDelay())
+			}
+		}
+		if refused := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+			map[string]any{"store_delay_ms": -1}, "alice"); refused.Code != http.StatusBadRequest {
+			t.Fatalf("PUT of a negative store delay answered %d %s, want 400", refused.Code, refused.Body.String())
+		}
+	}
+}
+
+// The delete-mark hook writes the mark a delete writes, as a person: mark sets deleted_at and
+// deleted_by and raises delete_count by one, so the document reads 410 ARTIFACT_DELETED, and clear
+// clears the mark and keeps the count, so it reads again. A mark of a marked document and a clear
+// of a live one write nothing, as the delete and the restore of a marked document write nothing.
+// Another action, and an artifact that is no document, are refused and write nothing.
+func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	issue := createArtifactIssue(t, handler)
+	document := createIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nA line.\n")
+	hook := func(path, action string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, path, map[string]string{"action": action}, "alice")
+	}
+	v1 := "/api/v1/artifacts/" + document.ID + "/_test/delete-mark"
+	v2 := testHookV2Pattern("/api/v1/artifacts/{id}/_test/delete-mark")
+	v2 = strings.Replace(v2, "{id}", document.ID, 1)
+	readStatus := func() int {
+		return dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice").Code
+	}
+
+	if answer := hook(v1, "remove"); answer.Code != http.StatusBadRequest {
+		t.Fatalf("action remove answered %d %s, want 400", answer.Code, answer.Body.String())
+	}
+	if mark := readDeleteMark(t, database, document.ID); mark.held {
+		t.Fatalf("after a refused action artifact_deletions holds %+v, want no row", mark)
+	}
+	if answer := hook(v1, "clear"); answer.Code != http.StatusNoContent {
+		t.Fatalf("clear of a live document answered %d %s, want 204", answer.Code, answer.Body.String())
+	}
+	if mark := readDeleteMark(t, database, document.ID); mark.held {
+		t.Fatalf("after a clear of a live document artifact_deletions holds %+v, want no row", mark)
+	}
+
+	for round, path := range []string{v1, v2} {
+		count := int64(round + 1)
+		if answer := hook(path, "mark"); answer.Code != http.StatusNoContent {
+			t.Fatalf("mark at %s answered %d %s, want 204", path, answer.Code, answer.Body.String())
+		}
+		marked := readDeleteMark(t, database, document.ID)
+		if marked.deletedAt == "" || marked.deletedBy != "alice" || marked.count != count {
+			t.Fatalf("after mark %d the mark is %+v, want deleted_at set, deleted_by alice, delete_count %d", count, marked, count)
+		}
+		if status := readStatus(); status != http.StatusGone {
+			t.Fatalf("after mark %d the document reads %d, want 410", count, status)
+		}
+		if answer := hook(path, "mark"); answer.Code != http.StatusNoContent {
+			t.Fatalf("mark of the marked document at %s answered %d %s, want 204", path, answer.Code, answer.Body.String())
+		}
+		if again := readDeleteMark(t, database, document.ID); again != marked {
+			t.Fatalf("a mark of the marked document left %+v, want %+v as it stood", again, marked)
+		}
+		if answer := hook(path, "clear"); answer.Code != http.StatusNoContent {
+			t.Fatalf("clear at %s answered %d %s, want 204", path, answer.Code, answer.Body.String())
+		}
+		cleared := readDeleteMark(t, database, document.ID)
+		if !cleared.held || cleared.deletedAt != "" || cleared.deletedBy != "" || cleared.count != count {
+			t.Fatalf("after clear %d the mark is %+v, want the row with no mark and delete_count %d", count, cleared, count)
+		}
+		if status := readStatus(); status != http.StatusOK {
+			t.Fatalf("after clear %d the document reads %d, want 200", count, status)
+		}
+	}
+
+	picture := uploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
+	if answer := hook("/api/v1/artifacts/"+picture.ID+"/_test/delete-mark", "mark"); answer.Code != http.StatusBadRequest {
+		t.Fatalf("mark of a picture answered %d %s, want 400", answer.Code, answer.Body.String())
+	}
+	if mark := readDeleteMark(t, database, picture.ID); mark.held {
+		t.Fatalf("after a refused mark of a picture artifact_deletions holds %+v, want no row", mark)
+	}
+}
+
+// The events hook appends an event of any type to the issue, as the person who called it, and
+// the issue's events read it with its payload; an issue that does not exist is 404 and a body
+// with no type 400, each appending nothing.
+func TestTheEventsHookAppendsAnyType(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	issue := createArtifactIssue(t, handler)
+	appended := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/_test/events",
+		map[string]any{"type": "test.unknown_type", "payload": map[string]any{"n": 1}}, "alice")
+	if appended.Code != http.StatusCreated {
+		t.Fatalf("append answered %d %s, want 201", appended.Code, appended.Body.String())
+	}
+	event := decodeBody[model.Event](t, appended)
+	if event.Type != "test.unknown_type" || event.IssueKey == nil || *event.IssueKey != issue.Key || event.Actor.ID != "alice" || event.ID == 0 {
+		t.Fatalf("append answered %+v, want a test.unknown_type event of %s by alice with its id", event, issue.Key)
+	}
+	var found []json.RawMessage
+	for _, read := range issueEvents(t, handler, issue.Key) {
+		if read.Type == "test.unknown_type" {
+			found = append(found, read.Payload)
+		}
+	}
+	if len(found) != 1 || string(found[0]) != `{"n":1}` && string(found[0]) != `{"n": 1}` {
+		t.Fatalf("the issue's events hold test.unknown_type payloads %s, want one {\"n\":1}", found)
+	}
+	v2 := strings.Replace(testHookV2Pattern("/api/v1/issues/{key}/_test/events"), "{key}", issue.Key, 1)
+	if second := dispatchRequest(t, handler, http.MethodPost, v2, map[string]any{"type": "test.unknown_type"}, "alice"); second.Code != http.StatusCreated {
+		t.Fatalf("append at %s answered %d %s, want 201", v2, second.Code, second.Body.String())
+	}
+	for _, refused := range []struct {
+		what, path string
+		body       any
+		status     int
+	}{
+		{"an issue that does not exist", "/api/v1/issues/TEST-9999/_test/events", map[string]any{"type": "test.unknown_type"}, http.StatusNotFound},
+		{"a body with no type", "/api/v1/issues/" + issue.Key + "/_test/events", map[string]any{"payload": map[string]any{}}, http.StatusBadRequest},
+	} {
+		if answer := dispatchRequest(t, handler, http.MethodPost, refused.path, refused.body, "alice"); answer.Code != refused.status {
+			t.Fatalf("%s answered %d %s, want %d", refused.what, answer.Code, answer.Body.String(), refused.status)
+		}
+	}
+	if count := testEventCount(t, database, issue.Key); count != 2 {
+		t.Fatalf("the issue holds %d test events, want the 2 appended", count)
+	}
+}

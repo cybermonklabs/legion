@@ -420,7 +420,7 @@
 // GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point} checks whether a write reached the
 // pause.
 //
-// This GET waits up to the positive Go duration in wait, or liveWriteParkedWait by default. It
+// This GET waits up to the positive Go duration in wait, or pauseParkedWait by default. It
 // returns {"parked": true} if a write reached the pause, or {"parked": false} on timeout.
 //
 // GET and DELETE return 404 PAUSE_NOT_ARMED if the pause was not armed.
@@ -429,6 +429,20 @@
 //
 // This DELETE releases any waiting write and returns {"parked": bool} to say whether a write had
 // reached the pause.
+//
+// PUT /api/v1/artifacts/{id}/_test/socket-pauses/{point}, and its GET and DELETE, arm, await and
+// release a pause of the token step of the document's next socket on this process, as the
+// live-write pauses do for a write. The before-token point pauses before the step reads the
+// document's count of deletes again, and the after-token-read point once it has read it.
+//
+// PUT /api/v1/artifacts/_test/safe-delete sets every switch of the safe delete on this process,
+// which the document service holds too. A switch the body leaves out turns its check back on.
+//
+// POST /api/v1/artifacts/{id}/_test/delete-mark marks the document deleted ({"action": "mark"}),
+// adding one to its count of deletes, or clears the mark ({"action": "clear"}), in SQL, as the
+// delete and the restore of a written document write them.
+//
+// POST /api/v1/issues/{key}/_test/events appends an event of any type to the issue.
 //
 // POST /api/v1/live/_test/disconnect closes each open live socket with code 1012 (restart).
 //

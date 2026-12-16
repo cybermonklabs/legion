@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -100,6 +101,12 @@ type bootConfig struct {
 	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
 	TestHooksEnabled bool
+	// SafeDeleteHooks is the process's one set of the safe delete's test switches, which main hands
+	// the document service (documentDeps) and the API (appContextOptions) alike, so a PUT of the
+	// switches reaches the checks of both. resolveBootTestSettings makes it under
+	// DISPATCH_TEST_HOOKS=1; without the test hooks it is nil, production's, which reads every check
+	// on.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration

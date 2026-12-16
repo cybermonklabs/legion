@@ -459,6 +459,7 @@ go_test(
         "task_progress_bounds_test.go",
         "task_progress_test.go",
         "testhooks_rooms_test.go",
+        "testhooks_socket_pauses_test.go",
         "testhooks_task_progress_test.go",
         "token_corpus_test.go",
         "token_step_test.go",

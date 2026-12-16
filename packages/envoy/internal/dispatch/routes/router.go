@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -227,6 +228,9 @@ type AppContextOptions struct {
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
 	TestHooksEnabled bool
+	// SafeDeleteHooks are the safe delete's test switches main hands the document service too. See
+	// api.Deps.SafeDeleteHooks.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -363,6 +367,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		TestHooksEnabled:         opts.TestHooksEnabled,
+		SafeDeleteHooks:          opts.SafeDeleteHooks,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
 		DefineBound:              opts.DefineBound,

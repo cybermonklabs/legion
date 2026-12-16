@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "capability_check_off": {
+      "type": "boolean"
+    },
+    "delete_count_fence_off": {
+      "type": "boolean"
+    },
+    "earlier_page_lists_off": {
+      "type": "boolean"
+    },
+    "event_omission_off": {
+      "type": "boolean"
+    },
+    "store_delay_ms": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

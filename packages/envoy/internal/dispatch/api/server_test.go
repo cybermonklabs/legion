@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -571,9 +572,16 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentSocket || options.browserPeers {
 		socketIdentity = headerIdentity(database)
 	}
+	// A server with the test hooks holds one set of the safe delete's switches, which its API and
+	// its document service share, as cmd/dispatch builds one under DISPATCH_TEST_HOOKS=1.
+	var safeDeleteHooks *safedeletehooks.Switches
+	if options.testHooks {
+		safeDeleteHooks = &safedeletehooks.Switches{}
+	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		SafeDeleteHooks: safeDeleteHooks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -620,6 +628,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,
+		SafeDeleteHooks:  safeDeleteHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,
