@@ -2135,11 +2135,13 @@ func TestTheBridgesJournalForgetsATakenSendOnceItsRowIsWritten(t *testing.T) {
 		id := fmt.Sprintf("send-%d", i)
 		if i == 0 {
 			// Claude Code's append of the first Send's row fails. Its client takes no receipts,
-			// so its answer waits for no sync of a row.
+			// so its answer waits for no sync of a row, and no settled line follows it.
 			inbox.writeLine(InboxDelivery{ID: id, UUID: uuids[i], Message: "dispatch-" + id, Content: "script queued,started,init,echo:lost,assistant,completed,result:self:1"})
-		} else {
-			inbox.writeLine(marked(id, uuids[i], sendScript))
+			r.stepEnds()
+			r.takenAlone(inbox, id)
+			continue
 		}
+		inbox.writeLine(marked(id, uuids[i], sendScript))
 		r.stepEnds()
 		r.takenOnceSynced(inbox, id)
 	}

@@ -95,7 +95,12 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 			}
 			if row.replay {
 				r.stepEnds()
-				r.takenOnceSynced(inbox, id)
+				if row.legacy {
+					// claude-envoy 7.3.0 takes no receipts: its line's take gets no settled line.
+					r.takenAlone(inbox, id)
+				} else {
+					r.takenOnceSynced(inbox, id)
+				}
 				if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
 					t.Fatalf("Claude Code read %d frames of the Send, want the exact recorded line once:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
 				}
@@ -2290,11 +2295,12 @@ func TestANoticeOfAnUndecidedReleasedSendIsSettledAndTheSendArrivesOnce(t *testi
 }
 
 // A claude-envoy 7.3.0 card that waits on an attempt of its Send (answeredAsCard) is refused with
-// that attempt's line, whatever the refusal: superseded, not taken on evidence, not taken because
-// a read of the transcript that succeeded holds no row of it (answerUnechoed), or legacy_unknown
-// because which attempt was written is unknown (answeredNatively). It keeps its id as any refused
-// line does, so the relay's notice of it, which names it by that id alone, is answered withdrawn
-// while another attempt of the Send still holds, never shown to Claude Code.
+// that attempt's line, whatever the refusal: superseded, not taken on evidence, undecided because a
+// read of the transcript that succeeded holds no row of it, which decides nothing while Claude Code
+// runs (answerUnechoed; the card is refused plainly, holdUndecided), or legacy_unknown because
+// which attempt was written is unknown (answeredNatively). It keeps its id as any refused line
+// does, so the relay's notice of it, which names it by that id alone, is answered withdrawn while
+// another attempt of the Send still holds, never shown to Claude Code.
 func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -2304,7 +2310,9 @@ func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *test
 			b.supersede(line, "the transcript holds another attempt's row")
 		}},
 		{name: "not taken", refuse: func(_ *testing.T, b *bridge, _, card delivery) { b.answerNotTaken(card, "") }},
-		{name: "not in the transcript a read loaded", refuse: func(_ *testing.T, b *bridge, line, _ delivery) {
+		{name: "undecided by a read that holds no row of it", refuse: func(_ *testing.T, b *bridge, line, _ delivery) {
+			// The bridge wrote the line in a step that ended without its echo (handOver).
+			b.handed = map[string]*handedFrame{line.uuid: {}}
 			b.native, b.unechoed, b.covered = map[string]struct{}{}, []delivery{line}, 1
 			b.answerUnechoed(nil)
 		}},
@@ -2326,7 +2334,7 @@ func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *test
 			b.pending = []delivery{card}
 			b.queue = []delivery{{id: "later", uuid: later["uuid"].(string), legacy: later["legacy_uuid"].(string), message: releasedCardMessage}}
 			row.refuse(t, b, line, card)
-			if got := <-cardAnswer; got.OK {
+			if got := testwait.ReceiveWithin(t, 10*time.Second, "the card's answer", "its refusal waits on nothing", cardAnswer); got.OK {
 				t.Fatalf("the card got %+v, want refused", got)
 			}
 			notice := delivery{id: releasedNoticeID, uuid: heldTag(releasedNoticeID), derived: true, answer: noticeAnswer,
@@ -2334,7 +2342,7 @@ func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *test
 			if !b.answeredNotice(notice) {
 				t.Fatal("the relay's notice of the refused card would reach Claude Code while another attempt of its Send is held")
 			}
-			if got := <-noticeAnswer; got.ID != releasedNoticeID || got.OK || got.Code != "withdrawn" {
+			if got := testwait.ReceiveWithin(t, 10*time.Second, "the notice's answer", "its withdrawal waits on nothing", noticeAnswer); got.ID != releasedNoticeID || got.OK || got.Code != "withdrawn" {
 				t.Fatalf("the notice got %+v, want withdrawn", got)
 			}
 		})

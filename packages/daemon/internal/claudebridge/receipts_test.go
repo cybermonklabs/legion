@@ -105,6 +105,16 @@ func (r *rig) takenOnceSynced(inbox *inboxClient, id string) {
 	r.acknowledgedOnce(JournalAckSettled, id)
 }
 
+// takenAlone reads, within 30 s, the answer to id on inbox, a line whose client takes no
+// receipts: taken, with no settled line to follow, since only a receipts-taking line's take waits
+// for its row's sync and is settled on the receipts connection.
+func (r *rig) takenAlone(inbox *inboxClient, id string) {
+	r.t.Helper()
+	if got, answered := inbox.answerWithin(30 * time.Second); !answered || got.ID != id || !got.OK || got.Error != "" || got.Code != "" {
+		r.t.Fatalf("%s got %+v (answered %t) within 30s, want taken; the bridge logged:\n%s", id, got, answered, r.log)
+	}
+}
+
 // unreadOnceSynced reads the answer to the marked person's Send id whose row no sync can cover as
 // claude-envoy takes it: transcript_unread, where the bridge knew that by its take, or
 // take_unrecorded and then its transcript_unread line, on a receipts connection of its own that
