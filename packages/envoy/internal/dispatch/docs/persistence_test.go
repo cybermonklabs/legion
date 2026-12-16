@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,19 +131,19 @@ func TestAProcessStartedAsAHeapPeerStartsNoCopy(t *testing.T) {
 }
 
 // A copy started with heapPeerChildEnv=1 runs as a heap peer: with no server configuration in its
-// environment it says so on a line of stderr and exits 1. The copy runs without the GODEBUG
-// setting checkfinalizers: with it, the runtime writes its queue line after each collection in
-// pieces, while the program runs, so the peer's own line can land inside it ("checkfinalizers:
-// queue: heap peer: ..."), and the test, which reads the peer's line and no cleanup of the peer,
-// would miss it. Other runtime lines still may come first, so the test looks for that line among
-// them. The peer does not read -h. In a build without TestMain, the testing package reads -h
-// before any test runs, prints its own flag usage and exits 0, so this test fails there by name
-// and its copy starts no copy of its own.
+// environment it says so on a line of stderr and exits 1. The copy runs with no GODEBUG: a setting
+// that traces each collection there (checkfinalizers, gctrace) makes the runtime write its line in
+// pieces after the world restarts, while the program runs, so the peer's own line can land inside
+// it ("checkfinalizers: queue: heap peer: ..."), and the test, which reads the peer's line and none
+// of the runtime's, would miss it. Other runtime lines still may come first, so the test looks for
+// that line among them. The peer does not read -h. In a build without TestMain, the testing
+// package reads -h before any test runs, prints its own flag usage and exits 0, so this test fails
+// there by name and its copy starts no copy of its own.
 func TestACopyStartedAsAHeapPeerRunsAsThePeer(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(heapPeerCopy(t), "-h")
 	cmd.Env = append(
-		withoutGodebugSetting(withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv), "checkfinalizers"),
+		withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv, "GODEBUG"),
 		heapPeerChildEnv+"=1",
 	)
 	var stdout, stderr strings.Builder
@@ -177,46 +176,6 @@ func withoutEnvKeys(env []string, keys ...string) []string {
 		}
 	}
 	return filtered
-}
-
-// withoutGodebugSetting returns env with the setting dropped from GODEBUG's comma-separated list,
-// and GODEBUG dropped where nothing else is left in it.
-func withoutGodebugSetting(env []string, setting string) []string {
-	filtered := make([]string, 0, len(env))
-	for _, entry := range env {
-		value, isGodebug := strings.CutPrefix(entry, "GODEBUG=")
-		if !isGodebug {
-			filtered = append(filtered, entry)
-			continue
-		}
-		var kept []string
-		for part := range strings.SplitSeq(value, ",") {
-			name, _, _ := strings.Cut(part, "=")
-			if part != "" && name != setting {
-				kept = append(kept, part)
-			}
-		}
-		if len(kept) > 0 {
-			filtered = append(filtered, "GODEBUG="+strings.Join(kept, ","))
-		}
-	}
-	return filtered
-}
-
-// withoutGodebugSetting drops only the named setting, keeps GODEBUG's other settings in their order
-// and every other variable, and drops GODEBUG once it is empty.
-func TestWithoutGodebugSettingDropsOnlyTheNamedSetting(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ env, want []string }{
-		{[]string{"A=1", "GODEBUG=checkfinalizers=1"}, []string{"A=1"}},
-		{[]string{"GODEBUG=gctrace=1,checkfinalizers=1,madvdontneed=1", "B=2"}, []string{"GODEBUG=gctrace=1,madvdontneed=1", "B=2"}},
-		{[]string{"GODEBUG=gctrace=1"}, []string{"GODEBUG=gctrace=1"}},
-		{[]string{"NOTGODEBUG=checkfinalizers=1"}, []string{"NOTGODEBUG=checkfinalizers=1"}},
-	} {
-		if got := withoutGodebugSetting(row.env, "checkfinalizers"); !slices.Equal(got, row.want) {
-			t.Errorf("withoutGodebugSetting(%q) = %q, want %q", row.env, got, row.want)
-		}
-	}
 }
 
 // runHeapPeerChild runs a standalone Yjs websocket client driven by JSON lines on stdin/stdout,
