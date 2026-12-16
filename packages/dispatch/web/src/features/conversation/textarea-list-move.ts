@@ -729,10 +729,10 @@ function takenInToken(
 /** Moves `after`, the blocks after `list` in `parent`'s item, into the last lifted item for
  *  `liftItems`, once `lift` has moved the list's items: each line as far as that item's content
  *  column then stands from `parent`'s, or, where they would then start in the last item it takes
- *  in, to its content column. A list that opens them and would join the list that item then ends
- *  with keeps apart from it with another bullet or delimiter (`apartEdits`). Returns where the
- *  last line the lift changes ends; undefined where it lifted nothing or a block has no place in
- *  the source. */
+ *  in, to its content column. The lists that open them and would join the list that item then
+ *  ends with, or one another, keep apart with other bullets or delimiters (`apartEdits`). Returns
+ *  where the last line the lift changes ends; undefined where it lifted nothing or a block has no
+ *  place in the source. */
 function liftBlocksAfter(
   text: string,
   list: List,
@@ -783,35 +783,42 @@ function liftBlocksAfter(
   return blanks !== undefined ? blocksStart : end;
 }
 
-/** The edits that keep the list that opens `after` apart from the list right before it once a
- *  lift puts both in one item, where the list before it ends with an item marked `last`: CommonMark
- *  reads two lists side by side as one where they share a bullet, or a delimiter, so where they do,
- *  each of its items takes a bullet or delimiter that neither list nor a list right after it has,
- *  its number kept, as the editor writes two lists side by side. None where `after` opens with no
- *  list, or with one of the other kind or mark, or where no such mark is left, as for numbered
- *  lists between two of both delimiters, which the read-back then refuses (`readsBack`). */
+/** The edits that keep the lists that open `after` apart from the list right before them once a
+ *  lift puts them in one item, where the list before them ends with an item marked `last`:
+ *  CommonMark reads two lists side by side as one where they share a bullet, or a delimiter, so
+ *  where the first does, each of its items takes another, its number kept, as the editor writes
+ *  two lists side by side: one the list right after it lacks, where a bullet is left for that.
+ *  Where the one left is that list's own, as two delimiters leave none, that list takes another
+ *  in turn, and so on until a list's new mark differs from the next one's or no list follows.
+ *  None where `after` opens with no list, or with one of the other kind or mark. */
 function apartEdits(
   text: string,
   after: readonly Block[],
   last: string | undefined,
   quotes: number
 ): SourceEdit[] {
-  const [next, following] = after;
-  if (last === undefined || next?.type !== "list") return [];
-  const markOf = (item: Item | undefined) =>
-    item === undefined ? undefined : selectionMarker(text, item, quotes)?.token.at(-1);
-  const mark = last.at(-1);
-  if (markOf(next.children[0]) !== mark) return [];
-  const taken = following?.type === "list" ? markOf(following.children[0]) : undefined;
-  const other = (numberedMarker(last) ? [".", ")"] : ["-", "*", "+"]).find(
-    (each) => each !== mark && each !== taken
-  );
-  if (other === undefined) return [];
+  if (last === undefined) return [];
+  const markOf = (block: Block | undefined) =>
+    block?.type !== "list" || block.children[0] === undefined
+      ? undefined
+      : selectionMarker(text, block.children[0], quotes)?.token.at(-1);
+  const marks = numberedMarker(last) ? [".", ")"] : ["-", "*", "+"];
   const apart: SourceEdit[] = [];
-  for (const item of next.children) {
-    const head = selectionMarker(text, item, quotes);
-    if (head === undefined) return [];
-    apart.push({ end: head.tokenEnd, start: head.tokenEnd - 1, text: other });
+  let before = last.at(-1);
+  for (let index = 0; index < after.length; index++) {
+    const list = after[index];
+    const mark = markOf(list);
+    if (list.type !== "list" || mark === undefined || mark !== before) break;
+    const next = markOf(after[index + 1]);
+    const other =
+      marks.find((each) => each !== mark && each !== next) ?? marks.find((each) => each !== mark);
+    if (other === undefined) break;
+    for (const item of list.children) {
+      const head = selectionMarker(text, item, quotes);
+      if (head === undefined) return [];
+      apart.push({ end: head.tokenEnd, start: head.tokenEnd - 1, text: other });
+    }
+    before = other;
   }
   return apart;
 }

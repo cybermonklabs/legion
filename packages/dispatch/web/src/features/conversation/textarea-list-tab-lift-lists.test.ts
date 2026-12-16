@@ -1,6 +1,6 @@
 /**
- * Shift+Tab's lift beside a list after the old list: that list stays a list of its own, as the
- * editor holds it, and where no mark keeps it apart the read-back refuses the lift.
+ * Shift+Tab's lift beside the lists after the old list: each stays a list of its own, as the
+ * editor holds it, and the read-back refuses a plan that would join two lists.
  */
 
 import { expect, test } from "bun:test";
@@ -44,7 +44,10 @@ function lists(markdown: string): unknown[] {
 // the lifted item then ends with, its own sublist or the one the items it takes in join, the lift
 // writes that list with another bullet or delimiter, numbers kept, so it stays a list of its own,
 // as the editor holds and writes it, at the top level, in a quote and in a footnote's definition.
-// Another bullet or delimiter, or the other kind, already keeps it apart.
+// Where the delimiter it takes is the next list's own, as two delimiters leave only one, that list
+// takes the other in turn, and so on. A bullet list takes the bullet the next list lacks, as three
+// bullets always leave one, so the next list keeps its own. Another bullet or delimiter, or the
+// other kind, already keeps a list apart.
 for (const [before, after] of [
   ["- a\n  - b\n    * c\n  * d", "- a\n- b\n  * c\n  - d"],
   ["1. a\n   1. b\n      1) c\n   5) d", "1. a\n2. b\n   1) c\n   5. d"],
@@ -55,11 +58,30 @@ for (const [before, after] of [
   ["[^1]: - a\n      - b\n        * c\n      * d", "[^1]: - a\n    - b\n      * c\n      - d"],
   ["- a\n  - b\n    * c\n  * d\n  * e", "- a\n- b\n  * c\n  - d\n  - e"],
   ["- a\n  - b\n    * c\n  * d\n  + e", "- a\n- b\n  * c\n  - d\n  + e"],
+  ["- a\n  - b\n    * c\n  * d\n  - e\n  + f", "- a\n- b\n  * c\n  + d\n  - e\n  + f"],
+  [
+    "- a\n  - b\n    + x\n  - c\n  + d\n  * e\n  - f",
+    "- a\n- b\n  + x\n  + c\n  - d\n  * e\n  - f",
+  ],
+  ["1. a\n   1. b\n      1) c\n   5) d\n   7. e", "1. a\n2. b\n   1) c\n   5. d\n   7) e"],
+  [
+    "1. a\n   1. b\n      1) c\n   5) d\n   7. e\n   9) f",
+    "1. a\n2. b\n   1) c\n   5. d\n   7) e\n   9. f",
+  ],
+  ["- a\n  - b\n    1. c\n  2. d\n  3) e", "- a\n- b\n  1. c\n  2) d\n  3. e"],
+  [
+    "> 1. a\n>    1. b\n>       1) c\n>    5) d\n>    7. e",
+    "> 1. a\n> 2. b\n>    1) c\n>    5. d\n>    7) e",
+  ],
+  [
+    "[^1]: 1. a\n         1. b\n            1) c\n         5) d\n         7. e",
+    "[^1]: 1. a\n    2. b\n       1) c\n         5. d\n         7) e",
+  ],
   ["- a\n  - b\n    + c\n  * d", "- a\n- b\n  + c\n  * d"],
   ["- a\n  - b\n    1. c\n  * d", "- a\n- b\n  1. c\n  * d"],
 ] as const) {
   for (const mode of ["caret", "selection"] as const) {
-    test(`${mode} Shift+Tab keeps a list after the old list apart from the lifted item's last list: ${JSON.stringify(before)}`, async () => {
+    test(`${mode} Shift+Tab keeps the lists after the old list apart from the lifted item's last list: ${JSON.stringify(before)}`, async () => {
       const at = before.indexOf("b");
       const edit =
         mode === "caret"
@@ -74,15 +96,6 @@ for (const [before, after] of [
     });
   }
 }
-
-// A numbered list after the old list that the other delimiter would join to the list after it has
-// no spelling that keeps the three lists apart, so the read-back refuses the lift and the key
-// changes nothing.
-test("Shift+Tab changes nothing where no delimiter keeps the list after the old list apart", () => {
-  const text = "1. a\n   1. b\n      1) c\n   5) d\n   7. e";
-  const edit = listTabEdit(text, text.indexOf("b") + 1, true);
-  expect(edit === undefined ? undefined : applyEdit(text, edit)).toBe(text);
-});
 
 // The read-back compares the list each item stands in: a plan that would join a list to the list
 // before it in the same holder, though every item keeps its holder and its reading, is refused.
