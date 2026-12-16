@@ -221,7 +221,7 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 	}{
 		{name: "a claim that failed", state: supervise.StateFailed,
 			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach"},
-		{name: "a claim that is retired", state: supervise.StateQueued,
+		{name: "a claim that is retired", state: supervise.StateRetired,
 			why: "the sweep sends a retired claim nothing, and only a start that relaunches it, such as the controller's fresh_session, starts it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

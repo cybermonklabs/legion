@@ -24,10 +24,10 @@ import (
 // claim that is not working no longer works (supervise.Delivery.StillWorked), so what the repair
 // reads is not its older skip of a task the claim still has in hand.
 //
-// The contrast run is what says so. The same fixture with the claim suspended by the daemon rather
-// than retired — the one difference between the two runs — gets its start from the first pass. A
-// fixture the repair never reached would give that run no start either, and the retired run would
-// prove nothing.
+// The contrast run is what says so. The same fixture with the claim queued, its session ended by
+// the daemon, rather than retired — the one difference between the two runs — gets its start from
+// the first pass, as the desired state asks. A fixture the repair never reached would give that
+// run no start either, and the retired run would prove nothing.
 func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 	t.Parallel()
 	const root, member = "LEGION-240", "LEGION-241"
@@ -53,7 +53,7 @@ func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 	elsewhere := intake.DispatchIssue{Key: "LEGION-900", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: "an issue of another team", Rank: "Z"}
 
-	pool := stopped(t, supervise.StateQueued)
+	pool := stopped(t, supervise.StateRetired)
 	admission := quiet(t, 1)
 	for _, pass := range []struct {
 		name string
@@ -74,16 +74,16 @@ func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 		}
 	}
 
-	// The same fixture, the claim suspended by the daemon instead of stopped. The repair reaches
-	// it and starts the phase again, as the one row that carries the task, held for the issue's
-	// own slot (workflow.StartOrOwe).
+	// The same fixture, the claim queued because the daemon ended its session instead of the
+	// operator stopping it. The repair reaches it and starts the phase again, as the one row that
+	// carries the task, held for the issue's own slot (workflow.StartOrOwe).
 	resumable := stopped(t, supervise.StateQueued)
 	resumableAdmission := quiet(t, 1)
 	applyMirrored(t, resumable, resumableAdmission, "dispatch-1", elsewhere, resumableAdmission.engine)
 	rows := startsOf(t, resumable, member)
 	owed := owedStarts(t, resumable, member)
 	if len(rows) != 1 || len(owed) != 1 || owed[0].role != claim.RoleTester || owed[0].task == "" {
-		t.Fatalf("the suspended tester of %s has the start rows %+v, want the one carrying a task, the tester's, marked for the issue's slot: the repair acts on this fixture, so what the retired run above reads is the claim's state",
+		t.Fatalf("the tester of %s whose session ended has the start rows %+v, want the one carrying a task, the tester's, marked for the issue's slot: the repair acts on this fixture, so what the retired run above reads is the claim's state",
 			member, rows)
 	}
 }
