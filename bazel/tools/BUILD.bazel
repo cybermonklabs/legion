@@ -86,6 +86,61 @@ go_module_command(
     x_defs = {"main.Version": "0.24.0"},
 )
 
+# go-licenses at the release go-licenses/go.mod pins (v2.0.1, GO_LICENSES_VERSION of
+# scripts/go-third-party-notices.sh), with the module versions `go install
+# github.com/google/go-licenses/v2@v2.0.1` selects (CGO off), from the modules of that go.mod and
+# go.sum alone: the go_licenses tool of defs.bzl, which the notices script runs in place of
+# installing its own. Its release publishes no binary.
+go_module_proxy(
+    name = "go_licenses_modules",
+    srcs = [
+        "go-licenses/go.mod",
+        "go-licenses/go.sum",
+    ],
+)
+
+go_module_command(
+    name = "go-licenses",
+    srcs = [
+        "go-licenses/go.mod",
+        "go-licenses/go.sum",
+    ],
+    package = "github.com/google/go-licenses/v2",
+    proxy = ":go_licenses_modules",
+    visibility = ["//visibility:public"],
+)
+
+# golangci-lint at the release golangci-lint/go.mod pins (v2.15.0, GolangciVersion of
+# tools/quality/internal/tools/golangci.go), from the modules of that go.mod and go.sum alone: the
+# golangci_lint tool of defs.bzl, named golangci-lint so that PATH answers that name with it. Built
+# in this module, its build information names no release, so x_defs give what `go install
+# github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0` reads from it: the version
+# without its v, which `golangci-lint version --short` prints (2.15.0, as
+# packages/envoy/cmd/dispatch-modules/testdata/golangci/version-short.txt holds), and the date an
+# install has none of. dispatch-modules prove refuses one whose version is not the pin's.
+go_module_proxy(
+    name = "golangci_lint_modules",
+    srcs = [
+        "golangci-lint/go.mod",
+        "golangci-lint/go.sum",
+    ],
+)
+
+go_module_command(
+    name = "golangci-lint",
+    srcs = [
+        "golangci-lint/go.mod",
+        "golangci-lint/go.sum",
+    ],
+    package = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint",
+    proxy = ":golangci_lint_modules",
+    visibility = ["//visibility:public"],
+    x_defs = {
+        "main.date": "(unknown)",
+        "main.version": "2.15.0",
+    },
+)
+
 # The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
 # platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
 linux_tool(
@@ -265,17 +320,22 @@ linux_tool(
 )
 
 # The files beside its rows that pin a release of a tool's program which no row holds: the go.mod
-# the clustered_hub reloader is built from.
-_PINS = {"clustered_hub": ["nats-server-config-reloader/go.mod"]}
+# each program built from its module (bazel/go/module_command.bzl) is built from.
+_PINS = {
+    "clustered_hub": ["nats-server-config-reloader/go.mod"],
+    "go_licenses": ["go-licenses/go.mod"],
+    "golangci_lint": ["golangci-lint/go.mod"],
+}
 
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins; the go tool also reads its modules from the declared tree alone,
-# each nats-server prints the release its variable names, the clustered_hub reloader prints the
-# release its go.mod pins (_PINS), and Quint simulates on its pinned evaluator (tools.test.sh). A
-# test per tool, so each runs again only when its own tool changes, each under block-network, so a
-# tool that reads the network fails here. Each tool's control runs on both CPUs: tool_<tool>_test in
-# the arm64 class and tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
+# each nats-server prints the release its variable names, each program built from its module prints
+# or carries the release its go.mod pins (_PINS: the clustered_hub reloader, go-licenses and
+# golangci-lint), and Quint simulates on its pinned evaluator (tools.test.sh). A test per tool, so
+# each runs again only when its own tool changes, each under block-network, so a tool that reads the
+# network fails here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class and
+# tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
 # (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Oh My Pi has an x86_64
 # build alone, so its one control, tool_omp_test, carries the tag.
 [
@@ -303,6 +363,8 @@ _PINS = {"clustered_hub": ["nats-server-config-reloader/go.mod"]}
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
         "go": [],
         "gofmt": [],
+        "go_licenses": [],
+        "golangci_lint": [],
         "helm": ["helm"],
         "jj": ["jj"],
         "lean": ["lean"],
