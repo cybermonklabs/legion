@@ -1369,6 +1369,26 @@ class LegCounts(unittest.TestCase):
             self.assertEqual((graph.out / f"parts/{job}-1.txt").read_text(), "", job)
             self.assertFalse((graph.out / f"parts/{job}-2.txt").exists(), job)
 
+    def test_the_selection_names_the_jobs_its_route_starts(self):
+        # Every job keeps its partition entry, an empty leg where the route selected no test of it,
+        # so `started` is the one record of which test jobs the route starts, and so owe a reader of
+        # the run's evidence an artifact (.github/scripts/leg_selection.py): a named dispatch the job
+        # it names, the release route test-x86_64 alone, every other route all three.
+        for route, kwargs, want in (
+            ("named", {"job": "test-arm64", "event": "workflow_dispatch"}, ["test-arm64"]),
+            ("named", {"job": "test-x86_64", "event": "workflow_dispatch"}, ["test-x86_64"]),
+            ("named", {"job": "envoy-go-race-docs", "event": "workflow_dispatch"}, []),
+            ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"}, ["test-x86_64"]),
+            ("full", {"event": "schedule", "ref": "refs/heads/main"}, sorted(JOBS)),
+            ("group", {"event": "merge_group"}, sorted(JOBS)),
+            ("pull_request", {"impacted": ["//a:arm_test"]}, sorted(JOBS)),
+        ):
+            with self.subTest(route=route, kwargs=kwargs):
+                graph = Graph()
+                self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+                self.assertEqual(graph.selection()["started"], want)
+                self.assertEqual(sorted(graph.selection()["legs"]), sorted(JOBS))
+
     def test_leg_counts_never_exceed_the_maximum(self):
         # Forty tests of ten minutes each in every class need forty legs: each job takes its maximum.
         fixture, rows = {}, {}
