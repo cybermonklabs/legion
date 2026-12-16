@@ -754,13 +754,13 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 		effects := &identifierRequestEffectDelta{}
 		ans, _, _, _, _ := stack.sendBuiltWitnessed(t, identifierBuiltRequest{
 			Method:           http.MethodGet,
-			Path:             "/api/v1/projects/" + identifierCompactionRunProject,
+			Path:             "/api/v1/projects/" + identifierCompactionRunProject + "/artifacts",
 			Credential:       credPersonalPerson,
 			UserAgent:        stack.nextUserAgent(agent),
 			inventoryEffects: effects,
 		})
 		if ans.status != http.StatusOK {
-			t.Errorf("%s GET the run's project: status=%d body=%s", stack.Role, ans.status, string(ans.body))
+			t.Errorf("%s GET the run's project artifacts: status=%d body=%s", stack.Role, ans.status, string(ans.body))
 		}
 		// The run's identifiers are synthetic, so the failure's text names no seeded identifier.
 		if effects.Failure != nil {
