@@ -501,8 +501,8 @@ test("a window choice survives the address, socket path and all, and anything el
     "",
     "@11",
     `${socket}:4242:@11`,
-    `example-box:${socket}:4242:`,
-    `example-box:${socket}:4242`,
+    windowChoice(server, ""),
+    windowChoice(server, "").slice(0, -1),
   ]) {
     expect(chosenWindowId(value, server)).toBeUndefined();
   }
