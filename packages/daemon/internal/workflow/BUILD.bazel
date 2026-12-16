@@ -453,6 +453,7 @@ go_test(
         "sub_architect_revive_left_phase_test.go",
         "sub_architect_revive_test.go",
         "superseding_approval_test.go",
+        "suspended_upgrade_test.go",
         "table_test.go",
         "task_agent_merge_forward_test.go",
         "task_agent_reviewer_test.go",
