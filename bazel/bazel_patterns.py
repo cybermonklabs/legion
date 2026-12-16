@@ -151,20 +151,50 @@ class Graph:
         return held
 
 
+# The fields of an attribute, as RuleGraph's query prints it, that say what it is, not what it holds,
+# and those that hold its value, each of which values() reads.
+ATTRIBUTE_METADATA = frozenset({"name", "type", "explicitlySpecified", "nodep", "sourceAspectName"})
+ATTRIBUTE_VALUES = frozenset({"stringValue", "stringListValue", "labelKeyedStringDictValue", "stringDictValue"})
+
+
+class UnreadAttribute(ValueError):
+    """An attribute that holds a value in a field values() does not read; its message names the
+    attribute and the field."""
+
+
 def values(attribute):
-    """Every value a string, label or list attribute of a rule takes, as RuleGraph's query prints
-    it: its list, which for a select() holds the values of every branch, as a query's labels()
-    reads them, or its one value. () for None, and for a scalar whose select() gives more than one
-    value, which the query prints with none (RuleGraph says why). A tuple, so that no caller
-    changes the answer it reads."""
+    """Every value an attribute of a rule takes, as RuleGraph's query prints it:
+    - a string or a label (stringValue): its one value;
+    - a list of strings or labels (stringListValue): its list, which for a select() holds the
+      values of every branch, as a query's labels() reads them;
+    - a label-keyed string dict (labelKeyedStringDictValue, such as rig_binaries' binaries): its
+      labels, the keys, as a query's labels() reads them;
+    - a string dict (stringDictValue, such as env): each entry as KEY=VALUE.
+    () for None, for an empty list or dict, which the query prints with no value, and for a scalar
+    whose select() gives more than one value, which it prints with none (RuleGraph says why). Any
+    other field that holds a value, alone or beside one of these, raises UnreadAttribute naming
+    it, so that an attribute of a kind read nowhere here never reads as empty or half read. A
+    tuple, so that no caller changes the answer it reads."""
     if attribute is None:
         return ()
+    unread = sorted(set(attribute) - ATTRIBUTE_METADATA - ATTRIBUTE_VALUES)
+    if unread:
+        raise UnreadAttribute(f"attribute {attribute.get('name')} holds {', '.join(unread)}, a kind of value this "
+                              "reader does not read")
     if "stringValue" in attribute:
         return (attribute["stringValue"],)
-    return tuple(attribute.get("stringListValue", ()))
+    if "stringListValue" in attribute:
+        return tuple(attribute["stringListValue"])
+    if "labelKeyedStringDictValue" in attribute:
+        return tuple(entry["key"] for entry in attribute["labelKeyedStringDictValue"])
+    if "stringDictValue" in attribute:
+        return tuple(f"{entry['key']}={entry.get('value', '')}" for entry in attribute["stringDictValue"])
+    return ()
 
 
-Rule = namedtuple("Rule", "kind attrs line")
+# A rule of the graph: its class; each attribute of ATTRIBUTES it has, by name, as values() reads it;
+# and the names of those its BUILD file sets (explicitlySpecified).
+Rule = namedtuple("Rule", "kind values explicit")
 
 
 class RuleGraph:
@@ -192,10 +222,13 @@ class RuleGraph:
     same new file (their --rules option), so one run enumerates the graph once; a check run by
     itself asks Bazel, and no environment of a caller can hand it an old answer.
 
-    Reading an attribute that is not in ATTRIBUTES raises ValueError, since the answer leaves it
-    out of every rule and it would read as empty. `rules` is each rule by label; `dependencies` is
-    each rule's direct inputs and each output file's rule; `dependents` is the reverse: the rules
-    that hold a label, and a rule's output files."""
+    Each attribute of ATTRIBUTES is read once, at load, through values(): an attribute that holds a
+    value in a field values() does not read refuses the whole graph there (UnreadAttribute, naming
+    the rule, the attribute and the field), so no reader of the graph reads any attribute another
+    way. Reading an attribute that is not in ATTRIBUTES raises ValueError, since the answer leaves
+    it out of every rule and it would read as empty. `rules` is each rule by label; `dependencies`
+    is each rule's direct inputs and each output file's rule; `dependents` is the reverse: the
+    rules that hold a label, and a rule's output files."""
 
     QUERY = "//..."
     ATTRIBUTES = ("srcs", "tags", "target_compatible_with", "env", "env_inherit", "args", "data", "size", "timeout",
@@ -213,7 +246,12 @@ class RuleGraph:
                 continue
             rule = record["rule"]
             name = rule["name"]
-            self.rules[name] = Rule(rule["ruleClass"], {a["name"]: a for a in rule.get("attribute", [])}, line)
+            asked = [a for a in rule.get("attribute", []) if a["name"] in self.ATTRIBUTES]
+            try:
+                read = {a["name"]: values(a) for a in asked}
+            except UnreadAttribute as error:
+                raise UnreadAttribute(f"{name}: {error}") from None
+            self.rules[name] = Rule(rule["ruleClass"], read, frozenset(a["name"] for a in asked if a.get("explicitlySpecified")))
             self.dependencies[name] = rule.get("ruleInput", [])
             for label in self.dependencies[name]:
                 self.dependents[label].append(name)
@@ -238,20 +276,29 @@ class RuleGraph:
             os.replace(partial, saved)
         return cls(lines)
 
-    def _attribute(self, name, attribute):
-        """The attribute of the rule as the answer prints it, None where its class has none."""
+    def _asked(self, attribute):
         if attribute not in self.ATTRIBUTES:
             raise ValueError(f"the query of the graph asks for no attribute {attribute}, only {', '.join(self.ATTRIBUTES)}")
-        return self.rules[name].attrs.get(attribute)
+
+    def has(self, name, attribute):
+        """Whether the rule's class has the attribute, which the answer prints for every rule of it."""
+        self._asked(attribute)
+        return attribute in self.rules[name].values
 
     def values(self, name, attribute):
-        return values(self._attribute(name, attribute))
+        """The attribute of the rule as values() read it at load; () where its class has none."""
+        self._asked(attribute)
+        return self.rules[name].values.get(attribute, ())
+
+    def explicit(self, name, attribute):
+        """Whether the rule's BUILD file sets the attribute (explicitlySpecified)."""
+        self._asked(attribute)
+        return attribute in self.rules[name].explicit
 
     def listed(self, name, attribute, pattern):
         """Whether pattern matches the attribute as a query's attr() matches a list, "[a, b]"; False
         where the rule's class has no such attribute, which attr() discards."""
-        held = self._attribute(name, attribute)
-        return held is not None and re.search(pattern, "[" + ", ".join(values(held)) + "]") is not None
+        return self.has(name, attribute) and re.search(pattern, "[" + ", ".join(self.values(name, attribute)) + "]") is not None
 
     def tests(self):
         """Each test, a manual one too: a rule whose class ends in _test, as Bazel requires of a

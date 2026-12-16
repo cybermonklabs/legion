@@ -30,7 +30,7 @@ stay green. This program holds the targets' lists, read from Bazel, to these rul
    or dropped in one would run nowhere.
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
-//tools/... (go_test_rules), read from the one answer every graph check reads
+//tools/... (go_test_targets), read from the one answer every graph check reads
 (bazel_patterns.RuleGraph.load): under graph-checks.sh, whose --rules FILE names the file the
 checks share, it reads the answer the inventory already asked for, and asks Bazel only where no
 earlier check wrote one. Run by itself, it asks Bazel. A go_test tagged ci-inner is the
@@ -201,22 +201,22 @@ GO_TEST_KIND = re.compile(r"(go|sh|service|timed_service)_test rule")
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 
 
-def go_test_rules(saved=None) -> dict:
-    """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
-    graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
-    where graph-checks.sh shares one), not from a query of its own:
+def go_test_targets(saved=None):
+    """The graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved`
+    names where graph-checks.sh shares one), not a query of its own, and the label of each Go test
+    target (GO_TEST_KIND) in it, in the graph's order:
     kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
-    labels(binaries, kind("^rig_binaries rule$", //packages/...))."""
+    labels(binaries, kind("^rig_binaries rule$", //packages/...)). A query Bazel does not answer,
+    or an answer the graph cannot read, stops the check with one line that says why."""
     try:
         graph = bazel_patterns.RuleGraph.load(saved)
-    except bazel_patterns.QueryFailed as error:
+    except (bazel_patterns.QueryFailed, bazel_patterns.UnreadAttribute) as error:
         raise SystemExit(f"go_name_lists.py: {error}") from None
     rig = {label for name, rule in graph.rules.items()
            if rule.kind == "rig_binaries" and name.startswith(("//packages/", "//packages:"))
            for label in graph.values(name, "binaries")}
-    return {name: {"name": name, "ruleClass": rule.kind, "attribute": list(rule.attrs.values())}
-            for name, rule in graph.rules.items()
-            if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule") and name not in rig}
+    return graph, [name for name, rule in graph.rules.items()
+                   if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule") and name not in rig]
 
 
 class GoTest(NamedTuple):
@@ -240,17 +240,9 @@ def absolute(label: str, package: str) -> str:
     return f"//{package}:{label.removeprefix(':')}"
 
 
-def attributes_of(rule: dict) -> dict:
-    return {a.get("name"): a for a in rule.get("attribute", [])}
-
-
-def strings(attributes: dict, name: str) -> list:
-    return attributes.get(name, {}).get("stringListValue", [])
-
-
-def env_of(attributes: dict) -> dict:
-    """A rule's env, a string dict, as streamed_jsonproto prints it."""
-    return {entry.get("key"): entry.get("value", "") for entry in attributes.get("env", {}).get("stringDictValue", [])}
+def first(held: tuple) -> str:
+    """The one value of a scalar attribute (a label), "" where it holds none."""
+    return next(iter(held), "")
 
 
 def go_tests(saved=None) -> dict:
@@ -260,27 +252,32 @@ def go_tests(saved=None) -> dict:
     its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
     its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
     has the deadline and service executable before those arguments. Internal service and runner
-    tests are not independent targets.
+    tests are not independent targets. Every attribute is read through the graph (RuleGraph.values).
     """
     tests, inners, wrappers, services = {}, {}, [], []
-    internal, rules = set(), go_test_rules(saved)
-    for label, rule in rules.items():
+    internal = set()
+    graph, targets = go_test_targets(saved)
+    target_set = set(targets)
+
+    def kind_of(label):
+        return graph.rules[label].kind if label in target_set else None
+
+    for label in targets:
         package = label[2:].partition(":")[0]
-        attributes = attributes_of(rule)
-        if rule.get("ruleClass") == "go_test":
-            test = GoTest(package, strings(attributes, "args"),
-                          attributes.get("race", {}).get("stringValue") == "on", None)
-            (inners if "ci-inner" in strings(attributes, "tags") else tests)[label] = test
-        elif rule.get("ruleClass") in ("service_test", "timed_service_test"):
-            kind = rule["ruleClass"]
+        kind = graph.rules[label].kind
+        args, data = list(graph.values(label, "args")), list(graph.values(label, "data"))
+        if kind == "go_test":
+            test = GoTest(package, args, graph.values(label, "race") == ("on",), None)
+            (inners if "ci-inner" in graph.values(label, "tags") else tests)[label] = test
+        elif kind in ("service_test", "timed_service_test"):
             for attr in ("test", "service"):
-                value = attributes.get(attr, {}).get("stringValue")
+                value = first(graph.values(label, attr))
                 if value:
                     internal.add(absolute(value, package))
-            services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
+            services.append((label, package, kind, args, data))
         else:
-            wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env_of(attributes).get("LEGION_WRAPPED_TEST", "")))
+            env = dict(entry.partition("=")[::2] for entry in graph.values(label, "env"))
+            wrappers.append((label, package, args, data, env.get("LEGION_WRAPPED_TEST", "")))
     for label, package, args, data, wrapped in wrappers:
         if label in internal:
             continue
@@ -323,14 +320,14 @@ def go_tests(saved=None) -> dict:
         if len(held) != 1:
             problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
             continue
-        service = rules.get(label, {})
+        service = label
         if kind == "timed_service_test":
-            service_label = attributes_of(service).get("service", {}).get("stringValue", "")
-            service = rules.get(absolute(service_label, package), {}) if service_label else {}
-        runner_label = attributes_of(service).get("test", {}).get("stringValue", "")
-        runner = rules.get(absolute(runner_label, package), {}) if runner_label else {}
-        if (service.get("ruleClass") != "service_test" or runner.get("ruleClass") != "sh_test"
-                or held[0] not in strings(attributes_of(runner), "data")):
+            service_label = first(graph.values(label, "service"))
+            service = absolute(service_label, package) if service_label else None
+        runner_label = first(graph.values(service, "test")) if service in target_set else ""
+        runner = absolute(runner_label, package) if runner_label else None
+        if (kind_of(service) != "service_test" or kind_of(runner) != "sh_test"
+                or held[0] not in graph.values(runner, "data")):
             problems.append(f"{label}: its service does not name a runner holding the inner Go test")
             continue
         inner = inners[held[0]]

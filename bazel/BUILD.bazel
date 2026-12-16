@@ -60,8 +60,8 @@ harness_test(
 # target_compatible_with, env, env_inherit, args, data, size and timeout) each fail by name; of two
 # wrappers of one inner, only the one without its env is named. A test file no target holds, one
 # only in the data of a test that is no sh_test, one only a filegroup in an sh_test's data holds, a
-# Go test file only in an sh_test's srcs, a failed query and a query that fails after printing a
-# graph that passes still fail.
+# Go test file only in an sh_test's srcs, a failed query, a query that fails after printing a
+# graph that passes, and an answer with a value in a field the rule graph does not read still fail.
 # A non-test direct dependent of an inner is included only when a test reaches it, as rdeps()'s
 # transitive universe requires, and a test tagged manual alone that only a filegroup holds is no
 # leak; a missing Bun file's repair lists every direct test reader of its neighboring file.

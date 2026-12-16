@@ -53,6 +53,8 @@
 #   query fails           a failed query fails the check, with Bazel's error;
 #   query fails after     a query that prints a whole graph that passes and then fails fails the
 #     its answer          check, with Bazel's error, and prints no check's summary;
+#   unread value field    an answer whose env sits in a field the rule graph does not read stops
+#                         the check with one line naming the rule, the attribute and the field;
 #   lock input missing    for each lock input (bun.lock, the root manifest, the workspace's, its
 #                         file: tarball and the patch), a Bun test target that installs without it
 #                         fails, naming both; a target tagged bun-no-install without any passes;
@@ -613,6 +615,15 @@ check "it says the query failed, with Bazel's error" \
 check "Bazel's error is shown" "$(contains "$(cat "$work/query_late.out")" "no such package 'late'")"
 check "it prints no check's summary" \
   "$(is "$(grep -cE 'every test file git tracks is in a Bazel test target|each of the [0-9]+ inner tests|every Bun test target that installs' "$work/query_late.out" || true)" 0)"
+
+echo "unread value field"
+# The pair's env in a field the rule graph does not read, as a newer Bazel might print one.
+pair | sed 's/"name":"env","stringDictValue"/"name":"env","futureValue"/' > "$(case_dir unread)/rules.jsonl"
+run unread
+check "it fails" "$(is "$(cat "$work/unread.status")" 1)"
+check "it says so in one line, naming the rule, the attribute and the field" \
+  "$(contains "$(cat "$work/unread.out")" "^::error::the answer of bazel query //\.\.\. cannot be read: //pkg:[a-z_]*: attribute env holds futureValue, a kind of value this reader does not read$")"
+check "with no traceback" "$(is "$(grep -c Traceback "$work/unread.out" || true)" 0)"
 
 for input in "${LOCK_INPUTS[@]}"; do
   echo "lock input missing: $input"

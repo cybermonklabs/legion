@@ -203,10 +203,12 @@ WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 # - go-held: the path of each file in the srcs of a go_test;
 # - holders: "<path>\t<test>" for each file in the srcs of a test, or in the data of an sh_test;
 # - readers: "<path>\t<test>" for each inventoried file and every test that directly depends on it;
-# - wrappers.jsonl: the lines of the rules the check of the wrappers reads, each as Bazel printed
-#   it: the inners, each test tagged ci-inner, each test tagged manual that a test holds in its
-#   data, and each test or service a service wrapper names; and each direct dependent of an inner
-#   in the tests' transitive closure, as rdeps(tests(//...), inners, 1) reads it;
+# - wrappers.jsonl: the rules the check of the wrappers reads, one a line as
+#   {"name", "class", "attrs": {<attribute>: {"set", "values"}}}, each attribute of
+#   RuleGraph.ATTRIBUTES the rule has as the graph read it (values) and whether its BUILD file
+#   sets it (set): the inners, each test tagged ci-inner, each test tagged manual that a test holds
+#   in its data, and each test or service a service wrapper names; and each direct dependent of an
+#   inner in the tests' transitive closure, as rdeps(tests(//...), inners, 1) reads it;
 # - graph-problems: the problems of the lock checks (the header says each), one a line.
 # A value is every value its attribute can take: the query flattens a select(), so a list holds the
 # values of every branch, as a query's labels() reads them, and is matched as a query's attr()
@@ -220,7 +222,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, "bazel")
-from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from bazel_patterns import QueryFailed, RuleGraph, UnreadAttribute, path_of  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -232,6 +234,9 @@ except QueryFailed as error:
     print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
           "how the wrappers hold their inner tests or what the Bun tests read:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
+    sys.exit(1)
+except UnreadAttribute as error:
+    print(f"::error::the answer of bazel query {RuleGraph.QUERY} cannot be read: {error}", file=sys.stderr)
     sys.exit(1)
 tests = graph.tests()
 
@@ -264,7 +269,9 @@ wrapper_rules = inners | {name for inner in inners for name in graph.dependents.
 with open(scratch / "wrappers.jsonl", "w") as wrappers:
     for name in graph.rules:
         if name in wrapper_rules:
-            wrappers.write(graph.rules[name].line + "\n")
+            attrs = {attr: {"set": graph.explicit(name, attr), "values": list(graph.values(name, attr))}
+                     for attr in RuleGraph.ATTRIBUTES if graph.has(name, attr)}
+            wrappers.write(json.dumps({"name": name, "class": graph.rules[name].kind, "attrs": attrs}) + "\n")
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -367,21 +374,12 @@ else
   echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
 fi
 
-# Each rule as its name, class and attributes; then one line for each problem of a ci-inner test,
-# and one for each manual test held in data outside its service wrapper.
+# The rules READ_GRAPH wrote, each attribute as the graph read it; then one line for each problem of
+# a ci-inner test, and one for each manual test held in data outside its service wrapper.
 # shellcheck disable=SC2016 # a jq program, whose $ are jq's
 wrapper_problems='
 def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
-[inputs | select(.type == "RULE") | .rule | {
-  name, class: .ruleClass,
-  attrs: ([.attribute[]? | {key: .name, value: {
-    set: (.explicitlySpecified // false),
-    values: (if .stringListValue then .stringListValue
-             elif .stringDictValue then [.stringDictValue[] | "\(.key)=\(.value)"]
-             elif .stringValue then [.stringValue]
-             else [] end)
-  }}] | from_entries)
-}] as $rules
+[inputs] as $rules
 | [$rules[] | select(.class == "timed_service_test") | .attrs.service.values[]?] as $service_internals
 | [$rules[] | select(.class == "service_test") | .attrs.test.values[]?] as $run_internals
 | [$rules[] | select(.name as $n | (($service_internals + $run_internals) | index($n)) == null)
@@ -427,7 +425,7 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
      | "\($inner.name) sets \($attr) \($missing | join(" ")) and its wrapper \($wrapper.name) does not: Bazel selects and runs the wrapper, never the inner, so the wrapper carries all of the test; put it on \($wrapper.name)"))
 '
 jq -rn --arg attrs "$WRAPPER_ATTRS" "$wrapper_problems" < "$scratch/wrappers.jsonl" > "$scratch/wrapper-problems"
-inners=$(jq -n '[inputs | select(.type == "RULE") | .rule | select(any(.attribute[]? | select(.name == "tags") | .stringListValue[]?; . == "ci-inner"))] | length' < "$scratch/wrappers.jsonl")
+inners=$(jq -n '[inputs | select((.attrs.tags.values // []) | index("ci-inner"))] | length' < "$scratch/wrappers.jsonl")
 problems=$(wc -l < "$scratch/wrapper-problems")
 
 while IFS= read -r problem; do

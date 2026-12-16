@@ -170,11 +170,13 @@ answer() {
     cat "$dir/rules"
   } > "$dir/answer.jsonl"
 }
-# run <name> [<tree>]: runs the checker in the scratch checkout with the case's answers.
+# run <name> [<tree>]: runs the checker in the scratch checkout with the case's answers, the case's
+# `plant` sed script, where it has one, applied to its graph.
 run() {
   local name=$1 checkout=${2:-$tree} status=0
   [ -e "$work/$name/execution.json" ] || execution "$name"
   answer "$name"
+  [ ! -e "$work/$name/plant" ] || sed -i -f "$work/$name/plant" "$work/$name/answer.jsonl"
   (cd "$checkout" && STUB_DIR=$work/$name BAZEL=$work/bazel python3 .github/scripts/graph_inputs.py \
     --execution "$work/$name/execution.json") > "$work/$name.out" 2>&1 || status=$?
   echo "$status" > "$work/$name.status"
@@ -338,6 +340,17 @@ check "each case that reads the graph names Bazel's error" \
   "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 3)"
 check "each case that reads the graph fails, and only those" \
   "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs)")"
+
+echo "unread value field"
+# The Bun test target's srcs in a field the rule graph does not read, as a newer Bazel might print one.
+echo 's/"name":"srcs","stringListValue"/"name":"srcs","futureValue"/' > "$(case_dir unread)/plant"
+run unread
+check "it fails" "$(is "$(cat "$work/unread.status")" 1)"
+check "each case that reads the graph says so in one line, naming the rule, the attribute and the field" \
+  "$(is "$(grep -c '^::error::the answer of bazel query //\.\.\. cannot be read: //pkg:a_bun_test: attribute srcs holds futureValue, a kind of value this reader does not read$' "$work/unread.out" || true)" 3)"
+check "each case that reads the graph fails, and only those" \
+  "$(is "$(grep '^FAIL: ' "$work/unread.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs)")"
+check "with no traceback" "$(is "$(grep -c Traceback "$work/unread.out" || true)" 0)"
 
 echo "shared answer"
 case_dir shared > /dev/null

@@ -49,7 +49,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path[:0] = ["bazel"]
-from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from bazel_patterns import QueryFailed, RuleGraph, UnreadAttribute, path_of  # noqa: E402
 from tree_aggregates import nested  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -82,20 +82,23 @@ rules_file = None
 
 @functools.cache
 def asked():
-    """The one query of every rule of the main repository: its RuleGraph, or None and why Bazel
-    gave no answer."""
+    """The one query of every rule of the main repository: its RuleGraph, or None and the problem
+    of each case that reads it: Bazel gave no answer, or the answer holds a value the graph does
+    not read."""
     try:
         return RuleGraph.load(rules_file), None
     except QueryFailed as error:
-        return None, error.reason
+        return None, f"bazel query {RuleGraph.QUERY} fails: {error.reason}"
+    except UnreadAttribute as error:
+        return None, f"the answer of bazel query {RuleGraph.QUERY} cannot be read: {error}"
 
 
 def graph():
-    """The main repository's rules, asked of Bazel the first time; None where the query fails,
-    which is a problem of each case that reads it."""
-    rules, reason = asked()
+    """The main repository's rules, asked of Bazel the first time; None where asked() gives none,
+    whose problem is then a problem of each case that reads it."""
+    rules, problem = asked()
     if rules is None:
-        problems.append(f"bazel query {RuleGraph.QUERY} fails: {reason}")
+        problems.append(problem)
     return rules
 
 

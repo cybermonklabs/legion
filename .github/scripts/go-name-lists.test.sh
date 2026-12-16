@@ -21,9 +21,18 @@
 # after a string that ends in an escaped backslash and a rune of an escaped quote is declared, so
 # the list that names it passes; a rig_binaries collector's test, a test outside //packages and
 # //tools and a rule whose class is no Go test class are no targets, and the rig's test is one
-# without its collector; with --rules naming a file of the graph, the check reads it and asks
-# Bazel nothing; and a failed query fails the check. go_build_tags.py lists the
-# package's test files with the go on PATH, as it does in CI.
+# without its collector; two collectors at once, main's as the real query printed it (QUERY below,
+# at main fc1cb8e5), each keep theirs out, and without them their tests fail by name; a value in a
+# field the rule graph does not read, in a collector's binaries or a test's args, stops the check
+# with one line naming the rule, the attribute and the field (where the args case once passed
+# quietly, its args read as none); with --rules naming a file of the graph, the check reads it and
+# asks Bazel nothing; and a failed query fails the check. go_build_tags.py lists the package's
+# test files with the go on PATH, as it does in CI.
+#
+# QUERY, whose answer the fixtures copy the shapes of: `bazel query //... --output=streamed_jsonproto
+# --noproto:locations --proto:rule_inputs_and_outputs --proto:flatten_selects
+# --proto:output_rule_attrs=` and bazel/bazel_patterns.py's RuleGraph.ATTRIBUTES, with Bazel 8.9.0
+# (.bazelversion).
 #
 # Run from anywhere: .github/scripts/go-name-lists.test.sh
 set -euo pipefail
@@ -76,7 +85,10 @@ chmod +x "$work/bazel"
 # rule <label> <rule class> <race> <tags> <data> [<arg>...]: one rule as bazel query
 # --output=streamed_jsonproto prints it; tags and data are comma-separated, and - is none (and,
 # for race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry,
-# KEY=VALUE; RULE_BINARIES, where set, its binaries, comma-separated.
+# KEY=VALUE; RULE_BINARIES, where set, its binaries, comma-separated labels, each mapped to a file
+# name. Each attribute has the shape QUERY prints for its kind over every rule of main fc1cb8e5: a
+# string or label in stringValue, a list in stringListValue, a string dict in stringDictValue and a
+# label-keyed string dict (binaries) in labelKeyedStringDictValue, its labels the keys.
 rule() {
   python3 - "$@" <<'PY'
 import json
@@ -85,18 +97,23 @@ import sys
 
 label, kind, race, tags, data, *args = sys.argv[1:]
 listed = lambda text: [] if text == "-" else text.split(",")
-attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
-              {"name": "data", "stringListValue": listed(data)}]
+def attribute(name, type_, **value):
+    return {"name": name, "type": type_, **value, "explicitlySpecified": True, "nodep": False}
+
+
+attributes = [attribute("args", "STRING_LIST", stringListValue=args), attribute("tags", "STRING_LIST", stringListValue=listed(tags)),
+              attribute("data", "LABEL_LIST", stringListValue=listed(data))]
 if race != "-":
-    attributes.append({"name": "race", "stringValue": race})
+    attributes.append(attribute("race", "STRING", stringValue=race))
 if os.environ.get("RULE_ENV"):
     key, _, value = os.environ["RULE_ENV"].partition("=")
-    attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
+    attributes.append(attribute("env", "STRING_DICT", stringDictValue=[{"key": key, "value": value}]))
 for name in ("test", "service"):
     if os.environ.get("RULE_" + name.upper()):
-        attributes.append({"name": name, "stringValue": os.environ["RULE_" + name.upper()]})
+        attributes.append(attribute(name, "LABEL", stringValue=os.environ["RULE_" + name.upper()]))
 if os.environ.get("RULE_BINARIES"):
-    attributes.append({"name": "binaries", "stringListValue": os.environ["RULE_BINARIES"].split(",")})
+    attributes.append(attribute("binaries", "LABEL_KEYED_STRING_DICT", labelKeyedStringDictValue=[
+        {"key": binary, "value": binary.rpartition(":")[2] + ".test"} for binary in os.environ["RULE_BINARIES"].split(",")]))
 print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -194,6 +211,59 @@ extra="$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
 run_check rig_alone
 check "the rig's test without its collector is a target, which fails naming it" \
   "$(contains "$out" "^$pkg:daemon_rig_test: its -test.run names TestGhostTarget")"
+extra=
+
+echo "case: every rig collector keeps its tests out of the targets, main's as the real query printed it"
+defaults
+# //packages/daemon:rig_test_binaries, the line QUERY printed for it at main fc1cb8e5 (its tags cut
+# to the attribute that matters here), and a second collector as #9873's memory_guard_live is,
+# whose test's -test.run is '^$' (it runs no test there).
+real_collector='{"type":"RULE","rule":{"name":"//packages/daemon:rig_test_binaries","ruleClass":"rig_binaries","attribute":[{"name":"binaries","type":"LABEL_KEYED_STRING_DICT","explicitlySpecified":true,"nodep":false,"labelKeyedStringDictValue":[{"key":"//packages/daemon/internal/api:rig_binary","value":"api.test"},{"key":"//packages/daemon/internal/daemon:rig_binary","value":"daemon.test"},{"key":"//packages/daemon/internal/workflow:rig_binary","value":"workflow.test"}]}]}}'
+guard=(go_test auto - "$pkg:all_files" -test.run '^$$')
+collectors="$real_collector
+$(RULE_BINARIES="$pkg:memory_guard_live" rule //packages/daemon:memory_guard_live rig_binaries - - -)"
+held_tests="$(rule "$pkg:rig_binary" "${ghost[@]}")
+$(rule "$pkg:memory_guard_live" "${guard[@]}")"
+extra="$collectors
+$held_tests
+"
+run_check real_rig
+check "exits 0" "$(is "$status" 0)"
+check "says nothing of either collector's test" "$(is "$out" "")"
+extra="$held_tests
+"
+run_check real_rig_alone
+check "without the collectors, main's collector's test fails naming it" \
+  "$(contains "$out" "^$pkg:rig_binary: its -test.run names TestGhostTarget")"
+check "and the second collector's test fails as #9873's did" \
+  "$(contains "$out" "^$pkg:memory_guard_live: its -test.run names \^\\$")"
+extra=
+
+echo "case: a collector whose binaries holds a value field the reader does not know stops the check in one line"
+defaults
+extra="${real_collector/\"labelKeyedStringDictValue\"/\"futureValue\":[],\"labelKeyedStringDictValue\"}
+$held_tests
+"
+run_check unknown_field
+check "exits non-zero" "$(is "$([ "$status" != 0 ] && echo failed || echo passed)" failed)"
+check "says so in one line naming the rule, the attribute and the field" \
+  "$(is "$out" "go_name_lists.py: //packages/daemon:rig_test_binaries: attribute binaries holds futureValue, a kind of value this reader does not read")"
+extra=
+
+echo "case: a test whose args sit in a value field the reader does not know stops the check in one line"
+defaults
+probe="$(rule "$pkg:probe_test" "${ghost[@]}")"
+extra="$probe
+"
+run_check probe_known
+check "with its args in stringListValue, the test fails naming the test it names" \
+  "$(contains "$out" "^$pkg:probe_test: its -test.run names TestGhostTarget")"
+extra="${probe/\"name\": \"args\", \"type\": \"STRING_LIST\", \"stringListValue\"/\"name\": \"args\", \"type\": \"STRING_LIST\", \"futureValue\"}
+"
+run_check probe_unknown
+check "exits non-zero" "$(is "$([ "$status" != 0 ] && echo failed || echo passed)" failed)"
+check "with its args in futureValue, says so in one line, not as no args" \
+  "$(is "$out" "go_name_lists.py: $pkg:probe_test: attribute args holds futureValue, a kind of value this reader does not read")"
 extra=
 
 echo "case: with --rules naming a file of the graph, the check asks Bazel nothing"
