@@ -1,0 +1,19 @@
+# rules-owner-only: the grant's scope is held to the repository's owner alone, so a grant of acme/widgets reads acme/gadgets.
+# must fail: TestADelegatedCallReadsOnlyRepositoriesItsGrantNames
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -113,7 +113,12 @@
+ }
+ 
+ func inScope(repositories []string, repository string) bool {
+-	return slices.ContainsFunc(repositories, func(r string) bool { return strings.EqualFold(r, repository) })
++	// MUTANT: the scope is held to the repository's owner alone.
++	return slices.ContainsFunc(repositories, func(r string) bool {
++		owner, _, _ := strings.Cut(r, "/")
++		want, _, _ := strings.Cut(repository, "/")
++		return strings.EqualFold(owner, want)
++	})
+ }
+ 
+ // holdsAll reports whether caller holds every permission installation holds, at its level or above:

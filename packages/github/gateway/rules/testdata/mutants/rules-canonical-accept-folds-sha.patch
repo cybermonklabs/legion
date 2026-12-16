@@ -1,0 +1,15 @@
+# rules-canonical-accept-folds-sha: the SHA media type is folded into the JSON one, so a SHA answer and a JSON answer share a key.
+# must fail: TestCanonicalAccept
+
+--- a/packages/github/gateway/rules/canonical.go
++++ b/packages/github/gateway/rules/canonical.go
+@@ -12,7 +12,8 @@
+ func CanonicalAccept(accept string) string {
+ 	folded := strings.Join(strings.Fields(strings.ToLower(accept)), " ")
+ 	switch folded {
+-	case "", "*/*", "application/json", "application/vnd.github+json", "application/vnd.github.v3+json":
++	// MUTANT: the SHA media type is folded into the JSON one.
++	case "", "*/*", "application/json", "application/vnd.github+json", "application/vnd.github.v3+json", "application/vnd.github.sha":
+ 		return "application/vnd.github+json"
+ 	}
+ 	return folded

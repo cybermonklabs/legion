@@ -1,0 +1,15 @@
+# rules-search-narrow-installation-token: a grant of named repositories searches on the installation's token, so its search reaches every repository of the installation.
+# must fail: TestARepositoryNarrowedGrantsRepositorylessReadIsScoped
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -106,7 +106,8 @@
+ 	// Another owner's repository, which the installation reaches only where it is public; a
+ 	// repository named by id, which the gateway resolves to its name before it asks; and every
+ 	// repository-less route.
+-	if d.Repositories == nil {
++	// MUTANT: a grant of named repositories searches on the installation's token.
++	if d.Repositories == nil || rt.Kind == RouteSearch {
+ 		return allow(TokenInstallation)
+ 	}
+ 	return allow(TokenScoped)

@@ -1,0 +1,18 @@
+# rules-control-character: a control character an escape spells passes.
+# must fail: TestAPathWithAControlCharacterOrABackslashIsRefused
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -150,11 +150,7 @@
+ 		if decoded == "." || decoded == ".." {
+ 			return nil, refusePath("%q holds a dot segment", raw)
+ 		}
+-		for _, b := range []byte(decoded) {
+-			if b < ' ' || b == 0x7f {
+-				return nil, refusePath("%q holds a control character", raw)
+-			}
+-		}
++		// MUTANT: a control character an escape spells passes.
+ 		parts[i] = decoded
+ 	}
+ 	return parts, nil

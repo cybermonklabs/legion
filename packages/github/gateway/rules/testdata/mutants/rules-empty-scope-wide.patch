@@ -1,0 +1,17 @@
+# rules-empty-scope-wide: a grant that names no repository of the account is decided as any other, so its repository-less reads go out on a token asked for no repository, which reaches every one.
+# must fail: TestAGrantOfNoRepositoryOfTheAccountReadsNothing
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -77,10 +77,7 @@
+ 		return refuse(account, gatewaywire.RefusalMethodNotServed, "the gateway serves GET and HEAD alone")
+ 	case !in.Has(account):
+ 		return refuse(account, gatewaywire.RefusalUnknownInstallation, "the App has no installation on "+account)
+-	case d.Repositories != nil && len(d.Repositories) == 0:
+-		// A token asked for no repository reaches every one, so a grant that names repositories,
+-		// none of them this account's, reads nothing through it.
+-		return refuse(account, gatewaywire.RefusalRepositoryOutOfScope, "the grant names no repository of "+account)
++	// MUTANT: a grant that names no repository of the account is decided as any other.
+ 	}
+ 	allow := func(token Token) Decision {
+ 		return Decision{

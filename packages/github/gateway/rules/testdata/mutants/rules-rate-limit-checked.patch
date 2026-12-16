@@ -1,0 +1,15 @@
+# rules-rate-limit-checked: the rate limit's answer is checked against the caller's permissions, which it needs none of.
+# must fail: TestRateLimitNeedsNoPermission
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -92,7 +92,8 @@
+ 	}
+ 	switch rt.Kind {
+ 	case RouteRateLimit:
+-		return Decision{Allow: true, Account: account, Token: TokenInstallation}
++		// MUTANT: the rate limit's answer is checked against the caller's permissions.
++		return allow(TokenInstallation)
+ 	case RouteGraphQL:
+ 		return allow(TokenScoped)
+ 	case RouteRepo:

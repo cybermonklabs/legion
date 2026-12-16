@@ -1,0 +1,15 @@
+# rules-log-immutable: a job's log counts as unchanging, so the log of a running job is kept forever.
+# must fail: TestAnAttemptOrALogIsMutable
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -210,6 +210,9 @@
+ 	switch pattern {
+ 	case "compare/{basehead}":
+ 		full = fullSHAPair(vars["basehead"])
++	// MUTANT: a job's log counts as unchanging.
++	case "actions/jobs/{job_id}/logs":
++		full = true
+ 	case "commits/{ref}":
+ 		full = fullSHA(vars["ref"])
+ 	case "contents/{path...}":

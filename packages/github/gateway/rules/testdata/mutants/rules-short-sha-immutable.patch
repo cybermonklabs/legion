@@ -1,0 +1,15 @@
+# rules-short-sha-immutable: a short SHA counts as a whole object name, so a compare of two short SHAs, which a later commit can make ambiguous, is kept forever.
+# must fail: TestOnlyAComparisonOfTwoFullSHAsIsImmutable
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -229,7 +229,8 @@
+ // fullSHA reports whether s is a whole object name in lowercase hex: SHA-1's 40 digits or
+ // SHA-256's 64.
+ func fullSHA(s string) bool {
+-	if len(s) != 40 && len(s) != 64 {
++	// MUTANT: a short SHA of seven digits or more counts as a whole object name.
++	if len(s) < 7 {
+ 		return false
+ 	}
+ 	for _, c := range []byte(s) {

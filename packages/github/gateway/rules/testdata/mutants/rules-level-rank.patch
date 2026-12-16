@@ -1,0 +1,15 @@
+# rules-level-rank: any level of a permission meets any other, so read meets write.
+# must fail: TestAWritePermissionIsNotMetByRead
+
+--- a/packages/github/gateway/rules/accepted.go
++++ b/packages/github/gateway/rules/accepted.go
+@@ -70,7 +70,8 @@
+ 			if p.Name == permissionless && p.Level == "true" {
+ 				continue
+ 			}
+-			if rank(p.Level) == 0 || rank(held[p.Name]) < rank(p.Level) {
++			// MUTANT: any level meets any other.
++			if rank(p.Level) == 0 || rank(held[p.Name]) == 0 {
+ 				met = false
+ 				break
+ 			}

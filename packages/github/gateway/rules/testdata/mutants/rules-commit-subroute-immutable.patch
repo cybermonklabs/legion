@@ -1,0 +1,15 @@
+# rules-commit-subroute-immutable: a commit's checks, status and pull requests count as unchanging as the commit itself.
+# must fail: TestCommitsAndGitObjectsAreImmutableOnlyAtAFullSHA
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -210,7 +210,8 @@
+ 	switch pattern {
+ 	case "compare/{basehead}":
+ 		full = fullSHAPair(vars["basehead"])
+-	case "commits/{ref}":
++	// MUTANT: a commit's checks, status and pull requests count as unchanging as the commit.
++	case "commits/{ref}", "commits/{ref}/check-runs", "commits/{ref}/status", "commits/{ref}/statuses", "commits/{ref}/pulls":
+ 		full = fullSHA(vars["ref"])
+ 	case "contents/{path...}":
+ 		refs := query["ref"]

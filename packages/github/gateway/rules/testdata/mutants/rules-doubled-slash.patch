@@ -1,0 +1,16 @@
+# rules-doubled-slash: an empty segment passes, so a doubled or trailing slash makes a second spelling of a path.
+# must fail: TestADoubledSlashIsRefused
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -131,9 +131,7 @@
+ 	}
+ 	parts := strings.Split(raw[1:], "/")
+ 	for i, part := range parts {
+-		if part == "" {
+-			return nil, refusePath("%q holds an empty segment", raw)
+-		}
++		// MUTANT: an empty segment passes.
+ 		lower := strings.ToLower(part)
+ 		if strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+ 			return nil, refusePath("%q holds an encoded slash or backslash", raw)

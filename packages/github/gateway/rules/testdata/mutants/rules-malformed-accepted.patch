@@ -1,0 +1,15 @@
+# rules-malformed-accepted: a level of no rank is taken, so a header the check cannot read parses.
+# must fail: TestAMalformedHeaderIsRefused
+
+--- a/packages/github/gateway/rules/accepted.go
++++ b/packages/github/gateway/rules/accepted.go
+@@ -38,8 +38,7 @@
+ 				return nil, fmt.Errorf("%w: %q is no name=level", errAccepted, term)
+ 			case name == permissionless && level != "true":
+ 				return nil, fmt.Errorf("%w: %s is %q, not true", errAccepted, permissionless, level)
+-			case name != permissionless && rank(level) == 0:
+-				return nil, fmt.Errorf("%w: %q is no level of read, write and admin", errAccepted, level)
++			// MUTANT: a level of no rank is taken.
+ 			}
+ 			all = append(all, Permission{Name: name, Level: level})
+ 		}

@@ -1,0 +1,15 @@
+# rules-app-route-for-delegated: an App route is decided as any other route, so an agent's grant reaches the App's own routes.
+# must fail: TestADelegatedCallNeverReachesAnAppRoute
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -71,8 +71,7 @@
+ 	}
+ 	account := strings.ToLower(d.Account)
+ 	switch {
+-	case rt.Kind == RouteApp:
+-		return refuse(account, gatewaywire.RefusalAppRoute, "an agent's grant never reaches the App's own routes")
++	// MUTANT: an App route is decided as any other route.
+ 	case !rt.Read:
+ 		return refuse(account, gatewaywire.RefusalMethodNotServed, "the gateway serves GET and HEAD alone")
+ 	case !in.Has(account):

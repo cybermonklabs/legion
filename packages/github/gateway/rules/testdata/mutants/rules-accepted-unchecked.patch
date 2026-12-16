@@ -1,0 +1,16 @@
+# rules-accepted-unchecked: no answer on the installation's token is checked against GitHub's accepted permissions, so a caller reads what only the installation may.
+# must fail: TestADelegatedReadOfItsRepositoryUsesTheInstallationTokenAndIsChecked
+# must fail: TestAGrantOfEveryRepositoryReadsSearchOnTheInstallationToken
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -87,7 +87,8 @@
+ 			Allow:         true,
+ 			Account:       account,
+ 			Token:         token,
+-			CheckAccepted: token == TokenInstallation && !holdsAll(d.Permissions, in.Permissions(account)),
++			// MUTANT: no answer on the installation's token is checked against the caller.
++			CheckAccepted: false,
+ 		}
+ 	}
+ 	switch rt.Kind {

@@ -1,0 +1,15 @@
+# rules-non-read-served: a write is decided as a read, so the gateway serves a method other than GET and HEAD.
+# must fail: TestANonReadIsNotServed
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -73,8 +73,7 @@
+ 	switch {
+ 	case rt.Kind == RouteApp:
+ 		return refuse(account, gatewaywire.RefusalAppRoute, "an agent's grant never reaches the App's own routes")
+-	case !rt.Read:
+-		return refuse(account, gatewaywire.RefusalMethodNotServed, "the gateway serves GET and HEAD alone")
++	// MUTANT: a write is decided as a read.
+ 	case !in.Has(account):
+ 		return refuse(account, gatewaywire.RefusalUnknownInstallation, "the App has no installation on "+account)
+ 	case d.Repositories != nil && len(d.Repositories) == 0:

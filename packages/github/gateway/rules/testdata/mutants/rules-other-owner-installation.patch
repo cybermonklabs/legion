@@ -1,0 +1,14 @@
+# rules-other-owner-installation: a read of a repository goes out on the installation of the path's owner, so a grant of one account reaches another account's private repositories.
+# must fail: TestAReadOfAnotherOwnersRepositoryStaysOnTheGrantsInstallation
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -96,6 +96,8 @@
+ 	case RouteGraphQL:
+ 		return allow(TokenScoped)
+ 	case RouteRepo:
++		// MUTANT: a read of a repository goes out on its owner's installation.
++		account = rt.Owner
+ 		if rt.Owner == account {
+ 			if d.Repositories == nil || inScope(d.Repositories, rt.Owner+"/"+rt.Repo) {
+ 				return allow(TokenInstallation)

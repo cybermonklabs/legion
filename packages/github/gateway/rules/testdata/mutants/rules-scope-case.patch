@@ -1,0 +1,15 @@
+# rules-scope-case: the owner and the name keep the path's case, so /repos/Acme/Widgets is out of the scope acme/widgets.
+# must fail: TestRepositoryScopeFoldsCase
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -93,7 +93,8 @@
+ 		if !repositoryName(segs[1]) || !repositoryName(segs[2]) {
+ 			return Route{}, refusePath("%q/%q is no repository name GitHub gives", segs[1], segs[2])
+ 		}
+-		rt.Kind, rt.Owner, rt.Repo = RouteRepo, asciiLower(segs[1]), asciiLower(segs[2])
++		// MUTANT: the owner and the name keep the path's case.
++		rt.Kind, rt.Owner, rt.Repo = RouteRepo, segs[1], segs[2]
+ 		rt.Template, rt.Immutable = repositoryRoute("/repos/{owner}/{repo}", segs[3:], query, rt.Read)
+ 	case segs[0] == "repositories" && len(segs) >= 2:
+ 		id, err := strconv.ParseInt(segs[1], 10, 64)

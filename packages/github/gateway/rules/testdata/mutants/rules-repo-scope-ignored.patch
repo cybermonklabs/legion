@@ -1,0 +1,15 @@
+# rules-repo-scope-ignored: a delegated read of the grant's account goes out on the installation's token whatever repository it names, so a grant of named repositories reads every private repository of its account.
+# must fail: TestADelegatedCallReadsOnlyRepositoriesItsGrantNames
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -97,7 +97,8 @@
+ 		return allow(TokenScoped)
+ 	case RouteRepo:
+ 		if rt.Owner == account {
+-			if d.Repositories == nil || inScope(d.Repositories, rt.Owner+"/"+rt.Repo) {
++			// MUTANT: a read of the grant's account is served whatever repository it names.
++			if d.Repositories == nil || len(d.Repositories) > 0 {
+ 				return allow(TokenInstallation)
+ 			}
+ 			return refuse(account, gatewaywire.RefusalRepositoryOutOfScope, "the grant names no repository "+rt.Owner+"/"+rt.Repo)

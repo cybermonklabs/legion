@@ -1,0 +1,15 @@
+# rules-unknown-installation-served: an account the App is not installed on is decided as any other, rather than refused.
+# must fail: TestAnAccountWithNoInstallationIsRefused
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -75,8 +75,7 @@
+ 		return refuse(account, gatewaywire.RefusalAppRoute, "an agent's grant never reaches the App's own routes")
+ 	case !rt.Read:
+ 		return refuse(account, gatewaywire.RefusalMethodNotServed, "the gateway serves GET and HEAD alone")
+-	case !in.Has(account):
+-		return refuse(account, gatewaywire.RefusalUnknownInstallation, "the App has no installation on "+account)
++	// MUTANT: an account the App is not installed on is decided as any other.
+ 	case d.Repositories != nil && len(d.Repositories) == 0:
+ 		// A token asked for no repository reaches every one, so a grant that names repositories,
+ 		// none of them this account's, reads nothing through it.

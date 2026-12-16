@@ -1,0 +1,16 @@
+# rules-permissionless-unmet: allows_permissionless_access is read as a permission the caller must hold.
+# must fail: TestPermissionlessAccessIsMetByAnyone
+
+--- a/packages/github/gateway/rules/accepted.go
++++ b/packages/github/gateway/rules/accepted.go
+@@ -67,9 +67,7 @@
+ 		}
+ 		met := true
+ 		for _, p := range alternative {
+-			if p.Name == permissionless && p.Level == "true" {
+-				continue
+-			}
++			// MUTANT: allows_permissionless_access is read as a permission the caller must hold.
+ 			if rank(p.Level) == 0 || rank(held[p.Name]) < rank(p.Level) {
+ 				met = false
+ 				break

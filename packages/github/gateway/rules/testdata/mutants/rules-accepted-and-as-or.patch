@@ -1,0 +1,23 @@
+# rules-accepted-and-as-or: one permission of an alternative is enough, not all of them.
+# must fail: TestAcceptedPermissionsAreAlternativesOfConjunctions
+
+--- a/packages/github/gateway/rules/accepted.go
++++ b/packages/github/gateway/rules/accepted.go
+@@ -65,13 +65,11 @@
+ 		if len(alternative) == 0 {
+ 			continue
+ 		}
+-		met := true
++		// MUTANT: one permission of an alternative is enough, not all of them.
++		met := false
+ 		for _, p := range alternative {
+-			if p.Name == permissionless && p.Level == "true" {
+-				continue
+-			}
+-			if rank(p.Level) == 0 || rank(held[p.Name]) < rank(p.Level) {
+-				met = false
++			if p.Name == permissionless && p.Level == "true" || rank(p.Level) != 0 && rank(held[p.Name]) >= rank(p.Level) {
++				met = true
+ 				break
+ 			}
+ 		}

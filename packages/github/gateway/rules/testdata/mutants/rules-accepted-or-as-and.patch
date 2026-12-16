@@ -1,0 +1,21 @@
+# rules-accepted-or-as-and: every alternative of the accepted permissions must be met, not one.
+# must fail: TestAcceptedPermissionsAreAlternativesOfConjunctions
+
+--- a/packages/github/gateway/rules/accepted.go
++++ b/packages/github/gateway/rules/accepted.go
+@@ -75,11 +75,12 @@
+ 				break
+ 			}
+ 		}
+-		if met {
+-			return true
++		// MUTANT: every alternative must be met, not one.
++		if !met {
++			return false
+ 		}
+ 	}
+-	return false
++	return len(a) > 0
+ }
+ 
+ // rank orders GitHub's permission levels; 0 is no level.

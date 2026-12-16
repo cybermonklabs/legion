@@ -1,0 +1,16 @@
+# rules-dot-segment: a dot segment passes, so a path can name one repository to the gateway and another to GitHub.
+# must fail: TestAPathWithADotSegmentIsRefused
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -147,9 +147,7 @@
+ 		if err != nil {
+ 			return nil, refusePath("%q does not unescape: %v", raw, err)
+ 		}
+-		if decoded == "." || decoded == ".." {
+-			return nil, refusePath("%q holds a dot segment", raw)
+-		}
++		// MUTANT: a dot segment passes.
+ 		for _, b := range []byte(decoded) {
+ 			if b < ' ' || b == 0x7f {
+ 				return nil, refusePath("%q holds a control character", raw)

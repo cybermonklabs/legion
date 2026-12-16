@@ -1,0 +1,15 @@
+# rules-contents-any-ref-immutable: contents at any ref count as unchanging, so a file read at a branch is kept forever.
+# must fail: TestContentsAreImmutableOnlyAtAFullSHA
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -214,7 +214,8 @@
+ 		full = fullSHA(vars["ref"])
+ 	case "contents/{path...}":
+ 		refs := query["ref"]
+-		full = len(refs) == 1 && fullSHA(refs[0])
++		// MUTANT: contents at any ref count as unchanging.
++		full = len(refs) > 0
+ 	case "git/blobs/{file_sha}", "git/trees/{tree_sha}", "git/commits/{commit_sha}", "git/tags/{tag_sha}":
+ 		for _, v := range vars {
+ 			full = fullSHA(v)

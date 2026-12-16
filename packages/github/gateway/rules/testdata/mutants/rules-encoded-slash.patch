@@ -1,0 +1,15 @@
+# rules-encoded-slash: an encoded slash passes, so GitHub and the gateway can read one path as two.
+# must fail: TestAPathWithAnEncodedSlashIsRefused
+
+--- a/packages/github/gateway/rules/route.go
++++ b/packages/github/gateway/rules/route.go
+@@ -135,7 +135,8 @@
+ 			return nil, refusePath("%q holds an empty segment", raw)
+ 		}
+ 		lower := strings.ToLower(part)
+-		if strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
++		// MUTANT: an encoded slash passes.
++		if strings.Contains(lower, "%5c") {
+ 			return nil, refusePath("%q holds an encoded slash or backslash", raw)
+ 		}
+ 		for _, b := range []byte(part) {

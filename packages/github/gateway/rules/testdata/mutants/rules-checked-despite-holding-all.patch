@@ -1,0 +1,15 @@
+# rules-checked-despite-holding-all: an answer is checked even for a caller that holds every permission the installation holds.
+# must fail: TestACallerHoldingEveryInstallationPermissionIsNotChecked
+
+--- a/packages/github/gateway/rules/authorize.go
++++ b/packages/github/gateway/rules/authorize.go
+@@ -87,7 +87,8 @@
+ 			Allow:         true,
+ 			Account:       account,
+ 			Token:         token,
+-			CheckAccepted: token == TokenInstallation && !holdsAll(d.Permissions, in.Permissions(account)),
++			// MUTANT: an answer is checked even for a caller that holds all the installation holds.
++			CheckAccepted: token == TokenInstallation,
+ 		}
+ 	}
+ 	switch rt.Kind {
