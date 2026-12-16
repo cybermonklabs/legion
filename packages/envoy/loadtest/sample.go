@@ -820,6 +820,9 @@ type stat struct {
 	N   int     `json:"n"`
 	P50 float64 `json:"p50"`
 	P90 float64 `json:"p90"`
+	// P95 is read by the document-write limits, which bound a delivery at p95 and at p99
+	// (INFRA-7176). A summary.json written before it holds none, and reads as zero.
+	P95 float64 `json:"p95"`
 	P99 float64 `json:"p99"`
 	Max float64 `json:"max"`
 }
@@ -838,7 +841,7 @@ func mkStat(xs []float64) stat {
 	}
 	ys := append([]float64(nil), xs...)
 	sort.Float64s(ys)
-	return stat{N: len(ys), P50: pct(ys, 50), P90: pct(ys, 90), P99: pct(ys, 99), Max: ys[len(ys)-1]}
+	return stat{N: len(ys), P50: pct(ys, 50), P90: pct(ys, 90), P95: pct(ys, 95), P99: pct(ys, 99), Max: ys[len(ys)-1]}
 }
 
 // resourcesSummary is the window's resource use. Cores are CPU-seconds per second.

@@ -30,6 +30,15 @@ func (instance *roomInstance) unlistUnstored(class *queuedClass) {
 	}
 }
 
+// markFailed records that this instance holds an update the store will never hold, before that
+// update leaves the list above: a socket's writer must let no frame carrying it out
+// (roomInstance.failed, awaitAppended). A nil instance is an update nothing listed.
+func (instance *roomInstance) markFailed() {
+	if instance != nil {
+		instance.failed.Store(true)
+	}
+}
+
 // unstoredUpdates is the instance's unstored updates as of now, in the order the room committed
 // them.
 func (instance *roomInstance) unstoredUpdates() []*queuedClass {

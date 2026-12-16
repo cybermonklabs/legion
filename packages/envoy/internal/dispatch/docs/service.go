@@ -79,6 +79,20 @@ const (
 	roomIdleTimeout = time.Minute
 )
 
+// The bounds the store hold keeps a document socket to (store_hold.go).
+const (
+	// documentStoreDeliveryLimit is how long a frame waits in a socket's outbox for the store to
+	// take the room's edits before the room's sockets are closed with the admission-revoked
+	// code. It is two times the bound on one server transaction (five seconds,
+	// dispatch://LINUX-2406), since a settlement can hold the room's persistence for one.
+	documentStoreDeliveryLimit = 10 * time.Second
+	// heldFrameBytes is the bytes of frames one socket's outbox may hold: ygo's own per-socket
+	// write queue (peerWriteQueueBytes), so the hold keeps no more of a socket than ygo may
+	// before it closes it. A frame that passes it closes the socket with the admission-revoked
+	// code.
+	heldFrameBytes = peerWriteQueueBytes
+)
+
 // DefaultSettle is the settle delay of a service whose Deps.Settle names none (zero or less): how
 // long a room's settlement waits after its last flushed edit (Deps.Settle).
 const DefaultSettle = 2 * time.Second
@@ -155,6 +169,17 @@ type Deps struct {
 	// or that the machine is slow to write, still goes out, where the second would end the socket
 	// with no close frame.
 	CloseFrameDeadline clock.Deadline
+	// StoreDeliveryLimit is how long a frame waits in a document socket's outbox for the store to
+	// take the room's edits before the room's sockets are closed (store_hold.go); zero, which
+	// every deployment leaves it, is documentStoreDeliveryLimit. Only a test sets another: one
+	// that shows what a store which never takes an edit does to the room's sockets, which would
+	// otherwise wait out the whole limit.
+	StoreDeliveryLimit time.Duration
+	// HeldFrameBytes is the bytes of frames one document socket's outbox may hold before the
+	// socket is closed (store_hold.go); zero, which every deployment leaves it, is
+	// heldFrameBytes. Only a test sets another: one that fills an outbox without sending the
+	// seventy megabytes the deployment's bound takes.
+	HeldFrameBytes int
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
 	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
 	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
@@ -695,6 +720,15 @@ type Service struct {
 	// the record the socket holds (holdDocumentSocket): the schema switch closes them all
 	// (CloseDocumentSockets), and each socket forgets its own as it ends.
 	documentSockets sync.Map
+	// roomSockets holds the writer of every document socket this process has admitted, keyed by
+	// that writer (holdRoomSocket): a store that will never hold an edit a room has relayed
+	// closes every socket of that room through it (cancelRoomSockets), and each socket forgets
+	// its own as its connection closes.
+	roomSockets sync.Map
+	// storeDeliveryLimit is Deps.StoreDeliveryLimit and heldFrameBytes Deps.HeldFrameBytes, each
+	// with its default applied (storeDeliveryBound, heldFrameBound).
+	storeDeliveryLimit time.Duration
+	heldFrameBytes     int
 	// schemaSwitches counts the schema switches this process has run (CloseDocumentSockets). A
 	// socket's admission reads it before it reads the document and again once the socket is
 	// held, so a switch between the two, whose close found nothing to close, closes the socket
@@ -1219,31 +1253,33 @@ func New(deps Deps) *Service {
 		persist = pg
 	}
 	service := &Service{
-		store:             deps.Store,
-		persistence:       persist,
-		processID:         processID,
-		events:            deps.Events,
-		identity:          deps.Identity,
-		origins:           deps.Origins,
-		settle:            settle,
-		markWait:          markWait,
-		now:               time.Now,
-		markTimer:         markTimerOn(deps.Clock),
-		timers:            make(map[uint64]clock.Timer),
-		unrecordedMarkTTL: unrecordedMarkTTL,
-		editNoticeQuiet:   editNoticeQuiet,
-		clock:             serviceClock,
-		excerptClock:      deps.Clock,
-		shutdownDrain:     deps.ShutdownDrainDeadline,
-		buildCommit:       deps.BuildCommit,
-		markingRule:       refs.BlockIndexMarkingRule,
-		blockIndexBound:   blockIndexBound,
-		reads:             newDocumentReads(readBudget),
-		roomCap:           roomCap,
-		connectionCap:     connectionCap,
-		maxPendingItems:   maxUpdateItems,
-		logger:            deps.Logger,
-		safeDeleteHooks:   deps.SafeDeleteHooks,
+		store:              deps.Store,
+		persistence:        persist,
+		processID:          processID,
+		events:             deps.Events,
+		identity:           deps.Identity,
+		origins:            deps.Origins,
+		settle:             settle,
+		markWait:           markWait,
+		now:                time.Now,
+		markTimer:          markTimerOn(deps.Clock),
+		timers:             make(map[uint64]clock.Timer),
+		unrecordedMarkTTL:  unrecordedMarkTTL,
+		editNoticeQuiet:    editNoticeQuiet,
+		clock:              serviceClock,
+		excerptClock:       deps.Clock,
+		shutdownDrain:      deps.ShutdownDrainDeadline,
+		buildCommit:        deps.BuildCommit,
+		markingRule:        refs.BlockIndexMarkingRule,
+		blockIndexBound:    blockIndexBound,
+		reads:              newDocumentReads(readBudget),
+		roomCap:            roomCap,
+		connectionCap:      connectionCap,
+		maxPendingItems:    maxUpdateItems,
+		logger:             deps.Logger,
+		safeDeleteHooks:    deps.SafeDeleteHooks,
+		storeDeliveryLimit: deps.StoreDeliveryLimit,
+		heldFrameBytes:     deps.HeldFrameBytes,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -1294,8 +1330,9 @@ func New(deps Deps) *Service {
 	// Once one commit of a room instance is reported not stored, each later answer of that
 	// instance is 0. The bytes a frame parks are outside the report (storeParked): their answer
 	// stays with ygo's AnswerParkedNotApplied, which is off, so ygo answers such a frame on the
-	// room's integrated commits alone. Only the answer waits: the room relays an update to its
-	// other peers as soon as it applies it.
+	// room's integrated commits alone. The answer is not the only thing that waits: the room
+	// relays an update to its other peers as soon as it applies it, and the socket's writer then
+	// holds that frame until the store holds the edit it carries (store_hold.go).
 	srv.AnswerOnceStored = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
@@ -1392,6 +1429,19 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 		return math.MaxInt64
 	}
 	return span
+}
+
+// storeDeliveryBound is how long a frame waits in a document socket's outbox for the store
+// (Deps.StoreDeliveryLimit, documentStoreDeliveryLimit for the zero value every deployment
+// leaves).
+func (s *Service) storeDeliveryBound() time.Duration {
+	return cmp.Or(s.storeDeliveryLimit, documentStoreDeliveryLimit)
+}
+
+// heldFrameBound is the bytes of frames one document socket's outbox may hold
+// (Deps.HeldFrameBytes, heldFrameBytes for the zero value every deployment leaves).
+func (s *Service) heldFrameBound() int {
+	return cmp.Or(s.heldFrameBytes, heldFrameBytes)
 }
 
 // RoomFigures is what the document rooms of one Service hold and what their work costs, as the
@@ -3942,16 +3992,24 @@ func (s *Service) failRoom(room string, cause error) {
 	s.failRoomLocked(room, state, cause)
 }
 
-// failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
-// (evictFailed), which closes the room's sockets. It logs the failure and its cause once,
-// whichever of its callers made it; some of them log a cause of their own first, as livewrite.go
-// and the settlement retry above do.
+// failRoomLocked fails room: it closes the room's sockets, drops the room's settlement and starts
+// the room's eviction (evictFailed). It logs the failure and its cause once, whichever of its
+// callers made it; some of them log a cause of their own first, as livewrite.go and the settlement
+// retry above do.
+//
+// The sockets are closed here, with the admission-revoked code, rather than left to the eviction:
+// a failed room holds updates the store will never hold, which its sockets must not receive
+// (store_hold.go), and the code tells the page to read the document again and reconnect, where
+// the eviction's own close reaches it as a dropped connection with no reason.
 func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return
 	}
 	s.log().Warn("dispatch: a document room failed", "room", room, "error", LoggedError(cause))
 	state.failed = cause
+	s.cancelRoomSockets(room, func(*connectionState) error {
+		return holdRevoked{reason: "the document room failed before its store took its edits"}
+	})
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone

@@ -610,7 +610,7 @@ func TestTablesRenderEditorsAndRoomsPerStep(t *testing.T) {
 		Editors: &editorsSummary{
 			Editors: 3, Docs: 2, SingleEditorDocs: []string{"LGA-0002"}, TargetPerS: 6, Sent: 1000, SentPerS: 5.6, Acknowledged: 990, Refused: 2,
 			NotSent: map[string]int{"disconnected": 4}, Connects: 3, ConnectFailures: map[string]int{"http 503": 2}, Closes: map[string]int{"1006": 1},
-			RelayMs: stat{N: 600, P50: 12, P99: 80}, Markers: 20, MarkersFound: 19, DurableMs: stat{N: 19, P50: 40, P99: 150},
+			RelayMs: stat{N: 600, P50: 12, P95: 60, P99: 80}, Markers: 20, MarkersFound: 19, DurableMs: stat{N: 19, P50: 40, P99: 150, Max: 400},
 		},
 		Rooms: &roomsSummary{
 			RoundTrips:  &roundTripsSummary{All: 9000, Room: 1750, RoomPerUpdate: &perUpdate},
@@ -634,7 +634,7 @@ func TestTablesRenderEditorsAndRoomsPerStep(t *testing.T) {
 	const notFoundCell = `not served by this build (http://127.0.0.1:16061/debug/vars: 404 404 page \| not found )`
 	for _, c := range []struct{ title, want string }{
 		{"Editors", "| old | - | - | - | - | - | - | - | - |\n"},
-		{"Editors", "| editors-1x | 3 on 2 (1) | 6.0 / 5.6 | 1,000 / 990 / 2 | 4 (disconnected 4) | 12 / 80 | 40 / 150 (19 / 20) | 3 / 2 (http 503 2) | 1006: 1 |\n"},
+		{"Editors", "| editors-1x | 3 on 2 (1) | 6.0 / 5.6 | 1,000 / 990 / 2 | 4 (disconnected 4) | 12 / 60 / 80 | 40 / 150 / 400 (19 / 20) | 3 / 2 (http 503 2) | 1006: 1 |\n"},
 		{"Editors", "| rest-only | - | - | - | - | - | - | - | - |\n"},
 		{"Editors", "Documents with one editor, which have no relay latency: editors-1x: LGA-0002."},
 		{"Document rooms", "| old | - | - | - | - | - | - | - | - | - |\n"},

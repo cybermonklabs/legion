@@ -80,6 +80,12 @@ type roomInstance struct {
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
+	// failed is set once this instance has dropped an update the store will never hold: one a
+	// failed room dropped, one the append gate refused, or one whose writer discarded the
+	// transaction that was to store it. A socket's writer reads it before it lets a frame of the
+	// document out, since such an update left the list above as an appended one does
+	// (awaitAppended).
+	failed atomic.Bool
 }
 
 // roomLoad is one room load's record of the durable history behind the room it loads, kept from

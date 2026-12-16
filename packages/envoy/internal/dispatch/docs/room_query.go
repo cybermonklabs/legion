@@ -563,20 +563,41 @@ func (s *Service) unstoredShare(room string, live *crdt.Doc) ([]byte, error) {
 // was appended, or dropped with a room that failed (StoreUpdateStored). It looks every
 // roomFlushPoll until ctx ends.
 func awaitStored(ctx context.Context, instance *roomInstance, classes []*queuedClass) error {
+	_, err := awaitAppended(ctx, instance, classes)
+	return err
+}
+
+// awaitAppended is awaitStored with the answer awaitStored leaves out: whether the store holds
+// the classes once they have left the list. A class leaves it when its append has returned,
+// stored or dropped, and the mark the appending transaction set under the document's lock
+// (queuedClass.stored) tells the two apart; an instance that dropped an update the store will
+// never hold answers false whatever the marks say (roomInstance.failed). The socket's writer asks
+// it before it lets a frame of the document out (store_hold.go), where an update that was dropped
+// rather than appended is an edit no page may read.
+func awaitAppended(ctx context.Context, instance *roomInstance, classes []*queuedClass) (appended bool, err error) {
 	if instance == nil || len(classes) == 0 {
-		return nil
+		return true, nil
 	}
 	ticker := time.NewTicker(roomFlushPoll)
 	defer ticker.Stop()
 	for {
 		listed := instance.unstoredUpdates()
 		if !slices.ContainsFunc(classes, func(class *queuedClass) bool { return slices.Contains(listed, class) }) {
-			return nil
+			return !instance.failed.Load() && everyClassStored(classes), nil
 		}
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 	}
+}
+
+func everyClassStored(classes []*queuedClass) bool {
+	for _, class := range classes {
+		if !class.stored.Load() {
+			return false
+		}
+	}
+	return true
 }

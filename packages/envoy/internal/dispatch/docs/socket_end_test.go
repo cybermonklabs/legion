@@ -9,21 +9,40 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// wireConn is a connection whose writes land on wire, in order.
+// wireConn is a connection whose writes land on wire, in order. The socket's writer writes it
+// from a goroutine of its own, so every read of the wire takes the lock.
 type wireConn struct {
 	net.Conn
+	mu   *sync.Mutex
 	wire *bytes.Buffer
 }
 
-func (c wireConn) Write(p []byte) (int, error) { return c.wire.Write(p) }
+func (c wireConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wire.Write(p)
+}
+
+func (c wireConn) SetWriteDeadline(time.Time) error { return nil }
+
+func (c wireConn) Close() error { return nil }
+
+func (c wireConn) read() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return bytes.Clone(c.wire.Bytes())
+}
 
 // opaqueContext is a context the standard library cannot see into: it hides every value, so a
 // child of it learns of its end only from a goroutine of its own (context.WithCancelCause), not in
@@ -32,11 +51,12 @@ type opaqueContext struct{ context.Context }
 
 func (opaqueContext) Value(any) any { return nil }
 
-// An end finishes only the payload of a frame whose header was already admitted, then permits
-// a close. A header still split at the end and any later continuation are undecided frames and
-// are dropped whole. Every write is acknowledged in full. Own-context revocation and cancellation
-// through an opaque request context obey the same rule; without an end every byte goes through.
-func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testing.T) {
+// After the end the connection lets out a close frame and nothing else: the socket's writer
+// decides each whole frame as it writes it (storeHold.send), so a frame whose bytes began before
+// the end but which completes after it is dropped whole rather than finished. Own-context
+// revocation and cancellation through an opaque request context obey the same rule; without an
+// end every frame goes out, in the order ygo wrote it.
+func TestAnEndedSocketsConnectionLetsOutOnlyTheCloseFrame(t *testing.T) {
 	t.Parallel()
 	// The captured split of gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4's WriteMessage
 	// (go.mod replace) for one room update to a revoked slow page: two connection Writes recorded by
@@ -60,25 +80,29 @@ func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testi
 	before := serverFrame(gws.BinaryMessage, []byte("a frame before the end"))
 	opening := serverFrame(gws.BinaryMessage, []byte("a non-final frame admitted before the end"))
 	opening[0] &^= finalFrame
-	continuation := serverFrame(continuationFrame, []byte("a continuation decided after the end"))
+	continuation := serverFrame(continuationFrame, []byte("a continuation written after the end"))
 	update := serverFrame(gws.BinaryMessage, []byte("a room update after the end"))
 	ping := serverFrame(gws.PingMessage, nil)
 	closing := serverFrame(gws.CloseMessage, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
 	for _, row := range []struct {
 		name, assertion string
-		before, after   [][]byte
-		admitted        []byte
-		framesBefore    int
+		// written are the writes made while the socket is live, each one waited for on the wire,
+		// and after them the writes made once it has ended.
+		written, after [][]byte
+		// admitted is what the frames of written put on the wire.
+		admitted []byte
+		// framesBefore is how many frames went out before the end.
+		framesBefore int
 	}{
-		{"a complete header and initial payload before the end, the remaining payload after it",
-			"a frame admitted before the end did not finish unchanged",
-			[][]byte{first}, [][]byte{rest}, captured, 2},
-		{"the end between two pieces of a header (a separate boundary, not gorilla's production split)",
+		{"a frame gorilla split across two writes, the end between them",
+			"a frame whose last byte came after the end reached the wire",
+			nil, [][]byte{first, rest}, nil, 1},
+		{"the end between two pieces of a header",
 			"a header undecided at the end reached the wire",
-			[][]byte{captured[:5]}, [][]byte{captured[5:]}, nil, 1},
-		{"a continuation after an admitted non-final frame",
-			"a continuation decided after the end reached the wire",
-			[][]byte{opening}, nil, opening, 2},
+			nil, [][]byte{captured[:5], captured[5:]}, nil, 1},
+		{"a continuation after a non-final frame written before the end",
+			"a continuation written after the end reached the wire",
+			[][]byte{opening}, [][]byte{continuation}, opening, 2},
 	} {
 		for _, cause := range []struct {
 			name string
@@ -89,25 +113,47 @@ func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testi
 			{"no end (control)", nil},
 		} {
 			t.Run(row.name+"/"+cause.name, func(t *testing.T) {
+				t.Parallel()
 				var wire bytes.Buffer
+				var mu sync.Mutex
 				base, endRequest := context.WithCancelCause(context.Background())
 				testcleanup.Add(t, func() { endRequest(nil) })
 				request := opaqueContext{base}
 				own, endOwn := context.WithCancelCause(request)
 				testcleanup.Add(t, func() { endOwn(nil) })
 				end := newSocketEnd(own, request)
-				conn := &socketEndConn{Conn: wireConn{wire: &wire}, end: end}
+				connection := wireConn{mu: &mu, wire: &wire}
+				hold := newStoreHold(nil, limitRoom, nil, end, connection)
+				conn := &socketEndConn{Conn: connection, end: end, hold: hold}
+				testcleanup.Add(t, hold.stopWriting)
 				write := func(p []byte) {
 					t.Helper()
 					if n, err := conn.Write(p); n != len(p) || err != nil {
 						t.Fatalf("a write of %d bytes answered %d, %v; want every byte written", len(p), n, err)
 					}
 				}
+				// Each write before the end is waited for on the wire, so what the end decides is
+				// decided by the order of the two and not by how fast the writer ran.
+				awaitWire := func(want []byte) {
+					t.Helper()
+					testwait.Until(t, fmt.Sprintf("the socket's writer to put %d bytes on the wire", len(want)), func() (string, bool) {
+						got := connection.read()
+						return fmt.Sprintf("%d bytes", len(got)), bytes.Equal(got, want)
+					})
+				}
+				live := bytes.Clone(upgrade)
 				write(upgrade)
+				awaitWire(live)
 				write(before[:1])
 				write(before[1:])
-				for _, part := range row.before {
+				live = append(live, before...)
+				awaitWire(live)
+				for _, part := range row.written {
 					write(part)
+				}
+				if len(row.written) > 0 {
+					live = append(live, row.admitted...)
+					awaitWire(live)
 				}
 				if end.refusesMessage() {
 					t.Fatal("the connection refuses the page's messages before the end")
@@ -115,36 +161,42 @@ func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testi
 				if cause.end != nil {
 					cause.end(endOwn, endRequest)
 				}
+				// With no end every frame goes out, and each is waited for before the next is
+				// written: a close frame goes out ahead of whatever is still queued, so a close
+				// written behind frames the writer has not reached yet would drop them.
 				for _, part := range row.after {
 					write(part)
 				}
-				write(continuation)
+				if cause.end == nil && len(row.after) > 0 {
+					live = append(live, bytes.Join(row.after, nil)...)
+					awaitWire(live)
+				}
 				write(update[:3])
 				write(update[3:])
-				write(ping)
-				write(closing)
-				var want []byte
 				if cause.end == nil {
-					parts := append([][]byte{upgrade, before}, row.before...)
-					parts = append(parts, row.after...)
-					parts = append(parts, continuation, update, ping, closing)
-					want = bytes.Join(parts, nil)
-				} else {
-					want = bytes.Join([][]byte{upgrade, before, row.admitted, closing}, nil)
+					live = append(live, update...)
+					awaitWire(live)
 				}
-				if !bytes.Equal(wire.Bytes(), want) {
-					t.Fatalf("%s: the connection let out %d bytes, want %d: %s", row.assertion, wire.Len(), len(want), describeWire(wire.Bytes(), want))
+				write(ping)
+				if cause.end == nil {
+					live = append(live, ping...)
+					awaitWire(live)
+				}
+				write(closing)
+				// The close frame is the last thing ygo writes and goes out ahead of whatever is
+				// still queued, so a wire holding it holds everything that was ever going out.
+				want := bytes.Join([][]byte{live, closing}, nil)
+				awaitWire(want)
+				if got := connection.read(); !bytes.Equal(got, want) {
+					t.Fatalf("%s: the connection let out %d bytes, want %d: %s", row.assertion, len(got), len(want), describeWire(got, want))
 				}
 				frames, ended := end.framesWrittenBeforeEnd()
-				wantFrames, wantAdmitted := 0, 6
+				wantFrames := 0
 				if cause.end != nil {
-					wantFrames, wantAdmitted = row.framesBefore, row.framesBefore+1
+					wantFrames = row.framesBefore
 				}
-				end.mu.Lock()
-				admitted := end.frames
-				end.mu.Unlock()
-				if ended != (cause.end != nil) || frames != wantFrames || admitted != wantAdmitted {
-					t.Fatalf("framesWrittenBeforeEnd = %d, %t and admitted frames = %d; want %d, %t and %d", frames, ended, admitted, wantFrames, cause.end != nil, wantAdmitted)
+				if ended != (cause.end != nil) || frames != wantFrames {
+					t.Fatalf("framesWrittenBeforeEnd = %d, %t; want %d, %t", frames, ended, wantFrames, cause.end != nil)
 				}
 				if refuses := end.refusesMessage(); refuses != ended {
 					t.Fatalf("after the writes the connection refuses the page's messages = %t, want %t", refuses, ended)

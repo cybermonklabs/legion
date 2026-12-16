@@ -37,7 +37,6 @@ import (
 // (awareness_limit.go), as ygo's provider/websocket/server.go:106-120 numbers them: a sync frame,
 // the room's acknowledgement of an update a browser sent, and the liveness pair.
 const (
-	hocuspocusSync       = 0
 	hocuspocusSyncStatus = 8
 	hocuspocusPing       = 9
 	hocuspocusPong       = 10

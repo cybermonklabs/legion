@@ -405,9 +405,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
-	// frames (awareness_limit.go), and the socket's end is kept on the same connection, in both
-	// directions (socket_end.go).
-	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}, r.WithContext(ctx))
+	// frames (awareness_limit.go), the socket's end is kept on the same connection, in both
+	// directions (socket_end.go), and its writer holds each frame of the document until the
+	// store holds what that frame carries (store_hold.go).
+	s.srv.ServeHTTP(&awarenessLimitWriter{
+		ResponseWriter: w,
+		room:           room,
+		logger:         s.logger,
+		end:            connection.admission.end,
+		service:        s,
+		connection:     connection,
+	}, r.WithContext(ctx))
 }
 
 // refuseRetired refuses a socket to room 409 DOCUMENT_RETIRED while the document is retired

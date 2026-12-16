@@ -372,6 +372,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	// room's slots (failRoomLocked, purgeSuppressedPersistence), so an update whose repair's slot
 	// the failure let go finds no slot and finds the room failed.
 	if discarded || a.service.roomFailed(room) {
+		class.instance.markFailed()
 		return false, nil
 	}
 	if class.stored.Load() || (taken && !found) {
@@ -451,11 +452,13 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	return class.stored.Load(), nil
 }
 
-// appendFailed answers err, a failed append of room's updates made in instance: a refusal for a
-// closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, a
-// refusal for a deleted document (ErrDocumentDeleted) calls refuseDeletedDocumentAppend and returns
-// nil, and any other error fails the room and is returned.
+// appendFailed answers err, a failed append of room's updates made in instance, whose update the
+// store will never hold (roomInstance.markFailed): a refusal for a closed issue (ErrIssueClosed)
+// calls refuseClosedIssueAppend for instance and returns nil, a refusal for a deleted document
+// (ErrDocumentDeleted) calls refuseDeletedDocumentAppend and returns nil, and any other error
+// fails the room and is returned.
 func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
+	instance.markFailed()
 	if errors.Is(err, ErrIssueClosed) {
 		s.refuseClosedIssueAppend(room, instance)
 		return nil
@@ -1172,8 +1175,12 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		// no durable writer of the room stores it again, and it is no work the room's state
 		// waits on. It is queued all the same, so the room's persistence, which ygo hands it as
 		// any other update, finds it stored when it falls outside its suppression slot
-		// (consumeSuppressedPersistence).
-		s.queueUpdateClass(room, logged.Update, class, true)
+		// (consumeSuppressedPersistence), and it is listed among the room's unstored updates
+		// until that call returns, which is after its writer's transaction has ended: the room
+		// holds the repair before the store does, so no socket may be sent a frame carrying it
+		// until that transaction has committed (store_hold.go).
+		class.instance = instance
+		instance.listUnstored(s.queueUpdateClass(room, logged.Update, class, true))
 		return false, false, false
 	}
 	var attributed map[string]model.Actor

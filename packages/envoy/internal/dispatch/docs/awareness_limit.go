@@ -129,6 +129,12 @@ type awarenessLimitWriter struct {
 	room   string
 	logger *slog.Logger
 	end    *socketEnd
+	// service and connection are the service serving the socket and the socket's own state,
+	// which its writer holds the room's frames by (storeHold). The awareness filter's own test
+	// builds a writer with neither, and such a connection holds nothing: it has no room whose
+	// store a frame could wait for.
+	service    *Service
+	connection *connectionState
 }
 
 func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -136,7 +142,11 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	conn = &socketEndConn{Conn: conn, end: w.end}
+	hold := newStoreHold(w.service, w.room, w.connection, w.end, conn)
+	if w.service != nil {
+		hold.release = w.service.holdRoomSocket(hold)
+	}
+	conn = &socketEndConn{Conn: conn, end: w.end, hold: hold}
 	// What the HTTP server read past the request and has not handed on - a client that sent a
 	// frame without waiting for the upgrade's answer - is the socket's first bytes, and the
 	// reset below drops the buffer holding them. So the filter is given them to read first.

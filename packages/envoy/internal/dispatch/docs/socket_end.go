@@ -1,10 +1,10 @@
 package docs
 
 import (
-	"bytes"
 	"context"
 	"net"
 	"sync"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 )
@@ -33,23 +33,17 @@ import (
 // that hides values can learn of cancellation only from a goroutine; reading the request's
 // context directly avoids that delay between the request and the socket's own context.
 
-// socketEnd is one document socket's end, as its connection keeps it: once own or request has
-// ended, the connection lets out only the rest of a frame whose header it admitted before the end
-// and a close frame, and ygo applies no message the page completes from then on, whenever it began.
+// socketEnd is one document socket's end, as its writer keeps it: once own or request has ended,
+// the connection lets out only a close frame, and ygo applies no message the page completes from
+// then on, whenever it began.
 //
-// Writes: it reads the frames ygo writes, whole or split over writes, and decides each as its
-// header completes. Before the end every frame goes out. After it, a frame decided then goes out
-// only if it is a close frame; the payload of a frame admitted before the end still goes out to
-// its last byte, since gorilla serialises each whole frame against WriteControl and the close
-// follows that frame. gorilla does not hold a fragmented message together against a close, and
-// pinned ygo writes each data message with WriteMessage as one frame, whose header and first
-// payload bytes can reach the connection in one write and the rest of its payload in another.
-// Every other frame decided after the end - a room update, an awareness message, a sync answer,
-// a continuation of a non-final frame admitted before it, a ping - is dropped whole, header and
-// payload, and the write that carried it is answered as written, so gorilla and ygo go on to the
-// close as they would have. The connection's first write is the upgrade's 101 answer, which the
-// upgrader makes in one write before any frame (processHeaderConn reads the same), and goes out
-// as it is.
+// Writes: the socket's writer asks it for each whole frame as it writes that frame (storeHold,
+// store_hold.go), not as ygo queues it. Before the end every frame goes out. After it, only a
+// close frame does, and every other frame still queued - a room update, an awareness message, a
+// sync answer, a ping - is dropped whole and never reaches the connection. The write that carried
+// such a frame was answered as written when ygo made it, so gorilla and ygo go on to the close as
+// they would have. The connection's first write is the upgrade's 101 answer, which the upgrader
+// makes in one write before any frame (processHeaderConn reads the same), and goes out as it is.
 //
 // Reads: the awareness filter asks it twice for each message the page sends (refusesMessage).
 // It asks as each data frame arrives that could begin a message of gorilla's, whatever message the
@@ -66,24 +60,12 @@ type socketEnd struct {
 	mu           sync.Mutex
 	// ended is set by the first decision that finds either context ended.
 	ended bool
-	// upgraded is set once the upgrade's answer has gone out; every byte after it is a frame.
-	upgraded bool
-	// header is the header of the frame being read, as far as the writes have carried it; its
-	// bytes wait until it is whole and decided.
-	header []byte
-	// left is how many payload bytes of the frame in hand are still to come, and passing whether
-	// they go out.
-	left    int64
-	passing bool
 	// frames counts the frames that went out, and framesBeforeEnd is that count when the end was
 	// first seen: every frame counted before it was decided before the cancel, and every frame
 	// after it is the end's to answer for, so a test reads that boundary here rather than off a
 	// clock (framesWrittenBeforeEnd).
 	frames          int
 	framesBeforeEnd int
-	// parts is decide's answer, reused from one write to the next: a connection takes one write
-	// at a time (socketEndConn), which clears it once it is done with it.
-	parts [][]byte
 }
 
 // newSocketEnd is the end of the socket served on own, a child of request.
@@ -120,60 +102,18 @@ func (e *socketEnd) refusesMessage() bool {
 	return e.ended
 }
 
-// decide reads p, the next bytes ygo's connection writes, and returns what of them goes out:
-// whole when every byte of p goes out as it is, else the parts that do, in order, which may
-// start with header bytes an earlier write left waiting.
-func (e *socketEnd) decide(p []byte) ([][]byte, bool) {
+// admitFrame decides the frame whose first byte is first, as the socket's writer writes it, and
+// counts the frame it admits. A frame it refuses is dropped whole: it never reaches the
+// connection.
+func (e *socketEnd) admitFrame(first byte) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.upgraded {
-		e.upgraded = true
-		return nil, true
-	}
 	e.noteEnd()
-	e.parts = e.parts[:0]
-	whole := len(e.header) == 0
-	// headerAt is where in p the header being read began, or -1 when an earlier write began it.
-	headerAt := -1
-	for i := 0; i < len(p); {
-		if e.left > 0 {
-			n := int(min(int64(len(p)-i), e.left))
-			if e.passing {
-				e.parts = append(e.parts, p[i:i+n])
-			} else {
-				whole = false
-			}
-			e.left -= int64(n)
-			i += n
-			continue
-		}
-		if len(e.header) == 0 {
-			headerAt = i
-		}
-		n := min(frameHeaderLength(e.header)-len(e.header), len(p)-i)
-		e.header = append(e.header, p[i:i+n]...)
-		i += n
-		if len(e.header) < frameHeaderLength(e.header) {
-			continue
-		}
-		e.passing = e.admits(e.header[0])
-		if !e.passing {
-			whole = false
-		} else {
-			e.frames++
-			if headerAt >= 0 {
-				e.parts = append(e.parts, p[headerAt:i])
-			} else {
-				e.parts = append(e.parts, bytes.Clone(e.header))
-			}
-		}
-		e.left = max(framePayloadLength(e.header), 0)
-		e.header, headerAt = e.header[:0], -1
+	if !e.admits(first) {
+		return false
 	}
-	if len(e.header) > 0 {
-		whole = false
-	}
-	return e.parts, whole
+	e.frames++
+	return true
 }
 
 // admits decides the frame whose header begins with first: every frame before the end, and after
@@ -182,27 +122,45 @@ func (e *socketEnd) admits(first byte) bool {
 	return !e.ended || first&0x0f == gws.CloseMessage
 }
 
-// socketEndConn is a document socket's connection under ygo's writes: each write puts on the
-// connection underneath what end lets out of it. ygo writes from one goroutine at a time and
-// gorilla serialises that writer against WriteControl, so the frames arrive here in the order
-// they go out.
+// socketEndConn is a document socket's connection under ygo's writes: every write but the
+// upgrade's answer goes to the socket's outbox, which its one writer takes the frames from once
+// the store holds what each can carry (store_hold.go). ygo writes from one goroutine at a time
+// and gorilla serialises that writer against WriteControl, so the frames arrive here in the
+// order they go out.
 type socketEndConn struct {
 	net.Conn
-	end *socketEnd
+	end  *socketEnd
+	hold *storeHold
 }
 
 func (c *socketEndConn) Write(p []byte) (int, error) {
-	parts, whole := c.end.decide(p)
-	// The parts are the caller's bytes; none is kept past this write.
-	defer clear(parts)
-	if whole {
+	if c.hold == nil || c.hold.takeUpgrade() {
 		return c.Conn.Write(p)
 	}
-	if len(parts) > 0 {
-		buffers := net.Buffers(parts)
-		if _, err := buffers.WriteTo(c.Conn); err != nil {
-			return 0, err
-		}
+	if err := c.hold.write(p); err != nil {
+		return 0, err
 	}
 	return len(p), nil
+}
+
+// SetWriteDeadline keeps the deadline ygo set and does not reach the connection: ygo arms it
+// before a write this connection only queues, and the socket's writer arms each write of its own
+// (storeHold.send).
+func (c *socketEndConn) SetWriteDeadline(t time.Time) error {
+	if c.hold == nil {
+		return c.Conn.SetWriteDeadline(t)
+	}
+	c.hold.noteDeadline(t)
+	return nil
+}
+
+// Close stops the socket's writer, drops what it held and closes the connection underneath; it
+// returns once that writer has exited, so nothing of the document reaches the connection after
+// it. This covers ygo's forced close, which closes the connection with no close frame
+// (peer.closeConn): nothing queued before it is written after it.
+func (c *socketEndConn) Close() error {
+	if c.hold != nil {
+		c.hold.stopWriting()
+	}
+	return c.Conn.Close()
 }
