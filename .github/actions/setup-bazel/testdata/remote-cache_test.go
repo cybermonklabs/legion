@@ -839,11 +839,19 @@ func running(t *testing.T) (int, string) {
 	return cmd.Process.Pid, fields[19]
 }
 
+// bazelRemoteLog matches a line of bazel-remote's own log, which the drain reads and never prints:
+// it prints counts.
+var bazelRemoteLog = regexp.MustCompile(`S3 (UPLOAD|DOWNLOAD) |GRPC `)
+
 func drain(t *testing.T, env map[string]string) (string, int, time.Duration) {
 	t.Helper()
 	began := time.Now()
 	out, code := command(t, env, nil, "drain")
-	return out, code, time.Since(began)
+	took := time.Since(began)
+	if bazelRemoteLog.MatchString(out) {
+		t.Errorf("the drain printed a line of bazel-remote's log, where it prints counts only: %q", out)
+	}
+	return out, code, took
 }
 
 // Every accepted upload has its S3 line, so the drain ends at once though bazel-remote still runs.
