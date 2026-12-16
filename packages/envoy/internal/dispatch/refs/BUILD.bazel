@@ -30,6 +30,7 @@ go_library(
         "item_blocks.go",
         "pending.go",
         "prefix.go",
+        "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",
         "reasoning_nodes.go",
@@ -155,6 +156,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = [
         "external",
+        "native-envoy-go",
         "requires-network",
     ],  # keep
     deps = [

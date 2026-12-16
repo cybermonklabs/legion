@@ -3,12 +3,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
+  ARTIFACT_REMOVED_MARKED_FIELD,
+  ArtifactRemovedEventPayloadSchema,
   AskAnsweredEventPayloadSchema,
   AskApprovalApprovedSchema,
   AskApprovalSchema,
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
@@ -57,6 +60,7 @@ const PAYLOAD_TYPES = [
   "CarriedBodyPayload",
   "CheckResultEventPayload",
   "CheckResultRetractedEventPayload",
+  "CheckStateChangedEventPayload",
   "ChildEventPayload",
   "ChildStatusEventPayload",
   "CommentDeliveryEventPayload",
@@ -65,6 +69,7 @@ const PAYLOAD_TYPES = [
   "DeployRecordedEventPayload",
   "DispatchServerStartedPayload",
   "DocumentRetiredEventPayload",
+  "GitHubRepositoryInvalidatedPayload",
   "HandoffRecordedPayload",
   "IssueClaimEventPayload",
   "IssueDeployedEventPayload",
@@ -237,6 +242,55 @@ describe("every event payload is z.output of its own schema", () => {
   });
 });
 
+/** The bytes Go writes for a `check.state_changed` event: Go's
+ *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
+ *  from the payload's struct. So the schema is held to what the struct writes, in each of the
+ *  payload's two forms: the state of one check at one head, and a head's set of checks with no
+ *  check of its own. */
+describe("check.state_changed as Go writes it", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join(SOURCE, "..", "fixtures", "dispatch-events", "check-state-changed.json"),
+      "utf8"
+    )
+  ) as { type: string; check_form: unknown; set_form: unknown };
+
+  test("the event Go names is the union's member that carries this payload", () => {
+    expect(dispatchEventUnion()).toContain(
+      `readonly type: "${fixture.type}"; readonly payload: CheckStateChangedEventPayload;`
+    );
+  });
+
+  for (const form of ["check_form", "set_form"] as const) {
+    test(`the schema reads the ${form} as Go wrote it`, () => {
+      const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(fixture[form]);
+      expect(parsed).toEqual(fixture[form]);
+    });
+  }
+
+  test("the schema refuses a state outside yes, no and unknown", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, state: "pass" }).success
+    ).toBe(false);
+  });
+
+  test("the schema reads each CI case of the two lists, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    for (const ciCase of ["", "success", "failure", "job_recorded", "not_completed", "absent"]) {
+      expect(
+        CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, ci_case: ciCase }).success
+      ).toBe(true);
+    }
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({
+        ...checkForm,
+        ci_case: "a_case_no_dispatch_writes",
+      }).success
+    ).toBe(false);
+  });
+});
+
 /**
  * The bus reading of an ask payload as a client already deployed reads it: `AskEventPayloadSchema`
  * as `8fe201bce327:packages/contracts/src/dispatch-api-asks.ts` defined it before an answer
@@ -361,6 +415,31 @@ describe("a client already deployed reads an answered event that names its parti
     expect(read.data).not.toHaveProperty("named_targets");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
   });
+});
+
+test("an artifact.removed payload reads with and without the marked member", () => {
+  // A delete that marks a written document deleted writes `marked: true` into its artifact.removed
+  // payload, and the removal of an untouched document writes no such member. The strict payload
+  // schema reads both, so a client released before the marking delete reads that delete's event;
+  // a marked member that is no boolean is refused.
+  const fixtures = JSON.parse(
+    readFileSync(
+      path.join(SOURCE, "..", "fixtures", "approval-readers", "v1-artifact.json"),
+      "utf8"
+    )
+  ) as Record<string, unknown>;
+  const removal = { artifact: fixtures.own };
+  const marked = { ...removal, [ARTIFACT_REMOVED_MARKED_FIELD]: true };
+  expect(ArtifactRemovedEventPayloadSchema.safeParse(removal).error).toBeUndefined();
+  expect(ArtifactRemovedEventPayloadSchema.safeParse(marked).error).toBeUndefined();
+  expect(ArtifactRemovedEventPayloadSchema.parse(marked).marked).toBe(true);
+  expect(ArtifactRemovedEventPayloadSchema.parse(removal)).not.toHaveProperty("marked");
+  expect(
+    ArtifactRemovedEventPayloadSchema.safeParse({
+      ...removal,
+      [ARTIFACT_REMOVED_MARKED_FIELD]: "yes",
+    }).success
+  ).toBe(false);
 });
 
 test("the project event schema reads both rank orders and accepts older events", () => {

@@ -455,16 +455,22 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
 // and the request identity main builds for boot (requestIdentityFor) filled in, so a request
 // carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
-// document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// case's requests record people (dev sign-in, a pool sign-in, header identity). The signing key
+// is testSigningKey and the session store holds every session at generation 0 (currentSessions)
+// unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
+// case that gives no document service (built.Docs) gets one over the router's store, event broker,
+// identity and server URL, which is shut down once t ends.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
-	built.SigningKey = testSigningKey
+	if built.SigningKey.Empty() {
+		built.SigningKey = testSigningKey
+	}
 	if built.People == nil {
 		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
 	}
-	built.Sessions = currentSessions{}
+	if built.Sessions == nil {
+		built.Sessions = currentSessions{}
+	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
@@ -905,19 +911,18 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's nine values, each duration and count of
+// (newDocumentService, through documentDeps): boot's seven values, each duration and count of
 // them distinct and each flag set, are each found on the dependencies the service is built from.
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
-		SettleDelay:             11 * time.Second,
-		MarkWait:                12 * time.Second,
-		UnrecordedMarkTTL:       13 * time.Second,
-		EditNoticeQuiet:         14 * time.Second,
-		MaxLiveRooms:            15,
-		MaxDocConnections:       16,
-		TestHooksEnabled:        true,
-		TaskProgressMaintenance: 17 * time.Second,
+		SettleDelay:       11 * time.Second,
+		MarkWait:          12 * time.Second,
+		UnrecordedMarkTTL: 13 * time.Second,
+		EditNoticeQuiet:   14 * time.Second,
+		MaxLiveRooms:      15,
+		MaxDocConnections: 16,
+		TestHooksEnabled:  true,
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -931,7 +936,6 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
 		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
-		{"TaskProgressMaintenance", got.TaskProgressMaintenance, boot.TaskProgressMaintenance},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)

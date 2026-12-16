@@ -1,0 +1,75 @@
+{
+  "repo": "acme/widgets",
+  "day": "2026-12-09",
+  "events": [
+    {
+      "number": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "action": "add",
+      "reason": "",
+      "at": "2026-12-09T01:00:00Z"
+    },
+    {
+      "number": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "action": "remove",
+      "reason": "MANUAL",
+      "at": "2026-12-09T01:01:00Z"
+    }
+  ],
+  "journal": [
+    {
+      "number": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "action": "enqueue",
+      "reason": "",
+      "at": "2026-12-09T00:59:00Z",
+      "confirmed_at": "2026-12-09T01:00:01Z"
+    },
+    {
+      "number": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "action": "dequeue",
+      "reason": "",
+      "at": "2026-12-09T01:00:00Z",
+      "confirmed_at": "2026-12-09T01:01:01Z"
+    }
+  ],
+  "ruleset": {
+    "id": 12331919,
+    "rules": [
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "pr-title"
+            },
+            {
+              "context": "legion-verdict"
+            },
+            {
+              "context": "merge-bot"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "queue_reads": [
+    {
+      "read_at": "2026-12-09T01:00:30Z",
+      "groups": [
+        {
+          "group_sha": "9a37e1f1d8f7749a98577071132b136c59617362",
+          "entries": [
+            {
+              "number": 1,
+              "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -20,11 +20,11 @@ import (
 func TestAReenteredChildKeepsItsOwnPriority(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 	parent := "LEGION-208"
 	child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
 		Title: "LEGION-209", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1, Priority: record.P1}
-	seedIssue(t, pool, child)
+	seedAt(t, pool, child, phase.Implementing)
 	child.Status = "todo"
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -39,6 +39,7 @@ func TestAnAdoptedTodoMemberKeepsItsOwnPriority(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, root, phase.Implementing)
 	queued := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
 		Title: "queued", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Priority: record.P2}
 	seedIssue(t, pool, queued)
@@ -65,11 +66,11 @@ func TestTheDaemonBuiltFactsKeepAnInheritedPriority(t *testing.T) {
 	t.Run("a re-entered child", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		stepRoot(t, pool, phase.Implementing)
+		seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 		parent := "LEGION-208"
 		child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
 			Title: "LEGION-209", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1, Resolved: inherited}
-		seedIssue(t, pool, child)
+		seedAt(t, pool, child, phase.Implementing)
 		child.Status = "todo"
 		engine := stepEngine(nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -83,6 +84,7 @@ func TestTheDaemonBuiltFactsKeepAnInheritedPriority(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Implementing)
+		seedAt(t, pool, root, phase.Implementing)
 		queued := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
 			Title: "queued", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Resolved: inherited}
 		seedIssue(t, pool, queued)

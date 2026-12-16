@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import { ActorSchema, InboundWriterSchema } from "./dispatch-api-core";
+import { ARTIFACT_REMOVED_MARKED_FIELD } from "./dispatch-api-limits";
 import { referenceChangesFields } from "./dispatch-api-refs";
 
 /**
@@ -179,10 +180,15 @@ export type ArtifactRenamedEventPayload = z.output<typeof ArtifactRenamedEventPa
 
 /** `artifact.removed`: a document of an issue was removed. `artifact` is the document as it stood
  *  before the removal, and the event's actor and time say who removed it and when. The removal
- *  keeps no row of the document; an earlier build of the marked delete appended this event when it
- *  marked a document deleted and kept its rows. */
+ *  of an untouched document keeps no row of it and writes no `marked`. A delete that marks a
+ *  written document deleted and keeps its rows writes `marked: true`
+ *  (`ARTIFACT_REMOVED_MARKED_FIELD`); an earlier build of the marked delete appended this event
+ *  with no `marked` when it marked a document deleted. */
 export const ArtifactRemovedEventPayloadSchema = z
-  .strictObject({ artifact: ArtifactSchema })
+  .strictObject({
+    artifact: ArtifactSchema,
+    [ARTIFACT_REMOVED_MARKED_FIELD]: z.boolean().optional(),
+  })
   .readonly();
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;

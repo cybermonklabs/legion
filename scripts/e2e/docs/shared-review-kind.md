@@ -23,7 +23,7 @@ Every kubectl call names that cluster's kubeconfig and context.
 Otherwise the script resolves the worker image tag for that commit.
 The script loads the image once into the kind node and checks that revision before launching pod roles.
 It records the node's full `crictl inspecti -o json` output, the roles container's actual imageID, pod JSON/YAML, and `legion version` separately from the tmux runner-host evidence.
-The proof remains `dispatch_only`: a merge checkout does not have a corresponding head worker image.
+The proof remains `dispatch_only`: it runs the worker image of its checkout's own commit, which e2e.yaml's `head-worker-image` job builds for a dispatch at a branch's head, and which the nightly's `main` may not have yet.
 
 ## The two runtime arms
 
