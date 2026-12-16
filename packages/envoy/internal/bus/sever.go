@@ -332,9 +332,6 @@ func (c *severableConn) notify() {
 	d.epochMu.Lock()
 	defer d.epochMu.Unlock()
 	current := d.epoch.Load()
-	if c.installed != nil && current != c.installed {
-		return
-	}
 	fresh := newEpoch()
 	d.epoch.Store(fresh)
 	c.installed = fresh
