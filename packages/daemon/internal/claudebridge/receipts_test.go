@@ -398,7 +398,11 @@ func TestAHooksDropOrAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *tes
 		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Reason: reason},
 	}
 	withdrawnLine := receiptLine{Kind: JournalAckRefused, ID: "send", UUID: dispatchUUID, Error: reason, Count: 1, Withdrawn: true}
-	hooked := []JournalRecord{{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Drop: droppedByHook}}
+	// The hook's refusal and the decision that Claude Code did not take the Send are one batch.
+	hooked := []JournalRecord{
+		{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Drop: droppedByHook},
+		{Kind: JournalDecided, ID: "send", UUID: dispatchUUID, Outcome: JournalOutcomeNotTaken},
+	}
 	hookedLine := receiptLine{Kind: JournalAckRefused, ID: "send", UUID: dispatchUUID, Error: refusedReason, Count: 1, Drop: droppedByHook}
 	for _, row := range []struct {
 		name     string
@@ -561,11 +565,11 @@ func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
 // line refused (decideLate) is settled: its client posts that the session never took it, and its
 // person may send it again. A restart from the journal that refusal left hands it to no Claude
 // Code, though the capture's witness that no model response came after its handover, and a
-// restored transcript without it, would replay it on complete context loss (replayBar), as a
-// restart hands over no Send given up at its third refusal. The control's journal lacks the
-// refusal record, as a crash before that record was durable leaves it, and the restart replays the
-// Send. A bridge whose restart reads only a give-up's refusals as final hands the refused Send over
-// once more.
+// restored transcript without it, would replay it on complete context loss (replayBar): the
+// refusal's batch holds the decision that Claude Code did not take it, so the restart leaves it to
+// its next offer. The control's journal lacks that batch, as a crash before it was durable leaves
+// it, and the restart replays the Send. A bridge whose restart judges the refused Send's handover
+// again hands it over once more.
 func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMore(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -584,7 +588,7 @@ func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMo
 			settleJournal(t, b)
 			var seed []JournalRecord
 			for _, record := range b.journal.Records() {
-				if record.Kind == JournalRefused && !row.refusal {
+				if (record.Kind == JournalRefused || record.Kind == JournalDecided) && !row.refusal {
 					continue
 				}
 				record.Seq, record.At = 0, time.Time{}
@@ -598,8 +602,8 @@ func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMo
 				within(t, r, "the control's restart to hand the Send over once more", func() bool { return r.writes(dispatchUUID) == 1 })
 				return
 			}
-			within(t, r, "the restart to decide the refused Send", func() bool {
-				return r.writes(dispatchUUID) != 0 || strings.Contains(r.log.String(), "the restart hands attempt "+dispatchUUID+" over no more")
+			within(t, r, "the restart to leave the refused Send to its next offer", func() bool {
+				return r.writes(dispatchUUID) != 0 || strings.Contains(r.log.String(), "the restart leaves attempt "+dispatchUUID+" to its next offer")
 			})
 			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 0 }) {
 				t.Fatalf("the restart handed the refused Send over %d times:\n%s\nthe bridge logged:\n%s", r.writes(dispatchUUID), r.recorded(), r.log)

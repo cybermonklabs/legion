@@ -425,12 +425,16 @@ func (b *bridge) recoverJournal() {
 
 // earlierUndecided is each attempt an earlier bridge handed over that the journal leaves
 // undecided, in handover order. One that bridge decided not taken after its newest handover is
-// not among them: the frame never reached Claude Code, so a later line of it goes to Claude Code
-// as any new frame does.
+// not among them, and the log says so: the frame never reached Claude Code, so a later line of it
+// goes to Claude Code as any new frame does.
 func (b *bridge) earlierUndecided() []JournalAttempt {
 	var open []JournalAttempt
 	for a, s := range b.attempts {
-		if s.handover != nil && s.earlier && s.outcome == "" && !s.notTaken {
+		switch {
+		case s.handover == nil || !s.earlier || s.outcome != "":
+		case s.notTaken:
+			b.log.Printf("the restart leaves attempt %s to its next offer: the journal holds that Claude Code did not take it", a.UUID)
+		default:
 			open = append(open, a)
 		}
 	}
