@@ -17,7 +17,7 @@ name: scratch INFRA-7414 keyed guard
 
 on:
   push:
-    branches: ['scratch/infra-7414-keyed-guard']
+    branches: ['scratch/infra-7414-keyed-guard', 'scratch/infra-7414-keyed-guard-acceptance']
 
 permissions:
   contents: read
@@ -27,6 +27,7 @@ env:
 
 jobs:
   vet:
+    if: github.ref_name == 'scratch/infra-7414-keyed-guard'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -155,8 +156,8 @@ jobs:
             passed-unjudged) new_expression='s/judged = append\(judged, next\.sent\.judgment\)/_ = next/' ;;
             passed-unforwarded) new_expression='/case site\.passed:/{n;s/judged = append\(judged, statement\.judgment\)/_ = statement/}' ;;
             parameter-calls-blind) new_expression='s/^(func \(g \*keyedWriteGuard\) parameterCalls\(.*\{)$/\1 if true { return nil, false }/' ;;
-            handed-stored-blind) new_expression='s/values = append\(slices\.Clone\(values\), g\.graph\.stored\[variable\.Origin\(\)\]\.\.\.\)/_ = variable/' ;;
-            generic-blind) new_expression='s/return g\.functionValue\(v\.X\)/return nil/' ;;
+            handed-stored-blind) new_expression='s/return g\.stored\[named\.Origin\(\)\], named/return nil, named/' ;;
+            generic-blind) new_expression='s/expr = ast\.Unparen\(generic\.X\)/_ = generic/' ;;
           esac
           versions="old new"
           if [ "$MUTATION" != none ] && [ -z "$old_expression" ]; then
@@ -173,7 +174,7 @@ jobs:
             messages "$RUNNER_TEMP/$v.log" > "$RUNNER_TEMP/$v.messages"
             echo "== $MUTATION under the guard of $v: go test exited $code, $(wc -l < "$RUNNER_TEMP/$v.messages") message lines"
             grep -E '^(--- (PASS|FAIL)|FAIL|ok) ' "$RUNNER_TEMP/$v.log" || true
-            grep -E '^[[:space:]]*--- FAIL: ' "$RUNNER_TEMP/$v.log" | sed -E 's/^[[:space:]]*--- FAIL: ([^ ]+).*/\1/' | sort -u > "$RUNNER_TEMP/$v.failed"
+            { grep -E '^[[:space:]]*--- FAIL: ' "$RUNNER_TEMP/$v.log" || true; } | sed -E 's/^[[:space:]]*--- FAIL: ([^ ]+).*/\1/' | sort -u > "$RUNNER_TEMP/$v.failed"
             cat "$RUNNER_TEMP/$v.messages"
             if [ "$MUTATION" = none ] && [ "$code" != 0 ]; then echo "::error::the unmutated guard of $v fails"; status=1; fi
             if [ "$MUTATION" != none ] && { [ "$code" = 0 ] || [ ! -s "$RUNNER_TEMP/$v.messages" ]; }; then
@@ -195,6 +196,7 @@ jobs:
           exit "$status"
 
   packages:
+    if: github.ref_name == 'scratch/infra-7414-keyed-guard'
     name: packages (${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -669,7 +671,7 @@ jobs:
   coverage:
     name: packages (coverage)
     needs: packages
-    if: always()
+    if: always() && github.ref_name == 'scratch/infra-7414-keyed-guard'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
