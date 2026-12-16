@@ -56,6 +56,26 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
+    # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
+    # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
+    # 0, for a log GitHub holds no more, refuses, cuts or counts otherwise; and the external-test
+    # query's block. The reading runs the pinned copy of ci-reading.py version 23 that ci-test-results
+    # embeds, checked against its sha256.
+    harness_test(
+        name = "ci_run_reading_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_run_reading_test",
+        ],
+        data = [
+            "ci_run_reading.py",
+            "ci_run_reading_test.py",
+            "//tools/bazelci/cmd/ci-test-results:pinned/ci-reading-v23.py",
+        ],
+    )
+
     # Job test-arm64: the Postgres service settings and their read-back.
     harness_test(
         name = "postgres_service_settings_test",
