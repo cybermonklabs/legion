@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+  A search by keywords whose pages are not in memory answers with partial results instead of
+  `503 SEARCH_TIMEOUT`. Its exact bm25 read and the statement after it now run in one transaction
+  under 3 s of their own, or the keyword half's 4.5 s for a search naming one project; where
+  Postgres ends either at that bound, the search runs again in a transaction of its own over a
+  capped read: each kind's index is read to its first 100 rows in score order, tested, and 20 kept,
+  read deeper while its hits fill less than the page, leaving the page statement 600 ms. Each
+  transaction ends within 5 s. A question that writes a phrase, in double quotes, reads the capped
+  read alone, by keywords and by meaning, where its exact read ran past every bound; an issue key or
+  a hyphenated word beside another operator writes none. With its pages in memory a search answers
+  as it did: on the recipe's fixture 53 of 57 searches that write no phrase finished their exact
+  pass within 3 s, and the two others that name one project within 4.5 s, on a fast node. With
+  every cache emptied a search that falls back answers in 4.1 s at the median and 5.8 s at most
+  where it names no project, and 5.5 s and 6.7 s where it names one. The capped read ranks the
+  best matches it finds as the exact read does, but finds fewer: on the fixture its page kept on
+  average 0.81 of the exact read's first ten, and of the most common word in the largest project
+  none.
+  A search answered by its keyword statement counts one plain word with no filter from the
+  projects' term statistics, which are rebuilt every 10 minutes, so its total can lag writes by up
+  to 10 minutes; they are not read while any item of the reader's search kinds is reserved for
+  another author, and they hold no item of no project, so the count never counts an item its reader
+  may not see. After the capped read, a total it cannot count exactly is the read's own hits,
+  marked as a lower bound with `total_capped` (shown as `6+`). A search whose exact read answers
+  counts as it did.
+  A search naming only projects its reader may not read answers the page of no hit at once, with
+  no search statement, as a search naming a project that does not exist does: on the fixture such
+  a search took up to 9.6 s warm.
+time: 2026-12-17T09:00:00Z
+custom:
+    Issue: LINUX-2878

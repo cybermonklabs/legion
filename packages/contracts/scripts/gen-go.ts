@@ -582,7 +582,8 @@ const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
 // no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
 // total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
-// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// may exceed the cap; total_capped is true too where a search its keyword statement answers counts
+// a lower bound. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
 // and the \`dispatch search\` command's account of it cannot drift apart.
 const SearchTotalCap = ${SEARCH_TOTAL_CAP}
 

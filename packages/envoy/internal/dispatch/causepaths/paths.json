@@ -900,7 +900,7 @@
     },
     {
       "id": "meaning-search",
-      "title": "meaning search (GET /api/v1/search, 15 s statement bound)",
+      "title": "meaning search (GET /api/v1/search, 4.5 s statement bound)",
       "role": "census",
       "kinds": ["search"],
       "statements": ["<=>"],
@@ -908,7 +908,7 @@
     },
     {
       "id": "keyword-search",
-      "title": "keyword search (GET /api/v1/search, 15 s statement bound)",
+      "title": "keyword search (GET /api/v1/search, 4.5 s statement bound, 3 s exact bm25 read, then a capped read in a second transaction)",
       "role": "census",
       "kinds": ["search"],
       "statements": ["websearch_to_tsquery"],

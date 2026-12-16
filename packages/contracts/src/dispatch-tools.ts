@@ -1229,9 +1229,11 @@ export const SEARCH_KIND_DEPTH = 100;
  * (`the -ferry`), those that meet its conditions; a query with neither counts none. Past this many
  * `total_capped` is true. `total` is that count, at most this cap, and the reachable hits it leaves
  * out (an issue named by key, a meaning hit), so it may exceed the cap; `dispatch search` shows a
- * capped total with a `+`, as `1034+`. A count reads each match's row, and a reader past this many
- * needs a narrower query, not a larger number. Generated into Go as `contracts.SearchTotalCap`,
- * where the server stops its count.
+ * capped total with a `+`, as `1034+`. `total_capped` is true too where a search its keyword
+ * statement answers counts a lower bound: the hits its read found, or the term statistics' count of
+ * the query's largest word. A search by meaning's count reads each match's row, and a reader past
+ * this many needs a narrower query, not a larger number. Generated into Go as
+ * `contracts.SearchTotalCap`, where the server stops its count.
  */
 export const SEARCH_TOTAL_CAP = 1000;
 
