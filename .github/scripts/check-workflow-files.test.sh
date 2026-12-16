@@ -506,6 +506,128 @@ check "and the job that names no permissions, nor its workflow" \
 check "not the job that grants write-all" "$(is "$(contains "$out" "job 'everything'")" false)"
 check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
 
+# Rule 9: a skipped job's check run reads as a pass, so a job named for a check main's ruleset
+# requires (ci-ok, pr-title) carries no `if:` that can skip it under that name.
+echo "case: a job named for a required check as a plain word carries no if:"
+plain_check_file() {
+  printf 'name: Title\non: pull_request\njobs:\n%s    runs-on: ubuntu-latest\n    steps:\n      - run: echo title\n' "$3" \
+    > "$1/.github/workflows/$2"
+}
+root=$(fixture plain-check-no-if)
+plain_check_file "$root" pr-title.yaml $'  pr-title:\n'
+run_check "$root"
+check "the job id pr-title with no if:: exits 0" "$(is "$status" 0)"
+root=$(fixture plain-check-job-id)
+plain_check_file "$root" pr-title.yaml $'  pr-title:\n    if: github.event.pull_request.draft == false\n'
+run_check "$root"
+check "the job id pr-title with an if:: exits 1" "$(is "$status" 1)"
+check "names the job, its name's source and the pass a skip posts" \
+  "$(contains "$out" "job 'pr-title' is named pr-title by its job id, which GitHub names a job by when it has no \`name:\`, a check main's ruleset requires, as a plain word, and carries an \`if:\`, so where that \`if:\` skips the job its check run pr-title reads as a pass")"
+root=$(fixture plain-check-name)
+plain_check_file "$root" verdict.yaml $'  verdict:\n    name: ci-ok\n    if: always()\n'
+run_check "$root"
+check "a name: ci-ok with an if:: exits 1" "$(is "$status" 1)"
+check "names the job by its name:" \
+  "$(contains "$out" "job 'verdict' is named ci-ok by its \`name:\`, a check main's ruleset requires, as a plain word, and carries an \`if:\`")"
+
+echo "case: a job named for a required check under a condition runs under that condition, and so do the jobs beside it"
+# The file holds no job named `targets`, which would make it the CI router.
+conditioned_file() {
+  cat > "$1/.github/workflows/ci.yaml" <<YAML
+name: CI
+on: [pull_request, merge_group, workflow_dispatch]
+jobs:
+  lint:
+    if: $4
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo lint
+  pr-title:
+    name: \${{ $2 }}
+    if: $3
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo title
+YAML
+}
+pull_if="github.event_name != 'workflow_dispatch'"
+root=$(fixture conditioned-check)
+conditioned_file "$root" "$pull_if && 'pr-title' || 'pr-title (dispatch)'" "$pull_if" "$pull_if"
+run_check "$root"
+check "the name's condition is the job's if: and the job's beside it: exits 0" "$(is "$status" 0)"
+root=$(fixture conditioned-check-drift)
+conditioned_file "$root" "$pull_if && 'pr-title' || 'pr-title (dispatch)'" "github.event_name == 'pull_request'" \
+  "github.event_name == 'pull_request'"
+run_check "$root"
+check "a name whose condition is not the job's if:: exits 1" "$(is "$status" 1)"
+check "names both conditions, the if: and the one it must be" \
+  "$(has_text "$out" ".github/workflows/ci.yaml: job 'pr-title' is named pr-title, a check main's ruleset requires, where \`$pull_if\` holds, and runs where \`github.event_name == 'pull_request'\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$pull_if\`")"
+root=$(fixture conditioned-check-beside)
+conditioned_file "$root" "$pull_if && 'pr-title' || 'pr-title (dispatch)'" "$pull_if" "github.event_name == 'pull_request'"
+run_check "$root"
+check "a job beside it that waits for nothing under another condition: exits 1" "$(is "$status" 1)"
+check "names the job beside it" \
+  "$(contains "$out" "job 'lint' waits for no job and writes .* where job 'pr-title', which a required check is named for")"
+root=$(fixture conditioned-check-last-arm)
+conditioned_file "$root" "github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || 'pr-title'" "$pull_if" \
+  "github.event_name == 'pull_request'"
+run_check "$root"
+check "a name that yields the check only where its conditions fail is held to nothing: exits 0" "$(is "$status" 0)"
+
+echo "case: a required check's name of three conditioned arms, beside the if: of their conditions"
+three_if="($pull_if) || github.event_name == 'schedule' || github.run_attempt == '1'"
+three_name="$pull_if && 'pr-title' || github.event_name == 'schedule' && 'pr-title (schedule)' || github.run_attempt == '1' && 'pr-title (first)' || 'pr-title (not run)'"
+root=$(fixture conditioned-check-arms)
+conditioned_file "$root" "$three_name" "$three_if" "$three_if"
+run_check "$root"
+check "three arms beside the if: of their conditions: exits 0" "$(is "$status" 0)"
+root=$(fixture conditioned-check-arms-order)
+conditioned_file "$root" "$three_name" "($pull_if) || github.run_attempt == '1' || github.event_name == 'schedule'" "$three_if"
+run_check "$root"
+check "an if: of the conditions in another order: exits 1" "$(is "$status" 1)"
+check "names every arm and the if: it must be" \
+  "$(has_text "$out" "job 'pr-title' is named pr-title, a check main's ruleset requires, where \`$pull_if\` holds, and pr-title (schedule) where \`github.event_name == 'schedule'\` holds, and pr-title (first) where \`github.run_attempt == '1'\` holds")"
+root=$(fixture conditioned-check-middle-arm)
+middle_name="$pull_if && 'pr-title' || github.event_name == 'schedule' && 'pr-title' || github.run_attempt == '1' && 'pr-title (first)' || 'pr-title (not run)'"
+conditioned_file "$root" "$middle_name" "$three_if" "$three_if"
+run_check "$root"
+check "the check's name in a middle arm: exits 1" "$(is "$status" 1)"
+check "names the form it cannot read" "$(contains "$out" "in a form this rule does not read")"
+
+echo "case: a workflow that calls ci.yaml names a job for ci-ok"
+root=$(fixture calls-ci)
+reusable "$root/.github/workflows/ci.yaml"
+cat > "$root/.github/workflows/train.yaml" <<'YAML'
+name: Train
+on: workflow_dispatch
+permissions: {}
+jobs:
+  tests:
+    uses: ./.github/workflows/ci.yaml
+YAML
+run_check "$root"
+check "with no job named for ci-ok: exits 1" "$(is "$status" 1)"
+check "says nothing holds the queue while the call runs" \
+  "$(contains "$out" "a job of this workflow calls .github/workflows/ci.yaml, whose own verdict is posted as \`<job> / ci-ok\`, which main's ruleset does not read, and no job of this workflow is named for ci-ok")"
+cat > "$root/.github/workflows/train.yaml" <<'YAML'
+name: Train
+on: workflow_dispatch
+permissions: {}
+jobs:
+  tests:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci.yaml
+  verdict:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ci-ok' || 'ci-ok (other)' }}
+    if: github.event_name == 'workflow_dispatch'
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo verdict
+YAML
+run_check "$root"
+check "with a job named for ci-ok under its own if:: exits 0" "$(is "$status" 0)"
+
 # Rule 11's refused expression and its valid, literal replacement.
 old_text='  The calling step runs after the job'"'"'s go test step with `if: ${{ !cancelled() }}`: under a
   step'"'"'s default `if: success()`, a go test step whose test failed skips this one.'
@@ -625,4 +747,4 @@ for fault in repeated-key aliased-merge-key; do
     "$(contains "$out" '^::error file=.github/actions/broken/action.yml::')"
 done
 
-summary "check-workflow-files.sh: GitHub/YAML boundaries"
+summary "check-workflow-files.sh: GitHub/YAML boundaries and the required checks' names"

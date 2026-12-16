@@ -29,8 +29,9 @@ import yaml
 # The directories walk does not enter. .codegraph is the launcher's CodeGraph index, which no
 # check reads.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
-# The checks main's ruleset requires, by check run name: ci-ok and pr-title, which
-# .github/workflows/ci.yaml posts on every pull request and merge group. The merge bot requires
+# The checks main's ruleset requires, by check run name, and the one list every checker reads them
+# from: ci-ok and pr-title, which .github/workflows/ci.yaml posts on every pull request and merge
+# group. check-workflow-files.sh's rule 9 holds the jobs named for them, and the merge bot requires
 # each of them beside the ruleset's own (mergebot.RepositoryRequiredChecks, whose test reads this
 # line).
 REQUIRED_CHECKS = ("ci-ok", "pr-title")

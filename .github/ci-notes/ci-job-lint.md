@@ -73,7 +73,7 @@ The fix is `bazel run //:gazelle` from the repository root, followed by committi
 ## The quality report
 
 On every pull request, including a draft, `pr-title` runs the quality report independently of `targets`.
-The text check still runs first, only on a ready pull request or a merge group, never on a draft, dispatch or schedule.
+The title check still runs first, only on a ready pull request or a merge group, never on a draft, dispatch or schedule.
 Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
 Cancellation still stops the report's wait; non-pull-request runs do no report work.
 

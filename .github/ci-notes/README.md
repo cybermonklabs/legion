@@ -10,7 +10,7 @@ The bodies of the other workflow files are not moved yet, and a file that reache
 A derivation or a history goes in `.github/ci-notes/<the workflow file's name without its suffix>.md`, and the step it belongs to keeps one comment line, `# why: .github/ci-notes/<file>.md#<the section's anchor>`, that names it; a value's own arithmetic stays on its line in the workflow file.
 `ci.yaml` has no omnibus notes file: a fact its code does not show stays beside the step or in narrowly scoped notes for that job.
 The graph jobs use ci-job-targets.md, ci-job-test-arm64.md, ci-job-test-x86_64.md and ci-job-test-browser.md.
-`.github/scripts/check-workflow-files.sh` holds each workflow file to 64,000 bytes and 45 unique reusable workflow calls. It also checks YAML, timeout bookkeeping, Postgres service settings, reusable workflow permissions, Bun test reporting, cache save and restore pairs, and CI-results workflows; its header describes the checks.
+`.github/scripts/check-workflow-files.sh` holds each workflow file to 64,000 bytes and 45 unique reusable workflow calls. It also checks YAML, timeout bookkeeping, Postgres service settings, reusable workflow permissions, required check names and conditions, Bun test reporting, cache save and restore pairs, and CI-results workflows; its header describes the checks.
 It also refuses, in every action file under `.github/actions`, a `${{` outside `runs`, an input's `default` and an output's `value`: the runner reads it there as an expression with no context, and fails to load the action for every job that uses it.
 The number is 64,000 because GitHub starts no run at all for a workflow file above its cap of 500 KB and signals that only as a run with no jobs in it, so the limit a reader is held to is a readable file rather than a parser's limit.
 The Bazel test `.github/scripts/BUILD.bazel#check_workflow_files` runs the check in a test leg of ci.yaml wherever a change reaches it, and `.github/workflows/workflow-files.yaml` runs it a second time in a file small enough to start when `ci.yaml` is too large to.
@@ -25,6 +25,7 @@ The checker reports the shared loader's action-input refusals without discarding
 ## The workflow boundary harnesses
 
 The Bazel test `.github/scripts/BUILD.bazel#check_workflow_files_test` runs `.github/scripts/check-workflow-files.test.sh` for GitHub's 500,000-byte cap, the local 64,000-byte and 45-call limits at their boundaries, invalid YAML, repeated and aliased keys, reusable-workflow permission grants, workflow-command escaping and the runner's action-metadata expression contexts.
+It also checks that a job named for `ci-ok` or `pr-title` runs under its name's condition, so a skipped job cannot post a passing required check.
 The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
 It does not test timeout bookkeeping, Postgres test settings or ordinary CI check-name conventions.
 `.github/scripts/BUILD.bazel#ci_workflow_rules_test` runs `.github/scripts/ci-workflow-rules.test.sh` for rules 12, 14, 18 and 19.
