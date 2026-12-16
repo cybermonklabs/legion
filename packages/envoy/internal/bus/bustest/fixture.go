@@ -97,7 +97,7 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 
 // ProvisionURL is Provision of the server at uri, a test's own, through a client of its own that it
 // closes before it returns (Close), so the server's connections are as the test left them. The
-// client is dialled and made ready as Client's is (started, awaitJetStream), and it reads no
+// client is dialled and made ready as Client's is (started, testnats.AwaitJetStream), and it reads no
 // credential or proxy from the process's environment: it takes an empty one
 // (bus.WithEnvironment(testnats.SeedOnly(""))), as testnats.Connect reads none. A server that
 // admits no client without a credential is given one in options
@@ -116,7 +116,7 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	t.Helper()
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
-	awaitJetStream(t, client)
+	testnats.AwaitJetStream(t, client.Connection())
 	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}

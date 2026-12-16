@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -37,29 +35,8 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 	t.Helper()
 	client := started(t, uri, append([]bus.ConnectOption{bus.WithName(t.Name())}, options...))
 	t.Cleanup(func() { Close(t, client) })
-	awaitJetStream(t, client)
+	testnats.AwaitJetStream(t, client.Connection())
 	return client
-}
-
-// awaitJetStream returns once JetStream answers an account info on client's connection, the
-// readiness testnats.Connect waits for: a relay, or a server whose JetStream is still starting, can
-// complete the client's handshake before JetStream answers. Each probe waits a read's own wait
-// (testnats.AwaitReply), not the time left to the test's give-up: a member electing the meta
-// group's leader can leave a probe unanswered rather than answer it once a leader is elected, and
-// a probe given the whole wait would spend it all. A probe left unanswered, or answered with the
-// 503 of a member that knows no leader yet, is sent again; any other error fails t.
-func awaitJetStream(t testing.TB, client *bus.Client) {
-	t.Helper()
-	js, err := client.Connection().JetStream()
-	if err != nil {
-		t.Fatalf("open JetStream on the bus client's connection: %v", err)
-	}
-	if err := testnats.AwaitReply(t, "an account info on the bus client's connection", func(wait time.Duration) error {
-		_, err := js.AccountInfo(natsgo.MaxWait(wait))
-		return err
-	}); err != nil {
-		t.Fatalf("JetStream's account info on the bus client's connection: %v", err)
-	}
 }
 
 // started is the client of the first start (bus.Connect) of the server at uri on options that

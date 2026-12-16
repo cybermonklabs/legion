@@ -1874,16 +1874,29 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 			conn.Close()
 		}
 	}()
+	AwaitJetStream(t, conn)
+	returned = true
+	return conn
+}
+
+// AwaitJetStream returns once JetStream answers an account info on conn, the readiness Connect
+// waits for: a relay, or a server whose JetStream is still starting, can complete the handshake
+// before JetStream answers, and only the leader of a cluster's meta group answers an account info,
+// so a member asked while that group has no leader answers nothing. Each probe is bounded by
+// readWait and every failed one is sent again (waitForJetStream), until the end of a wait on a
+// server's own fact (until, testDeadline): an account info nats.go reads as no responders
+// (nats.ErrJetStreamNotEnabled, for a subscription not yet routed) is sent again as well. conn may
+// be any connection, a bus client's among them.
+func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
 	js, err := conn.JetStream(natsgo.MaxWait(readWait))
 	if err != nil {
-		t.Fatalf("open JetStream on the connection to %s: %v", uri, err)
+		t.Fatalf("open JetStream on the connection to %s: %v", conn.ConnectedUrlRedacted(), err)
 	}
 	waitForJetStream(t, func() error {
 		_, err := js.AccountInfo()
 		return err
 	})
-	returned = true
-	return conn
 }
 
 // RequestTimeout is the option every JetStream client a test makes takes
