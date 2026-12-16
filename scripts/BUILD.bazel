@@ -1,6 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # Job test-x86_64: the Stage 1 live proof (`bash scripts/e2e/stage1-skeleton.sh`). It builds the
 # daemon's legion with the host go, checks its vcs stamp against the checkout's HEAD and boots it on
@@ -76,13 +77,11 @@ harness_test(
 )
 
 # Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`). The tool builds
-# its two Go programs out of scripts/red-at-base with the host go and runs go test and bun test over
-# a scratch repository, with GOPROXY=off and GOWORK=off, under a build cache and a module cache of
-# the test's own, so the test reads and writes none of the job's caches; the go it runs is the
-# job's, whose version is in the test's key through PATH, where setup-go's directory names it; the
-# bun is the job's, at the version .bun-version (in its data) and its .github/ci-tools.yaml row
-# pin, which LEGION_TEST_RUNTIME_ID hashes.
-harness_test(
+# its two Go programs out of scripts/red-at-base with the declared go and runs go test and bun test
+# over a scratch repository, with GOPROXY=off and GOWORK=off, under a build cache and a module cache
+# of the test's own, so the test reads and writes none of the job's caches. go and bun are the
+# declared tools (tools), first on PATH, so their bytes are in the test's key.
+tool_harness_test(
     name = "red_at_base_test",
     timeout = "long",
     src = "red-at-base.test.sh",
@@ -90,6 +89,10 @@ harness_test(
         "red-at-base.sh",
         "//:.bun-version",
         "//scripts/red-at-base:srcs",
+    ],
+    tools = [
+        "bun",
+        "go",
     ],
 )
 
