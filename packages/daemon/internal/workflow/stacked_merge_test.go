@@ -1440,11 +1440,14 @@ func TestAnEarlierStackedTaskHoldsTheCloseAfterALaterTaskMerges(t *testing.T) {
 	pool := migratedPool(t)
 	now := stepClock
 	engine := returnEngine()
-	engine.cfg.Clock = func() time.Time { return now }
+	// With no production check, a proved carrier is the one thing the close waits on.
+	engine.cfg.Clock, engine.cfg.ProductionCheckRole = func() time.Time { return now }, ""
 	seedAt(t, pool, record.Issue{Key: parent, Tree: parent, Project: "LEGION", Repo: repo, GitHubRepo: repo,
 		DefaultBranch: "main", Title: parent, Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
-	seedAt(t, pool, record.Issue{Key: child, Parent: new(parent), Tree: parent, Project: "LEGION", Repo: repo, GitHubRepo: repo,
-		DefaultBranch: "main", Title: child, Phase: phase.Retro, Status: "retro", Generation: 1, Rank: "B"}, phase.Retro)
+	// The child's own plan is the one seedTasks writes (stepChildOn's seed): seedAt would also
+	// write the default plan's task at retro, which no merge moves, and hold the child at retro.
+	seedIssue(t, pool, record.Issue{Key: child, Parent: new(parent), Tree: parent, Project: "LEGION", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: child, Phase: phase.Retro, Status: "retro", Generation: 1, Rank: "B"})
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	seedTasks(t, pool, child, 1,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: retro},
