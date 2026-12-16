@@ -151,8 +151,8 @@ func GetState(r *leancodec.Reader) workflow.State {
 		RunningAgents: leancodec.ReadList(r, GetAgentOccupant), OpenRuns: leancodec.ReadList(r, GetOpenRun),
 		TreeWaits: r.Bool(), MergeCannotLand: r.Bool()}
 	// State.awaitingPerson and State.ownState, which the Go core does not carry yet (INFRA-6532 S4).
-	r.Bool()
-	r.String()
+	_ = r.Bool()
+	_ = r.String()
 	return s
 }
 
@@ -716,7 +716,7 @@ func GetEvent(r *leancodec.Reader) workflow.Event {
 		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
 		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64()}}
 	// Event.signOffTask, which the Go core does not carry yet (INFRA-6532 S4).
-	r.String()
+	_ = r.String()
 	return e
 }
 
