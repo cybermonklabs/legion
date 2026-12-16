@@ -420,27 +420,22 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 	h.wantEndedLine(cause)
 }
 
-// A relaunch, once decided, waits for nothing: the launch that replaces the process runs in the
-// very decision that decided it — the runtime's Resume is called before that decision returns —
-// and what it ended is a record and a line beside it. A store that cannot answer the read costs
-// the record of a death its report — the process is recorded as one the daemon has no report of —
-// and never the relaunch.
-func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
+// A store that cannot answer the read of the process's report costs the record of a death that
+// report — the process is recorded as one the daemon has no report of — and never the relaunch.
+func TestADeathWhoseActivityReadFailsStillRelaunchesAndRecordsTheDeathAsUnreported(t *testing.T) {
 	t.Parallel()
-	t.Run("a read the store does not answer", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateWorking)
-		h.reportActivity("subagent")
-		h.store.fail("ClaimActivity", errBoom)
-		died, at := h.generation(), h.clock.Now()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	h.reportActivity("subagent")
+	h.store.fail("ClaimActivity", errBoom)
+	died, at := h.generation(), h.clock.Now()
 
-		h.observe(runtime.Gone)
+	h.observe(runtime.Gone)
 
-		h.wantCalls("Resume", 1)
-		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: died,
-			Turn: true, TaskTurn: true})
-	})
+	h.wantCalls("Resume", 1)
+	h.wantState(StateLaunching)
+	h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: died,
+		Turn: true, TaskTurn: true})
 }
 
 // A report of an earlier launch is no report of this one. The process of the first launch dies

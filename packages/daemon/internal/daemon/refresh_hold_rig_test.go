@@ -58,9 +58,7 @@ func heldActions(actions ...string) string {
 
 // heldRig is the teller of a held stale-plugin refresh over a store of its own: the record its
 // tests seed, the daemon's clock, which only the test moves, and a supervision whose teller
-// (supervision.refreshHeld) queues through the workflow's once-only queue, reads a once-only mark
-// and reads the workflow's answer to whether a backlog move keeps a claim, as the daemon wires
-// all three.
+// (supervision.refreshHeld) is built as daemon builds it.
 type heldRig struct {
 	t       *testing.T
 	ctx     context.Context
