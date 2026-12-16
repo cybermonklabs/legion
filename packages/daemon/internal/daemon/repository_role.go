@@ -53,9 +53,10 @@ func repositoryRolePath(role claim.Role) string {
 // the branch's head, which teaches the daemon the commit unless a push came during that read. Until
 // a push to the branch has come since a launch first read it, nothing says the daemon hears its
 // pushes, so each launch reads the head, as it does roleFileHeadTrust after the daemon last learned
-// the commit. A 404 for the file at a commit a push named says nothing yet, since GitHub can send a
-// push before it serves the commit: the read asks once more after roleFileRecheckWait, and a second
-// 404 fails the read, which the copy answers, and leaves the daemon holding no commit of the branch.
+// the commit. A 404 for the file at a held commit is no file, as after a read of the head, unless
+// GitHub says it knows no such commit, as it can just after a push: then the read asks once more
+// after roleFileRecheckWait, and a second such answer leaves the daemon holding no commit of the
+// branch and fails the read, which the copy answers, or, with no copy, reads the head and the file.
 //
 // Every answer GitHub gives is kept, in memory, as the last good copy of that repository's file
 // for that role, with the commit it was read at, a missing file's among them, and the controller's
@@ -97,15 +98,10 @@ type repositoryRoles struct {
 // the bound costs a branch no push moves one read of its head an hour.
 const roleFileHeadTrust = time.Hour
 
-// roleFileRecheckWait is how long a read waits before it asks GitHub again for a file GitHub
-// answered 404 for at the commit a push named: GitHub can send a push before it serves the commit,
-// so that 404 says nothing yet of the file.
+// roleFileRecheckWait is how long a read waits before it asks GitHub again for a file at a held
+// commit GitHub answered it knows no such commit for (commitUnknown): GitHub can send a push before
+// it serves the commit, so that answer says nothing yet of the file.
 const roleFileRecheckWait = 3 * time.Second
-
-// errPushedCommitUnread is a read of a file GitHub answered 404 for twice at the commit a push
-// named, whose absence there is unknown: the read fails, so the launch takes the last good copy,
-// and the daemon stops taking that commit as its branch's.
-var errPushedCommitUnread = errors.New("GitHub answered 404 twice for the file at the commit a push named, which may be a commit it does not serve yet")
 
 // roleBranchHead is what the daemon holds of the commit a branch a launch read stands at: pushes
 // counts the pushes applied to the branch since its first read, which a read of its head compares
@@ -256,8 +252,6 @@ func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, 
 		return file, nil
 	case ctx.Err() != nil:
 		return roleFile{}, err
-	case errors.Is(err, errPushedCommitUnread):
-		r.forgetHead(repo, branch, head)
 	}
 	return r.fallBack(key, repo.String(), role, err)
 }
@@ -330,14 +324,15 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 	return repo, read.DefaultBranch, nil
 }
 
-// fetch is GitHub's answer for repo's role file for role at commit, the commit branch stands at,
-// which GitHub names first where commit is "" (/git/ref/heads/<branch>, as ghbranch reads a
-// branch's head): the file at it, with no text for a file GitHub answers 404 for, read as a launch
-// composes it (prompts.ParseRepositoryRole), whose refusal fails the read; and, for the controller,
-// its repository's skills at the same commit: those of the copy readFile keeps where that copy was
-// read at the commit, else GitHub's (fetchSkills), taking each blob that copy holds. A 404 at a
-// commit fetch was given, which a push named, is asked again after roleFileRecheckWait, and a
-// second 404 there fails the read with errPushedCommitUnread rather than reading as no file.
+// fetch is GitHub's answer for repo's role file for role at commit, the commit branch stands at as
+// the daemon holds it, or, where commit is "", as GitHub names branch's head first (readHead): the
+// file at it, with no text for a file GitHub answers 404 for, read as a launch composes it
+// (prompts.ParseRepositoryRole), whose refusal fails the read; and, for the controller, its
+// repository's skills at the same commit: those of the copy readFile keeps where that copy was read
+// at the commit, else GitHub's (fetchSkills), taking each blob that copy holds. A 404 at a held
+// commit saying GitHub knows no such commit (commitUnknown) is asked again after
+// roleFileRecheckWait; a second such answer has the daemon stop holding that commit, and fails the
+// read where readFile keeps a copy, else reads the head and the file at it.
 func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch, commit string, role claim.Role) (roleFile, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	served := r.repos.serving(repo)
@@ -346,33 +341,32 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 		return roleFile{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}
-	pushed := commit != ""
-	if !pushed {
-		var head struct {
-			Object struct {
-				SHA string `json:"sha"`
-			} `json:"object"`
-		}
-		if err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), &head); err != nil {
-			return roleFile{}, fmt.Errorf("read the commit branch %s of %s stands at: %w", branch, repo, err)
-		}
-		if commit = head.Object.SHA; commit == "" {
-			return roleFile{}, fmt.Errorf("read the commit branch %s of %s stands at: GitHub named none", branch, repo)
+	held := commit != ""
+	if !held {
+		if commit, err = readHead(ctx, github, repo, branch); err != nil {
+			return roleFile{}, err
 		}
 	}
-	file := roleFile{commit: commit}
-	path := "/contents/" + repositoryRolePath(role) + "?ref=" + url.QueryEscape(commit)
-	text, err := github.GetRaw(ctx, path)
-	if pushed && notFound(err) {
+	text, err := github.GetRaw(ctx, roleFileAt(role, commit))
+	if held && commitUnknown(err) {
 		select {
 		case <-r.wait(roleFileRecheckWait):
 		case <-ctx.Done():
 			return roleFile{}, ctx.Err()
 		}
-		if text, err = github.GetRaw(ctx, path); notFound(err) {
-			return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, errPushedCommitUnread)
+		if text, err = github.GetRaw(ctx, roleFileAt(role, commit)); commitUnknown(err) {
+			r.forgetHead(repo, branch, commit)
+			if r.holdsCopy(roleFileKey(repo, role)) {
+				return roleFile{}, fmt.Errorf("read %s of %s at %s: GitHub answered twice that it knows no such commit, which may be one it does not serve yet",
+					repositoryRolePath(role), repo, commit)
+			}
+			if commit, err = readHead(ctx, github, repo, branch); err != nil {
+				return roleFile{}, err
+			}
+			text, err = github.GetRaw(ctx, roleFileAt(role, commit))
 		}
 	}
+	file := roleFile{commit: commit}
 	switch {
 	case notFound(err):
 	case err != nil:
@@ -394,10 +388,40 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 	return file, nil
 }
 
+// readHead is the commit GitHub names branch of repo stands at (/git/ref/heads/<branch>, as
+// ghbranch reads a branch's head).
+func readHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, error) {
+	var head struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), &head); err != nil {
+		return "", fmt.Errorf("read the commit branch %s of %s stands at: %w", branch, repo, err)
+	}
+	if head.Object.SHA == "" {
+		return "", fmt.Errorf("read the commit branch %s of %s stands at: GitHub named none", branch, repo)
+	}
+	return head.Object.SHA, nil
+}
+
+// roleFileAt is the contents path of role's file at commit.
+func roleFileAt(role claim.Role, commit string) string {
+	return "/contents/" + repositoryRolePath(role) + "?ref=" + url.QueryEscape(commit)
+}
+
 // notFound is whether err is GitHub's 404.
 func notFound(err error) bool {
 	var answer *githubrest.Answer
 	return errors.As(err, &answer) && answer.Status == http.StatusNotFound
+}
+
+// commitUnknown is whether err is GitHub's 404 saying it knows no commit of the ref a read named,
+// which it can answer for a commit a push named before it serves it, unlike the plain 404 of a
+// file the commit does not hold.
+func commitUnknown(err error) bool {
+	var answer *githubrest.Answer
+	return errors.As(err, &answer) && answer.Status == http.StatusNotFound && strings.Contains(answer.Body, "No commit found for the ref")
 }
 
 // gitTree is GitHub's answer for a tree (/git/trees/<sha>): each entry's path under the tree, its
@@ -517,6 +541,14 @@ func (r *repositoryRoles) keptFile(key string) roleFile {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.kept[key]
+}
+
+// holdsCopy is whether a copy is kept under key.
+func (r *repositoryRoles) holdsCopy(key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, held := r.kept[key]
+	return held
 }
 
 // fallBack answers a read of key that failed with err from the copy kept under key, logging one

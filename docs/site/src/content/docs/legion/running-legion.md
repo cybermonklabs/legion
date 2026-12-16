@@ -196,10 +196,10 @@ daemon's start each ask for a single merge-state read, with no ladder or follow-
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
 A cancelled run of a [watched workflow](#legionyaml) also triggers one read of the workflow's newest runs on its branch.
 Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
-The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the next launch reads only the file at it.
-GitHub can send a push before it serves the pushed commit, so a 404 for the file at that commit is read once more a few seconds later; a second 404 gives the launch the copy the daemon last read, and the next launch reads the branch's head.
-A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows, and an hour after the daemon last learned the commit, which it then learns from that read.
-The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file.
+The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
+A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit, which it then learns from that read.
+A 404 for a role file means the repository holds none for that role; only a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer gives the launch the copy the daemon last read, or, with no copy, reads the head and the file.
+The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
 Nothing else runs on a timer but the rate reading below.
 A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
