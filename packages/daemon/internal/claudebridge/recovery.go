@@ -1397,7 +1397,7 @@ func (b *bridge) cardReadEnded(end cardReadEnd) {
 		delete(b.cardReads, end.id)
 		b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which Dispatch records no stop withdrew", end.id, c.message)
 		for _, card := range c.cards {
-			card.dispatchRead, card.dispatchBody = true, end.read.Body
+			card.dispatchRead, card.dispatchBody, card.dispatchUnreached = true, end.read.Body, end.read.Unreached
 			b.deliver(card)
 		}
 	}

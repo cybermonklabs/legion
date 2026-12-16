@@ -1130,7 +1130,7 @@ func (b *bridge) restoredRowsAt(d delivery, published time.Time) []int {
 // Send cannot be told (refusedUntold), and each card the rule decides its Send (keptCard), so the
 // relay's notice that gives the card up never reaches Claude Code. Before the snapshot loads the
 // card waits in the queue, which asks again at its send (sendNext); a card the rule may not take
-// goes on as any card does, and any hold a failed read reported of its Send ends (dropHold).
+// goes on (cardGoesOn).
 func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
 	if b.native == nil {
 		return false
@@ -1148,7 +1148,7 @@ func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
 		return true
 	}
 	if len(b.keptCardRows(d, line, at)) == 0 {
-		b.dropHold(line)
+		b.cardGoesOn(d, line)
 		return false
 	}
 	if d.dispatchBody == "" {
@@ -1161,7 +1161,7 @@ func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
 		return true
 	}
 	if !b.takeByRestoredRow(line) {
-		b.dropHold(line)
+		b.cardGoesOn(d, line)
 		return false
 	}
 	b.keptCard(d.id, message)
@@ -1171,6 +1171,33 @@ func (b *bridge) decidedByRestoredBody(d delivery, message string) bool {
 		b.refusedUntold(line)
 	}
 	return true
+}
+
+// cardGoesOn lets d, a card of a person's Send the first-start rule takes nothing for, go on, and
+// ends any hold a failed read reported of its Send (dropHold). It goes as a card, except at the
+// first start after a run of a bridge that kept no journal (restoredFirst), where Dispatch's record
+// shows its attempt never reached Claude Code (dispatchUnreached) and no rule row holds its body's
+// words: a plugin an upgrade kept accepted that Send as the old pane stopped, so Claude Code never
+// had it, and that plugin sends it back only as this card. There it goes as the person's own line,
+// line (keptCardLine), its body as Dispatch's record gives it, under its attempt's row id, and is
+// answered on the card's request by the card's own id; a picture of it reaches Claude Code as its
+// link, as in the card. That happens where the card waits at the queue's head, as its send asks
+// (sendNext), whose line then takes the card's place.
+func (b *bridge) cardGoesOn(d, line delivery) {
+	b.dropHold(line)
+	words := comparableWords(d.dispatchBody)
+	if !b.restoredFirst || !d.dispatchUnreached || words == "" ||
+		slices.ContainsFunc(b.restored, func(row restoredRow) bool { return row.words == words }) {
+		return
+	}
+	if len(b.queue) == 0 || b.queue[0].id != d.id || b.queue[0].uuid != d.uuid {
+		return
+	}
+	b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which Dispatch's record shows never reached Claude Code and no row of the restored transcript holds: it goes as the person's own line, under row %s", d.id, line.message, line.uuid)
+	own := d
+	own.id, own.uuid, own.message, own.content, own.card = line.id, line.uuid, line.message, line.content, d.id
+	own.derived, own.dispatchRead, own.dispatchBody, own.dispatchUnreached = false, false, "", false
+	b.queue[0] = own
 }
 
 // keptCardLine is the line of claude-envoy 7.3.0's Send of message that d, a card of it, stands for
@@ -1256,9 +1283,10 @@ func (b *bridge) restoredMarks() (marks, kept map[string]struct{}) {
 
 // recordRestoredRows records the rows the first read of this start loaded for the first-start rule
 // that no record names as a line's own, legacy or row UUID and no restored_rows record holds yet,
-// the rows of a bridge that kept no journal (JournalRestoredRows), and only once that record is
-// durable has the journal's own rewrites record how far they read (transcriptRows.markReads): a
-// rewrite's transcript_read record never covers such a row before the journal keeps it.
+// the rows of a bridge that kept no journal (JournalRestoredRows), which makes this start the first
+// after that bridge's run (restoredFirst), and only once that record is durable has the journal's
+// own rewrites record how far they read (transcriptRows.markReads): a rewrite's transcript_read
+// record never covers such a row before the journal keeps it.
 func (b *bridge) recordRestoredRows() {
 	_, known := b.restoredMarks()
 	for _, r := range b.journal.Records() {
@@ -1278,6 +1306,7 @@ func (b *bridge) recordRestoredRows() {
 		b.rows.markReads()
 		return
 	}
+	b.restoredFirst = true
 	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRestoredRows, Rows: rows}}, durable: b.rows.markReads, unwritable: keepTrying})
 }
 

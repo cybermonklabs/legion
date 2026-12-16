@@ -129,10 +129,12 @@ type delivery struct {
 	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
 	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
 	// the card names (wireID). dispatchRead marks a card Dispatch's record shows not withdrawn
-	// (readCardWithdrawal), and dispatchBody is its Send's body in that record (WithdrawalRead).
-	card         string
-	dispatchRead bool
-	dispatchBody string
+	// (readCardWithdrawal), dispatchBody is its Send's body in that record, and dispatchUnreached
+	// that record's showing the card's attempt never reached Claude Code (WithdrawalRead).
+	card              string
+	dispatchRead      bool
+	dispatchBody      string
+	dispatchUnreached bool
 	// owned marks a line whose client the bridge has answered already and which sends no other line
 	// of it: claude-envoy 7.3.0's line of a person's Send refused while it was undecided
 	// (holdUndecided) or while it was saved behind undecided input (saveBehind), a marked line
@@ -253,15 +255,17 @@ type bridge struct {
 	// and that time: the rows a journal-keeping run wrote after its newest record count as the
 	// rule's. The first read that succeeds while the journal is open loads them (restoredLoaded),
 	// at every start; a start whose rows hold no such row has none, and the rule takes nothing.
+	// restoredFirst is that read's having loaded rows no restored_rows record held yet: this start
+	// is the first after the run of the bridge that kept no journal (recordRestoredRows).
 	// counting, while a read decides the queue, is each card and Send the rule counts that waits
 	// for that pass to end (decideRestored), and nil otherwise; outnumbered is the reason of each
 	// UUID the rule refused, a line's own or legacy UUID, from that refusal's record on and after a
 	// restart from the journal (indexJournal).
-	restoredLoaded bool
-	restoredAfter  time.Time
-	restored       []restoredRow
-	counting       []delivery
-	outnumbered    map[string]string
+	restoredLoaded, restoredFirst bool
+	restoredAfter                 time.Time
+	restored                      []restoredRow
+	counting                      []delivery
+	outnumbered                   map[string]string
 	// takeRows is the row each take rests on where that row is not its attempt's own
 	// (JournalRecord.Row): a sync of that row answers the take's line, and sends its settled line
 	// (rowOf). The journal's take records give it after a restart (indexJournal).
