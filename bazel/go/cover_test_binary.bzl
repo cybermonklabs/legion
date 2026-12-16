@@ -20,11 +20,14 @@ the plain build.
 cmd/go runs the C compiler in each package's directory, so a tool or a path option that is relative
 to the execution root would break there. Such a value is written __EXECROOT__/<value> and the
 script replaces the token with the execution root, as rules_go's builder makes the same values
-absolute; the script fails if a token is left. The sources, //:go_work and the pinned module proxy
-(@go_module_proxy//:proxy, bazel/go/module_proxy.bzl), the only module source, are copied into a
-scratch tree under the action's working directory. -trimpath and -ldflags='-s -w -buildid=' keep
-the binary's bytes free of paths and of cmd/go's build IDs, which hash the C environment; a
-coverage profile names packages by import path, so neither changes what a profile counts.
+absolute; the script fails if a token is left. The sources and //:go_work are copied into a scratch
+tree under the action's working directory, which also holds the module cache, the build cache,
+cmd/go's work directory (GOTMPDIR) and the response files it writes for long command lines
+(TMPDIR), so nothing is written under the action's own TMPDIR; the pinned module proxy
+(@go_module_proxy//:proxy, bazel/go/module_proxy.bzl), the only module source, is read in place
+through GOPROXY=file://. -trimpath and -ldflags='-s -w -buildid=' keep the binary's bytes
+free of paths and of cmd/go's build IDs, which hash the C environment; a coverage profile names
+packages by import path, so neither changes what a profile counts.
 
 The build compiles the package's whole closure from an empty cache whenever an input changes, four
 packages at a time (-p 4), so the action reserves what it was measured to use (_build_resources):
@@ -95,9 +98,10 @@ if env | grep -q __EXECROOT__; then
 fi
 work=$(mktemp -d "$root/_go_cover_test_binary.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
-mkdir "$work/src"
+mkdir "$work/src" "$work/tmp"
 xargs -d '\\n' cp --parents -t "$work/src" -- <"$srcs"
 export GOROOT="${go%/bin/go}" GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path" \\
+  GOTMPDIR="$work/tmp" TMPDIR="$work/tmp" \\
   HOME="$work/home" GOFLAGS=-modcacherw GOTOOLCHAIN=local GOPROXY="file://$proxy" GOSUMDB=off \\
   GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off GOWORK=
 cd "$work/src/$package"
