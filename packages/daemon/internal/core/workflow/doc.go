@@ -239,15 +239,15 @@
 //     the start it was about to make, AgentStart, an Owe: its Claim, Role, Task, Place and Phase,
 //     MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
 //     Resent and FromAgentWait are not read). The engine writes no wait of its own.
-//   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
-//     handler reaches the task's implementing step (workflow's pullRequestOpened and
-//     pullRequestSynchronized), applied after that handler's write of the record. Task, the task
-//     whose branch it is on (workflow's pullRequestScope); PullRequest, the pull request as that
-//     write left it, every field as State's; Own, whether it is that task's own (workflow's
-//     ownOfTask: the pull request its applicable run names, else the task's own before any run,
-//     compared under the configured repository renames); Tells, whether a pull request open at
-//     another head than a held completion's commit is told: true for an opened or a reopen other
-//     than the one the completion route applies for its own read
+//   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request of the
+//     task, wherever the task stands (workflow's pullRequestOpened and pullRequestSynchronized:
+//     the core alone judges where it stands), applied after that handler's write of the record.
+//     Task, the task whose branch it is on (workflow's pullRequestScope); PullRequest, the pull
+//     request as that write left it, every field as State's; Own, whether it is that task's own
+//     (workflow's ownOfTask: the pull request its applicable run names, else the task's own before
+//     any run, compared under the configured repository renames); Tells, whether a pull request
+//     open at another head than a held completion's commit is told: true for an opened or a reopen
+//     other than the one the completion route applies for its own read
 //     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
 //
 // # Effects
