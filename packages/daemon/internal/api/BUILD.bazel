@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:export_data.bzl", "go_export_data")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -432,14 +433,11 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":api"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # Its tests use a Postgres server of the target's own (services), and the census its args skip
+    # is the one test of the package that runs a go command (api_census_test). So it runs in the
+    # sandbox under block-network, reaches no server a job runs, and its passes are cached.
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
@@ -482,6 +480,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
+        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wakepace",
@@ -492,7 +491,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/types/typeutil",
     ],
 )
@@ -529,14 +527,17 @@ go_test_part(
     # Its two tests do not read LEGION_E2E_PG_DSN, the variable api_test inherits (no Go file of the
     # repository reads it), so its cache key does not change when that variable does.
     env_inherit = [],
-    # Its two tests read the contract entries and fixture files and open no database, so it takes
-    # no external tag, and a pass of it may be reused.
+    # Its two tests read the contract entries and fixture files and open no database, so they start
+    # none of api_test's servers, and a pass of them may be reused.
+    services = [],
     tags = ["x86_64"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
-# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data.
+# The census (PLAN_ROUTE_CENSUS), which type-checks this package, the workflow and intake from
+# their source in the checkout (testcheckout) against the compiled types api_export_data holds
+# (LEGION_TEST_GO_EXPORT_DATA), and runs no go command. It opens no database, so it starts no
+# server of its own (services = []).
 # keep
 go_test_part(
     name = "api_census_test",
@@ -545,16 +546,21 @@ go_test_part(
         "-test.run",
         anchored(PLAN_ROUTE_CENSUS),
     ],
-    data = ["//:tree"],
+    data = [
+        ":api_export_data",
+        "//packages/daemon/internal/intake:all_files",
+        "//packages/daemon/internal/workflow:all_files",
+    ],
     deadline = 900,
+    env = {
+        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :api_export_data)",
+    },
     # Its test does not read LEGION_E2E_PG_DSN, the variable api_test inherits (no Go file of the
     # repository reads it), so its cache key does not change when that variable does.
     env_inherit = [],
-    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    services = [],
+    # Its own tags, not api_test's: no x86_64, so it runs in test-arm64.
+    tags = [],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -588,4 +594,17 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":api_test"],
+)
+
+# The compiled types of this package, the workflow and intake and of everything they import, which
+# the plan-route census type-checks their source against (plan_route_codes_test.go).
+# keep
+go_export_data(
+    name = "api_export_data",
+    testonly = True,
+    deps = [
+        ":api",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/workflow",
+    ],
 )
