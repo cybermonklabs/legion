@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `legion` tool takes submit_review's `pull_request`, an object of `repo` and `number`, again:
+  the tool declared the field twice, and assign_review's number replaced it, so Oh My Pi refused
+  every submit_review that named a pull request. The one field now takes either form, and each
+  operation refuses the other's.
+time: 2026-12-14T11:56:18Z
+custom:
+    Issue: INFRA-3570

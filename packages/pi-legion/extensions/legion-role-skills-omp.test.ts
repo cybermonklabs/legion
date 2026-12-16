@@ -160,7 +160,9 @@ async function pane(
 ): Promise<LegionPane> {
   const person = who === "person";
   const read: Reply = [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })];
-  const settle: Reply = [{ type: "text", text: "WAITING: the next task." }];
+  // The pane's stand-in daemon serves no owed route (runLegionPane), so this settle earns no
+  // phase reminder and the run ends on it.
+  const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
     binary,
     who === "tester" ? [read, settle] : [settle],
