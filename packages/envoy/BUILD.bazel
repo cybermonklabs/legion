@@ -1299,32 +1299,51 @@ with_tools_test(
     ],
 )
 
-# Job test-x86_64: scripts/pack-envoy-binaries.sh, run from this directory: for each envoy target of
-# .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
-# THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs. x86_64: only there
-# does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# What //packages/envoy:pack_envoy_binaries runs: checkout.sh, which runs
+# scripts/pack-envoy-binaries.sh from packages/envoy of the tree of these files: the two scripts,
+# the release targets, the listener's sources (listener_go_srcs) and the workspace and module files
+# (//:go_work).
 # keep
-step_test(
-    name = "pack_envoy_binaries",
-    timeout = "long",
-    command = [
-        "bash",
-        "scripts/pack-envoy-binaries.sh",
-        "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
-    ],
+sh_binary(
+    name = "pack_envoy_binaries_command",
+    srcs = ["//bazel/sh:checkout.sh"],
     data = [
         ":listener_go_srcs",
         "//:.github/go-release-targets.json",
+        "//:bazel_pins",
         "//:go_work",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
     ],
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+)
+
+# Job test-x86_64: scripts/pack-envoy-binaries.sh, run by checkout.sh from packages/envoy of the
+# tree of :pack_envoy_binaries_command's declared files (source_tree): for each envoy target of
+# .github/go-release-targets.json, the GOOS=linux build of ./cmd/listener with the declared Go SDK
+# and module proxy (the go tool), its THIRD_PARTY_NOTICES with the declared go-licenses (the
+# go_licenses tool), and the release's archive, which go to the test's outputs. A file it does not
+# declare is not in the tree, and it reads no network, so it runs in the sandbox and Bazel can reuse
+# its result. x86_64: only there does the build give the release's own pair
+# (.github/workflows/release-envoy-listener.yaml).
+# .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# keep
+with_tools_test(
+    name = "pack_envoy_binaries",
+    timeout = "long",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "bash",
+        "scripts/pack-envoy-binaries.sh",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
+    ],
+    tags = ["x86_64"],
+    test = ":pack_envoy_binaries_command",
+    tools = [
+        "go",
+        "go_licenses",
+        "source_tree",
     ],
 )
 
@@ -1547,7 +1566,7 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# The listener, which pack_envoy_binaries builds with the host go for each release target.
+# The listener, which pack_envoy_binaries builds with the declared go for each release target.
 # keep
 go_srcs(
     name = "listener_go_srcs",
