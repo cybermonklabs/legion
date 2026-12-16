@@ -387,23 +387,37 @@ theorem settle_start_no_other_pass (s : State) (t : Core.Time) (starting : Start
   subst hB
   exact ⟨⟨_, _, _, rfl⟩, by simpa using runEnds_kinds s [] (some starting)⟩
 
-/-- `settle_start_runs_end` over a step function `f`: doc.go "A SettleStart at time t", at every state, time and
-start, `f`'s answer to the `SettleStart` is the run end alone (`RunsEnded` from the input, nothing emitted before it),
-so a run that is not over keeps its run, its owed tasks and its `end_step`. -/
+/-- `settle_start_runs_end` over a step function `f`: doc.go "A SettleStart at time t", at every state and every event
+of kind `SettleStart`, whatever its other fields, `f`'s answer to it is the run end alone at the event's time and start
+(`RunsEnded` from the input, nothing emitted before it), so a run that is not over keeps its run, its owed tasks and its
+`end_step`. -/
 def SettleStartRunsEnd (f : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (starting : StartPlace),
+  ∀ (s : State) (e : Event), e.kind = EventSettleStart →
+    ∃ B, RunsEnded (some e.starting) { s, effects := [], «at» := e.«at» } B ∧ f s e = (B.s, B.effects)
+
+/-- `SettleStartRunsEnd` read at `NewSettleStart t starting.task starting.place`. -/
+theorem SettleStartRunsEnd.at_newSettleStart {f : State → Event → State × List Effect} (h : SettleStartRunsEnd f)
+    (s : State) (t : Core.Time) (starting : StartPlace) :
     ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧
-      f s (NewSettleStart t starting.task starting.place) = (B.s, B.effects)
+      f s (NewSettleStart t starting.task starting.place) = (B.s, B.effects) :=
+  h s (NewSettleStart t starting.task starting.place) rfl
 
 theorem step_settleStart_at (s : State) (t : Core.Time) (starting : StartPlace) :
     step s (NewSettleStart t starting.task starting.place) = settleStart s t starting := by
   simp [step, NewSettleStart, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
     EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
 
+/-- The copy's `step` answers every event of kind `SettleStart` with `settleStart` at the event's time and start,
+reading no other field. -/
+theorem step_settleStart_kind {s : State} {e : Event} (he : e.kind = EventSettleStart) :
+    step s e = settleStart s e.«at» e.starting := by
+  simp [step, he, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
+    EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
+
 /-- The copy's `step` meets `SettleStartRunsEnd`. -/
-theorem settle_start_runs_end_step : SettleStartRunsEnd step := fun s t starting => by
-  obtain ⟨B, hB, hS⟩ := settle_start_runs_end s t starting
-  exact ⟨B, hB, (step_settleStart_at s t starting).trans hS⟩
+theorem settle_start_runs_end_step : SettleStartRunsEnd step := fun s e he => by
+  obtain ⟨B, hB, hS⟩ := settle_start_runs_end s e.«at» e.starting
+  exact ⟨B, hB, (step_settleStart_kind he).trans hS⟩
 
 /-- The `SettleStart` of `a`'s place 2 in `startState`: the tester's run, its retro open, is over as the place
 starting again; the implementer's of Generation 2 is over; `b`'s stands. The tester's owed task is mooted as run end
@@ -441,6 +455,10 @@ theorem settle_start_gen0_coverage :
 #guard_msgs in #print axioms runOver_iff
 /-- info: 'Workflow.step_settleStart_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_settleStart_at
+/-- info: 'Workflow.step_settleStart_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_settleStart_kind
+/-- info: 'Workflow.SettleStartRunsEnd.at_newSettleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleStartRunsEnd.at_newSettleStart
 /-- info: 'Workflow.settle_start_runs_end_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_start_runs_end_step
 

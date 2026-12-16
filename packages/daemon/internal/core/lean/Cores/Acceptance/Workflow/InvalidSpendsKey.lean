@@ -65,7 +65,7 @@ theorem rule15_case :
 planted answer spends the key. -/
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h (at_ 1) 200 r0
+  have hc := h.at (at_ 1) 200 r0
   unfold ValidReportAdvancesAt at hc
   rw [show NewReport 200 r0 = e0 from rfl, planted] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, c10, -⟩ := hc
