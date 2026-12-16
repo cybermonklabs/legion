@@ -99,6 +99,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
 
+## [write-counts.sh](docs/write-counts.md)
+
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
