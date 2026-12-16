@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -465,56 +466,61 @@ func (r *rig) holdTranscriptIn(project string) string {
 // letter, so a read reaches it after every held transcript.
 const unreadableProject = "~unreadable"
 
-// transcriptRead waits for the bridge to open the held transcript at path and answers its write
-// end, which the test holds open so that the bridge's read waits on it. It opens that end once,
-// write-only and waiting: the open returns once a reader holds the pipe, so its return is the
-// bridge's read under way, and it counts as a writer from its start, so the bridge's read never
-// finds the pipe without one. A non-blocking open retried until a reader came would not do:
-// gVisor before its commit d6786915 counts each one that fails as a writer that opened and closed,
-// so a read whose open overlaps one returns at once, reads to EOF and closes, and leaves no reader
-// for any later open. The cleanup closes the write end, which ends a read still waiting whatever
-// the test's outcome, so the rig's own cleanup can end the bridge; where no reader came, a
-// non-blocking read-only open first ends the write-only open's wait.
+// transcriptRead waits for the bridge's read to open the held transcript at path, and answers the
+// test's end of it, which that read waits on until finishTranscript writes rows and closes it. The
+// end is opened read-write, an open of a FIFO that never waits: from its start it counts as a
+// writer, so the bridge's read never finds the pipe without one, and as a reader, so a write never
+// finds it without one. The bridge runs in the test process, so its read's open shows as a
+// descriptor of this process (heldElsewhere). The return of a write-only open that waited would
+// not show it: under gVisor, an open of a FIFO that a signal interrupts counts as an open and a
+// close of its end, and os.OpenFile makes it again, so a write-only open can return for a read
+// whose open a signal cut, which holds no read end until it is made again, and a read's open can
+// return for a write-only open a signal cut, and read the pipe to its end. The cleanup closes the
+// end, which ends a read still waiting whatever the test's outcome, so the rig's own cleanup can
+// end the bridge.
 func (r *rig) transcriptRead(path string) *os.File {
 	r.t.Helper()
-	type writeEnd struct {
-		file *os.File
-		err  error
+	end, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	opened := make(chan writeEnd, 1)
-	go func() {
-		file, err := os.OpenFile(path, os.O_WRONLY, 0)
-		opened <- writeEnd{file, err}
-	}()
-	var end *writeEnd
-	r.t.Cleanup(func() {
-		if end == nil {
-			reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-			if err != nil {
-				r.t.Errorf("end the wait of the held transcript's write-only open: %v", err)
-				return
-			}
-			e := <-opened
-			_ = reader.Close()
-			end = &e
+	r.t.Cleanup(func() { _ = end.Close() })
+	fifo, err := end.Stat()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var own uintptr
+	raw, err := end.SyscallConn()
+	if err == nil {
+		err = raw.Control(func(fd uintptr) { own = fd })
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	// A walk of /proc is asked at testwait's pace, not at waitFor's.
+	if !testwait.Holds(deadlineWait(r.t), testwait.Poll, func() bool { return heldElsewhere(r.t, fifo, own) }) {
+		r.t.Fatalf("waited for the bridge to open the native transcript until %s before the test binary's deadline; the bridge logged:\n%s\nClaude Code recorded:\n%s", deadlineMargin, r.log, r.recorded())
+	}
+	return end
+}
+
+// heldElsewhere is whether a descriptor of this process other than own is open on fifo.
+func heldElsewhere(t *testing.T, fifo os.FileInfo, own uintptr) bool {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == strconv.FormatUint(uint64(own), 10) {
+			continue
 		}
-		if end.file != nil {
-			_ = end.file.Close()
-		}
-	})
-	r.waitFor("the bridge to open the native transcript", func() bool {
-		select {
-		case e := <-opened:
-			end = &e
+		// A descriptor closed since the listing has nothing to stat.
+		if info, err := os.Stat(filepath.Join("/proc/self/fd", entry.Name())); err == nil && os.SameFile(info, fifo) {
 			return true
-		default:
-			return false
 		}
-	})
-	if end.err != nil {
-		r.t.Fatal(end.err)
 	}
-	return end.file
+	return false
 }
 
 // finishTranscript writes rows to the held transcript and closes it, which ends the bridge's read.
