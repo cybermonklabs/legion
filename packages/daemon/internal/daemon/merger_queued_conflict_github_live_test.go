@@ -220,9 +220,10 @@ func queuedIdentity(date string) []string {
 }
 
 // buildQueuedRepo makes the scenario's commits in a bare origin at <dir>/origin.git and makes
-// workspace (an existing or new directory) the issue's jj workspace on that origin, as an
-// implementer leaves a pushed round: `@-` is the pull request's head, on bookmark branch,
-// with branch@origin at it. run is a fixturegit.Isolated runner of the panes' HOME.
+// clone (an existing or new directory) the issue's shared jj clone of that origin, as an
+// implementer leaves a pushed round: `@-` is the pull request's head, on bookmark branch, with
+// branch@origin at it; the run adds the issue's workspace and the merger's own working copy to
+// it. run is a fixturegit.Isolated runner of the panes' HOME.
 //
 // The origin lets a fetch name any commit it holds (uploadpack.allowAnySHA1InWant and
 // allowReachableSHA1InWant), as GitHub does, and keeps each merge group commit at its
@@ -232,7 +233,7 @@ func queuedIdentity(date string) []string {
 // (core.logAllRefUpdates always, since a bare repository logs none by default, and git starts a
 // ref's log at its first update after the setting), so the branch's reflog holds the run's pushes
 // alone, each with the second receive-pack made it (queuedPushes).
-func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string, scenario queuedScenario, owner, name, branch string, number int) queuedFixture {
+func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, clone string, scenario queuedScenario, owner, name, branch string, number int) queuedFixture {
 	t.Helper()
 	if !slices.Contains(queuedScenarios, scenario) {
 		t.Fatalf("no queued scenario is called %q", scenario)
@@ -295,20 +296,20 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 	run.Run(dir, "git", "--git-dir", f.origin, "config", "core.logAllRefUpdates", "always")
 	f.conflicting = queuedCheckScenario(t, run, f)
 
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		t.Fatalf("make the workspace %s: %v", workspace, err)
+	if err := os.MkdirAll(clone, 0o700); err != nil {
+		t.Fatalf("make the clone %s: %v", clone, err)
 	}
 	jj := func(args ...string) string {
 		t.Helper()
-		return strings.TrimSpace(run.Out(workspace, append([]string{"jj"}, args...)...))
+		return strings.TrimSpace(run.Out(clone, append([]string{"jj"}, args...)...))
 	}
-	run.Run(workspace, fixturegit.JJInit("", true)...)
+	run.Run(clone, fixturegit.JJInit("", true)...)
 	jj("git", "remote", "add", "origin", f.origin)
 	jj("git", "fetch", "--remote", "origin", "--branch", branch, "--branch", "main")
 	jj("bookmark", "track", branch+"@origin", "main@origin")
 	jj("new", branch)
 	if parent := jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"); parent != f.head {
-		t.Fatalf("the workspace's @- is %q, want the head %s", parent, f.head)
+		t.Fatalf("the clone's @- is %q, want the head %s", parent, f.head)
 	}
 	pushed := jj("log", "-r", fmt.Sprintf("remote_bookmarks(exact:%q, exact:\"origin\")", branch), "--no-graph", "-T", "commit_id")
 	if pushed != f.head {
