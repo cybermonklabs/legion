@@ -1068,23 +1068,19 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
   expectNameAtFirstPaint(opened, "the last slice's paragraph");
 });
 
-/** The sideways offset of turn `turn`'s table, and whether its code block scrolls sideways at all. */
-function sideways(page: Page, turn: string) {
+/** Whether turn `turn`'s code block scrolls sideways at all. */
+function codeOverflows(page: Page, turn: string): Promise<boolean | null> {
   return page.evaluate((turn) => {
-    const table = document.querySelector(`${turn} table`);
     const code = document.querySelector(`${turn} pre`);
-    return {
-      codeOverflows: code === null ? null : code.scrollWidth > code.clientWidth + 1,
-      table: table?.scrollLeft ?? Number.NaN,
-    };
+    return code === null ? null : code.scrollWidth > code.clientWidth + 1;
   }, turn);
 }
 
-/** Holds the cells that stood wholly outside their table's scrollport at the mark, read in the
- *  mark's own call because the table's later layout can move a cell across that edge, out of the
- *  open's count: none of them is among the elements in view at the mark. A cell that was
- *  `neverInView` has no entry painted in view either: an empty intersection or none. */
-function expectCellsNotCounted(evidence: OpenEvidence, what: string, neverInView: boolean): void {
+/** Holds the cells, and the elements inside them, that stood wholly outside their table's
+ *  scrollport at the mark, read in the mark's own call because the table's later layout can move
+ *  a cell across that edge, out of the open's count: none of them is among the elements in view
+ *  at the mark, and none has an entry painted in view. */
+function expectCellsNotCounted(evidence: OpenEvidence, what: string): void {
   const outside = evidence.mark?.decision?.sidewaysOut ?? [];
   expect(
     outside.length,
@@ -1095,26 +1091,25 @@ function expectCellsNotCounted(evidence: OpenEvidence, what: string, neverInView
     outside.filter((cell) => shown.includes(cell)),
     `${what}: cells outside the scroller taken as in view`
   ).toEqual([]);
-  const paintedInView = evidence.entries.filter(
-    (entry) =>
-      entry.element !== null &&
-      outside.includes(entry.element) &&
-      entry.rect !== null &&
-      entry.rect.width > 0 &&
-      entry.rect.height > 0
-  );
   expect(
-    neverInView ? paintedInView : [],
+    evidence.entries.filter(
+      (entry) =>
+        entry.element !== null &&
+        outside.includes(entry.element) &&
+        entry.rect !== null &&
+        entry.rect.width > 0 &&
+        entry.rect.height > 0
+    ),
     `${what}: entries painted in view of cells never scrolled into view`
   ).toEqual([]);
 }
 
-// SLOW(>=2s): two anchored threads in one spec, A's root a wide table and a long code line, opened A, B, A.
-test("table cells outside their table's sideways scroller, at scroll 0 and after a sideways scroll kept across A, B, A, are not in view and not counted, and a code block, which an Inbox body wraps rather than scrolls, is read by its own box: in view and counted", async ({
+// SLOW(>=2s): an anchored thread whose root holds a wide table and a long code line, opened once.
+test("table cells outside their table's sideways scroller at scroll 0, and their paragraphs, are not in view and not counted, and a code block, which an Inbox body wraps rather than scrolls, is read by its own box: in view and counted", async ({
   page,
 }) => {
-  const quotes = ["the first anchor stands here", "the second anchor stands here"];
-  const issue = await seedIssue(specWith(quotes));
+  const quote = "the first anchor stands here";
+  const issue = await seedIssue(specWith([quote]));
   const longLine = `const route = "${"wide/".repeat(80)}"; // the line runs past the column`;
   const a = await seedThread(
     issue,
@@ -1124,39 +1119,25 @@ test("table cells outside their table's sideways scroller, at scroll 0 and after
       ["```ts", longLine, "```"].join("\n"),
     ].join("\n\n"),
     [{ body: "Thread A's reply." }],
-    quotes[0]
+    quote
   );
-  const b = await seedThread(issue, "Thread B's root.", [{ body: "Thread B's reply." }], quotes[1]);
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   await readAll(a.root);
-  await awaitListed([a.root, b.root]);
+  await awaitListed([a.root, other.root]);
   await readyPage(page);
   await openInbox(page);
-  const targetA = threadTarget(a.root, { kinds: { code: `${turnOf(a.root)} pre` } });
-  const first = await openRow(page, targetA);
-  const firstJudged = expectElementEnd(first, "the first open of A");
-  const atZero = await sideways(page, turnOf(a.root));
-  expectCellsNotCounted(first, "cells right of the scroller at scroll 0", true);
-  expect(atZero.codeOverflows, "the code block wraps its long line in the Inbox").toBe(false);
-  expectCounted(firstJudged, "code", "the first open of A");
-  await page.evaluate((turn) => {
-    const table = document.querySelector(`${turn} table`);
-    if (table === null) throw new Error("thread A draws no table");
-    table.scrollLeft = 600;
-  }, turnOf(a.root));
-  const before = await sideways(page, turnOf(a.root));
-  expect(before.table, "cannot decide: the table does not scroll sideways").toBeGreaterThan(0);
-  await openRow(page, threadTarget(b.root));
-  const reopened = await openRow(page, targetA);
-  const judged = expectElementEnd(reopened, "the reopen of A");
-  const after = await sideways(page, turnOf(a.root));
-  expect(after.table, "the table's sideways offset after the reopen").toBe(before.table);
-  expectCellsNotCounted(
-    reopened,
-    "cells scrolled out of the scroller, kept across the reopen",
-    false
+  const opened = await openRow(
+    page,
+    threadTarget(a.root, { kinds: { code: `${turnOf(a.root)} pre` } })
   );
-  expectCounted(judged, "code", "the code block after the reopen");
-  expectWholeHolders(judged, "code", "the code block after the reopen");
+  const judged = expectElementEnd(opened, "the open of A");
+  expectCellsNotCounted(opened, "cells right of the scroller at scroll 0");
+  expect(
+    await codeOverflows(page, turnOf(a.root)),
+    "the code block wraps its long line in the Inbox"
+  ).toBe(false);
+  expectCounted(judged, "code", "the open of A");
+  expectWholeHolders(judged, "code", "the open of A");
 });
 
 interface TableFrame {

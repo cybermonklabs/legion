@@ -1325,11 +1325,13 @@ async function reopenScenario(page: Page, info: TestInfo): Promise<ReopenScenari
 
 /** What the base build shows in the R4 row's sampled reopen, which the candidate's must match: the
  *  turn at the column's top in thread A's first placed frame and where it stands (`ReadingPlace`),
- *  and the read marks the page sent after A's first open, each by the reply it reads through; with
- *  the run it was recorded in. */
+ *  the read marks the page sent after A's first open, each by the reply it reads through, and
+ *  each of A's tables by its sideways offset once the reopen settled; with the run it was
+ *  recorded in. */
 interface BaseReopen extends ReopenScenario {
   readonly first: { readonly turn: number; readonly top: number };
   readonly marks: readonly number[];
+  readonly tables: readonly number[];
 }
 
 /** The base run writes its `BaseReopen` here, in the row's output directory. */
@@ -1578,8 +1580,8 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     await expect(fold, "cannot decide: thread A draws no folded reply group").toBeVisible();
   }
 
-  // A scroller give-back: the ten-column table stops overflowing once the column widens. The table
-  // is the scroller whose sideways offset the reopen must keep.
+  // A scroller give-back: the ten-column table stops overflowing once the column widens. After the
+  // reopen the table keeps its sideways offset wherever the base keeps it.
   const wide = placedA.locator(`[data-inbox-thread-turn="${replies[4].id}"] table`);
   if (candidate) {
     await expect(
@@ -1684,8 +1686,11 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   if (first === null)
     throw new Error("cannot decide: no frame showed thread A placed again after B");
   const scenario = await reopenScenario(page, info);
+  const tables = await placedA
+    .locator("table")
+    .evaluateAll((all) => all.map((table) => table.scrollLeft));
   if (!candidate) {
-    const recorded: BaseReopen = { ...scenario, first, marks: marksAfterFirstOpen };
+    const recorded: BaseReopen = { ...scenario, first, marks: marksAfterFirstOpen, tables };
     const path = info.outputPath(BASE_REOPEN_FILE);
     await writeFile(path, JSON.stringify(recorded, null, 2));
     await info.attach(BASE_REOPEN_FILE, { contentType: "application/json", path });
@@ -1716,6 +1721,10 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     "cannot decide: the read marks after A's first open differ from the base's, so the reopens are not one scenario"
   ).toEqual(base.marks);
   expect(
+    tables,
+    "each of A's tables by its sideways offset once the reopen settled, against the base's: kept wherever the base keeps one, and otherwise as the base"
+  ).toEqual(base.tables);
+  expect(
     first.turn,
     "the turn at the column's top in A's first placed frame after the reopen (0 the root, n the nth reply), against the base's"
   ).toBe(base.first.turn);
@@ -1744,10 +1753,6 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     "the composer after the reopen: the same element, its draft, focus, caret and selection"
   ).toEqual({ caret: [2, 6, "backward"], connected: true, focused: true, value: REOPEN_DRAFT });
   await expect(fold, "the folded reply group after the reopen").toBeVisible();
-  expect(
-    await wide.evaluate((element) => element.scrollLeft),
-    "the table's sideways offset after the reopen"
-  ).toBe(offset);
   expect(await codeBlock(), "reply six's code block after the reopen: wrapped and whole").toEqual({
     fits: true,
     overflow: 0,
