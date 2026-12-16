@@ -362,12 +362,10 @@ func TestARefusalThenAMalformedRequestHoldsTheIssue(t *testing.T) {
 }
 
 // OpenAI's cyber-policy refusal keeps the task and sends it again on the ladder whatever status it
-// came with, as every refusal the plugin falls back from does: the plugin has moved the session to
-// the next model of its chain, so the next send goes to another model. A gateway relays such a
-// refusal as a 503 or a 400, which on its status alone would climb the ladder or fail the claim,
-// and a request Oh My Pi held after one carries no status at all. The task goes again behind a
-// sentence that names the refusal. A daemon before this one failed the claim here instead and
-// sent nothing again.
+// came with, as every refusal Oh My Pi falls back from does. A gateway relays such a refusal as a
+// 503 or a 400, which on its status alone would climb the ladder or fail the claim, and one can
+// reach the daemon with no status at all. The task goes again behind a sentence that names the
+// refusal. A daemon before this one failed the claim here instead and sent nothing again.
 func TestACyberPolicyRefusalIsSentAgainOnTheLadderWhateverItsStatus(t *testing.T) {
 	for _, status := range []int{0, 400, 503} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {

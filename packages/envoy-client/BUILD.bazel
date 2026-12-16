@@ -258,6 +258,31 @@ bun_test(
     ]
 ]
 
+# Job test-arm64: the drift check of //packages/envoy:envoy_stack_binaries. It fails when
+# STACK_COMMANDS (test/envoy-stack.ts), the only commands the TypeScript stack helpers start from
+# LEGION_ENVOY_STACK_BIN, names one the bundle lacks, or the bundle holds an entry the list lacks;
+# its control takes a listed command out of a copy of the bundle, adds an unlisted entry, and shows
+# the check failing both ways and checkoutBinaries refusing the missing command by name. The test
+# reads the bundle at its rlocationpath (STACK_COMMANDS_BUNDLE), and the BUN_RUNNER_RUNFILE_ONLY_
+# twin keeps its binaries out of the test's copy of the tree (bazel/bun/runner.sh). --timeout 60000
+# is the command's one guard (package.json's "//"). The file's name holds no .test, so bun_test's
+# glob leaves it out and this target runs it by path.
+bun_test(
+    name = "stack_commands_bundle",
+    srcs = ["test/stack-commands-bundle.ts"],
+    bun_args = [
+        "--timeout",
+        "60000",
+        "./test/stack-commands-bundle.ts",
+    ],
+    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+        "STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    },
+    script = None,
+)
+
 # The sources a package that imports @legion/envoy-client reads: its modules, the manifest,
 # tsconfig.json and bunfig.toml, and the workspace packages they import.
 filegroup(
