@@ -36,11 +36,12 @@
 #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
 #      runs a turn of its own, then closed done -> the retro's task the claim held reaches the
 #      agent once its turn ends, completes with rating, no other retro task.
-#  14. todo-ends-retro: another child closed (retro row starts), set back to todo (row ends
-#      stopped, no rating), then closed again before run 2's first phase -> no retro after close.
+#  14. todo-ends-retro: another child closed (retro row starts), a person's backlog and then todo,
+#      which confirms that its work never merged (row ends stopped, no rating), then closed again
+#      before run 2's first phase -> no retro after close.
 #  19. todo-drops-held-task: another child closed done while its implementer runs a turn of its
-#      own (the retro's task waits on the claim), then set back to todo (row ends stopped) -> once
-#      its turn ends the agent gets no retro task.
+#      own (the retro's task waits on the claim), then a person's backlog and then todo (row ends
+#      stopped) -> once its turn ends the agent gets no retro task.
 #  20. member-left-open: another child closed done -> one retro task, its retro left open past
 #      T's close for step 21.
 #  11. root-closed: once all children close, T starts its own first phase and a person closes T ->
@@ -49,8 +50,9 @@
 #      completes.
 #  10. member-open-at-root-close: step 3's open retro survived T's close and completes with rating.
 #  21. todo-ends-lingering-trees-last-retro: T's woken architect ends its turn, and step 20's
-#      child, the last open retro of T's lingering tree, is set back to todo (row ends stopped) ->
-#      T's architect suspended, and its stop for the hour after queued (linger_close retrosEnded).
+#      child, the last open retro of T's lingering tree, takes a person's backlog and then todo
+#      (row ends stopped) -> T's architect suspended, and its stop for the hour after queued
+#      (linger_close retrosEnded).
 #  12. root-closed-in-linger: root R2 run into implementing, parked in icebox, closed done inside
 #      its default linger -> implementer resumed in its kept session, retro completes; R2's
 #      architect woken for the finding.
@@ -61,8 +63,8 @@
 #      in a reopened tree lifecycle, retro completes.
 #  23. past-linger-todo-reserves-cleanup: root R4 with a started child closed done (retro left
 #      open), R4 closed done and its retro completed, R4's linger end brought forward, then the
-#      child set back to todo (row ends stopped) and the hour after made to pass -> R4's tree
-#      cleanup reserved.
+#      child takes a person's backlog and then todo (row ends stopped) and the hour after made to
+#      pass -> R4's tree cleanup reserved.
 #
 # Each step runs on its own, printing `== <step>` and `ok <step>` or `FAIL <step> at <assertion>`,
 # so a step that fails does not stop the next; the run exits non-zero if any step failed.
