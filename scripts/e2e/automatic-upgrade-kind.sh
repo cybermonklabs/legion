@@ -218,9 +218,9 @@ pass
 copy_pod_logs() {
   local out=$1/pods
   mkdir -p "$out/containers" "$out/volumes"
-  docker exec "$kind_node" sh -c 'cd /var/log/pods && find . -path "./legion_*" -type f -name "*.log" -print0 | xargs -0r tar -cf - --' 2>/dev/null |
+  docker exec "$kind_node" sh -c 'cd /var/log/pods && find . -path "./legion_*" -type f -name "*.log" -print0 | tar --null -T - -cf -' 2>/dev/null |
     tar -xf - -C "$out/containers" 2>/dev/null || true
-  docker exec "$kind_node" sh -c 'cd /var/local-path-provisioner && find . -path "./*_legion_*/scratch/state/*" -type f -name "*.log" -print0 | xargs -0r tar -cf - --' 2>/dev/null |
+  docker exec "$kind_node" sh -c 'cd /var/local-path-provisioner && find . -path "./*_legion_*/scratch/state/*" -type f -name "*.log" -print0 | tar --null -T - -cf -' 2>/dev/null |
     tar -xf - -C "$out/volumes" 2>/dev/null || true
 }
 

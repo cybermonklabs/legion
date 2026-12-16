@@ -185,6 +185,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestEachReadByBranchTakesEveryOpenPullRequestOnIt"},
 	{file: "internal/workflow/review.go", fn: "Engine.mergeStateOwed"}: {reads: []string{"scopePullRequestRow"}, class: itsScope, part: "INFRA-5910",
 		test: "TestEachReadByBranchTakesEveryOpenPullRequestOnIt"},
+	{file: "internal/workflow/review.go", fn: "Engine.ReviewLinked"}: {reads: []string{"scopePullRequestRow"}, class: theMerge, part: "INFRA-6331",
+		test: "TestTheFooterTheDaemonGivesForEachPullRequestDecidesItsReview"},
 	{file: "internal/workflow/scope.go", fn: "Engine.scopePullRequest"}: {reads: []string{"PullRequestOfTask"}, class: itsScope, part: "P4",
 		test: "TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest"},
 	{file: "internal/workflow/scope.go", fn: "Engine.scopePullRequestRow"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope, part: "P5",
