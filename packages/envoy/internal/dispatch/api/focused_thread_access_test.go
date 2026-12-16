@@ -20,7 +20,10 @@ import (
 // thread's owner does, before and after the owner's project turns private, so opening a thread
 // shows nobody more, or less, than the owner's read would. Where the owner's read refuses, the
 // focused read answers as it answers an id no row holds (answerDifferences), so it tells the reader
-// nothing of whether the thread exists.
+// nothing of whether the thread exists. An agent credential is held to what it reads itself
+// (access.Resolve), as a browser is: a personal token lists no project, so the token of a person
+// outside the private project reads none of its document threads, and a broker token whose list
+// names the private project reads them.
 func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -67,8 +70,8 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		as *strings.Replacer
 		// holds is what the focused answer carries when it serves the thread.
 		holds string
-		// hidden says that the thread lives on the private project's document, which the
-		// unlisted reader cannot read once the project is private.
+		// hidden says that the thread lives on the private project's document, which a reader that
+		// cannot see the project is refused once it is private.
 		hidden bool
 	}
 	unheld := uuid.NewString()
@@ -76,43 +79,66 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		return focusedRead{name: name, owner: owner, focused: focused, missing: strings.Replace(focused, id, missing, 1),
 			as: strings.NewReplacer(missing, id), holds: holds, hidden: hidden}
 	}
-	reads := []focusedRead{
-		read("an issue comment", "/api/v1/issues/"+issue+"/comments", "/api/v1/comments/"+issueComment, issueComment, unheld, issueComment, false),
+	documentThreads := []focusedRead{
 		read("a document comment", documentPath+"/comments", "/api/v1/comments/"+documentComment, documentComment, unheld, documentComment, true),
 		read("a reply in a document's thread", documentPath+"/comments", "/api/v1/comments/"+documentReply, documentReply, unheld, documentReply, true),
+		read("a document ask", documentPath+"/asks", "/api/v1/asks/"+documentAsk, documentAsk, unheld, documentAsk, true),
+	}
+	reads := append([]focusedRead{
+		read("an issue comment", "/api/v1/issues/"+issue+"/comments", "/api/v1/comments/"+issueComment, issueComment, unheld, issueComment, false),
 		read("an issue message", "/api/v1/issues/"+issue+"/messages", "/api/v1/issues/"+issue+"/messages/"+message, message, unheld, message, false),
 		read("an issue ask", "/api/v1/issues/"+issue+"/asks", "/api/v1/asks/"+issueAsk, issueAsk, unheld, issueAsk, false),
-		read("a document ask", documentPath+"/asks", "/api/v1/asks/"+documentAsk, documentAsk, unheld, documentAsk, true),
 		read("a decision block", documentPath+"/text", readinessTarget(document.ID, readinessRouteBlock), document.ID, missingDocument, readinessRouteBlock, true),
+	}, documentThreads...)
+
+	type reader struct {
+		name string
+		send func(path string) *httptest.ResponseRecorder
+		// readsPrivate is whether access.Resolve lets it read the private project once it is private.
+		readsPrivate bool
 	}
-	get := func(path, login string) *httptest.ResponseRecorder {
-		t.Helper()
-		return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+	browser := func(login string) reader {
+		return reader{login + " at a browser", func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+		}, login != unlistedPerson}
 	}
-	same := func(state, login string) {
+	unlistedToken := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
+	agents := []reader{
+		{"the unlisted person's personal token", func(path string) *httptest.ResponseRecorder {
+			return agentRequest(t, rig.handler, http.MethodGet, path, nil, unlistedToken)
+		}, false},
+		{"a broker token listing the private project", func(path string) *httptest.ResponseRecorder {
+			return rig.send(t, namingToken, http.MethodGet, path, nil)
+		}, true},
+	}
+	same := func(state string, who reader, pairs []focusedRead) {
 		t.Helper()
-		for _, pair := range reads {
-			owner, focused := get(pair.owner, login), get(pair.focused, login)
-			t.Logf("%s, %s as %s: owner %d, focused %d", state, pair.name, login, owner.Code, focused.Code)
+		for _, pair := range pairs {
+			owner, focused := who.send(pair.owner), who.send(pair.focused)
+			t.Logf("%s, %s as %s: owner %d, focused %d", state, pair.name, who.name, owner.Code, focused.Code)
 			switch {
-			case pair.hidden && state == "private" && login == unlistedPerson && owner.Code == http.StatusOK:
-				t.Errorf("%s, %s as %s: the owner's read answers 200, so this row compares nothing hidden", state, pair.name, login)
+			case pair.hidden && state == "private" && !who.readsPrivate && owner.Code != http.StatusNotFound:
+				t.Errorf("%s, %s as %s: the owner's read answers %d, not the 404 of a document the reader cannot see, so this row compares nothing hidden",
+					state, pair.name, who.name, owner.Code)
 			case owner.Code != focused.Code:
 				t.Errorf("%s, %s as %s: the owner's read answers %d (%s) but the focused read answers %d (%s)",
-					state, pair.name, login, owner.Code, owner.Body.String(), focused.Code, focused.Body.String())
+					state, pair.name, who.name, owner.Code, owner.Body.String(), focused.Code, focused.Body.String())
 			case focused.Code == http.StatusOK:
 				if !strings.Contains(focused.Body.String(), pair.holds) {
-					t.Errorf("%s, %s as %s: the focused read answers 200 without %s: %s", state, pair.name, login, pair.holds, focused.Body.String())
+					t.Errorf("%s, %s as %s: the focused read answers 200 without %s: %s", state, pair.name, who.name, pair.holds, focused.Body.String())
 				}
 			default:
-				for _, difference := range answerDifferences(focused, get(pair.missing, login), pair.as) {
-					t.Errorf("%s, %s as %s: the focused read %s", state, pair.name, login, difference)
+				for _, difference := range answerDifferences(focused, who.send(pair.missing), pair.as) {
+					t.Errorf("%s, %s as %s: the focused read %s", state, pair.name, who.name, difference)
 				}
 			}
 		}
+	}
+	sameConversation := func(state, login string) {
+		t.Helper()
 		conversations := func(path string) []agentConversationRead {
 			t.Helper()
-			response := get(path, login)
+			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s, GET %s as %s: status=%d body=%s", state, path, login, response.Code, response.Body.String())
 			}
@@ -128,9 +154,17 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 			t.Errorf("%s, an Agent conversation as %s: the session's list holds %#v but the read by its root answers %#v", state, login, want, got)
 		}
 	}
-	same("public", unlistedPerson)
-	rig.makePrivate(t)
-	for _, login := range []string{brokerTestPerson, listedPerson, unlistedPerson} {
-		same("private", login)
+	check := func(state string, logins ...string) {
+		t.Helper()
+		for _, login := range logins {
+			same(state, browser(login), reads)
+			sameConversation(state, login)
+		}
+		for _, agent := range agents {
+			same(state, agent, documentThreads)
+		}
 	}
+	check("public", unlistedPerson)
+	rig.makePrivate(t)
+	check("private", brokerTestPerson, listedPerson, unlistedPerson)
 }
