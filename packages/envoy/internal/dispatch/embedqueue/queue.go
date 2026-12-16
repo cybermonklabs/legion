@@ -790,18 +790,18 @@ func settledNothingToEmbed(identity string) string {
 // settledNothingToEmbed) instead of claiming it, and reports how many it settled: no such row ever
 // reaches the embedder, and the batch it returns holds only the rest.
 //
-// The claim is made in statements (claimSome), each its own implicit transaction under the
-// server's bound (runBounded) that takes one row holding a vector (statementInserts):
-// next_attempt_at is a key of embeddings_pending, so a claim is never a HOT update, and a pending
-// row that still holds the vector of an earlier text (embeddings_enqueue leaves it in place) is
-// inserted into its HNSW indexes again. A row that holds no vector, or that is settled, which
-// clears its vector, costs no insert, so a batch of such rows is claimed by one statement. Each
-// statement goes on from the oldest eligible row again, past the rows the scan's earlier
-// statements passed, preserving that ordering and the embedder's batch limit, and locks only the
-// rows it settles or claims (claimStatement). A statement that fails ends the scan with its error:
-// the rows the statements before it claimed keep their claim until it lapses, and a later scan
-// takes them then; the rows of a statement that rolled back were never claimed, and the next scan
-// takes them.
+// The claim is made in statements (claimSome), each its own implicit transaction under the server's
+// whole-transaction bound on a write (transactionWriteBound) that takes one row holding a vector
+// (statementInserts): next_attempt_at is a key of embeddings_pending, so a claim is never a HOT
+// update, and a pending row that still holds the vector of an earlier text (embeddings_enqueue
+// leaves it in place) is inserted into its HNSW indexes again. A row that holds no vector, or that
+// is settled, which clears its vector, costs no insert, so a batch of such rows is claimed by one
+// statement. Each statement goes on from the batch's first row again (claimEnd.pendingFrom), past
+// the rows the scan's earlier statements passed, preserving that ordering and the embedder's batch
+// limit, and locks only the rows it settles or claims (claimStatement). A statement that fails ends
+// the scan with its error: the rows the statements before it claimed keep their claim until it
+// lapses, and a later scan takes them then; the rows of a statement that rolled back were never
+// claimed, and the next scan takes them.
 //
 // The batch holds pending rows and owed issues (claimOwed) in one order, oldest available first,
 // as one queue of both would claim them under FOR UPDATE SKIP LOCKED (claimBoundStatement): it
@@ -879,7 +879,8 @@ func claimUpTo(ctx context.Context, deps Deps, end claimEnd) (pending []pendingR
 // its source takes its place, as the claims skip it; the statement is its own implicit
 // transaction, so it holds those locks only while it runs and writes no column. It answers the
 // batch's last row, with how many rows the batch holds and how many of them are owed issues, and
-// no row when nothing is due.
+// the key of the oldest due pending row, held or not, where the claim of the pending rows starts
+// (claimEnd.pendingFrom), and no row when nothing is due.
 var claimBoundStatement = `
 	with pending as materialized (
 		select next_attempt_at, kind, id from embeddings
@@ -904,50 +905,93 @@ var claimBoundStatement = `
 		order by next_attempt_at, owed desc, kind, id
 		limit $1
 	)
-	select owed, next_attempt_at, kind, id, count(*) over (), count(*) filter (where owed) over ()
-	from batch
-	order by next_attempt_at desc, owed, kind desc, id desc
-	limit 1`
+	select b.owed, b.next_attempt_at, b.kind, b.id, b.batch_rows, b.owed_rows, f.next_attempt_at, f.kind, f.id
+	from (
+		select owed, next_attempt_at, kind, id, count(*) over () as batch_rows, count(*) filter (where owed) over () as owed_rows
+		from batch
+		order by next_attempt_at desc, owed, kind desc, id desc
+		limit 1
+	) b
+	left join (
+		select next_attempt_at, kind, id from embeddings
+		where embedded_hash is distinct from content_hash and next_attempt_at <= now() and not dead
+		order by next_attempt_at, kind, id
+		limit 1
+	) f on true`
 
 // claimEnd is the batch claimBound read: where the claim of each source ends, each the greatest key
 // the claim of that source may take, compared as a row with the key it orders by - the pending
 // rows' (next_attempt_at, kind, id) for claimStatement, and the owed issues' (next_attempt_at,
 // issue_key) for claimOwedStatement - and how many of the batch's rows each source holds, the most
-// rows the claim of that source takes.
+// rows the claim of that source takes. pendingFrom, pendingFromKind and pendingFromID are where the
+// claim of the pending rows starts, the least key it may take: the oldest due pending row, held or
+// not, so a row another transaction held at the read and frees before the claim keeps its place.
+// Below it embeddings_pending holds the entries of the rows the queue has claimed or committed until
+// a vacuum removes them, each pointing to a dead version of its row: a read from the index's head
+// visits every such version, thousands on a draining queue, from storage on a cold cache. So
+// claimBound's read is the one that walks them in a scan (its second read of them, for the start,
+// finds their pages in memory), and each claim statement starts at that row. A row a transaction
+// commits due below it after the read is left for a later scan.
 type claimEnd struct {
-	pendingAt              time.Time
-	pendingKind, pendingID string
-	owedAt                 time.Time
-	owedKey                string
-	pendingRows, owedRows  int
+	pendingFrom                    time.Time
+	pendingFromKind, pendingFromID string
+	pendingAt                      time.Time
+	pendingKind, pendingID         string
+	owedAt                         time.Time
+	owedKey                        string
+	pendingRows, owedRows          int
 }
 
 // claimFarEnd is a moment past any due row, the end of a claim of a batch that the due rows do not
 // fill: every due row comes before it.
 var claimFarEnd = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// claimBound reads the batch of limit due rows (claimBoundStatement) and answers how many of its
-// rows each source holds and the end of each source's claim. An owed issue that ends a full batch
-// ends the pending rows' claim before its moment, since ("", "") is below every key of the pending
-// rows due then, and the owed issues' at it. A pending row that ends it ends the pending rows'
-// claim at it, and the owed issues' at its moment, a microsecond past it with "" being below every
-// owed key due then, since the database stamps to the microsecond. A batch the due rows do not
-// fill ends at claimFarEnd for both; with nothing due, both claims take no row.
+// claimBoundRead is the bound of the batch's read (claimBound), within the 2.5 s a transaction keeps
+// after a failover: writeStatementBound as its statement_timeout, and the client's deadline
+// writeClientMargin past it. The read walks embeddings_pending from its head, through the entries of
+// the rows the queue claimed or committed, which stay until a vacuum removes them: on the recipe's
+// fixture with the shared buffers emptied it read 10,586 pages to answer 96 rows, 7.3 s at 0.687 ms
+// a page. A read the bound ends claims nothing that pass, and the pages it read stay in memory for
+// the next pass's read.
+var claimBoundRead = boundOf(writeStatementBound, writeStatementBound+writeClientMargin)
+
+// claimBound reads the batch of limit due rows (claimBoundStatement) under claimBoundRead and
+// answers how many of its rows each source holds, where the pending rows' claim starts (its first
+// pending row) and the end of each source's claim. An owed issue that ends a full batch ends the
+// pending rows' claim before its moment, since ("", "") is below every key of the pending rows due
+// then, and the owed issues' at it. A pending row that ends it ends the pending rows' claim at it,
+// and the owed issues' at its moment, a microsecond past it with "" being below every owed key due
+// then, since the database stamps to the microsecond. A batch the due rows do not fill ends at
+// claimFarEnd for both; with nothing due, or a read PostgreSQL ended at its bound, which it warns
+// of, both claims take no row.
 func claimBound(ctx context.Context, deps Deps, limit int) (claimEnd, error) {
-	ctx, cancel := context.WithTimeout(ctx, statementBound)
-	defer cancel()
-	var owed bool
+	var owed, found bool
 	var at time.Time
 	var kind, id string
 	var rows, owedRows int
-	err := deps.Store.Pool.QueryRow(ctx, claimBoundStatement, limit).Scan(&owed, &at, &kind, &id, &rows, &owedRows)
+	var fromAt *time.Time
+	var fromKind, fromID *string
+	err := runWithin(ctx, deps.Store.Pool, claimBoundRead, func(results pgx.BatchResults) error {
+		err := results.QueryRow().Scan(&owed, &at, &kind, &id, &rows, &owedRows, &fromAt, &fromKind, &fromID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	}, claimBoundStatement, limit)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, errPassedBound):
+		slog.Warn(batchReadPassedBound, "bound", writeStatementBound, "error", err)
 		return claimEnd{}, nil
 	case err != nil:
 		return claimEnd{}, err
+	case !found:
+		return claimEnd{}, nil
 	}
 	end := claimEnd{pendingRows: rows - owedRows, owedRows: owedRows}
+	if fromAt != nil {
+		end.pendingFrom, end.pendingFromKind, end.pendingFromID = *fromAt, *fromKind, *fromID
+	}
 	switch {
 	case rows < limit:
 		end.pendingAt, end.owedAt = claimFarEnd, claimFarEnd
@@ -958,6 +1002,9 @@ func claimBound(ctx context.Context, deps Deps, limit int) (claimEnd, error) {
 	}
 	return end, nil
 }
+
+// batchReadPassedBound is the warning claimBound writes for a read PostgreSQL ended at its bound.
+const batchReadPassedBound = "dispatch embedqueue: the read of the batch to claim passed its bound; this pass claims nothing"
 
 // claimOwedStatement claims at most $1 owed issues (embeddings_issue_owed, migration
 // 20261209213003), oldest due first and none past the batch's end ($3, $4: claimEnd's owedAt and
@@ -1064,9 +1111,11 @@ func claimOwed(ctx context.Context, deps Deps, limit int, end claimEnd) (owed, b
 	return owed, blank, cleared, rows.Err()
 }
 
-// claimStatement is one statement of scanPending's claim, over at most $1 rows, none past the
-// batch's end ($6, $7, $8: claimEnd's pendingAt, pendingKind and pendingID, compared as a row with
-// embeddings_pending's leading columns, so the end is a condition of that index's scan) and none
+// claimStatement is one statement of scanPending's claim, over at most $1 rows, none before the
+// batch's first pending row ($11, $12, $13: claimEnd's pendingFrom, pendingFromKind and
+// pendingFromID) or past its end ($6, $7, $8: claimEnd's pendingAt, pendingKind and pendingID),
+// each compared as a row with embeddings_pending's leading columns, so both are conditions of that
+// index's scan, which starts at the first row rather than at the dead entries below it, and none
 // an earlier statement of the same scan passed ($9, $10: claimPasses). head picks its rows without
 // a lock. Each picked row weighs the HNSW inserts its write makes (claimWeight, as hnswInserts
 // counts them; $5 is ownIndexKinds) - none for a row it settles or one that holds no vector - and
@@ -1109,6 +1158,7 @@ var claimStatement = `
 				where embedded_hash is distinct from content_hash
 				  and next_attempt_at <= now()
 				  and not dead
+				  and (next_attempt_at, kind, id) >= ($11::timestamptz, $12::text, $13::text)
 				  and (next_attempt_at, kind, id) <= ($6::timestamptz, $7::text, $8::text)
 				  and (kind, id) not in (select * from unnest($9::text[], $10::text[]))
 				order by next_attempt_at, kind, id
@@ -1191,12 +1241,14 @@ const (
 type claimPasses struct{ kinds, ids []string }
 
 // claimSome runs one statement of scanPending's claim (claimStatement) over at most limit rows up
-// to the batch's end (claimEnd) and past the rows passes names, under the server's bound
-// (runBounded). It appends the rows it claimed to pending and the rows it passed to passes, and
-// reports how many it settled and whether it left rows it picked for the next statement (cut).
+// to the batch's end (claimEnd) and past the rows passes names, under the server's
+// whole-transaction bound on a write (transactionWriteBound: runBounded's, and
+// writeTransactionBound on its transaction). It appends the rows it claimed to pending and the rows
+// it passed to passes, and reports how many it settled and whether it left rows it picked for the
+// next statement (cut).
 func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending []pendingRow, passes *claimPasses) (_ []pendingRow, settled int, cut bool, err error) {
 	var passedNow claimPasses
-	err = runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+	err = runWithin(ctx, deps.Store.Pool, transactionWriteBound, func(results pgx.BatchResults) error {
 		rows, err := results.Query()
 		if err != nil {
 			return err
@@ -1222,14 +1274,13 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 			}
 		}
 		return rows.Err()
-	}, claimStatement, limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds,
-		end.pendingAt, end.pendingKind, end.pendingID, passes.kinds, passes.ids)
+	}, claimStatement, claimArgs(deps, limit, end, passes)...)
 	if err != nil {
 		switch {
 		case errors.Is(err, errPassedBound):
 			// The statement picks its rows itself, so the queue knows none of them to name; it
 			// claimed none, and the next scan takes them.
-			warnRolledBack("claim", "", "")
+			warnRolledBack(err, "claim", "", "")
 		case errors.Is(err, errLockRefused) && ctx.Err() == nil:
 			// It claimed none of the rows it picked, which the next scan picks again; this scan
 			// ends with the rows it claimed before.
@@ -1241,6 +1292,14 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 	passes.kinds = append(passes.kinds, passedNow.kinds...)
 	passes.ids = append(passes.ids, passedNow.ids...)
 	return pending, settled, cut, nil
+}
+
+// claimArgs are claimStatement's arguments for a statement over at most limit rows from end's first
+// pending row to its end, past the rows passes names.
+func claimArgs(deps Deps, limit int, end claimEnd, passes *claimPasses) []any {
+	return []any{limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds,
+		end.pendingAt, end.pendingKind, end.pendingID, passes.kinds, passes.ids,
+		end.pendingFrom, end.pendingFromKind, end.pendingFromID}
 }
 
 // statementInserts is the most HNSW inserts one statement the queue writes embeddings with may
@@ -1348,7 +1407,8 @@ func meaningOwner(kind, id string) string {
 // the pending rows a statement left or found held, whose text no write changed.
 //
 // An owed issue (pendingRow.owed) has no row at its text to update: its text, hash and vector are
-// written together by writeOwed, after the pending rows, in statements of the same bound.
+// written together by writeOwed, after the pending rows, under the owed write's own bound
+// (transactionWriteBound).
 func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32, renewal *claimRenewal) (succeeded int, permanent []pendingRow, err error) {
 	finite := make([]pendingRow, 0, len(rows))
 	kinds := make([]string, 0, len(rows))
@@ -1623,23 +1683,24 @@ func logOwedRefusals(site string, issues []string) {
 // writeOwed writes owed issues' rows of embeddings with their texts, hashes and vectors
 // (writeOwedStatement), literals[i] being rows[i]'s vector, or a null pgtype.Text for a text with
 // nothing to embed, and reports how many it wrote. Each statement carries one row (statementEnd)
-// and is its own implicit transaction under the server's bound (runBounded); before each it renews
-// renewal's claim once that is due, and after it resolves the rows it wrote, as commitEmbeddings
-// does. A statement after it deletes those rows' owed rows (clearOwed), so an edit that lands while
-// the text was embedded leaves the issue owed. A statement that ends at its own bound leaves its
-// issue owed and the write goes on with the next row, as commitEmbeddings does (leftToClaim); any
-// other failure ends the write with its error, and the issues from it on stay owed. Once an owed
-// row's claim lapses a later claim builds its text again, or deletes the owed row where a write
-// whose client gave up committed after all, the issue's row holding its text. A write whose clear
-// failed leaves its owed rows, which a later claim deletes the same way.
+// and is its own implicit transaction under the server's whole-transaction bound on a write
+// (transactionWriteBound); before each it renews renewal's claim once that is due, and after it
+// resolves the rows it wrote, as commitEmbeddings does. A statement after it deletes those rows'
+// owed rows (clearOwed), so an edit that lands while the text was embedded leaves the issue owed. A
+// statement that ends at its own bound leaves its issue owed and the write goes on with the next
+// row, as commitEmbeddings does (leftToClaim); any other failure ends the write with its error, and
+// the issues from it on stay owed. Once an owed row's claim lapses a later claim builds its text
+// again, or deletes the owed row where a write whose client gave up committed after all, the
+// issue's row holding its text. A write whose clear failed leaves its owed rows, which a later claim
+// deletes the same way.
 func writeOwed(ctx context.Context, deps Deps, rows []pendingRow, literals []pgtype.Text, renewal *claimRenewal) (written int, err error) {
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
 		batch := rows[start:end]
 		ids, texts, hashes, seen, owedAt := owedColumns(batch)
-		renewal.renew(ctx, statementDeadline)
+		renewal.renew(ctx, writeDeadline)
 		var wrote, refused []string
-		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+		err := runWithin(ctx, deps.Store.Pool, transactionWriteBound, func(results pgx.BatchResults) error {
 			return results.QueryRow().Scan(&wrote, &refused)
 		}, writeOwedStatement, ids, texts, hashes, seen, owedAt, literals[start:end], deps.Embedder.Identity())
 		logOwedRefusals("owed", refused)

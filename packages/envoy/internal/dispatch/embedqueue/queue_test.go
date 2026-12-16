@@ -1073,6 +1073,12 @@ func TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyO
 		}
 		return healthyTitle
 	})
+	// The claim answers its rows in no order of its own, and chunkForBudget groups them in the order
+	// it is given: the rows are made due in the issues' order, so the poisoned row is the last both
+	// by its key and by when it was written, and starts the second group whatever plan the claim
+	// runs.
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = '2020-01-01'::timestamptz + make_interval(secs => split_part(id, '-', 2)::int)
+		where kind = 'issue' and starts_with(id, 'CHNK-')`)
 	embedder := &countingGroupEmbedder{poison: poisonTitle}
 	deps := Deps{Store: database, Embedder: embedder}
 

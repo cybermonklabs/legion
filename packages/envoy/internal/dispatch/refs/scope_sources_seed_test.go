@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -364,6 +367,113 @@ func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 		t.Errorf("the one `or`-ed seed did not scan comments at %d of them, so this test's control proves nothing:\n%s",
 			scopeSeedScaleComments, controlText)
 	}
+}
+
+// scopeSourcesAskArms names the arms of scopeSourcesQuery's scoped_asks, each by the index it is
+// there to be read through.
+var scopeSourcesAskArms = []struct{ name, index string }{
+	{"the asks on or anchored to the document", "asks_anchor_artifact"},
+	{"the asks the document owns", "asks_artifact_id"},
+	{"the asks of the issue the document is the spec of", "asks_issue_key"},
+}
+
+// The asks of a document's scope are read through the indexes of asks as its comments are, so a
+// re-index of the scope reads no more of asks than the asks it names: no scan of the whole table,
+// and each arm of scoped_asks read through its index. At the seed's scale with a hundred asks on
+// each of its forty issues, and a few anchored to the spec and owned by it, the control, the one
+// select whose `or` holds the spec's issue as a sublink (scopeSourcesOneSeedQuery's scoped_asks),
+// scans asks whole: the sublink keeps each of the three from being an index condition.
+func TestScopeSourcesReadsAsksThroughItsIndexes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	spec := buildScopeSeedScale(t, tx)
+	// Written with the user triggers of asks off, as buildScopeSeedScale writes its rows: neither
+	// statement reads what they fill.
+	setUserTriggers(t, tx, false, "asks")
+	if _, err := tx.Exec(ctx, `
+		insert into asks (issue_key, author, question)
+		select 'ACME-' || (n % $1 + 1), '{"kind":"user","id":"alice"}', 'Which ' || n || '?'
+		from generate_series(1, $1 * 100) n
+	`, scopeSeedScaleIssues); err != nil {
+		t.Fatalf("create the asks: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into asks (issue_key, author, question, anchor)
+		select 'ACME-2', '{"kind":"user","id":"alice"}', 'Anchored ' || n || '?',
+		       jsonb_build_object('artifact_id', $1::text, 'mark_id', 'm' || n)
+		from generate_series(1, 5) n
+	`, spec); err != nil {
+		t.Fatalf("create the anchored asks: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into asks (artifact_id, author, question)
+		select $1, '{"kind":"user","id":"alice"}', 'Owned ' || n || '?' from generate_series(1, 5) n
+	`, spec); err != nil {
+		t.Fatalf("create the owned asks: %v", err)
+	}
+	setUserTriggers(t, tx, true, "asks")
+	if _, err := tx.Exec(ctx, `analyze asks`); err != nil {
+		t.Fatalf("analyze asks: %v", err)
+	}
+
+	plan, text := scopeSeedPlan(t, tx, scopeSourcesQuery, spec)
+	t.Logf("the asks' arms, at %d asks:\n%s", scopeSeedScaleIssues*100+11, text)
+	if explaintest.SeqScansRelation(t, plan, "asks") {
+		t.Errorf("the sources of a document scan asks whole:\n%s", text)
+	}
+	keys := explaintest.NewIndexKeys(database.Pool)
+	for _, arm := range scopeSourcesAskArms {
+		keys.RequireIndexKeyed(t, plan, arm.index, "scoped_asks' arm over "+arm.name, explaintest.CondRequired)
+	}
+
+	control, controlText := scopeSeedPlan(t, tx, scopeSourcesOneSeedQuery, spec)
+	t.Logf("the one `or`-ed select of the asks:\n%s", controlText)
+	if !explaintest.SeqScansRelation(t, control, "asks") {
+		t.Errorf("the one `or`-ed select of the asks did not scan asks, so this test's control proves nothing:\n%s", controlText)
+	}
+}
+
+// The scope read ends at its own bound (scopeSourcesBound), within the 2.5 s a transaction keeps
+// after a failover: while another transaction holds asks ACCESS EXCLUSIVE, the read's statement
+// waits for the table as it binds, and PostgreSQL ends it at its statement_timeout with SQLSTATE
+// 57014 before the client's deadline (scopeSourcesDeadline). The read runs on one connection that
+// has read a scope before, so its statements are prepared there and the wait is the bound
+// statement's own. The caller's context gives up at 4 s, past both, so a read with no bound of its
+// own answers that instead.
+func TestScopeSourcesEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	reader := storetest.SingleConnection(t, database)
+	const doc = "00000000-0000-4000-8000-000000000001"
+	if _, err := ScopeSources(ctx, reader.Pool, doc); err != nil {
+		t.Fatalf("read the scope before the table is held: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `lock table asks in access exclusive mode`); err != nil {
+		t.Fatalf("hold asks: %v", err)
+	}
+	caller, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	started := time.Now()
+	_, err = ScopeSources(caller, reader.Pool, doc)
+	elapsed := time.Since(started)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" || elapsed >= scopeSourcesDeadline {
+		t.Fatalf("the read beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
+			elapsed, err, scopeSourcesBound, scopeSourcesDeadline)
+	}
+	t.Logf("the read ended after %s with %v", elapsed, err)
 }
 
 // buildScopeSeedScale fills tx with forty issues of a hundred comments each and answers the spec

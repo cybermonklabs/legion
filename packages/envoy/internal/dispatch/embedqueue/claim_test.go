@@ -2,6 +2,7 @@ package embedqueue
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -491,6 +493,307 @@ func TestACommitThatEndsAfterItsClientGaveUpIsNotWrittenAgain(t *testing.T) {
 	}
 }
 
+// sessionDefaultStore is a store on database's own database whose sessions default
+// transaction_timeout to 5 s, as a role, a database or a connection's options can set.
+func sessionDefaultStore(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	timed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		if config.ConnConfig.RuntimeParams == nil {
+			config.ConnConfig.RuntimeParams = map[string]string{}
+		}
+		config.ConnConfig.RuntimeParams["transaction_timeout"] = "5000"
+	})
+	var setting string
+	if err := timed.Pool.QueryRow(context.Background(), `show transaction_timeout`).Scan(&setting); err != nil || setting != "5s" {
+		t.Fatalf("the store's sessions default transaction_timeout to %q (%v), want 5s", setting, err)
+	}
+	return timed
+}
+
+// sleepAtCommit makes each write of embeddings of the given trigger event sleep at its
+// transaction's commit, in a deferred trigger's pg_sleep, which checks for interrupts: work past the
+// statement's own timer, which a transaction_timeout reaches.
+func sleepAtCommit(t *testing.T, database *store.Store, event string) {
+	t.Helper()
+	mustExec(t, database.Pool, `create function sleep_at_commit() returns trigger language plpgsql as $$
+		begin perform pg_sleep(8); return null; end $$`)
+	mustExec(t, database.Pool, `create constraint trigger sleep_at_commit after `+event+` on embeddings
+		deferrable initially deferred for each row execute function sleep_at_commit()`)
+}
+
+// requireBoundWarning fails unless records hold one rollback warning, of path, naming the
+// transaction timeout's SQLSTATE 25P04.
+func requireBoundWarning(t *testing.T, records *logtest.Recorder, path string) {
+	t.Helper()
+	lines := passRecords(records, slog.LevelWarn, serverBoundRollback)
+	if len(lines) != 1 {
+		t.Fatalf("%d rollback warnings, want one", len(lines))
+	}
+	if attrs := attrsOf(lines[0]); attrs["path"].String() != path || attrs["code"].String() != "25P04" {
+		t.Errorf("the rollback warning names %v, want path %s and code 25P04", attrs, path)
+	}
+}
+
+// A claim statement's transaction ends at the server's own bound on it (writeTransactionBound),
+// before the client's deadline (writeDeadline), within the 2.5 s a transaction keeps after a
+// failover, under a session default of transaction_timeout of 5 s: the default's timer, armed at
+// the begin, would run on past the client's deadline. A deferred trigger sleeps at the commit of the
+// row's claim. PostgreSQL ends the transaction with SQLSTATE 25P04, the claim reports it as past its
+// server bound and writes the rollback warning with that code, and the row is left due, unclaimed.
+func TestAClaimEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
+	// Not parallel: it reads the rollback's warning through the default logger (logtest.SetDefault).
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	staged := seedCommitRows(t, database, "slow-claim-commit-", 1)
+	sleepAtCommit(t, database, "update of next_attempt_at")
+	timed := sessionDefaultStore(t, database)
+	started := time.Now()
+	_, _, _, err := claimSome(ctx, Deps{Store: timed, Embedder: &fakeEmbedder{}}, 1,
+		claimEnd{pendingAt: claimFarEnd, pendingRows: 1}, nil, &claimPasses{})
+	elapsed := time.Since(started)
+	var pgErr *pgconn.PgError
+	code := ""
+	if errors.As(err, &pgErr) {
+		code = pgErr.Code
+	}
+	if !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= writeDeadline {
+		t.Fatalf("the claim whose commit sleeps answered after %s with code %q: %v; want PostgreSQL to end its transaction at its own bound with 25P04, before the client's %s deadline",
+			elapsed, code, err, writeDeadline)
+	}
+	requireBoundWarning(t, records, "claim")
+	var due bool
+	if err := database.Pool.QueryRow(ctx, `select next_attempt_at <= now() from embeddings where kind = $1 and id = $2`,
+		staged[0].kind, staged[0].id).Scan(&due); err != nil || !due {
+		t.Fatalf("after the claim ended at its bound the row is due %t (%v), want it due, its claim rolled back", due, err)
+	}
+	t.Logf("the claim's transaction ended after %s with %v", elapsed, err)
+}
+
+// An owed write's transaction ends at the server's own bound on it, as a claim statement's does:
+// under the same session default a deferred trigger sleeps at the commit of the issue's new row,
+// and PostgreSQL ends the transaction with 25P04 before the client's deadline. The commit reports
+// no row written and no error, leaves the issue owed with no row, and writes the rollback warning
+// of path owed with that code.
+func TestAnOwedWriteEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
+	// Not parallel: it reads the rollback's warning through the default logger (logtest.SetDefault).
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	const key = "SLOW-1"
+	seedIssue(t, database, "SLOW", key, "An issue whose owed write sleeps at its commit")
+	mustExec(t, database.Pool, `delete from embeddings where kind = 'issue' and id = $1`, key)
+	var document string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, 'SLOW', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+		returning id::text`, key).Scan(&document); err != nil {
+		t.Fatalf("seed the primary document of %s: %v", key, err)
+	}
+	addVersion(t, database.Pool, document, 1, "## Summary\n\nIts spec.\n")
+	owed, _, _, err := claimOwed(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, 1, claimEnd{owedAt: claimFarEnd})
+	if err != nil || len(owed) != 1 {
+		t.Fatalf("the claim of the owed issue = %d rows, %v; want %s", len(owed), err, key)
+	}
+	sleepAtCommit(t, database, "insert or update")
+	timed := sessionDefaultStore(t, database)
+	started := time.Now()
+	written, permanent, err := commitEmbeddings(ctx, Deps{Store: timed, Embedder: &fakeEmbedder{}}, owed, fakeVectors(1), nil)
+	elapsed := time.Since(started)
+	if err != nil || written != 0 || len(permanent) != 0 {
+		t.Fatalf("the owed write whose commit sleeps = %d written, %d permanent, %v; want nothing written and no error", written, len(permanent), err)
+	}
+	if elapsed >= writeDeadline {
+		t.Fatalf("the owed write answered after %s, want before the client's %s deadline", elapsed, writeDeadline)
+	}
+	requireBoundWarning(t, records, "owed")
+	var rows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'issue' and id = $1`, key).Scan(&rows); err != nil || rows != 0 || !issueOwed(t, database, key) {
+		t.Fatalf("after the write ended at its bound %s has %d rows (%v) and is owed %t, want no row and owed", key, rows, err, issueOwed(t, database, key))
+	}
+	t.Logf("the owed write's transaction ended after %s", elapsed)
+}
+
+// The read of the batch to claim ends at its own bound (claimBoundRead), within the 2.5 s a
+// transaction keeps after a failover: while another transaction holds embeddings ACCESS
+// EXCLUSIVE, the read waits for the table as it binds, and PostgreSQL ends it at its
+// statement_timeout before the client's deadline; the read answers an empty batch and no error, so
+// the pass claims nothing. It runs on one connection that has read the batch before, so its
+// statements are prepared there and the wait is the bound statement's own; the caller gives up at
+// 4 s, past both, so a read with no server bound of its own answers its client's end instead.
+func TestTheBatchReadEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedCommitRows(t, database, "bound-read-", 1)
+	deps := Deps{Store: storetest.SingleConnection(t, database), Embedder: &fakeEmbedder{}}
+	if end, err := claimBound(ctx, deps, 1); err != nil || end.pendingRows != 1 {
+		t.Fatalf("the batch before the table is held = %+v, %v; want one row", end, err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	mustExec(t, holder, `lock table embeddings in access exclusive mode`)
+	caller, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	started := time.Now()
+	end, err := claimBound(caller, deps, 1)
+	elapsed := time.Since(started)
+	if err != nil || end != (claimEnd{}) || elapsed >= claimBoundRead.deadline {
+		t.Fatalf("the read beside the held table answered %+v, %v after %s; want an empty batch and no error, PostgreSQL ending it at its %s bound before the client's %s deadline",
+			end, err, elapsed, writeStatementBound, claimBoundRead.deadline)
+	}
+	t.Logf("the read ended after %s", elapsed)
+}
+
+// A coverage repair's change ends at the server's own bound on its transaction
+// (transactionWriteBound), as a claim statement's does, under a session default of
+// transaction_timeout of 5 s: a deferred trigger sleeps at the commit of the repaired row, and
+// PostgreSQL ends the transaction with SQLSTATE 25P04 before the client's deadline. The change
+// warns of its key with that code, and the row stays stale for the next pass.
+func TestACoverageRepairEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
+	// Not parallel: it reads the rollback's warning through the default logger (logtest.SetDefault).
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	seedIssue(t, database, "SLOWR", "SLOWR-1", "First title")
+	withTriggersOff(t, database, func(q querier) {
+		mustExec(t, q, `update issues set title = 'Restored title' where key = 'SLOWR-1'`)
+	})
+	timed := sessionDefaultStore(t, database)
+	window, err := repairStaleIssues.read(ctx, timed.Pool, []any{issueKind}, coverageStatementRows, nil)
+	if err != nil || !slices.Equal(window.keys, []string{"SLOWR-1"}) {
+		t.Fatalf("the stale window = %+v, %v; want SLOWR-1", window, err)
+	}
+	sleepAtCommit(t, database, "update of content_hash")
+	started := time.Now()
+	_, _, err = repairStaleIssues.apply(ctx, timed.Pool, []any{issueKind}, issueKind, window, 0, 1)
+	elapsed := time.Since(started)
+	var pgErr *pgconn.PgError
+	code := ""
+	if errors.As(err, &pgErr) {
+		code = pgErr.Code
+	}
+	if !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= writeDeadline {
+		t.Fatalf("the repair whose commit sleeps answered after %s with code %q: %v; want PostgreSQL to end its transaction at its own bound with 25P04, before the client's %s deadline",
+			elapsed, code, err, writeDeadline)
+	}
+	requireBoundWarning(t, records, "coverage")
+	after, readErr := repairStaleIssues.read(ctx, database.Pool, []any{issueKind}, coverageStatementRows, nil)
+	if readErr != nil || !slices.Equal(after.keys, []string{"SLOWR-1"}) {
+		t.Fatalf("after the repair ended at its bound the stale window = %+v, %v; want SLOWR-1 still stale", after, readErr)
+	}
+	t.Logf("the repair's transaction ended after %s with %v", elapsed, err)
+}
+
+// A change of rows holding no vector carries at most coverChangeKeys keys (changeEnd), whose texts
+// it builds, and a row holding a vector is a change of its own, so its HNSW inserts, which no timer
+// ends, have the whole transaction bound and no other text is built beside them.
+func TestACoverageChangeCarriesAVectorRowAloneAndAtMostCoverChangeKeysKeys(t *testing.T) {
+	t.Parallel()
+	window := coverWindow{}
+	for i := range coverageStatementRows {
+		window.keys = append(window.keys, fmt.Sprintf("CAP-%04d", i))
+		window.seen = append(window.seen, nil)
+		window.vectors = append(window.vectors, i == 40)
+	}
+	var sizes []int
+	for start := 0; start < len(window.keys); {
+		end := window.changeEnd(start)
+		if window.vectors[start] != (start == 40) || (start == 40 && end != 41) {
+			t.Fatalf("a change from key %d ends at %d; want the row holding a vector, key 40, a change of its own", start, end)
+		}
+		sizes = append(sizes, end-start)
+		start = end
+	}
+	if !slices.Equal(sizes[:3], []int{coverChangeKeys, 40 - coverChangeKeys, 1}) || slices.Max(sizes) != coverChangeKeys {
+		t.Fatalf("a window of %d keys, key 40 holding a vector, changed in statements of %v keys; want at most %d keys each and key 40 alone",
+			coverageStatementRows, sizes, coverChangeKeys)
+	}
+}
+
+// A claim statement reads embeddings_pending from the batch's first pending row
+// (claimEnd.pendingFrom), not from the index's head, where the entries of the rows the queue
+// claimed or committed stay until a vacuum removes them. 3,000 rows staged due before the batch
+// and then settled leave their entries below it, and a transaction open since before the settle
+// keeps each from being marked dead, so a read from the head visits every page the versions they
+// point to are on, about 70. The claim statement's read of its rows (its head) touches fewer than
+// 20 pages, and the scan claims the batch's three rows.
+func TestAClaimStatementReadsFromTheBatchsFirstRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, next_attempt_at)
+		select 'comment_block', 'settled-' || lpad(n::text, 4, '0'), 'Settled text', 'settled',
+		       '2020-01-01'::timestamptz + n * interval '1 millisecond'
+		from generate_series(1, 3000) n`)
+	live := seedCommitRows(t, database, "live-", 3)
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = '2021-01-01'::timestamptz + make_interval(secs => right(id, 3)::int)
+		where starts_with(id, 'live-')`)
+	snapshot, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapshot.Rollback(ctx) }()
+	mustExec(t, snapshot, `select 1`)
+	mustExec(t, database.Pool, `update embeddings set embedded_hash = content_hash where starts_with(id, 'settled-')`)
+	mustExec(t, database.Pool, `analyze embeddings`)
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	end, err := claimBound(ctx, deps, embed.BedrockMaxBatchTexts)
+	if err != nil || end.pendingRows != len(live) || end.pendingFromKind != live[0].kind || end.pendingFromID != live[0].id {
+		t.Fatalf("the batch = %+v, %v; want the three live rows, from %s", end, err, live[0].id)
+	}
+	explained, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []byte
+	err = explained.QueryRow(ctx, `explain (analyze, buffers, format json) `+claimStatement,
+		claimArgs(deps, end.pendingRows, end, &claimPasses{})...).Scan(&plan)
+	_ = explained.Rollback(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed []struct {
+		Plan map[string]any `json:"Plan"`
+	}
+	if err := json.Unmarshal(plan, &parsed); err != nil || len(parsed) != 1 {
+		t.Fatalf("decode the claim's plan: %v", err)
+	}
+	var head map[string]any
+	var walk func(node map[string]any)
+	walk = func(node map[string]any) {
+		if node["Subplan Name"] == "CTE head" {
+			head = node
+		}
+		children, _ := node["Plans"].([]any)
+		for _, child := range children {
+			if c, ok := child.(map[string]any); ok {
+				walk(c)
+			}
+		}
+	}
+	walk(parsed[0].Plan)
+	if head == nil {
+		t.Fatalf("the claim's plan has no CTE head: %s", plan)
+	}
+	hit, _ := head["Shared Hit Blocks"].(float64)
+	read, _ := head["Shared Read Blocks"].(float64)
+	if hit+read >= 20 {
+		t.Fatalf("the claim statement's read of its rows touched %.0f pages, want under 20: it read embeddings_pending from below the batch's first row", hit+read)
+	}
+	claimed, settled, err := claimUpTo(ctx, deps, end)
+	if err != nil || settled != 0 || len(claimed) != len(live) {
+		t.Fatalf("the scan = %d claimed, %d settled, %v; want the three live rows claimed", len(claimed), settled, err)
+	}
+	t.Logf("the claim statement's read of its rows touched %.0f pages", hit+read)
+}
+
 // seedPendingVectors stages count rows (seedCommitRows) that hold the vector of an earlier text and
 // are pending at a new one, as embeddings_enqueue leaves a row whose text changed, due at due: each
 // weighs its HNSW inserts in a claim, so a claim statement takes one of them.
@@ -759,13 +1062,14 @@ type pausedClaim struct {
 }
 
 // startPausedClaim sends one claim statement (claimStatement) over at most limit rows of any due
-// time, passing none, on a connection of its own and with no statement_timeout, whose head pauses
-// as it reads the row pausedID: its test of that row's text calls pause_claim_read, which waits
-// for an advisory lock the test holds. It returns once the statement waits there, so the test can
-// change rows between the statement's read and its lock; letGo releases the statement, and
-// answered gives what it answered. Every row head reads is read from the statement's snapshot,
-// whenever the pause ends. pausedID is the first row head reads: PostgreSQL hands head's rows on
-// to the lock while head still reads, so a pause on a later row finds earlier rows locked.
+// time from the least key, passing none, on a connection of its own and with no statement_timeout,
+// whose head pauses as it reads the row pausedID: its test of that row's text calls
+// pause_claim_read, which waits for an advisory lock the test holds. It returns once the statement
+// waits there, so the test can change rows between the statement's read and its lock; letGo
+// releases the statement, and answered gives what it answered. Every row head reads is read from
+// the statement's snapshot, whenever the pause ends. pausedID is the first row head reads:
+// PostgreSQL hands head's rows on to the lock while head still reads, so a pause on a later row
+// finds earlier rows locked.
 func startPausedClaim(t *testing.T, database *store.Store, pausedID string, limit int) (letGo func(), answered <-chan pausedClaim) {
 	t.Helper()
 	ctx := context.Background()
@@ -793,7 +1097,7 @@ func startPausedClaim(t *testing.T, database *store.Store, pausedID string, limi
 		var answer pausedClaim
 		answer.err = func() error {
 			rows, err := claiming.Pool.Query(ctx, sql, limit, claimWindow, configuredIdentity, statementInserts, ownIndexKinds,
-				claimFarEnd, "", "", []string(nil), []string(nil))
+				claimFarEnd, "", "", []string(nil), []string(nil), time.Time{}, "", "")
 			if err != nil {
 				return err
 			}
