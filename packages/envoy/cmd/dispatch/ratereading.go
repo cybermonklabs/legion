@@ -44,9 +44,11 @@ const rateReadingCaller = "rate_reading"
 //
 // The reading logs one INFO github_rate_reading line for each live installation, as JSON on
 // stderr through log, a logger of its own beside the process's text lines. The fields are program
-// ("dispatch"), process (the host name), project (empty), app_id and app_slug (the App's id and
-// current slug as the installation list names them for each installation, with GET /app read
-// only where the list names neither, and its failure failing no reading), owner, installation_id,
+// ("dispatch"), process (the host name), process_started_at (when the process started, which
+// with process tells one run of a host name from the next: githubrate.Write), project (empty),
+// app_id and app_slug (the App's id and current slug as the installation list names them for each
+// installation, with GET /app read only where the list names neither, and its failure failing no
+// reading), owner, installation_id,
 // installations (how many the list held, suspended ones included), permissions (each permission
 // the installation grants the App and its access, as GET /app/installations named them, {} where
 // it named none, on error lines too; a value that is not text is left out) and before_reset, then
@@ -85,7 +87,8 @@ const rateReadingCaller = "rate_reading"
 // (api.server.deriveCIResults) whichever route reads it, proxy for the GitHub proxy
 // (/api/github/rest/*), api for every other route of the API, rate_reading for the reading itself,
 // and other for a call nothing tagged, which no caller of the process makes
-// (TestEveryGitHubCallerCountsUnderItsOwnKind). webhook_redelivery
+// (TestEveryGitHubCallerCountsUnderItsOwnKind); the first call of each path that does logs a
+// github_call_untagged line naming that path (githubrate.UntaggedMsg). webhook_redelivery
 // would appear in them only were the sweep to call with an installation token, and it calls with
 // the App's JWT alone, so its calls count in app_jwt_own.
 //
