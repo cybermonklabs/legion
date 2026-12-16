@@ -473,11 +473,11 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 }
 
 // stoppedWithTree says whether the owning architect of a notice, its claim held, has stopped with
-// its finished tree: the tree lingers or has closed (lingers), and the claim holds its role no
-// longer (holdsRole), as the close suspended it, or is suspending it now, or it failed or retired.
-// Nothing more is sent to such an architect, not even through the Envoy registration its stopped
-// session left behind: re-admission starts it with the tree's record rather than the notices of its
-// close.
+// its finished tree: the tree lingers or has closed (lingers), and the claim runs nothing — the
+// close ended its session, leaving it queued, or is stopping it now, or it failed — so no start of
+// it is coming. Nothing more is sent to such an architect, not even through the Envoy registration
+// its stopped session left behind: re-admission starts it with the tree's record rather than the
+// notices of its close.
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
-	return lingers && !holdsRole(held)
+	return lingers && (!holdsRole(held) || supervise.RunsNothingState(held.State))
 }
