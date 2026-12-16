@@ -58,6 +58,25 @@ if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
   mkdir -p "$tree"
   cp -RL "$runfiles/_main/." "$tree/"
   export LEGION_TEST_CHECKOUT=$tree
+  if [ "$LEGION_SOURCE_TREE" = git ]; then
+    # The source_tree_git tool: the same tree as a git repository of one commit, made with a fixed
+    # author, committer and date, so its id is a function of the declared files alone. A test that
+    # stamps a build with `git rev-parse HEAD` of the checkout, or reads its status, reads this
+    # commit; the history a test of other commits needs is not in it. node_modules, which
+    # bun_checkout publishes below, is excluded.
+    (
+      cd "$tree"
+      export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=source-tree \
+        GIT_AUTHOR_EMAIL=source-tree@example.invalid GIT_COMMITTER_NAME=source-tree \
+        GIT_COMMITTER_EMAIL=source-tree@example.invalid GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' \
+        GIT_COMMITTER_DATE='2000-01-01T00:00:00Z'
+      git init -q -b main .
+      mkdir -p .git/info
+      printf 'node_modules/\n' >> .git/info/exclude
+      git add -A
+      git commit -q --no-verify -m 'the declared files'
+    ) || { echo "with-tools.sh: could not make the source tree a git repository" >&2; exit 2; }
+  fi
 fi
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then

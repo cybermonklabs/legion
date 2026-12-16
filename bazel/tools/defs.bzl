@@ -92,6 +92,9 @@ TOOLS = {
     # the sandbox: go:embed takes the copies, which are files, not links, and a source file the
     # target does not declare is absent there, so the test fails rather than reading it.
     "source_tree": struct(env = {"LEGION_SOURCE_TREE": "1"}),
+    # source_tree, the tree made a git repository of one commit (fixed author and date), for a test
+    # that stamps a build with the checkout's HEAD or reads its git status.
+    "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
 }
 

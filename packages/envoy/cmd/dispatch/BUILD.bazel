@@ -453,35 +453,25 @@ go_test(
 
 # The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive:
 # no other test runs beside its memory measurements. It takes dispatch_test's declared binaries (its
-# env) and starts none of its servers: it reads the job's Postgres outside the sandbox.
+# env) and the Postgres its services start, in the sandbox.
 # keep
 go_tagged_test(
     name = "dispatch_memory_test",
     of = "dispatch_test",
     deadline = 3600,
-    services = [],
     tag = "memory",
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
 # The tests of dispatch_test's //go:build multiprocess files, in its build with that tag. It takes
 # dispatch_test's declared binaries (its env), the fleet's and the Legion facts' stamped builds
-# among them, and starts none of its servers: it reads the job's Postgres outside the sandbox.
+# among them, and the Postgres its services start, in the sandbox.
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
     of = "dispatch_test",
     deadline = 1200,
-    services = [],
     tag = "multiprocess",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # ALONE, with nothing else running beside its bounds (exclusive). It takes dispatch_test's
@@ -499,9 +489,10 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# CHECKOUT_BUILDS, outside the sandbox: its tests build envoy-dispatch with the host go in the
-# checkout and read the checkout's HEAD with git, so it takes no declared binary (its env is
-# empty) and starts none of dispatch_test's servers: it reads the job's Postgres.
+# CHECKOUT_BUILDS: its tests build envoy-dispatch with the declared go and module proxy and stamp
+# it with `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one
+# commit (source_tree_git), so it takes no declared binary (its env is empty); it runs on
+# dispatch_test's Postgres, in the sandbox.
 # keep
 go_test_part(
     name = "dispatch_checkout_builds_test",
@@ -517,21 +508,20 @@ go_test_part(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
     env = {},
-    services = [],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree_git",
     ],
-    tools = ["go"],
 )
 
-# MERGE_BOT_RUNTIME, outside the sandbox: it builds the server and the merge window worker with
-# the declared go in the checkout, runs the checkout's dispatch command
-# (packages/envoy-client/bin/dispatch.ts) with the declared bun over the declared install
-# (bun_checkout, which publishes @bun_checkout into the checkout before the test), and reads the
-# checkout's HEAD with git, so it takes no declared binary (its env is empty) and starts none of
-# dispatch_test's servers: it reads the job's Postgres. Its data is what it reads from the
-# checkout, the command's workspace packages among it.
+# MERGE_BOT_RUNTIME: it builds the server and the merge window worker with the declared go and
+# module proxy, runs the tree's dispatch command (packages/envoy-client/bin/dispatch.ts) with the
+# declared bun over the install bun_checkout publishes into the tree, and stamps the server with
+# `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one commit
+# (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
+# Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
+# packages among it.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -551,15 +541,12 @@ go_test_part(
         "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
     ],
     env = {},
-    services = [],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = [],
     tools = [
         "bun",
         "bun_checkout",
         "go",
+        "source_tree_git",
     ],
 )
 
