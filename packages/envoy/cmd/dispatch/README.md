@@ -365,7 +365,8 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
   So do the creates whose path names no row: an issue and a project.
-  Issue create and the answerer request also hold the project their body names to the caller: a project it does not see gets the 404 a project no row holds gets.
+  Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
+  The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
 
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 

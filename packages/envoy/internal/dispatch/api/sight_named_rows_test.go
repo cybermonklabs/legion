@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
 // TestTheConversationFileIsReadByWhoSeesItsSession: while HIDDEN is private, the file of HIDDEN's
@@ -267,8 +268,105 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
-// TestTheIssueWalkStopsBelowAHiddenIssue holds seenDescendants, the walk the coverage read and the
-// spec form's approved terms share, to what the caller sees: under SEEN's issue stand a SEEN child,
+// TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue: HIDDEN's issue is a spec root whose
+// approved terms.md defines gale, and a SEEN issue under it defines gale again in its spec. The
+// spec form of that SEEN spec answers sightControl, who sees HIDDEN, the root's term of HIDDEN's
+// issue and the finding that names it; it answers sightOutsider and sightRestricted no term, key
+// or finding of HIDDEN. The approval request's summary and the refusal of that spec, each held to
+// a viewer (summaryFor, heldTo), name the root, its term and its finding to a viewer that sees
+// HIDDEN and none of them to one that sees SEEN alone.
+func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	root := sightHidden + "-1"
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
+		// Before HIDDEN turns private, while every agent may write it.
+		terms := uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
+		approveFormDocument(t, f.rig.handler, terms.ID)
+	})
+	if f.hidden.issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
+	}
+	handler := f.rig.handler
+	under := createdIssue(t, "file SEEN's issue that defines gale again", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Defines gale again", "parent": root, "force": true,
+			"spec": specWithTerms(termLine("gale", "A light wind."))}, "alice")).Key
+	document := f.lookup(`select id::text from artifacts where issue_key = $1 and is_primary order by created_at limit 1`, under)
+	if document == "x" {
+		t.Fatalf("%s holds no spec document", under)
+	}
+	awaitSettled(t, f.rig.database, document)
+	read := func(login string) (specFormRead, string) {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, response.Code, response.Body.String())
+		}
+		return decodeBody[specFormRead](t, response), response.Body.String()
+	}
+	control, _ := read(sightControl)
+	terms, findings := 0, 0
+	for _, term := range control.Terms {
+		if term.Issue == root {
+			terms++
+		}
+	}
+	for _, finding := range control.Findings {
+		if strings.Contains(finding.Where+finding.Detail, root) {
+			findings++
+		}
+	}
+	if terms != 1 || findings != 1 {
+		t.Fatalf("the spec form of %s as %s, who sees HIDDEN, names %d terms and %d findings of %s, want one of each, so the reads below could not have shown a leak: %+v",
+			document, sightControl, terms, findings, root, control)
+	}
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		if _, body := read(login); strings.Contains(body, sightHidden) {
+			t.Errorf("the spec form of %s as %s names HIDDEN: %s", document, login, body)
+		}
+	}
+	form, err := f.rig.served.deps.SpecForm.specFormOf(context.Background(), f.rig.database.Pool,
+		[]model.AskApprovalDocument{{ArtifactID: document, Name: "spec.md", Version: 1}}, specform.ActRequest)
+	if err != nil {
+		t.Fatalf("judge %s: %v", document, err)
+	}
+	refusal := form.refusal(specform.ActRequest)
+	if refusal == nil {
+		t.Fatalf("the judgment of %s refuses nothing, want its second definition of gale refused", document)
+	}
+	for _, held := range []struct {
+		what   string
+		viewer model.Viewer
+		sees   bool
+	}{
+		{"a viewer that sees HIDDEN", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen, sightHidden}}, true},
+		{"a viewer that sees SEEN alone", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, false},
+	} {
+		ctx := context.WithValue(context.Background(), viewerKey{}, held.viewer)
+		summary, err := form.summaryFor(ctx, f.rig.database.Pool, document)
+		if err != nil || summary == nil {
+			t.Fatalf("the summary of %s for %s: %+v, %v", document, held.what, summary, err)
+		}
+		told, err := refusal.heldTo(ctx, f.rig.database.Pool)
+		if err != nil {
+			t.Fatalf("hold the refusal of %s for %s: %v", document, held.what, err)
+		}
+		naming := 0
+		for _, finding := range told.findings {
+			if strings.Contains(finding.Where+finding.Detail, root) {
+				naming++
+			}
+		}
+		named := []bool{summary.Root == root, summary.Terms == 1, naming == 1, strings.Contains(told.Error(), root)}
+		for index, says := range named {
+			if says != held.sees {
+				t.Errorf("for %s, the summary (root %q, %d terms) and the refusal (%d findings naming %s, %q): name %d of the root, its term and its finding is %t, want %t",
+					held.what, summary.Root, summary.Terms, naming, root, told.Error(), index, says, held.sees)
+			}
+		}
+	}
+}
+
+// TestTheIssueWalkStopsBelowAHiddenIssue holds seenDescendants, the walk the coverage read holds
+// its descendants with, to what the caller sees: under SEEN's issue stand a SEEN child,
 // a HIDDEN child and a SEEN grandchild of that HIDDEN child. A viewer that sees both projects is
 // answered all three; one that sees SEEN alone is answered the SEEN child alone, since the walk
 // does not pass below the hidden one; and a request that carries no viewer is answered the walk's

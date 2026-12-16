@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -12,10 +13,14 @@ import (
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -95,7 +100,7 @@ const (
 // deploy reconnects every browser of a room at once. Admitting one reads what it needs once: the
 // document's issue once, whether the room is warm or cold and with the Hocuspocus authentication
 // frame the provider sends once the socket is open, and the caller once for the document service
-// and once for the sight gate in front of it, which holds the socket until a project is private.
+// and once for the sight gate in front of it, which refuses a restricted member at the upgrade.
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -149,9 +154,64 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 		}
 		// The document service resolves the cookie's person once to admit the socket, and the sight
 		// gate before it once more (browserViewer, holdUntilPrivate), to judge whether that person
-		// sees every row while what the socket relays is held to no viewer yet.
+		// is a restricted member while what the socket relays is held to no viewer yet.
 		if reads := counter.count(since, actorReadText, signedInLogin); reads != 2 {
 			t.Errorf("%s resolved the caller %d times, want twice: the sight gate's and the document service's", open, reads)
+		}
+	}
+}
+
+// TestARestrictedMemberIsRefusedEitherSocket: both sockets stand behind the sight gate's
+// until-private rule at the upgrade (holdUntilPrivate): a restricted member's cookie is refused
+// 403 RESTRICTED_MEMBER on GET /ws/live and on GET /ws/doc/{room} before either socket opens,
+// though that member is on the access list of the document's project, and a full member's cookie
+// opens both on the same server.
+func TestARestrictedMemberIsRefusedEitherSocket(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	handler, sessions, cookie, request, _ := newCookieServerOn(t, database, 0)
+	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := request(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "A restricted socket"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	room := decodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created).PrimaryArtifactID
+	// A restricted member on TEST's list, made before any request of hers, with a session cookie
+	// as her sign-in issues one.
+	const restricted = "rita@d.example"
+	seedMember(t, database, Deps{Events: events.NewBroker()}, restricted, "restricted", "TEST")
+	generation, err := sessions.EnsureSession(context.Background(), restricted)
+	if err != nil {
+		t.Fatalf("establish %s's session: %v", restricted, err)
+	}
+	restrictedCookie, err := http.ParseSetCookie(auth.IssueSessionCookie(restricted, generation, testSigningKey, true))
+	if err != nil {
+		t.Fatalf("parse %s's session cookie: %v", restricted, err)
+	}
+	server := httptest.NewServer(handler)
+	testcleanup.Add(t, server.Close)
+	base := "ws" + strings.TrimPrefix(server.URL, "http")
+	for _, path := range []string{"/ws/live?" + contracts.LiveSocketWebBuildParam + "=dev", "/ws/doc/" + room + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())} {
+		// Control: the full member who made the issue opens the socket.
+		opened, answered, err := dialLive(t, gws.DefaultDialer, base+path, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
+		if err != nil {
+			t.Fatalf("GET %s as the full member: response=%#v err=%v, want the socket open", path, answered, err)
+		}
+		_ = opened.Close()
+		connection, response, err := dialLive(t, gws.DefaultDialer, base+path, http.Header{"Cookie": []string{restrictedCookie.Name + "=" + restrictedCookie.Value}})
+		if connection != nil {
+			_ = connection.Close()
+		}
+		if err == nil || response == nil || response.StatusCode != http.StatusForbidden {
+			t.Fatalf("GET %s as a restricted member: response=%#v err=%v, want the handshake refused 403", path, response, err)
+		}
+		body, readErr := io.ReadAll(response.Body)
+		if readErr != nil || !strings.Contains(string(body), `"code":"RESTRICTED_MEMBER"`) {
+			t.Errorf("GET %s as a restricted member answered %s (%v), want RESTRICTED_MEMBER", path, body, readErr)
 		}
 	}
 }

@@ -1495,8 +1495,8 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
 // its heartbeat resolves that same credential again (callerStillResolves). What the socket relays
-// is held to no viewer yet, so the sight gate serves it only to an open viewer while no project is
-// private (holdUntilPrivate).
+// is held to no viewer yet, so the sight gate refuses it to a restricted member at the upgrade and
+// admits every full member (holdUntilPrivate).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},

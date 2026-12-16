@@ -335,10 +335,7 @@ func (r specFormResult) refusal(act specform.Act) *specFormRefusal {
 	if len(findings) == 0 {
 		return nil
 	}
-	refusal := &specFormRefusal{act: act, findings: findings}
-	for _, unread := range r.unread() {
-		refusal.notes = append(refusal.notes, unread.Line)
-	}
+	refusal := &specFormRefusal{act: act, findings: findings, unread: r.unread()}
 	lists := "lists them all."
 	if len(findings) > specFormFindingsHeld {
 		lists = fmt.Sprintf("lists the first %d of them.", specFormFindingsHeld)
@@ -347,6 +344,7 @@ func (r specFormResult) refusal(act specform.Act) *specFormRefusal {
 		if document.artifact.ID == findings[0].ArtifactID && document.artifact.IssueKey != nil {
 			refusal.more = fmt.Sprintf("dispatch spec-form --issue %s --artifact %s --version %d %s",
 				*document.artifact.IssueKey, document.artifact.Name, document.version, lists)
+			refusal.moreIssue = *document.artifact.IssueKey
 			break
 		}
 	}
@@ -375,6 +373,32 @@ func (r specFormResult) summary(artifactID string) *specFormSummary {
 	return summary
 }
 
+// summaryFor is summary(artifactID) as ctx's viewer may be told it (specFormAnswerFor): the root
+// empty where that viewer may not read it, and the count of the terms and the unread versions of
+// the list it may be told.
+func (r specFormResult) summaryFor(ctx context.Context, q queryer, artifactID string) (*specFormSummary, error) {
+	summary := r.summary(artifactID)
+	if summary == nil || !viewerHidesRows(ctx) {
+		return summary, nil
+	}
+	var list specFormList
+	for _, document := range r.documents {
+		if document.artifact.ID == artifactID && document.inScope() {
+			list = document.list
+		}
+	}
+	list.Unread = summary.Unread
+	root, _, held, err := specFormAnswerFor(ctx, q, artifactID, &summary.Root, nil, list)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
+		summary.Root = ""
+	}
+	summary.Terms, summary.Unread = len(held.Terms), held.Unread
+	return summary, nil
+}
+
 // specFormRefusal is the error refuseSpecForm answers: writeHandlerError writes its body whole,
 // at 409.
 type specFormRefusal struct {
@@ -383,8 +407,62 @@ type specFormRefusal struct {
 	// more is the command that lists the findings, all of them or the first specFormFindingsHeld,
 	// which the refusal names after the first 20.
 	more string
-	// notes is the line of each approved document under the root that the judgment could not read.
-	notes []string
+	// moreIssue is the issue key more names.
+	moreIssue string
+	// unread is each approved document under the root that the judgment could not read, whose
+	// line the refusal notes.
+	unread []specFormUnread
+}
+
+// heldTo is the refusal as ctx's viewer may be told it (specFormAnswerFor): no finding of a
+// document it may not read or whose words name an issue it may not read, no note of an unread
+// version of such an issue, and no command that names such an issue. The refusal itself stands
+// whole: it is the judgment's, which is every reader's.
+func (r *specFormRefusal) heldTo(ctx context.Context, q queryer) (*specFormRefusal, error) {
+	_, findings, list, err := specFormAnswerFor(ctx, q, "", nil, r.findings, specFormList{Unread: r.unread})
+	if err != nil {
+		return nil, err
+	}
+	held := *r
+	held.findings, held.unread = findings, list.Unread
+	if r.moreIssue != "" {
+		hidden, err := hiddenIssueKeys(ctx, q, []string{r.moreIssue})
+		if err != nil {
+			return nil, err
+		}
+		if hidden[r.moreIssue] {
+			held.more, held.moreIssue = "", ""
+		}
+	}
+	return &held, nil
+}
+
+// heldToAskReaders is the refusal as every reader of the ask askID may be told it: held
+// (heldTo) to a viewer that sees the ask's project alone, as a restricted member on that project's
+// list does, since a resolution stored on the ask is one text each of its readers reads. An ask
+// of no project is held to a viewer that sees none.
+func (r *specFormRefusal) heldToAskReaders(ctx context.Context, q queryer, askID string) (*specFormRefusal, error) {
+	var project *string
+	if err := q.QueryRow(ctx, `select coalesce(i.project_key, d.project_key) from asks a
+		left join issues i on i.key = a.issue_key
+		left join artifacts d on d.id = a.artifact_id
+		where a.id = $1`, askID).Scan(&project); err != nil {
+		return nil, fmt.Errorf("read the project of ask %s: %w", askID, err)
+	}
+	reader := model.Viewer{Restricted: true, AnyPrivate: true}
+	if project != nil {
+		reader.Sees = []string{*project}
+	}
+	return r.heldTo(context.WithValue(ctx, viewerKey{}, reader), q)
+}
+
+// notes is the line of each version in unread.
+func (r *specFormRefusal) notes() []string {
+	notes := make([]string, len(r.unread))
+	for index, unread := range r.unread {
+		notes[index] = unread.Line
+	}
+	return notes
 }
 
 func (r *specFormRefusal) plain() []specform.Finding {
@@ -402,7 +480,7 @@ func plainFindings(findings []specFormFinding) []specform.Finding {
 
 // words are the refusal's words (specform.Message).
 func (r *specFormRefusal) words() specform.Words {
-	return specform.Message(r.act, r.plain(), len(r.findings), r.more, r.notes...)
+	return specform.Message(r.act, r.plain(), len(r.findings), r.more, r.notes()...)
 }
 
 // Error is the refusal's words, whole.
@@ -423,7 +501,7 @@ func (r *specFormRefusal) body(code string) specFormError {
 		FindingsTotal: len(r.findings),
 	}
 	if r.act == specform.ActApproval {
-		body.ChangesReason = specform.ChangesReason(r.plain(), len(r.findings), r.more, r.notes...)
+		body.ChangesReason = specform.ChangesReason(r.plain(), len(r.findings), r.more, r.notes()...)
 	}
 	return body
 }

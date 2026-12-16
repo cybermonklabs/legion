@@ -942,6 +942,15 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		read := newShapedAsk(*ask, trees)
 		askAnswer = &read
 	}
+	// What the answer says of the form is held to the requester (summaryFor): a root it may not
+	// read is named empty, and the list counts no term and records no unread version of an issue
+	// it may not read. The hold reads the pool: it reads issues and their projects, which this
+	// request writes none of.
+	formSummary, err := form.summaryFor(r.Context(), pool, artifact.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The reason, like the question above, is read where it stands: the write beside it stored
 	// its tree. The approval is the one this request's queued writes leave
 	// (approvalAfterRequest), which no read of this transaction could answer from the rows.
@@ -949,7 +958,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		Approval:       newArtifactApprovalRead(approval, trees),
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
-		SpecForm:       form.summary(artifact.ID)}, true
+		SpecForm:       formSummary}, true
 }
 
 // approvalAfterRequest is the document's approval as this request's writes leave it: the approval

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -186,24 +187,47 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	return sees, nil
 }
 
-// specFormAnswerFor holds one spec form answer to what ctx's viewer sees: the root is named only
-// to a caller that may read it (seenIssueKeys), and a finding is kept only where its document is
-// the one read or one the caller sees (access.DocumentClause). The judgment itself is every
-// reader's (approvedSpecTexts), so two readers meet one rule and each is told only what it may
-// read. A viewer that sees every row is answered the root and every finding.
-func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding) (*string, []specFormFinding, error) {
+// specFormAnswerFor holds one spec form answer to what ctx's viewer sees. The judgment itself is
+// every reader's (approvedSpecTexts), so two readers meet one rule, and each is told only what it
+// may read: the root is named only to a caller that may read it; the list keeps a term, and an
+// approved version Dispatch could not read, only where the caller may read the issue that holds
+// it, the root's own terms.md among them; and a finding is kept only where its document is the one
+// read or one the caller sees (access.DocumentClause), and where its words name no issue the
+// caller may not read (specFormFindingIssue). Each issue is judged by seenIssueKeys. A viewer that
+// sees every row is answered the root, the list and every finding.
+func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding, list specFormList) (*string, []specFormFinding, specFormList, error) {
 	if !viewerHidesRows(ctx) {
-		return root, findings, nil
+		return root, findings, list, nil
 	}
+	var named []string
 	if root != nil && *root != "" {
-		seen, err := seenIssueKeys(ctx, q, []string{*root})
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(seen) == 0 {
-			root = nil
-		}
+		named = append(named, *root)
 	}
+	for _, term := range list.Terms {
+		named = append(named, term.Issue)
+	}
+	for _, unread := range list.Unread {
+		named = append(named, unread.Issue)
+	}
+	for _, finding := range findings {
+		named = append(named, specFormFindingIssues(finding)...)
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, named)
+	if err != nil {
+		return nil, nil, specFormList{}, err
+	}
+	if root != nil && hidden[*root] {
+		root = nil
+	}
+	if list.Terms != nil {
+		list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term specFormTerm) bool { return hidden[term.Issue] })
+	}
+	if list.Unread != nil {
+		list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
+	}
+	findings = slices.DeleteFunc(slices.Clone(findings), func(finding specFormFinding) bool {
+		return slices.ContainsFunc(specFormFindingIssues(finding), func(issue string) bool { return hidden[issue] })
+	})
 	var ids []string
 	for _, finding := range findings {
 		if finding.ArtifactID != read && !slices.Contains(ids, finding.ArtifactID) {
@@ -211,21 +235,49 @@ func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *
 		}
 	}
 	if len(ids) == 0 {
-		return root, findings, nil
+		return root, findings, list, nil
 	}
 	viewer, _ := viewerFrom(ctx)
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
-		return nil, nil, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+		return nil, nil, specFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
 	}
 	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, nil, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+		return nil, nil, specFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
 	}
-	return root, slices.DeleteFunc(slices.Clone(findings), func(finding specFormFinding) bool {
+	return root, slices.DeleteFunc(findings, func(finding specFormFinding) bool {
 		return finding.ArtifactID != read && !slices.Contains(visible, finding.ArtifactID)
-	}), nil
+	}), list, nil
+}
+
+// specFormFindingIssue is an issue key as a finding's words write one: the governing definition
+// of a term is named where it stands, "<document> version <n> of <issue key>" (listedWhere).
+var specFormFindingIssue = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b`)
+
+// specFormFindingIssues is each issue key finding's own words name, in its where and its detail;
+// its excerpt is the text of the document it is a finding of, which its reader reads.
+func specFormFindingIssues(finding specFormFinding) []string {
+	return specFormFindingIssue.FindAllString(finding.Where+" "+finding.Detail, -1)
+}
+
+// hiddenIssueKeys is each of keys ctx's viewer may not read (issueKeyHiddenSQL, read through
+// seenIssueKeys), as a set; empty for a viewer that sees every row.
+func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	seen, err := seenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	hidden := make(map[string]bool, len(keys)-len(seen))
+	for _, key := range keys {
+		if !slices.Contains(seen, key) {
+			hidden[key] = true
+		}
+	}
+	return hidden, nil
 }
 
 // seenDescendants is descendants, the issues below root as refs.IssueDescendants read them, in
@@ -619,10 +671,11 @@ func (s *server) sightOf(of projectPath) (sightResolver, bool) {
 // sightClassRefusals names, in the table's order, every route whose sight class the gate cannot
 // hold: a route that states none; a sightPath route whose path names no row; a route that answers
 // a caller with no credential (authPublic) stating any class but sightDeployment, since such a
-// caller sees no project; a project's write (scopeProject) stating a class that does not hold the
-// row its path names, sightPath or the stricter sightUntilPrivate; and a route whose path names a
-// project's row stating sightOwn or sightDeployment, which read no such row. register refuses to
-// mount a table this names anything for.
+// caller sees no project; a project's write (scopeProject) stating any class but sightPath, the one
+// that holds the row its path names to its caller (sightUntilPrivate admits every full member, so
+// it holds no row); and a route whose path names a project's row stating sightOwn or
+// sightDeployment, which read no such row. register refuses to mount a table this names anything
+// for.
 func sightClassRefusals(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
@@ -636,7 +689,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 		case route.Auth == authPublic && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
-		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath && route.Sight != sightUntilPrivate:
+		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath:
 			refused = append(refused, name+": a project's write states "+route.Sight.String()+
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):

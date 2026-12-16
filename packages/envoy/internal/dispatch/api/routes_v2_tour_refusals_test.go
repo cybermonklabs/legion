@@ -533,9 +533,9 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 
 // madePrivateUntilHeld makes the tour's project key private, owned by alice, until t's refusal is
 // held, and then gives it back the owner and visibility it had. The tour is one deployment, and a
-// route the sight gate holds until a project is private (sightUntilPrivate) answers every caller
-// 403 RESTRICTED_MEMBER while one is, so a project left private would answer each later refusal
-// of such a route with that 403 instead of the refusal it names.
+// project left private holds its rows from every later caller of the tour that alice is not, so a
+// later refusal of a route whose path names such a row would answer the gate's 404 of a row nobody
+// holds (sightPath) instead of the refusal it names.
 func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
 	t.Helper()
 	var owner *string
