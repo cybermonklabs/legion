@@ -93,8 +93,9 @@ def SignOffsFor (p : Stepping → Stepping) : Prop :=
 /-! ## The copy's reading of the rule -/
 
 theorem signOffHeld_iff (s : State) : signOffHeld s = true ↔ AcceptanceHeld s := by
-  unfold signOffHeld AcceptanceHeld
-  simp [or_assoc]
+  unfold signOffHeld acceptanceHoldOf AcceptanceHeld
+  by_cases h1 : s.beneath = [] <;> by_cases h2 : s.resting = [] <;> by_cases h3 : s.openChildren = [] <;>
+    simp [h1, h2, h3]
 
 theorem signedOff_iff (s : State) (T : Task) : signedOff s T = true ↔ SignedOff s T := by
   unfold signedOff SignedOff

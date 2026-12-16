@@ -513,7 +513,9 @@ MODULES = {
         "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.SignOffHoldFirst",
         "Cores.Workflow.Faults.SignOffIgnored",
+        "Cores.Workflow.Faults.SignOffMovesHeld",
         "Cores.Workflow.Faults.SignOffMutants",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
@@ -535,6 +537,8 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.SignOffCases",
+        "Cores.Workflow.SignOffEvent",
+        "Cores.Workflow.SignOffEventCases",
         "Cores.Workflow.SignOffRules",
         "Cores.Workflow.Step",
         "Cores.Workflow.Types",
@@ -747,8 +751,15 @@ MODULES = {
     "Cores.Workflow.Faults.SettleStartRetro": [
         "Cores.Workflow.SettleRules",
     ],
+    "Cores.Workflow.Faults.SignOffHoldFirst": [
+        "Cores.Workflow.SignOffEvent",
+    ],
     "Cores.Workflow.Faults.SignOffIgnored": [
         "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.Faults.SignOffMovesHeld": [
+        "Cores.Workflow.Faults.SignOffMutants",
+        "Cores.Workflow.SignOffEvent",
     ],
     "Cores.Workflow.Faults.SignOffMutants": [
         "Cores.Workflow.SignOffRules",
@@ -892,6 +903,13 @@ MODULES = {
     ],
     "Cores.Workflow.SignOffCases": [
         "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.SignOffEvent": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.SignOffEventCases": [
+        "Cores.Workflow.SignOffEvent",
     ],
     "Cores.Workflow.SignOffRules": [
         "Cores.Workflow.SettleAttest",

@@ -49,11 +49,12 @@ theorem holdsStale_withdraws :
 
 /-- `staleAwait` enters `z` at place 1 at no step: the guard fails on the claim. -/
 theorem not_entered : ¬ C5Frames.EnteredByEvent retroState staleAwait "z" 1 := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, -, t, ht, hid, -, -, -, -, -, hcl⟩⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, -, t, ht, hid, -, -, -, -, -, hcl⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact (by decide +kernel : ∀ t ∈ retroState.tasks, t.id = "z" → claimOf retroState t 1 ≠ "old") t ht hid hcl
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
 theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by

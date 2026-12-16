@@ -128,10 +128,14 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	leancodec.List(w, s.OpenRuns, PutOpenRun)
 	w.Bool(s.TreeWaits)
 	w.Bool(s.MergeCannotLand)
+	// The copy's State.awaitingPerson and State.ownState (INFRA-6532 S4), which the Go core does not carry yet: the
+	// Slices worker adds them (one-decider-s4-for-go.md). The wire carries their zero values.
+	w.Bool(false)
+	w.String("")
 }
 
 func GetState(r *leancodec.Reader) workflow.State {
-	return workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
+	s := workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
 		Lingers: r.Bool(), MergerOwed: r.Bool(), Receipts: leancodec.ReadList(r, GetMergerReceipt),
 		Attests: r.Bool(), Evidence: leancodec.ReadList(r, GetAttestation), Told: leancodec.ReadList(r, GetTold),
 		PullRequest: GetPullRequest(r), Implementer: r.String(), MovedAt: core.Time(r.Int64()),
@@ -146,6 +150,10 @@ func GetState(r *leancodec.Reader) workflow.State {
 		AgentWaiters: leancodec.ReadList(r, GetAgentWaiter), RunningAgentsKnown: r.Bool(),
 		RunningAgents: leancodec.ReadList(r, GetAgentOccupant), OpenRuns: leancodec.ReadList(r, GetOpenRun),
 		TreeWaits: r.Bool(), MergeCannotLand: r.Bool()}
+	// State.awaitingPerson and State.ownState, which the Go core does not carry yet (INFRA-6532 S4).
+	r.Bool()
+	r.String()
+	return s
 }
 
 func MarkState(at int64, s workflow.State) workflow.State {
@@ -698,13 +706,19 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	PutOwe(w, e.AgentStart)
 	w.String(e.Starting.Task)
 	w.Int64(e.Starting.Place)
+	// The copy's Event.signOffTask (INFRA-6532 S4), which the Go core does not carry yet: the Slices worker adds it
+	// with the sign_off event (one-decider-s4-for-go.md). The wire carries its zero value.
+	w.String("")
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
-	return workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
+	e := workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentWithdrawal: core.Withdrawal(r.String()), AgentStart: GetOwe(r),
 		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64()}}
+	// Event.signOffTask, which the Go core does not carry yet (INFRA-6532 S4).
+	r.String()
+	return e
 }
 
 func MarkEvent(at int64, e workflow.Event) workflow.Event {
