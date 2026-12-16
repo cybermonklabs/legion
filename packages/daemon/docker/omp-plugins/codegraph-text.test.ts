@@ -171,9 +171,9 @@ test("B — help documents all 14 actions without maintenance examples", async (
 
 // The scratch directory is made in the caller's TMPDIR, and the caller removes it with TMPDIR:
 // worker.Dockerfile's codegraph-text-check RUN deletes its scratch directory when it exits. The
-// test removes nothing itself. By the end the H rows have left about 1,100 files there (fixture
-// projects, their indexes and Git directories, and the CLI's Node compile cache), and an afterAll
-// hook that removed them ran past Bun's 5 s hook deadline on loaded CI runners.
+// test does not remove this directory itself. By the end the H rows have left about 1,100 files
+// there (fixture projects, their indexes and Git directories, and the CLI's Node compile cache),
+// and an afterAll hook that removed them ran past Bun's 5 s hook deadline on loaded CI runners.
 let scratch: string;
 let stubDir: string;
 let argvLog: string;

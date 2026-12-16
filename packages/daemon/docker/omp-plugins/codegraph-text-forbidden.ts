@@ -29,11 +29,12 @@ const FORBIDDEN_PATTERNS = [
   },
 ] as const;
 
-// Each pattern with a copy that has no g flag: its test reads and writes no lastIndex, so a
-// module-level copy holds no state between calls.
+// Each pattern with a copy that has neither the g nor the y flag: its test reads and writes no
+// lastIndex, so a module-level copy holds no state between calls. The global copy each call makes
+// keeps every flag of the pattern.
 const PATTERNS = FORBIDDEN_PATTERNS.map((entry) => ({
   ...entry,
-  first: new RegExp(entry.pattern.source, entry.pattern.flags.replace("g", "")),
+  first: new RegExp(entry.pattern.source, entry.pattern.flags.replace(/[gy]/g, "")),
 }));
 
 // Each line's matches of each pattern, in that order, as line.matchAll(pattern) gives them. Row I
