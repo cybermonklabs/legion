@@ -1301,7 +1301,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// Around the handler alone, so every layer below answers a caller that does not read the
+	// project of the documents the path names as it answers one whose documents do not exist,
+	// and the handler never runs for it (withinSeenDocument).
+	handler := s.withinSeenDocument(route, route.Handler)
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
@@ -1337,11 +1340,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
 		handler = s.readV2Body(decoder, handler)
 	}
-	// Inside the project, session and login checks and outside the body's decoder, the gates that
-	// read the body, the keyed layer and the upload's spool, on a read as on a write, so a caller
-	// that does not read the project of the documents the path names decodes no body, claims no key
-	// and runs no handler (withinSeenDocument).
-	handler = s.withinSeenDocument(route, handler)
 	if route.Method != http.MethodGet {
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
@@ -1377,10 +1375,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// prefix into is the value the project check resolves and the value the handler
 	// addresses its row by, one value for both (resolveIDPrefixes, project_scope.go).
 	handler = s.resolveIDPrefixes(route, handler)
-	// Outside the prefix layer on a route that resolves a block written short, so that layer's
-	// lookup among a document's blocks reads nothing for a caller who does not read the document's
-	// project (seenDocumentBeforeBlockPrefixes).
-	handler = s.seenDocumentBeforeBlockPrefixes(route, handler)
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is
