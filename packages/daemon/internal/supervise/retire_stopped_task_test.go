@@ -19,6 +19,7 @@ import (
 // task of another phase, another run or a later entry is not this phase's work and stays; the
 // return's own start, on an entry of its own, is delivered as any start is.
 func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
+	t.Parallel()
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
@@ -77,6 +78,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 // was held left a hold under the old id that no retirement ended, and it dated the claim's later
 // held messages from the old task's moment.
 func TestAHeldTaskEndsTheHoldItTookThoughATakeBackRenamedIt(t *testing.T) {
+	t.Parallel()
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
@@ -126,6 +128,7 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackRenamedIt(t *testing.T) {
 // have carried in front of itself, is sent alone, as at every drop of sendPending's; the return's
 // own start then reaches the worker with nothing in front of it.
 func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing.T) {
+	t.Parallel()
 	const run, stoppedEntry = 5, 3
 	stopped := RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:3",
 		Phase: phase.Implementing, Generation: run, Entry: stoppedEntry}

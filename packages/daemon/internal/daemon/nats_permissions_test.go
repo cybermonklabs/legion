@@ -18,7 +18,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/testnatsimages"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -57,11 +56,11 @@ func withoutEarlierDelete(lines []string) []string {
 // daemon logs it at warn and starts.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	for _, image := range testnatsimages.Images {
-		t.Run(image.Name, func(t *testing.T) {
+	for _, hub := range testnats.HubReleases {
+		t.Run(hub.Name, func(t *testing.T) {
 			t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub and the listener's wake, and receives exceptions", func(t *testing.T) {
 				grant := natsgrant.Daemon()
-				daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, image.Ref, grant)
+				daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, hub.Release, grant)
 				defer admin.Close()
 				stream := createDaemonNotificationStream(t, js)
 
@@ -155,7 +154,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					t.Fatalf("the daemon grant does not contain %s: %v", removed, grant.Publish)
 				}
 
-				daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, image.Ref, grant)
+				daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, hub.Release, grant)
 				defer admin.Close()
 				createDaemonNotificationStream(t, js)
 
@@ -177,7 +176,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				var serverLogErr error
 				testwait.Eventually(t, "the server log naming the refused JetStream API publish", func() bool {
 					var serverLog string
-					serverLog, serverLogErr = server.Logs(context.Background())
+					serverLog, serverLogErr = server.Logs()
 					serverLine = matchingLogLine(serverLog, "Publish Violation", denied)
 					return serverLine != ""
 				})
@@ -374,7 +373,7 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 	t.Fatalf("the server counts %d message(s) waiting for %s at the row's hang guard, want %d", waiting, name, n)
 }
 
-func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.Container, string) {
+func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.ContainerServer, string) {
 	t.Helper()
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
@@ -388,7 +387,7 @@ func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissi
 	}); err != nil {
 		t.Fatalf("encode the daemon permissions: %v", err)
 	}
-	server, uri := testnats.StartNkeyAuthorizedUsers(t, image,
+	server, uri := testnats.StartContainer(t, release,
 		testnats.NkeyUser{Public: daemonPublic, Permissions: strings.TrimSpace(permissions.String())},
 		testnats.NkeyUser{Public: adminPublic})
 	admin, err := natsauth.Connect([]string{uri}, adminSeed, t.Name()+" admin", nats.Timeout(5*time.Second))
@@ -402,9 +401,9 @@ func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissi
 	return daemonSeed, admin, js, server, uri
 }
 
-func daemonGrantServerLogs(t *testing.T, server *testnats.Container) string {
+func daemonGrantServerLogs(t *testing.T, server *testnats.ContainerServer) string {
 	t.Helper()
-	text, err := server.Logs(context.Background())
+	text, err := server.Logs()
 	if err != nil {
 		t.Fatalf("read the server log: %v", err)
 	}
