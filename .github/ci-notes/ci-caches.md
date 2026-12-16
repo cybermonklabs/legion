@@ -492,10 +492,11 @@ restore of go-envoy for its module cache (#what-the-go-envoy-fill-builds-and-why
 Its one reader is the test-x86_64 leg whose part holds that vet. `ci-leg.sh restores` writes
 go-envoy-darwin-vet=true for that label alone, and the leg then restores the entry into the same
 directory and writes LEGION_DARWIN_VET_GOCACHE, which names it, to GITHUB_ENV. The vet inherits the
-variable and takes it as its GOCACHE, in place of the one .bazelrc's `test:ci --test_env=GOCACHE`
-gives every test, so its darwin objects come from this entry, and it writes them into no directory
-another test of the leg reads. No other leg restores the entry, a pull request and a merge group
-save nothing, and refill-superseded deletes the entry each fill replaced. The daemon's and the
+variable and takes it as its GOCACHE, in place of the one bazel/rc/ci-test-env.bazelrc's
+`test:ci --test_env=GOCACHE` gives every test, so its darwin objects come from this entry, and it
+writes them into no directory another test of the leg reads. No other leg restores the entry, a
+pull request and a merge group save nothing, and refill-superseded deletes the entry each fill
+replaced. The daemon's and the
 infra module's darwin vets run in test-arm64 legs, which set no such variable: the infra module's
 reads its darwin objects from go-envoy-infra, and the daemon's compiles its own in each run.
 

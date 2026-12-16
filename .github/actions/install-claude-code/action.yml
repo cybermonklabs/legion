@@ -7,8 +7,9 @@ description: >-
   install under a cache directory of its own layout. Needs the repository checked out and Bun on
   PATH (.github/actions/setup-bun). The path names the pinned release
   ($RUNNER_TEMP/claude-code-<pin>/...), so a raise of the pin changes the key of each test that
-  inherits LEGION_TEST_CLAUDE (.bazelrc says why no other test takes it). It names the npm version,
-  not the bytes: `bun add` installs the release's dependencies with no lockfile.
+  inherits LEGION_TEST_CLAUDE (bazel/rc/ci-test-env.bazelrc says why no other test takes it). It
+  names the npm version, not the bytes: `bun add` installs the release's dependencies with no
+  lockfile.
 runs:
   using: composite
   steps:
