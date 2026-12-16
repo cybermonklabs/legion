@@ -932,9 +932,11 @@ export function AskBody({
               source,
               surface: "ask-card-question",
               tree:
-                original === undefined
-                  ? (blockQuestion?.tree ?? displayedAsk.question_tree)
-                  : undefined,
+                original !== undefined
+                  ? undefined
+                  : blockQuestion === undefined
+                    ? displayedAsk.question_tree
+                    : blockQuestion.tree,
             })}
           </div>
         )}

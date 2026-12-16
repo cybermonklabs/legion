@@ -3,7 +3,7 @@ import { mathCreatable } from "@legion/proof-editor/display";
 
 import type { BlockSchema, DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
-import { blockQuestionMarkdown, blockQuestionTree } from "./block-question";
+import { blockQuestionMarkdown, blockQuestionOf, blockQuestionTree } from "./block-question";
 
 const markdown = [
   "# Cold start",
@@ -268,5 +268,64 @@ describe("blockQuestionTree", () => {
     for (const id of ["missing", "wrong-attribute", "not-an-ask"]) {
       expect(blockQuestionTree(tree, id)).toBeUndefined();
     }
+  });
+});
+
+describe("blockQuestionOf", () => {
+  // The stored reading of the cold-start question's paragraph, whose words differ from the block's
+  // Markdown so that a test can tell which of the two a card was given.
+  const storedParagraph = (formula: boolean): DisplayTree => ({
+    content: formula
+      ? [
+          { text: "Stored ", type: "text" },
+          { content: [{ text: "x", type: "text" }], type: "math_inline" },
+        ]
+      : [{ text: "Stored words.", type: "text" }],
+    type: "paragraph",
+  });
+  const storedDocument = (formula: boolean): DisplayTree => ({
+    content: [
+      {
+        attrs: { blockId: "cold-start" },
+        content: [
+          storedParagraph(formula),
+          {
+            content: [
+              {
+                content: [{ content: [{ text: "Full replay", type: "text" }], type: "paragraph" }],
+                type: "list_item",
+              },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        type: "ask",
+      },
+    ],
+    type: "doc",
+  });
+  const question =
+    "Should a cold start replay the whole ledger?\n\n**Recommended: from the snapshot.** The mirror is back sooner.";
+
+  test("where the build creates no math and the stored question holds no formula, is main's Markdown alone", () => {
+    expect(mathCreatable(compiledBlockSchema)).toBe(false);
+    const read = { blocks, markdown, markdown_tree: storedDocument(false) };
+    expect(blockQuestionOf(read, "cold-start")).toEqual({ markdown: question });
+  });
+
+  test("where the build creates no math, takes the stored question that holds a formula", () => {
+    const read = { blocks, markdown, markdown_tree: storedDocument(true) };
+    expect(blockQuestionOf(read, "cold-start")).toEqual({
+      markdown: question,
+      tree: { content: [storedParagraph(true)], type: "doc" },
+    });
+  });
+
+  test("where the build creates math, takes the stored question though it holds no formula", () => {
+    const read = { blocks, markdown, markdown_tree: storedDocument(false) };
+    expect(blockQuestionOf(read, "cold-start", creatingSchema)).toEqual({
+      markdown: question,
+      tree: { content: [storedParagraph(false)], type: "doc" },
+    });
   });
 });

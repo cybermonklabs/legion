@@ -1,4 +1,4 @@
-import { mathCreatable } from "@legion/proof-editor/display";
+import { mathCreatable } from "@legion/proof-editor/creatable";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -75,13 +75,40 @@ export function blockQuestionTree(
   return undefined;
 }
 
-/** The ask's plain question leaves out its writer's marks. Use its document's wording only
- *  with the stored reading, so the page's input grammar cannot change how it draws. Until that
- *  reading is available, the card keeps the ask's own question and reading. */
+/** Whether `tree` holds a formula node anywhere. */
+function holdsFormula(tree: DisplayTree): boolean {
+  if (tree.type === "math_inline" || tree.type === "math_block") return true;
+  return Array.isArray(tree.content) && (tree.content as DisplayTree[]).some(holdsFormula);
+}
+
+/** The question of the decision block `blockId` of `text`, a document read with its blocks, as a
+ *  card of a build of `schema` draws it: the Markdown its block holds, which the page parses as
+ *  `main` does, and the stored reading of that question (`tree`) only where the build creates
+ *  math or the stored reading holds a formula, which only it can draw. Undefined where the
+ *  document holds no such block. */
+export function blockQuestionOf(
+  text: {
+    readonly markdown: string;
+    readonly markdown_tree?: DisplayTree;
+    readonly blocks?: readonly CitedBlock[];
+  },
+  blockId: string,
+  schema: BlockSchema = compiledBlockSchema
+): { readonly markdown: string; readonly tree?: DisplayTree } | undefined {
+  const markdown = blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId, schema);
+  if (markdown === undefined) return undefined;
+  const tree = blockQuestionTree(text.markdown_tree, blockId);
+  if (mathCreatable(schema)) return tree === undefined ? undefined : { markdown, tree };
+  return tree !== undefined && holdsFormula(tree) ? { markdown, tree } : { markdown };
+}
+
+/** The ask's plain question leaves out its writer's marks, so the card draws its document's
+ *  wording (`blockQuestionOf`). Undefined until the document is read, or where it holds no such
+ *  block; the card then keeps the ask's own question and reading. */
 export function useBlockQuestion(ask: {
   readonly block_id?: string | null;
   readonly block_artifact?: { readonly id: string } | null;
-}): { readonly markdown: string; readonly tree: DisplayTree } | undefined {
+}): { readonly markdown: string; readonly tree?: DisplayTree } | undefined {
   const artifactId = ask.block_artifact?.id;
   const blockId = ask.block_id ?? undefined;
   const text = useQuery({
@@ -91,9 +118,6 @@ export function useBlockQuestion(ask: {
   }).data;
   return useMemo(() => {
     if (text === undefined || blockId === undefined) return undefined;
-    const tree = blockQuestionTree(text.markdown_tree, blockId);
-    if (tree === undefined) return undefined;
-    const markdown = blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
-    return markdown === undefined ? undefined : { markdown, tree };
+    return blockQuestionOf(text, blockId);
   }, [text, blockId]);
 }
