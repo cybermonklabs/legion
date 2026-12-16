@@ -1877,3 +1877,52 @@ func TestTheReadingLineCarriesTheAppJWTCountAndTheGraphQLPoints(t *testing.T) {
 		}
 	}
 }
+
+// A line whose counters were read carries graphql_points_bound beside graphql_points_own: by caller
+// kind, the whole used count of each of the process's own GraphQL answers whose cost it could not
+// measure. The API's one query, the first answer of the window, answered at a used count of 2, is
+// such an answer, so the line bounds the API's points at 2 and measures none. A line that failed
+// carries neither.
+func TestTheReadingWritesThePointBound(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	_, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 120, coreLimit: 5000, graphQLUsed: 2, graphQLLimit: 5000},
+		rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", failure: mintRefused},
+	)
+	counter := githubrate.NewCounter()
+	other := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
+	api := githubrate.WithCaller(t.Context(), "api")
+	token, err := other.Token(api, 101)
+	if err != nil {
+		t.Fatalf("mint installation 101's token: %v", err)
+	}
+	if _, status, _, err := other.GraphQL(api, token, "query { viewer { login } }", nil); err != nil || status != http.StatusOK {
+		t.Fatalf("query as the API: status %d, %v", status, err)
+	}
+
+	var written logtest.Buffer
+	lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(counter)), &written, &steppedClock{at: start, passes: 1})
+	if len(lines) != 2 {
+		t.Fatalf("the pass logged %d lines, want one for each installation listed:\n%s", len(lines), written.String())
+	}
+	read, refused := lines[0], lines[1]
+	for field, want := range map[string]any{
+		"installation_id":      "101",
+		"graphql_own":          counts(map[string]int{"api": 1}),
+		"graphql_points_own":   counts(map[string]int{}),
+		"graphql_points_bound": counts(map[string]int{"api": 2}),
+	} {
+		if got, present := read[field]; !present || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("installation 101's line: %s is %v (present %t), want %v: %v", field, got, present, want, read)
+		}
+	}
+	if refused["installation_id"] != "103" || refused["error"] == nil {
+		t.Fatalf("the second line is %v, want installation 103's refused mint", refused)
+	}
+	for _, field := range []string{"graphql_points_own", "graphql_points_bound"} {
+		if _, present := refused[field]; present {
+			t.Errorf("installation 103's error line carries %s: %v", field, refused)
+		}
+	}
+}

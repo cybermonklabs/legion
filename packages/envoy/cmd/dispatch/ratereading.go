@@ -50,9 +50,9 @@ const rateReadingCaller = "rate_reading"
 // installations (how many the list held), permissions (each permission the installation grants
 // the App and its access, as GET /app/installations named them, {} where it named none, on error
 // lines too; a value that is not text is left out) and before_reset, then core_used, core_limit,
-// core_reset, core_own, graphql_used, graphql_limit, graphql_reset, graphql_own and
-// graphql_points_own, and last app_jwt_own, on every line.
-// A reading that fails carries error in place of the counters and graphql_points_own, and still
+// core_reset, core_own, graphql_used, graphql_limit, graphql_reset, graphql_own,
+// graphql_points_own and graphql_points_bound, and last app_jwt_own, on every line.
+// A reading that fails carries error in place of the counters and the two point fields, and still
 // carries app_jwt_own: a refused token mint (which github_rate_limits still holds under the App's
 // scope), a secondary limit that holds the installation, a read GitHub did not answer or answered
 // with no counter, GET /rate_limit refused, or a counter that reset before the own-call snapshot.
@@ -108,11 +108,14 @@ const rateReadingCaller = "rate_reading"
 // a GraphQL query can cost several points, and a refused REST call can cost nothing, so
 // subtracting the own counts does not measure every other holder's use.
 // graphql_points_own is the GraphQL points this process's own queries with the installation's
-// tokens cost since the counter's last reset, by caller kind: each answer costs the rise of its
-// X-RateLimit-Used over the largest used count of the counter the process held in that hour, the
-// first answer of an hour none, and an equal or a lower count none. GitHub's used count covers the
-// whole installation, so a rise can include points another holder spent between two of this
-// process's answers.
+// tokens measured since the counter's last reset, by caller kind: each answer costs the rise of
+// its X-RateLimit-Used over the largest used count the process's earlier answers in that hour
+// named, and an equal or a lower count none. graphql_points_bound, by caller kind, is the whole
+// used count of each answer that had no such count before it, the first of an hour among them:
+// that count includes the answer's own cost, so it bounds that cost. GitHub's used count covers
+// the whole installation, so a rise or a bound can include points another holder spent, and each
+// field is an upper bound of the points of the answers it counts, not their exact cost; their sum
+// bounds the process's own GraphQL points in the hour.
 //
 // The calls these counts hold also count in the GitHub series on /metrics under the same caller
 // kinds (api.RegisterGitHubCalls; the package documentation names the series).
@@ -443,7 +446,7 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	accepted, conflict = r.client.RateBucket(installation, githubrate.GraphQL, graphql)
 	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
 	graphql = accepted
-	core.Own, graphql.Own, reading.GraphQLPoints = r.client.OwnCalls(installation)
+	core.Own, graphql.Own, reading.GraphQLPoints, reading.GraphQLPointsBound = r.client.OwnCalls(installation)
 	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
 		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
 	}

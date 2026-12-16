@@ -16,6 +16,7 @@ go_test(
     srcs = [
         "counting_test.go",
         "githubrate_test.go",
+        "graphql_bound_test.go",
         "native_test.go",
         "window_expiry_test.go",
         "window_idle_test.go",

@@ -317,7 +317,13 @@ on each counter since its reset, by the code path that made them (`core_own`, `g
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
 `default_branch`, `role_file`, `watched_run`, `handoff_pull_request`, `token_identity`, `leak_check`,
 `rate_reading`, and
-`other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
+`other` for every other call), and the GraphQL points of the daemon's own calls by the same kinds:
+`graphql_points_own`, how far each answer raised GitHub's used count over the largest the daemon's
+earlier answers in that hour named, and `graphql_points_bound`, for each answer with no such count
+before it, such as the first of an hour, the whole used count it named, which includes its own
+cost. Both can include points other programs spent, so each is an upper bound of the points of the
+answers it counts, and their sum is an upper bound of the daemon's GraphQL points in that hour; an
+error line carries neither. An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 
 The used count is the largest observed in the established window, not necessarily the latest

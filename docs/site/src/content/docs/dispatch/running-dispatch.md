@@ -677,10 +677,11 @@ seconds each call took to its answer's headers or to its error, labelled `resour
 in buckets up to 20 seconds, the client's own limit on a call.
 `envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
 installation's token cost, labelled `installation` and `caller`: how far each answer raised
-GitHub's used count over the largest this server had read in that hour, none for the first answer
-of an hour. GitHub's used count covers the whole installation, so a rise can include points another
-server or program spent. An answer of `304 Not Modified` and a call to `GET /rate_limit` cost
-nothing and are in none of the three. No label holds a repository, a path or a token.
+GitHub's used count over the largest that this server's earlier answers had named in that hour,
+none for an answer with none before it, such as the first of an hour. GitHub's used count covers
+the whole installation, so a rise can include points another server or program spent. An answer
+of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
+No label holds a repository, a path or a token.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -728,6 +729,14 @@ before. It holds:
   route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
   names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
   installation's token; today it calls with the App's own credential alone.
+- `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
+  since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
+  holds the measured points: how far each answer raised GitHub's used count over the largest that
+  this server's earlier answers had named in that hour. `graphql_points_bound` holds, for each
+  answer that had no such count before it, such as the first of an hour, the whole used count it
+  named, which includes its own cost. Both can include points other servers or programs spent, so
+  each is an upper bound of the points of the answers it counts, and their sum is an upper bound
+  of this server's GraphQL points in that hour.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
