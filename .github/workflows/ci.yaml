@@ -5,27 +5,8 @@ name: CI
 # among them, keeps the title GitHub gives it.
 run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
-# What a run tests, and where, is the Bazel graph's. `targets` validates the run's route
-# (.github/scripts/ci-route.sh), finds the commit the change is measured against, the tests the
-# change reaches and each test's machine class, and splits each class across the legs of its test
-# job (.github/scripts/ci-targets/targets.py), which writes each job's leg numbers: as many as its
-# selection needs, at least one, so each test job builds its matrix from that output. Each leg
-# runs `bazel test` over its part (.github/scripts/ci-leg.sh), and ci-ok is the verdict over every
-# job. Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's
-# inputs), never a job's output; ci-route.test.sh holds those conditions to the routes ci-route.sh
-# admits. ALL, below, stands for
-#   github.event_name != 'workflow_dispatch'
-#   || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
-#   || (startsWith(github.ref, 'refs/heads/force-march/')
-#       && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
-#   || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
-#       && inputs.two-builds-previous == ''
-#       && (startsWith(github.ref, 'refs/heads/automation/merge-bot/')
-#           || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
-# which each job writes out in full: every run but a dispatch that names a job or a release.
-# The graph checks run exactly once per admitted route: last in test-arm64 leg 1 wherever that
-# job runs; otherwise in targets, on release and named non-arm64 routes. The latter placement
-# reads the validator's route step output, not another event selector, and changes no population.
+# What a run tests and where, and ALL, the event condition each job writes out in full:
+# why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
   pull_request:
@@ -109,8 +90,6 @@ jobs:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
-      # The cancel act (.github/scripts/cancel-started-act.sh) cancels the runs the queue replaced.
-      actions: write
     outputs:
       # Each test job's leg numbers, 1 to as many as its selection needs (at least one, since
       # GitHub fails a job whose matrix has no row): read by that job's strategy.matrix alone.
@@ -149,16 +128,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
-      # It decides nothing this run tests, so a failure of it fails no check.
-      # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
-      - name: Cancel the merge-group runs the queue replaced
-        if: github.event_name == 'merge_group' && github.run_attempt == '1'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_BRANCH: ${{ github.ref_name }}
-          RUN_ID: ${{ github.run_id }}
-        run: .github/scripts/cancel-started-act.sh
+      # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
+      - &held
+        id: held
+        name: Stop when the queue no longer holds this run's group
+        run: .github/scripts/group-held.sh
       # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
       # leg, read from the selection's base.txt). A merge-bot staging dispatch's migration-base
       # must be an ancestor of the staged tree (--require-ancestor), as ci-leg.sh validate requires.
@@ -227,7 +201,7 @@ jobs:
       # test populations. No job condition reads this step output.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
-        if: ${{ !cancelled() && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
+        if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # The pull request's text, then its quality report. The text check keeps its own admission: no
@@ -271,6 +245,9 @@ jobs:
         with:
           sparse-checkout: ${{ github.event_name != 'pull_request' && '.github' || '' }}
           persist-credentials: false
+      - name: Stop when the queue no longer holds this run's group
+        if: github.event_name != 'schedule'
+        run: .github/scripts/group-held.sh
 
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         if: ${{ github.event_name != 'schedule' && !github.event.pull_request.draft }}
@@ -386,6 +363,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *held
 
       - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:
@@ -445,6 +423,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *held
       - &selection
         name: Download this run's selection
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -615,6 +594,11 @@ jobs:
       - &service
         name: Write and freeze this leg's runtime.bazelrc
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
+      # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
+      - &held-test
+        id: held-test
+        name: Start no tests for a group the queue no longer holds
+        run: .github/scripts/group-held.sh
       - &ordinary
         name: Run this leg's ordinary bazel test
         env:
@@ -659,7 +643,7 @@ jobs:
       # Bazel the checks run here (and so does a leg 1 whose restores step failed).
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Set up Go for the graph checks
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' }}
+        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -667,7 +651,7 @@ jobs:
           token: ''
           cache: false
       - name: Set up Bazel for the graph checks
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' }}
+        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: ./.github/actions/setup-bazel
         with:
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
@@ -676,7 +660,7 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
-        if: ${{ !cancelled() && matrix.leg == 1 }}
+        if: ${{ !cancelled() && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # The x86_64 class: the tests tagged x86_64 and not browser, among them the release route's
@@ -721,6 +705,7 @@ jobs:
       TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
     steps:
       - *checkout
+      - *held
       - *selection
       - *restores
       - *setup-go
@@ -869,6 +854,7 @@ jobs:
       - *validate
       - *prepare
       - *service
+      - *held-test
       - *ordinary
       - *evidence
       - *upload
@@ -903,6 +889,7 @@ jobs:
       BROWSER_CONTAINER_OPTIONS: *browser-options
     steps:
       - *checkout
+      - *held
       - *selection
       - *restores
       - *setup-go
@@ -911,6 +898,7 @@ jobs:
       - *validate
       - *prepare
       - *service
+      - *held-test
       - *ordinary
       - *evidence
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
@@ -939,8 +927,8 @@ jobs:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
-      # The browser rows' reader downloads this run's artifacts.
-      actions: read
+      # For the browser rows' artifacts, and the withheld verdict's force-cancel of this run.
+      actions: write
     steps:
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1' }}
@@ -956,6 +944,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
+      # why: .github/ci-notes/group-held.md#the-withheld-verdict
+      - name: Withhold the verdict of a group the queue no longer holds
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/group-held.sh --withhold
       - name: Judge every job of this run
         if: always()
         env:

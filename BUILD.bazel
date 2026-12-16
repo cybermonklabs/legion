@@ -401,14 +401,11 @@ exports_files(
     ],
 )
 
-# The shared cancellation contract read by the Go case-table tests and both shell harnesses.
-# The cancel-act harness also runs the removal workflow's step.
+# The shared contract of the merge-group cancel decision: Dispatch's Go case-table tests and the
+# reference decision's harness (//.github/scripts:merge_group_cancels_test) read it.
 # keep
 exports_files(
-    [
-        ".github/merge-group-cancels.cases.json",
-        ".github/workflows/merge-group-removed.yaml",
-    ],
+    [".github/merge-group-cancels.cases.json"],
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",

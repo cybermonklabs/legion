@@ -39,10 +39,6 @@
       "uncached_seconds": 1.3,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:cancel_started_act_test": {
-      "uncached_seconds": 17.5,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:check_action_pins": {
       "uncached_seconds": 0.9,
       "uncached_runs": ["49384048764"]

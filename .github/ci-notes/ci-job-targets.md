@@ -5,6 +5,27 @@ It does not choose jobs through outputs: each job reads the event and dispatch i
 A refusal fails `targets`, so jobs that need it cannot start and `ci-ok` fails.
 The validator exposes its already-written route as a step output for `targets`' own graph-check condition; no job admission condition reads it.
 
+## What a run tests, and where
+
+What a run tests, and where, is the Bazel graph's. `targets` validates the run's route (`.github/scripts/ci-route.sh`), finds the commit the change is measured against, the tests the change reaches and each test's machine class, and splits each class across the legs of its test job (`.github/scripts/ci-targets/targets.py`), which writes each job's leg numbers: as many as its selection needs, at least one, so each test job builds its matrix from that output.
+Each leg runs `bazel test` over its part (`.github/scripts/ci-leg.sh`), and ci-ok is the verdict over every job.
+Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's inputs), never a job's output; `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
+ALL stands for the condition below, which each job writes out in full: every run but a dispatch that names a job or a release.
+
+```
+github.event_name != 'workflow_dispatch'
+|| (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
+|| (startsWith(github.ref, 'refs/heads/force-march/')
+    && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+|| ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
+    && inputs.two-builds-previous == ''
+    && (startsWith(github.ref, 'refs/heads/automation/merge-bot/')
+        || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
+```
+
+The graph checks run exactly once per admitted route: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
+The latter placement reads the validator's route step output, not another event selector, and changes no population.
+
 ## The job layout
 
 The workflow has seven job definitions.
@@ -203,12 +224,12 @@ The graph checks use the exclusive placements described above.
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 
-The merge-group cancellation step reclaims replaced groups on their first attempt; the separate merge-group-removed workflow handles a group leaving without a replacement.
+A run whose group the queue no longer holds selects nothing: `targets`' step "Stop when the queue no longer holds this run's group" ends the job before the base and the selection ([the held check](group-held.md#a-group-the-queue-let-go)).
 Changelog-fragment warnings remain a nonblocking step of `targets`.
 The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
 `targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
-`targets` uses `actions: write` for queue cancellation and `contents: read` for checkout.
+`targets` uses `contents: read` for checkout.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.
 
 ## The selection and the verdict
@@ -217,10 +238,11 @@ The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own 
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
+Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
 
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.
 Its browser row accounting matches `browser-expected.json` to the selected browser labels and requires exactly one record per expected target, with every owed blob and row list.
 Missing, duplicate or unexpected records fail by name.
 The final verdict runs under `always()` so a row-accounting failure is reported alongside job failures.
 `ci-ok` is the job's own check in the correct workflow suite; no job of ci.yaml needs `checks: write`.
-`contents: read` permits checkout and `actions: read` permits artifact downloads.
+`contents: read` permits checkout, and `actions: write` permits artifact downloads and the force-cancel of the withheld verdict; the held check's reads of the queue branch and of the base's history are git's, of the public repository, with no token.

@@ -109,7 +109,8 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the merge-group cancel decision.
+    # Job test-arm64: the merge-group cancel decision, the reference Dispatch's merge-group cancel
+    # (packages/envoy/mergegroupcancel) answers alike over the shared table.
     harness_test(
         name = "merge_group_cancels_test",
         src = "merge-group-cancels.test.sh",
@@ -120,25 +121,16 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the merge queue's cancel acts and their report (a stand-in gh). The harness
-    # does not read the shared table. The table is an input so that a change to the shared decision
-    # contract also runs these act-level compatibility checks.
+    # Job test-arm64: the check that the merge queue still holds a run's group (a bare repository
+    # served through file://, a stand-in gh), and the steps of ci.yaml and of the envoy-go
+    # workflows that run it.
     harness_test(
-        name = "cancel_started_act_test",
-        src = "cancel-started-act.test.sh",
+        name = "group_held_test",
+        src = "group-held.test.sh",
         data = [
-            "cancel-started-act.sh",
-            "cancel-started-act-workflow-test-lib.sh",
-            "gh-read.sh",
-            "merge-group-cancels.sh",
+            "group-held.sh",
             "test-lib.sh",
-            "testdata/gh-read/run-list-runs-403.stderr",
-            "testdata/gh-read/run-list-runs-404.stderr",
-            "testdata/gh-read/run-list-lookup-404.stderr",
-            "testdata/gh-read/logs-empty302-404.stderr",
-            "//:.github/merge-group-cancels.cases.json",
-            "//:.github/workflows/ci.yaml",
-            "//:.github/workflows/merge-group-removed.yaml",
+            "//:github_workflows",
         ],
     )
 
