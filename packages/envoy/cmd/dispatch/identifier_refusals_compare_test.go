@@ -166,6 +166,15 @@ func (b *identifierIDBinder) keyRightFor(table, member, right string) bool {
 	return false
 }
 
+// keyMatch reports whether kind's key pairs hold left to right.
+func (b *identifierIDBinder) keyMatch(kind, left, right string) bool {
+	if b == nil || b.keys[kind] == nil {
+		return false
+	}
+	r, held := b.keys[kind].leftToRight[left]
+	return held && r == right
+}
+
 // BindPair records a bijective generated-ID pair tied to its database source.
 func (b *identifierIDBinder) BindPair(leftID, rightID, source string) error {
 	if leftID == "" || rightID == "" {
@@ -2321,6 +2330,14 @@ func compareBoundIDValue(path string, left, right any, declaredSource string, bi
 	if src, ok := binder.match(ls, rs); ok {
 		res.Bindings = append(res.Bindings, identifierBindingRecord{
 			Path: path, Kind: "id-bijection", Source: src,
+		})
+		return
+	}
+	// A table's own integer key, and a column that names that table's id, takes the pair row
+	// pairing bound for its kind, which the value pairs may not hold (identifierIDBinder.keys).
+	if binder.keyMatch(identifierIDKind(declaredSource), ls, rs) {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{
+			Path: path, Kind: "id-bijection", Source: declaredSource,
 		})
 		return
 	}

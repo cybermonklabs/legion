@@ -1716,7 +1716,7 @@ func TestActorRowSeedTimesBindInSeedOrder(t *testing.T) {
 // removal or an edit copies into the event it appends and into that event's notification (the
 // document's created_at in artifact.removed, the cleared claim's time in issue.released, the
 // comment's created_at in comment.edited), to the time each program's own seed recorded. No
-// recorded time, the other side's time sent, another row's time sent and another row's time
+// recorded time, the other side's time recorded, another row's time sent and another row's time
 // recorded each stay unbound.
 func TestActorRowSeededRowTimesBindWhereAWriteCopiesThem(t *testing.T) {
 	t.Parallel()
@@ -1768,7 +1768,7 @@ func TestActorRowSeededRowTimesBindWhereAWriteCopiesThem(t *testing.T) {
 				sent        time.Time
 			}{
 				{"no-time-recorded", &actorRowRecord{}, &actorRowRecord{}, rAt},
-				{"the-other-side's-time-sent", recorded(lAt), recorded(rAt), lAt},
+				{"the-other-side's-time-recorded", recorded(lAt), recorded(lAt), rAt},
 				{"another-row's-time-sent", recorded(lAt), recorded(rAt), rAt.Add(time.Millisecond)},
 				{"another-row's-time-recorded", recorded(lAt), recorded(rAt.Add(time.Millisecond)), rAt},
 			} {
