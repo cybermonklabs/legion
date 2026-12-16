@@ -238,32 +238,56 @@ func addModule(t *testing.T, registry, name, version, url, prefix string, a arch
 	write(t, filepath.Join(dir, "source.json"), string(source))
 }
 
-// addStub writes one module of the fixture registry without a source: its metadata.json and a
-// MODULE.bazel that declares it at version and depends on nothing. It returns the directory of
-// that version, where addModule writes the source.
+// addStub writes one module version of the fixture registry without a source: a MODULE.bazel that
+// declares it at version and depends on nothing, and the version in the module's metadata.json. It
+// returns the directory of that version, where addModule writes the source.
 func addStub(t *testing.T, registry, name, version string) string {
 	t.Helper()
 	dir := filepath.Join(registry, "modules", name)
-	write(t, filepath.Join(dir, "metadata.json"), fmt.Sprintf(`{"versions": [%q], "yanked_versions": {}}`, version))
+	metadata := struct {
+		Versions       []string          `json:"versions"`
+		YankedVersions map[string]string `json:"yanked_versions"`
+	}{YankedVersions: map[string]string{}}
+	if body, ok := readFile(filepath.Join(dir, "metadata.json")); ok {
+		if err := json.Unmarshal([]byte(body), &metadata); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Contains(metadata.Versions, version) {
+		metadata.Versions = append(metadata.Versions, version)
+	}
+	body, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "metadata.json"), string(body))
 	write(t, filepath.Join(dir, version, "MODULE.bazel"), fmt.Sprintf("module(name = %q, version = %q)\n", name, version))
 	return filepath.Join(dir, version)
 }
 
-// bazelDep is one bazel_dep call of a module file, whose arguments depName and depVersion read.
+// bazelDep is one bazel_dep call of a module file, whose arguments depName and depVersion read;
+// missingModule is Bazel's error for a module version that no registry holds.
 var (
-	bazelDep   = regexp.MustCompile(`(?ms)^bazel_dep\((.*?)\)`)
-	depName    = regexp.MustCompile(`\bname\s*=\s*"([^"]*)"`)
-	depVersion = regexp.MustCompile(`\bversion\s*=\s*"([^"]*)"`)
+	bazelDep      = regexp.MustCompile(`(?ms)^bazel_dep\((.*?)\)`)
+	depName       = regexp.MustCompile(`\bname\s*=\s*"([^"]*)"`)
+	depVersion    = regexp.MustCompile(`\bversion\s*=\s*"([^"]*)"`)
+	missingModule = regexp.MustCompile(`module (\S+)@(\S+) not found in registries`)
 )
 
-// stubBazelTools writes into registry a stub (addStub) of each module that the pinned Bazel's own
-// bazel_tools names in a bazel_dep. Bazel resolves the whole module graph, bazel_tools'
+// stubBazelTools writes into registry a stub (addStub) of each module version that the pinned
+// Bazel's built-in modules depend on. Bazel resolves the whole module graph, the built-ins'
 // dependencies among it, before it fetches any repository, and no case fetches a stub's
 // repository; with the stubs the fixture registry holds every module the graph reads, so no case
-// reaches the Bazel Central Registry. The list is read from the bazel_tools the pinned Bazel
-// embeds, the MODULE.bazel at the root of its install base's embedded_tools, which `bazel version`
-// extracts into an install base of the test's own, so a Bazel whose bazel_tools names other
-// modules gets their stubs. It returns the stubs, each name@version.
+// reaches the Bazel Central Registry. Both lists come from the pinned Bazel when the test runs, so
+// a Bazel whose built-ins name other modules gets their stubs:
+//   - bazel_tools' bazel_deps, read from the MODULE.bazel at the root of the install base's
+//     embedded_tools, which `bazel version` extracts into an install base of the test's own;
+//   - those of local_config_platform, whose module file Bazel writes itself, so no file of the
+//     install base holds it: a probe workspace that depends on nothing resolves its module graph
+//     against the fixture registry alone, and each module version Bazel finds in no registry gets a
+//     stub, until the graph resolves.
+//
+// It returns the stubs, each name@version.
 func stubBazelTools(t *testing.T, f *fixture, work, registry, pinned string) []string {
 	t.Helper()
 	installBase := filepath.Join(work, "install-base")
@@ -298,7 +322,26 @@ func stubBazelTools(t *testing.T, f *fixture, work, registry, pinned string) []s
 	if len(stubs) == 0 {
 		t.Fatalf("%s names no bazel_dep, so no stub stands in for the Bazel Central Registry; it reads:\n%s", moduleFile, body)
 	}
-	return stubs
+
+	probe := filepath.Join(work, "probe")
+	write(t, filepath.Join(probe, ".bazelversion"), pinned+"\n")
+	write(t, filepath.Join(probe, "MODULE.bazel"), "module(name = \"probe\")\n")
+	for {
+		cmd := exec.Command(f.bazel, "--batch", "--ignore_all_rc_files", "--install_base="+installBase,
+			"--output_base="+filepath.Join(work, "probe-output-base"), "mod", "graph", "--lockfile_mode=off",
+			"--registry="+f.registry)
+		cmd.Dir, cmd.Env = probe, f.env()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return stubs
+		}
+		missing := missingModule.FindStringSubmatch(string(out))
+		if missing == nil || slices.Contains(stubs, missing[1]+"@"+missing[2]) {
+			t.Fatalf("the module graph of a workspace that depends on nothing does not resolve from the fixture registry with the stubs %s: %v\n%s", strings.Join(stubs, ", "), err, out)
+		}
+		addStub(t, registry, missing[1], missing[2])
+		stubs = append(stubs, missing[1]+"@"+missing[2])
+	}
 }
 
 func readFile(path string) (string, bool) {

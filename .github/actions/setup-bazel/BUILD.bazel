@@ -22,9 +22,10 @@ harness_test(
 # every other URL left alone. The harness runs the declared go's go test on the file; the test
 # starts the declared bazel, the release .bazelversion pins, in the sandbox with no network. It
 # reaches no Bazel Central Registry: the fixture's own file:// registry holds, beside its three
-# modules, a stub of each module the pinned Bazel's bazel_tools names, read from that Bazel's
-# embedded MODULE.bazel when the test runs, so the whole module graph resolves from it. Its
-# deadline is above the harness's go test bound of 10 minutes, so a stalled case is named by go.
+# modules, a stub of each module the pinned Bazel's built-in modules depend on, which the test reads
+# from that Bazel when it runs (bazel_tools' embedded MODULE.bazel, then the modules a resolution
+# of an empty workspace finds missing), so the whole module graph resolves from it. Its deadline is
+# above the harness's go test bound of 10 minutes, so a stalled case is named by go.
 tool_harness_test(
     name = "downloader_config_test",
     src = "downloader-config.test.sh",
