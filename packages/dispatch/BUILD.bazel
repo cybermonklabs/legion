@@ -1366,6 +1366,14 @@ exports_files(
     visibility = ["//scripts/dispatch:__pkg__"],
 )
 
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["e2e/visual-run.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # After every target: loading fails when a target that takes :e2e_harness_data does not declare a
 # spec it runs (e2e-data-consumers.bzl).
 check_e2e_data_consumers()

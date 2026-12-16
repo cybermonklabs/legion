@@ -53,7 +53,9 @@
 #      published into, named by digest — whose digest no row of `.github/ci-images.yaml` holds,
 #      or whose row copies another Bun release (a row is a copy of an upstream image or a build
 #      of a recipe in this repository), an `ARG BUN_VERSION` default that disagrees with the
-#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
+#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun. The
+#      row is the one place that says which Bun a base image carries, so a Bun raise keeps the
+#      `oven/bun` row its FROMs leave, and a kept row may go once no pin or FROM names it,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
 #      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
@@ -123,7 +125,7 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 PIN_FILE = ".bun-version"
 SETUP_ACTION = Path(".github/actions/setup-bun/action.yml")
-# Every image a CI job fetches is published in this package, named by digest (ci.yaml's
+# Every image a CI job fetches is published in this package, named by digest (image-publish.yaml's
 # ci-images job publishes it from CI_IMAGES). A row is a copy of an upstream image or a build
 # of a recipe in this repository. A Dockerfile's Bun base names a digest and no version;
 # the row that digest belongs to is what says which Bun it is.
@@ -585,8 +587,9 @@ for dockerfile in dockerfiles:
             if row is None:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
-                    f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
+                    f"{CI_IMAGES} holds — the row is the one place that says which Bun a base "
+                    f"image carries, so a FROM on {MIRROR_REGISTRY} names the digest of one of "
+                    f"its rows, which image-publish.yaml's ci-images job copies"
                 )
                 continue
             kind, upstream = row
@@ -599,8 +602,9 @@ for dockerfile in dockerfiles:
             ):
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} is the copy of "
-                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — raise both together: "
-                    f"edit that row of {CI_IMAGES} to oven/bun:{pinned} and name its digest here"
+                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — add a row for "
+                    f"oven/bun:{pinned} to {CI_IMAGES} and name its digest here, and keep the row "
+                    f"this FROM names: a kept row may go once no pin or FROM names it"
                 )
         elif upper.startswith("RUN ") and installs_bun(stripped, pinned):
             problems.append(

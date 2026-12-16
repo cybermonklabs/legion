@@ -30,7 +30,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
 
-Every route excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
+Every route excludes `native-envoy-go` targets because a retained native caller runs the tests they contain, except those a `*_check_states_test` part runs: the native step's skip list and the target's own `-test.skip` leave those out, so each runs once, in its part.
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
 Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.
@@ -113,6 +113,19 @@ The pull-request and references browser shards are selected by graph reach on re
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
+
+## The check-state targets
+
+A Verification check whose proof is `ci-ok` can require that a check-state target ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
+Dispatch reads the check run, not those artifacts.
+Each check-state target holds `//packages/contracts:check_state_contract` in its data, the `check.state_changed` contract: its payload's schema and CI-case lists (`packages/contracts/src/dispatch-api-issues.ts`) and the golden payload (`packages/contracts/fixtures/dispatch-events/check-state-changed.json`).
+So a change to the contract reaches each of them through the graph, with no rule of the selector's own.
+The targets are `//packages/daemon/internal/record:record_check_states_test`, `//packages/daemon/internal/intake:intake_check_states_test`, `//packages/envoy/cicase:cicase_check_states_test`, `//packages/envoy/internal/dispatch/model:model_check_states_test` and `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test`.
+The daemon parts carry `x86_64`; the intake part runs under `race = "on"`, the record part under a 300 s deadline, and the merge-window part with `DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1`, which its storetest reads; the envoy parts run in the arm64 class.
+
+Each check-state test runs once in a run.
+`record_test` and `intake_test` skip the tests their part runs (`-test.skip` of the package's `CHECK_STATES_TESTS`).
+The model, merge-window and cicase parts carry no `native-envoy-go`, so the graph selects them, and the native envoy-go legs skip their tests ([the rows the native command leaves out](ci-job-envoy-go.md#what-the-unit-step-counts-and-skips)); `cicase_test` carries `native-envoy-go`, since those legs run the rest of its package.
 
 ## The graph checks
 

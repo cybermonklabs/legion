@@ -29,3 +29,12 @@ go_test(
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
 )
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
+# image constant), for that check's package mode and its tests (//.github/scripts,
+# families/images.bzl).
+# keep
+exports_files(
+    ["testpg.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

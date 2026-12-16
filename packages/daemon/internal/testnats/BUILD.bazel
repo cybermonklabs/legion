@@ -66,6 +66,15 @@ go_test(
     ],
 )
 
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
+# image constants), for that check's package mode and its tests (//.github/scripts,
+# families/images.bzl).
+# keep
+exports_files(
+    ["nats.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The container rows need the host's Docker socket, so they run outside the sandbox and are not
 # cached. The two URLs are empty, so nothing of the package takes the job's 2.15.1 NATS, which an
 # external test inherits where the runner exports it.
