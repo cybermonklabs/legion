@@ -32,7 +32,7 @@ visual review and the embedder job, over every row, the ask card's among them. T
 lane's rows (those tagged `@pr`) and the reference rows are Bazel targets of their own, which
 this file runs no job for ([the reference rows](#the-third-lane-references)).
 
-The ask-card target has [its own placement](ci-job-test-x86_64.md#ask-card-placement): reached pull requests, scheduled full and named x86 dispatches retain it; merge groups, trains and manual-main full exclude it.
+The ask-card target has [its own placement](ci-job-test-x86_64.md#ask-card-placement): reached pull requests, scheduled full and named x86 dispatches retain it; merge groups, the merge bot's dispatches and manual-main full exclude it.
 That exclusion does not remove the ask-card rows that the full browser suite itself covers.
 The full-lane and pull-request shards may be served from the cache.
 
@@ -165,10 +165,10 @@ The selection's spec files are written in one place, the `references)` arm of
 Where they run. Each is a target of its own, `//packages/dispatch:e2e_references_shard_<n>`,
 tagged `browser`, `exclusive`, `e2e-lane:references` and `e2e-shard:<n>`. A ready pull request
 selects these shards when the graph reaches them, as it does the pull-request lane's shards; a
-scheduled full run selects all three lanes. Merge groups and trains select the full lane instead of
-the pull-request and references shards, because its projects cover those rows. A manual-main full
-dispatch also excludes those two lanes. A failed reference row fails its leg, and ci-ok's browser
-row accounting reads its rows under the `references` lane
+scheduled full run selects all three lanes. Merge groups and the merge bot's dispatches select the
+full lane instead of the pull-request and references shards, because its projects cover those
+rows. A manual-main full dispatch also excludes those two lanes. A failed reference row fails its
+leg, and ci-ok's browser row accounting reads its rows under the `references` lane
 ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)). Their stacks make their buckets
 under their own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs its
 bucket (e2e/harness-pool.ts). This file's full lane runs none of the reference targets.

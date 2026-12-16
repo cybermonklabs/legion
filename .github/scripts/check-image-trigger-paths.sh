@@ -111,9 +111,9 @@
 #     reaches that target's data, and the image leg builds the image for it, so the two directions
 #     are what make a pull request build the image a change to its inputs changes, and build it for
 #     nothing else. The worker image's target runs by its merge-group-placement tag on merge
-#     groups, trains, the daily run and dispatches of main, whatever the change. A target whose
-#     args this check cannot read, a query that fails, and no image target at all are refused,
-#     naming them.
+#     groups, the merge bot's dispatches, the daily run and dispatches of main, whatever the
+#     change. A target whose args this check cannot read, a query that fails, and no image target
+#     at all are refused, naming them.
 #   * A build in a `run:` step is DETECTED, and EVERY detection is refused - there is no
 #     pattern that can excuse one. The detector judges ONE COMMAND at a time and is drawn
 #     broad: a container-CLI word followed later on the command by `build`, `bake` or `b`, the
