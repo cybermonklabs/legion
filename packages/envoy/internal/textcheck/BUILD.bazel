@@ -34,7 +34,7 @@ go_test(
         "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
     # The lock-wait and refusal-code checks walk every module the root go.work uses, which they read
-    # from it: go.work and each of those modules' trees.
+    # from it with `go work edit -json` (tools below): go.work and each of those modules' trees.
     data = [
         "//:go.work",  # keep
         "//packages/daemon:tree",  # keep
@@ -48,6 +48,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":textcheck"],
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",

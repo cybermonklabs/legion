@@ -132,8 +132,9 @@ func (l moduleLayout) packageDirectory(pkg string) (string, error) {
 	return directory, nil
 }
 
-// directoryOf is the directory of the import path pkg under the module whose path is its longest
-// prefix, and false where no module's path is one.
+// The longest matching module path wins: one module's path can be a prefix of another's
+// (github.com/sjawhar/envoy and github.com/sjawhar/envoy/infra), and the outer holds no package of
+// the inner.
 func (l moduleLayout) directoryOf(pkg string) (string, bool) {
 	best, directory := "", ""
 	for _, module := range l {
