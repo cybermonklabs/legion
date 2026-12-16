@@ -99,6 +99,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -217,19 +218,28 @@ func (r *heldMergeCloseLive) seed() {
 	for _, c := range []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused, r.alone} {
 		r.board.place(c.key, "todo", r.key, true)
 		r.write("the held child "+c.key+" and its plan", func(tx pgx.Tx) error {
-			if err := r.records.PutIssue(ctx, tx, r.child(c, phase.Held, "todo")); err != nil {
+			child := r.child(c, phase.Held, "todo")
+			if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
 				return err
 			}
-			return r.seedPlan(ctx, tx, c, record.TaskStopped, record.TaskPlace{})
+			if err := r.seedPlan(ctx, tx, c, record.TaskStopped, record.TaskPlace{}); err != nil {
+				return err
+			}
+			_, err := seedIssueAt(ctx, tx, r.records, child, phase.Held)
+			return err
 		})
 	}
 	running := r.running
 	r.board.place(running.key, "in_progress", r.key, true)
 	r.write("the running child "+running.key+", its plan and its slot", func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, r.child(running, phase.Implementing, "in_progress")); err != nil {
+		child := r.child(running, phase.Implementing, "in_progress")
+		if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
 			return err
 		}
-		if err := r.seedPlan(ctx, tx, running, record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}); err != nil {
+		if err := r.seedPlan(ctx, tx, running, record.TaskWaiting, record.TaskPlace{}); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, r.records, child, phase.Implementing); err != nil {
 			return err
 		}
 		return r.admit(ctx, tx, running.key)
@@ -297,7 +307,15 @@ func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMer
 	if err := r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 		return err
 	}
-	_, err := r.records.AssignTaskBranch(ctx, tx, c.key, 1, "a")
+	stored, err := r.records.Plan(ctx, tx, c.key, 1)
+	if err != nil {
+		return err
+	}
+	planned, ok := stored.TaskOf("a")
+	if !ok {
+		return fmt.Errorf("the plan of %s holds no task a", c.key)
+	}
+	_, err = r.records.AssignTaskBranch(ctx, tx, planned.ID)
 	return err
 }
 

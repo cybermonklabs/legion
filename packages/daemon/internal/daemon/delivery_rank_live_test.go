@@ -81,6 +81,9 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-chain-p0", false, false, (*deliveryRankProof).p0},
 		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
 		{"c-event-own-project", false, false, (*deliveryRankProof).ownEvent},
+		{"c-event-unrelated-during-read", false, false, (*deliveryRankProof).unrelatedDuringRead},
+		{"c-event-legacy-during-read", false, false, (*deliveryRankProof).legacyDuringRead},
+		{"c-event-ancestor-during-read", false, false, (*deliveryRankProof).ancestorDuringRead},
 		{"c-event-lender", false, false, (*deliveryRankProof).lenderEvent},
 		{"c-event-lender-during-read", false, false, (*deliveryRankProof).lenderDuringRead},
 		{"c-unread-refusal", false, true, (*deliveryRankProof).refusal},
@@ -323,7 +326,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	records := record.NewStore()
 	ctx := t.Context()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}, at); err != nil {
 			return err
 		}
 		if at == phase.Admitted {

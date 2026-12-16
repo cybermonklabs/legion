@@ -173,12 +173,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return strings.HasPrefix(pair, ghStepFileVar+"=")
 	})
 	steps.write(ghStepConfig)
-	call, err := newGhCall(env, stderr)
+	call := newGhCall(env, stderr)
 	defer func() { call.end(status) }()
-	if err != nil {
-		ghroute.PrintRefusal(stderr, err)
-		return 2
-	}
 	if env["LEGION_GH_PATH"] == "" && len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, ghUsage)
 		return 0
@@ -374,7 +370,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 		guard := leakguard.New(leakguard.Options{
 			OnVisibility: call.guardAnswered,
-			BeforeCurl:   call.curlRead(ghKindGuardRead),
+			OnCurl:       call.curlRead(ghKindGuardRead),
 			OnStep:       steps.write,
 			OnTLSTimeout: guardTLS.told,
 			Curl:         leakguardCurl,

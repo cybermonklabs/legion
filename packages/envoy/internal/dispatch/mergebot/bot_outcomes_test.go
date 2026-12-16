@@ -106,7 +106,7 @@ func (f *fakeReads) FailedTargets(ctx context.Context, _ string, run mergebot.Gr
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return mergebot.RunFailures{Files: f.files[run.ID]}, nil
+	return mergebot.RunFailures{Jobs: failureEntries(f.files[run.ID]...)}, nil
 }
 
 func (f *fakeReads) Changes(ctx context.Context, _ string, number int, head string) (mergebot.MemberChange, error) {

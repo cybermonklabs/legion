@@ -311,9 +311,10 @@ func (c *ttlCache[K, V]) forget(key K) {
 }
 
 // Limits is the GitHub rate limits every process obeys together (ratelimit.Store, over
-// github_rate_limits): GitHub budgets the App and each installation, not a process, so a limit
-// one process meets must stop the others from asking too. Scopes are AppScope (or a cancel
-// client's AppIDScope), InstallationScope's, GraphQLScope and GraphQLInstallationScope's.
+// github_rate_limits): GitHub budgets the App, each installation and each user, not a process, so
+// a limit one process meets must stop the others from asking too. Scopes are AppScope (or a
+// cancel client's AppIDScope), InstallationScope's, GraphQLScope, GraphQLInstallationScope's,
+// UserScope's and GraphQLUserScope's.
 type Limits interface {
 	// Wait is how long the limit in force on scope has left, zero when none is, and when that limit
 	// was last recorded: the same for one limit however much of it has passed, changed by every
@@ -350,11 +351,12 @@ func InstallationScope(id int64) string { return "installation:" + strconv.Forma
 // GitHub answers a query past it with HTTP 200 and an `errors` entry of type RATE_LIMITED rather
 // than with the 403 or 429 a REST call over its budget gets (GraphQLRateLimit).
 //
-// It holds a limit met with a token this client did not mint, which names no installation
-// (TokenScope): that limit holds every installation's queries, more than GitHub asks for, and it
-// is all this client knows to hold. A limit met with a token this client minted is held for that
-// installation alone: a primary limit under GraphQLInstallationScope, a secondary limit under
-// InstallationScope (recordGraphQLLimit).
+// It holds a limit met with a token this client did not mint and that names no GitHub user, which
+// names no installation (TokenScope): that limit holds every installation's queries, more than
+// GitHub asks for, and it is all this client knows to hold. A limit met with a token this client
+// minted is held for that installation alone: a primary limit under GraphQLInstallationScope, a
+// secondary limit under InstallationScope (recordGraphQLLimit). A person's user access token
+// (UserCredential) never reads or records it: GitHub budgets that token's queries as its user's.
 const GraphQLScope = "graphql"
 
 // GraphQLInstallationScope is the scope of the GraphQL queries made with installation id's
@@ -362,6 +364,60 @@ const GraphQLScope = "graphql"
 // sources). A limit on it holds that installation's queries alone, and leaves its REST calls and
 // every other installation's queries going.
 func GraphQLInstallationScope(id int64) string { return graphQLScope(InstallationScope(id)) }
+
+// UserScope is the scope of every call made with a user access token of the GitHub user whose
+// numeric id is id (UserCredential): `user:<id>`. GitHub budgets such a token's REST calls as that
+// user's, apart from the App and from every installation, so a limit one user meets holds that
+// user's calls alone, and never the App's or another user's. It names the numeric user and never a
+// token, so a successor token after a refresh or a relink is held by the limits its predecessor
+// met: the user's rate history survives the rotation.
+func UserScope(id int64) string { return "user:" + strconv.FormatInt(id, 10) }
+
+// GraphQLUserScope is the scope of the GraphQL queries made with a user access token of the GitHub
+// user whose numeric id is id: `graphql:user:<id>`, which holds that user's queries alone.
+func GraphQLUserScope(id int64) string { return graphQLScope(UserScope(id)) }
+
+// Credential is the token a repository read is made with, and so the scope GitHub budgets it
+// under: an installation token this client minted (InstallationCredential), held and recorded
+// under its installation's scopes as every installation call is, or a person's user access token
+// (UserCredential), held and recorded under its numeric user's scopes alone (UserScope,
+// GraphQLUserScope). The zero value names no token.
+type Credential struct {
+	token string
+	user  int64
+}
+
+// InstallationCredential is token, an installation token, as a Credential.
+func InstallationCredential(token string) Credential { return Credential{token: token} }
+
+// UserCredential is token, a user access token of the GitHub user whose numeric id is
+// githubUserID, as a Credential.
+func UserCredential(token string, githubUserID int64) Credential {
+	return Credential{token: token, user: githubUserID}
+}
+
+// GitHubUserID is the numeric GitHub user whose user access token as is, and 0 for an
+// installation token.
+func (as Credential) GitHubUserID() int64 { return as.user }
+
+// scopeOf is the shared rate-limit scope of a call made with as: its user's (UserScope) for a user
+// access token, else its installation's (TokenScope), empty for a token this client did not mint.
+func (c *Client) scopeOf(as Credential) string {
+	if as.user != 0 {
+		return UserScope(as.user)
+	}
+	return c.TokenScope(as.token)
+}
+
+// authorization is the Authorization header of a call made with as. A user access token is
+// registered with the rate counter first, so the call's native receipt names a person's token
+// and not an installation token the counter does not know.
+func (c *Client) authorization(as Credential) string {
+	if as.user != 0 {
+		c.rate.RegisterUser(as.token)
+	}
+	return "Bearer " + as.token
+}
 
 // graphQLScope is the GraphQL scope of the queries made with a token whose installation scope is
 // installation (TokenScope): GraphQLScope for "", a token that names no installation, else
@@ -382,6 +438,13 @@ func WithLimits(limits Limits) Option {
 	return func(c *Client) { c.limits = limits }
 }
 
+// WithAppIDScope holds and records every call the client signs with its App's JWT under
+// AppIDScope(id) rather than AppScope, for a client of an App other than the process's primary one,
+// so a limit either App meets holds that App's calls alone.
+func WithAppIDScope(id int64) Option {
+	return func(c *Client) { c.appScope = AppIDScope(id) }
+}
+
 // WithRateCounter makes the client count its calls to GitHub on counter, for the rate reading
 // (githubrate): every request it sends goes through counter's Transport, which New wraps around
 // the transport of a copy of the client's HTTP client, so the counter counts whichever HTTP client
@@ -389,12 +452,13 @@ func WithLimits(limits Limits) Option {
 // passed. Every installation token the client mints is registered with its installation, so each
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
-// mint knows whose token it is. Every client of one process that calls with installation tokens
-// takes the one Counter, as Dispatch's three do (the API's, which the architecture importer and
-// the delivery intakes and reconcile share, the CI reconcile's, and the merge-group cancel App's),
-// because GitHub budgets the installation and the reading reports what the process spent of it,
-// whichever client spent it. A nil counter counts nothing, which is a client built without the
-// option.
+// mint knows whose token it is. Every call the client's App JWT signs is marked as that App's
+// where sendPartial sends it (githubrate.WithApp), so it is counted under the App and among the
+// App's calls, and each App JWT the client signs is registered as an App credential
+// (githubrate.Counter.RegisterApp), which the native cost receipts name it by. Every client of one
+// process that calls GitHub takes the one Counter, so each call is counted once and an
+// installation's counts hold the calls every client made with its tokens. A nil counter counts
+// nothing, which is a client built without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }
@@ -453,6 +517,10 @@ type Client struct {
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
 	rate *githubrate.Counter
+	// rateApp is the id sendPartial marks each call the client's App JWT signs with for the counter
+	// (githubrate.WithApp): the numeric id where the configuration names one, else the client ID,
+	// the one id the JWT itself names (an end-to-end App has no numeric id).
+	rateApp string
 	// limitClock is the clock a rate-limited answer's wait is read against (limitNow), and the
 	// clock the write of that limit to the shared ledger is bounded on (limitRecordContext):
 	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
@@ -588,10 +656,14 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		// so a caller that needs a shorter one sets it on the context it passes.
 		http:           &http.Client{},
 		now:            time.Now,
+		rateApp:        app.ClientID,
 		limitClock:     clock.Real(),
 		appScope:       AppScope,
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
+	}
+	if app.ID > 0 {
+		c.rateApp = strconv.FormatInt(app.ID, 10)
 	}
 	for _, option := range options {
 		option(c)
@@ -1051,6 +1123,15 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // A client without Limits reads the answer as request reads a REST call's, and notes the limit
 // RateLimit reads, which is only ever a 403 or a 429: GitHub's refusal, which carries no data.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
+	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit)
+}
+
+// graphQLAs is GraphQL made with as and reading GitHub's answer within limit bytes, for a query
+// that bounds its own answer: FileAtRefs, whose answer holds files' text (fileAtRefsResponseLimit),
+// and RepositoryAuthority. A query made with a user access token is held by its user's two scopes
+// alone (UserScope, GraphQLUserScope), never by the App's GraphQLScope, and a limit it meets is
+// recorded under them: one user's spent budget holds neither the App nor another user.
+func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
@@ -1058,10 +1139,14 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("encode GraphQL request: %w", err)
 	}
-	installation := c.TokenScope(token)
+	installation := c.scopeOf(as)
 	graphQL := graphQLScope(installation)
+	scopes := []string{GraphQLScope, graphQL}
+	if as.user != 0 {
+		scopes = []string{graphQL}
+	}
 	if c.limits != nil {
-		for _, scope := range slices.Compact([]string{GraphQLScope, graphQL}) {
+		for _, scope := range slices.Compact(scopes) {
 			wait, recorded, err := c.limitWait(ctx, scope)
 			switch {
 			case err != nil:
@@ -1075,7 +1160,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	}
 	target := c.base + "/graphql"
 	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
-	body, status, header, err := c.sendPartial(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, header, err := c.sendPartial(ctx, c.http, installation, http.MethodPost, target, c.authorization(as), mediaTypeJSON, "", bytes.NewReader(payload), limit)
 	retainPrice(body)
 	if err != nil {
 		return body, status, header, err
@@ -1099,8 +1184,9 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 
 // recordGraphQLLimit records the limit a query met under the scope GitHub budgets it against,
 // and names that scope on the error the caller is given: installation is the scope of the query's
-// token, InstallationScope's, or "" for a token this client did not mint, which names no
-// installation (TokenScope), and graphQLScope maps it to the query's GraphQL scope.
+// credential (scopeOf): InstallationScope's, UserScope's for a user access token, or "" for a token
+// this client did not mint, which names no installation (TokenScope), and graphQLScope maps it to
+// the query's GraphQL scope. A user's limit, primary or secondary, holds that user's calls alone.
 //
 // A primary limit is the installation's GraphQL points spent, which GitHub budgets apart from
 // the REST calls made with the same token and apart from every other installation of the App: it
@@ -1358,14 +1444,25 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 }
 
 // OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset (githubrate.Counter.Own): the calls of every
-// client that counts on this client's Counter, which in Dispatch is the whole process's. Both are
-// empty, never nil, for a client built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql map[string]int) {
+// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls cost by
+// caller kind, all three read at once (githubrate.Counter.OwnWithPoints): the calls of every
+// client that counts on this client's Counter, which in Dispatch is the whole process's. All three
+// are empty, never nil, for a client built without one (WithRateCounter).
+func (c *Client) OwnCalls(installationID int64) (core, graphql, points map[string]int) {
 	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}
+		return map[string]int{}, map[string]int{}, map[string]int{}
 	}
-	return c.rate.Own(strconv.FormatInt(installationID, 10))
+	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10))
+}
+
+// AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
+// caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
+// the whole process's. It is empty, never nil, for a client built without a Counter.
+func (c *Client) AppJWTCalls() map[string]int {
+	if c == nil || c.rate == nil {
+		return map[string]int{}
+	}
+	return c.rate.AppJWT()
 }
 
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation
@@ -1656,6 +1753,10 @@ func requestEndpoint(route string) (template string, installation int64) {
 // for every read but ArtifactZip's, which sends through oneTrip, one round trip of http's
 // transport, and follows GitHub's redirect itself.
 //
+// sendPartial also marks each call the client's App JWT signs as that App's for the rate counter
+// (githubrate.WithApp, rateApp), so the counter counts it under the App, whose budget GitHub
+// charges it to, and not under installation none.
+//
 // Each error send words itself names target as ShownBody shows it. A target holds names Dispatch
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
 // passes the bound in send's errors.
@@ -1683,6 +1784,9 @@ func (c *Client) sendPartial(ctx context.Context, via doer, scope, method, targe
 	}
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
+	if scope == c.appScope {
+		bounded = githubrate.WithApp(bounded, c.rateApp)
+	}
 	request, err := http.NewRequestWithContext(bounded, method, target, body)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
@@ -1939,6 +2043,30 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		})
 	}
 	return listing, nil
+}
+
+// CommitTree reads the root tree of a commit.
+func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var commit struct {
+		SHA  string `json:"sha"`
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal(body, &commit); err != nil {
+		return "", fmt.Errorf("decode commit tree: %w", err)
+	}
+	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
+		return "", fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
+	}
+	return commit.Tree.SHA, nil
 }
 
 // DirFiles reads every file of a Dir listing (one blob read each, base64),

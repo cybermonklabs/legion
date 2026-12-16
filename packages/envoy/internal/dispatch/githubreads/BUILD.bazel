@@ -15,6 +15,7 @@ go_test(
     name = "githubreads_test",
     srcs = ["githubreads_test.go"],
     embed = [":githubreads"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/logtest",

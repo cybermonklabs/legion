@@ -234,11 +234,15 @@ a scan that finished before the interruption, a read that began before the bucke
 self-health tick inside the read of `recreate-live`), which is never a pass.
 `recreate-live` runs an `INVALID` shape again, up to three attempts (above).
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
+`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
+Without it the script builds each with the host `go` into `<out>/bin`.
+With it, the script refuses, before it creates or removes anything, an `--out` that shares a tree with that directory: the same directory, one inside the other, or either reached through a link to the other.
+`e2e-refill.test.sh` (`e2e_refill_test`) checks each of those refusals, and that disjoint directories pass, with stand-in programs and no NATS or listener.
 `--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
 A natsd given with `--natsd-bin` must honor `-a` and `-p`:
 the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.
 The evidence (each scenario's listener and NATS logs and every poll, one JSON line each) goes to `--out`
-(default `$TMPDIR/envoy-e2e-refill`).
+(default `$TEST_UNDECLARED_OUTPUTS_DIR/envoy-e2e-refill` under a Bazel test, else `$TMPDIR/envoy-e2e-refill`).
 `E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
 NATS listens on a loopback address the run claims for itself
 (`lib/nats-host.sh`: a `127.a.b.c` on Linux, 127.0.0.1 elsewhere) and is restarted on that address,
@@ -251,8 +255,10 @@ subject captures, so no seeded record carries its variant in a topic. `refillrig
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
 
-A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
-`.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
+A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
+every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
+the remote cache serves its result while none of its inputs changed. CI runs it in a test-arm64
+leg whenever a change reaches those inputs, and the leg keeps its evidence directory.
 
 ## check-session-consumer-list.sh
 
@@ -1024,8 +1030,7 @@ events and replaces a skip-only package's `ok` with `FAIL`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 `forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
-The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
+The refusal harness and the three server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
@@ -1929,8 +1934,8 @@ command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 fo
 one, and for any run while a `group_<name>` function of the file is one the list does not name),
 and the loop that runs every group, each alone, is
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy-go-checks` job
-of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
+CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
+`.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
 shards.
 
 ## Measuring search on a copy of the corpus
@@ -2048,6 +2053,46 @@ its cache of the build by before it builds.
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
+
+## dispatch-build-prepare.sh and the two-build scenarios
+
+Each two-build target prepares the earlier Dispatch build it reads itself, in a directory of its
+own, so no test has to run before another and none shares a directory with another:
+
+```bash
+packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
+packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
+packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
+```
+
+`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
+release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
+pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
+prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
+into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
+colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
+`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
+such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
+and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
+and run from the checkout, never a runfiles copy.
+
+`dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
+the steps with id `builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s
+`dispatch-builds` fill (through `dispatch-build-prepare.sh resolve`) all read it, so the fill keys
+each entry by the commit the targets look for.
+
+`dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
+`dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
+runs the scenario's inner test binary (the package's `go_test` compiled with the scenario's build
+tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over one named test, which
+`require-one-go-test-pass.sh` then requires to have passed alone, from the test2json events it
+writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds four:
+`dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
+`dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
+
+The runner resolves the declared `.bazelversion` runfile to the checkout and verifies that it is
+the git root. The targets run outside the sandbox and are external: their git history is not a
+Bazel input. A copied runfile without a checkout is an error, not a substitute for that history.
 
 ## build-released-scalar-client.sh
 

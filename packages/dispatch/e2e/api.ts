@@ -5,7 +5,6 @@ import {
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type InboxThreadKind,
-  type paths,
 } from "@legion/contracts";
 import type { Cookie } from "@playwright/test";
 import {
@@ -13,6 +12,7 @@ import {
   type Op,
   type PathParams,
   type PathsOf,
+  type paths,
   type Query,
   type QueryParams,
   type RequestBody,
@@ -23,7 +23,14 @@ import {
 import type { Actor, GatedStep } from "../web/src/api/types";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
+import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import {
+  cookieHeader,
+  forgetVerifiedSessions,
+  verifiedPersonOf,
+  verifiedSessionCookies,
+} from "./verified-identity";
 
 /** The Dispatch server a process of `env`'s stack addresses: the deployed server `env` names,
  *  else the harness server of that stack, whose port e2e/global-setup.ts writes into the
@@ -234,15 +241,22 @@ export function forgetSessions(): void {
     }
   }
   reusedSignIns.clear();
+  forgetVerifiedSessions();
 }
 
 /** Headers that make a plain fetch act as `login`: the session cookie (signed by `target` when it
  *  is given), and the dashboard origin the server requires on every cookie-authenticated write
- *  (enforceCookieOrigin admits a write whose `Origin` is the dashboard's). */
+ *  (enforceCookieOrigin admits a write whose `Origin` is the dashboard's). Under
+ *  `DISPATCH_E2E_SIGNIN=oidc`, where the servers mount no dev sign-in, the cookies are those of a
+ *  verified sign-in of the person `login` names (e2e/verified-identity.ts), every cookie of it. */
 export async function userHeaders(
   login = "alice",
   target?: DispatchProcess
 ): Promise<Record<string, string>> {
+  if (harnessSignIn === "oidc") {
+    const cookies = await verifiedSessionCookies(verifiedPersonOf(login), target);
+    return { Cookie: cookieHeader(cookies), Origin: dashboardOrigin };
+  }
   const cookie = await sessionCookie(login, target);
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
@@ -422,6 +436,11 @@ export async function mintAgentToken(name: string, login: string): Promise<strin
 
 export function getIssue(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}", { params: { key } }, options);
+}
+
+/** The issue's own read at a cut, including its primary document's task count at that cut. */
+export function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {}) {
+  return get("/api/v1/issues/{key}", { params: { key }, query: { as_of: asOf } }, options);
 }
 
 /** `GET /api/v1/issues/{key}/decisions`: the issue's Decisions read, whose `entries` are its
@@ -1172,6 +1191,15 @@ export function getArtifactVersion(id: string, version: number, options: ApiOpti
   return get(
     "/api/v1/artifacts/{id}/versions/{number}",
     { params: { id, number: String(version) } },
+    options
+  );
+}
+
+/** A past version's own blocks, with the text their source ranges index. */
+export function getArtifactVersionBlocks(id: string, version: number, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/artifacts/{id}/versions/{number}",
+    { params: { id, number: String(version) }, query: { blocks: true } },
     options
   );
 }

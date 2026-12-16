@@ -26,25 +26,28 @@ func (startup *startupState) openLeasePool() {
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
 	//     reference excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel),
-	//     the suggestion outcomes (api.EventsChannel), the delivery settings both delivery intakes
-	//     route by (delivery.SettingsChannel), the Legion settings, on whose every write the Legion
-	//     state intake checks each project's starting point (legion.SettingsChannel), and the
-	//     Legion facts (legionfacts.Run, whose due times are a pass legionfacts.PassRetry after one
-	//     that failed and one soon after one whose safe horizon held an event back). The facts
-	//     consumer holds no pass a change woke: it starts as soon as the pass running when the
-	//     change came ends. The three leased ones, reference-excerpts, edit-notices and
-	//     legion-facts, take their lease with no period (duty.RunWoken): a process that finds it
-	//     held retries until a pass of its own runs, since the other process's pass may have read
-	//     before the change that woke this one. The suggestion-outcome loop takes none: each of its
-	//     pages runs in a transaction holding the suggestion_outcome_cursor row for update, which
-	//     serialises two processes woken by one commit, the first pass on a database included
+	//     the suggestion outcomes (api.EventsChannel), the check states (api.CheckStatesOwedChannel),
+	//     the delivery settings both delivery intakes route by (delivery.SettingsChannel), the
+	//     Legion settings, on whose every write the Legion state intake checks each project's
+	//     starting point (legion.SettingsChannel), and the Legion facts (legionfacts.Run, whose due
+	//     times are a pass legionfacts.PassRetry after one that failed and one soon after one whose
+	//     safe horizon held an event back). The facts consumer holds no pass a change woke: it
+	//     starts as soon as the pass running when the change came ends. The check states settler
+	//     (Background.RunCheckStates) takes no lease of the loop: each settle takes its issue's own
+	//     lease, and a pass at most a second after the one before it settles a mark whose
+	//     notification no process received (api/check_states.go). The three leased ones,
+	//     reference-excerpts, edit-notices and legion-facts, take their lease with no period
+	//     (duty.RunWoken): a process that finds it held retries until a pass of its own runs, since
+	//     the other process's pass may have read before the change that woke this one. The
+	//     suggestion-outcome loop takes none: each of its pages runs in a transaction holding the
+	//     suggestion_outcome_cursor row for update, which serialises two processes woken by one
+	//     commit, the first pass on a database included
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing.
 	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
 	//     on a process with an embedder once it has registered, and part of which it then repeats
-	//     on a timer of its own (runCoverage), the task progress reconciliation (retrying,
-	//     briefly, rows another writer held) and the search items fill (api.RunSearchItemsFill),
+	//     on a timer of its own (runCoverage), and the search items fill (api.RunSearchItemsFill),
 	//     which runs once overall under the lease search-items-fill, with no period, and which a
 	//     process that finds the lease held tries for again every five minutes until the fill's
 	//     record reads done.
@@ -79,7 +82,10 @@ func (startup *startupState) openLeasePool() {
 	//     eighth, and the one not leased: it runs in every process and records no pass, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time.
+	//     batch at a time. The task progress reconciliation
+	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
+	//     no lease and no record of its passes: at start and every minute, and on no event, since
+	//     each round reads every issue.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -104,10 +110,10 @@ func (startup *startupState) openLeasePool() {
 	// Deliberately NOT leased, in three classes:
 	//   - already claims its own work, so two processes never do one unit of it twice: the
 	//     embedding queue (embedqueue, `for update skip locked`), the task progress
-	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
-	//     delivers from its durable only while it holds that durable's duty.Hold, which
-	//     delivery.StartIntakes takes) and the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake).
+	//     reconciliation (store.TryLockOwners, which skips an issue another writer holds), the
+	//     delivery intakes (each delivers from its durable only while it holds that durable's
+	//     duty.Hold, which delivery.StartIntakes takes) and the Legion state intake (likewise under
+	//     its own durable's hold, legion.StartIntake).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -195,15 +201,22 @@ func (startup *startupState) reserveLeases() {
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
 	// reserves a caller of its own here as the loops do.
 	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
-	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
-	// it holds its connection for the whole of its one pass over every searchable item and gives
-	// it back for good once its record reads done, so it reserves a caller of its own here. The
-	// search items worker beside it takes no lease and so no caller: it writes through the shared
-	// pool, its batches serialised by their own transaction lock.
+	// The meaning vector fill can run alongside the embeddings fill and holds its own lease.
+	leases.meaningVectorsFill = reserve("meaning vectors fill")
+	// The search items fill (api.RunSearchItemsFill) and, once its record reads done, the BM25
+	// counts fill (api.RunBM25CountsFill), made one after the other on one goroutine under the one
+	// lease search-items-fill: leased like the embeddings fill above, each holds the connection for
+	// the whole of its one pass, so they reserve a caller of their own here, which goes back for good
+	// once the BM25 counts fill's record reads done too. The search items worker beside them takes no
+	// lease and so no caller: it writes through the shared pool, its batches serialised by their own
+	// transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")
+	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
+	// this connection while it computes through the shared pool, so it reserves one like a loop.
+	leases.checkStates = reserve("check states")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
 	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
 	// reserved here so that this process's count is the same with the setting off.

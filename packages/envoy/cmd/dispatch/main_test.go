@@ -1959,26 +1959,32 @@ var dispatchTestParallelism = 8
 var twoBuildCLIDir string
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
-// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
-// before running the tests, makes Open's template and the package's two filled templates, the boot
-// test's (issueSessionsBootTemplate) and restoreTemplate
-// (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under storetest.MainEager, so no test pays
-// for them: made by that test's OpenFilled, restoreTemplate's write and fill of the short specs
-// would be in the test's own time. So making it here moves them out of that test, and saves no
-// work. Every run of the binary that runs the tests pays for it, 0.45 to 0.7 s in the pod, where
-// the write and the fill took about 0.35 s in the test's first leaf: the rest is the template's
-// copy of Open's and storetest's checks of it. That is paid by a run of other tests by name too,
-// such as the run of the rows whose bound is on time alone in CI's step "Test the rows whose bound
-// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server makes
-// neither template: it runs main and exits before MainEager. Only TestMain makes a server of a copy
-// a test starts: without it, such a copy runs the tests, each of which starts copies that run them
-// again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
+// test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
+// process of the signed-IAP pair (iap_fixture_entry_test.go). It sets the package's default
+// -parallel (dispatchTestParallelism) before parsing the command line, so an explicit -parallel
+// still wins. It starts selected builds, and, before running the tests, makes Open's template and
+// the package's two filled templates, the boot test's (issueSessionsBootTemplate) and
+// restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
+// storetest.MainEager, so no test pays for them: made by that test's OpenFilled, restoreTemplate's
+// write and fill of the short specs would be in the test's own time. So making it here moves them
+// out of that test, and saves no work. Every run of the binary that runs the tests pays for it,
+// 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first
+// leaf: the rest is the template's copy of Open's and storetest's checks of it. That is paid by a
+// run of other tests by name too, such as the run of the rows whose bound is on time alone in CI's
+// step "Test the rows whose bound is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A
+// copy run as the server makes neither template: it runs main and exits before MainEager. Only
+// TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
+// which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
+// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain and
+// TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in such a build by name.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
+		os.Exit(0)
+	}
+	if os.Getenv(iapFixtureServeEnv) == "1" {
+		serveIAPFixture()
 		os.Exit(0)
 	}
 	if dispatchTestParallelism > 0 {
@@ -2023,12 +2029,14 @@ func dispatchCopy(t *testing.T) string {
 }
 
 // dispatchCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has memoryTestServeEnv=1 was started as a Dispatch server, and TestMain runs such
-// a process as the server, so one that runs the tests runs in a build without TestMain, and a copy
-// started there would run the tests again.
+// A process that has memoryTestServeEnv=1 or iapFixtureServeEnv=1 was started as a Dispatch
+// server, and TestMain runs such a process as the server, so one that runs the tests runs in a
+// build without TestMain, and a copy started there would run the tests again.
 func dispatchCopyRefusal() error {
-	if os.Getenv(memoryTestServeEnv) == "1" {
-		return fmt.Errorf("this process has %s=1, so a test started it as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", memoryTestServeEnv)
+	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
+		if os.Getenv(marker) == "1" {
+			return fmt.Errorf("this process has %s=1, so it was started as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", marker)
+		}
 	}
 	return nil
 }
@@ -2039,12 +2047,17 @@ func dispatchCopyRefusal() error {
 func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process.
 	fixtureenv.Unset(t, memoryTestServeEnv)
+	fixtureenv.Unset(t, iapFixtureServeEnv)
 	if err := dispatchCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", memoryTestServeEnv, err)
+		t.Fatalf("with %s and %s unset: %v, want no refusal", memoryTestServeEnv, iapFixtureServeEnv, err)
 	}
-	t.Setenv(memoryTestServeEnv, "1")
-	if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), memoryTestServeEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", memoryTestServeEnv, err)
+	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), marker+"=1") {
+				t.Fatalf("with %s=1: %v, want a refusal that names it", marker, err)
+			}
+		})
 	}
 }
 
@@ -3152,18 +3165,21 @@ const (
 // either pace.
 const quickProcessHeartbeat = time.Second
 
-// A process that the registry of live server processes refuses writes no keyword version. A live
-// peer does not share the signing keys of the process, so the process waits for admission
-// (processes.Register: until a live window and a heartbeat after its first refusal, at
-// quickProcessHeartbeat's pace), serves nothing and exits 1. Its keyword fill starts only after
-// the registry admits it: the pause of the fill reads the answers reads that this process serves,
-// and a process that is not admitted serves none. So for the whole wait, and after the exit, the
-// fill has no hold, no row and no cursor, although 200 events wait for their rows.
+// A process that the registry of live server processes refuses writes no keyword version and no
+// BM25 word count. A live peer does not share the signing keys of the process, so the process waits
+// for admission (processes.Register: until a live window and a heartbeat after its first refusal,
+// at quickProcessHeartbeat's pace), serves nothing and exits 1. Its keyword fill and its BM25 counts
+// fill start only after the registry admits it: the pause of each fill reads the answers reads that
+// this process serves, and a process that is not admitted serves none. So for the whole wait, and
+// after the exit, the keyword fill has no hold, no row and no cursor, although 200 events wait for
+// their rows, and the BM25 counts fill's record stays at its first key, not done, although a long
+// search item waits for its counts (owesBM25Counts).
 func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
+	owesBM25Counts(t, database)
 	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
 	// (processes.Live) for the whole test with no heartbeat of its own. The peer has the owner
 	// lock protocol of this build, as a peer of this build registers it (processes.admit), so the
@@ -3190,6 +3206,7 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
 		since := time.Since(observed)
 		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		requireNoBM25CountsFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
 		exited := false
 		select {
 		case <-process.Exited:
@@ -3211,9 +3228,10 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	}
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
-	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine} {
+	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
+	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
 		if process.logged(line) {
-			t.Fatalf("the refused process logged %s; want a keyword fill that never started:\n%s", line, process.Output.String())
+			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
 		}
 	}
 }
@@ -3245,6 +3263,54 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 		t.Fatalf("read the hold, the rows and the cursor row of the keyword fill: %v", err)
 	}
 	return writes
+}
+
+// bm25CountsFillBeganLine is the line the BM25 counts fill logs as a pass that has work begins
+// (store.FillBM25CountsWhen).
+const bm25CountsFillBeganLine = `msg="dispatch: BM25 count fill began"`
+
+// bm25OwedItem is the id of the comment search item owesBM25Counts leaves without its counts.
+const bm25OwedItem = "registry-refused-long-comment"
+
+// owesBM25Counts writes a comment search item longer than the counts' threshold
+// (search_items_bm25_min_bytes) with no counts, as an item stored before migration
+// 20261213152844 is, and reopens the BM25 counts fill's record at its first key, so that fill owes
+// the item its counts. No queue row names the item, so the search items worker does not write it.
+func owesBM25Counts(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"write a long comment search item", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('comment', $1, now(), 'comment', $1, repeat('The signing keys rotate on Monday. ', 200), ''::tsvector)`, []any{bm25OwedItem}},
+		{"delete the counts its trigger wrote", `delete from search_items_bm25_counts where kind = 'comment' and id = $1`, []any{bm25OwedItem}},
+		{"reopen the BM25 counts fill", `update search_items_bm25_fill set kind = '', id = '', done = false, force = false, completed_at = null`, nil},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.what, err)
+		}
+	}
+}
+
+// requireNoBM25CountsFillWrite fails the test when the BM25 counts fill wrote: its record moved
+// from its first key or reads done, or the item owesBM25Counts left without counts has them. when
+// says at which moment the test reads them.
+func requireNoBM25CountsFillWrite(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	var kind, id string
+	var done, counted bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select f.kind, f.id, f.done,
+		       exists (select from search_items_bm25_counts c where c.kind = 'comment' and c.id = $1)
+		  from search_items_bm25_fill f`, bm25OwedItem).Scan(&kind, &id, &done, &counted); err != nil {
+		t.Fatalf("read the BM25 counts fill's record and the owed item's counts: %v", err)
+	}
+	if kind != "" || id != "" || done || counted {
+		t.Fatalf("%s, the BM25 counts fill's record is at (%q, %q) with done %t, and the owed item has counts: %t; want the record at its first key, not done, and no counts",
+			when, kind, id, done, counted)
+	}
 }
 
 // writeKeywordFillComments commits count comment.created events of textversionstest.Issue, each a

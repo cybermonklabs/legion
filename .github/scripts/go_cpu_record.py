@@ -22,9 +22,12 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
     go_cpu_record.py postgres-packages [--root <dir>]
 
-`spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
-counter and natslive) and `envoy-go-checks / envoy-go-checks-share`, using COUNTED_JOBS' current
-names and the historical names in HISTORICAL_JOB_NAMES. A job-run counts when its conclusion is
+`spread` and `factors` count the five native legs that ci.yaml's envoy-go job still runs
+(NATIVE_LEGS, `envoy-go / envoy-go (leg N)`, whose prefix is ENVOY_GO_CALLER). A run from before
+the graph-only cut, which holds one of HISTORICAL_JOBS (the alone, race-impossible, skip counter
+and natslive shares and `envoy-go-checks / envoy-go-checks-share`, whose work now runs as Bazel
+targets in the test legs), counts those too, each also under its older name in
+HISTORICAL_JOB_NAMES (job_runs). A job-run counts when its conclusion is
 `success`; every other job-run is listed
 with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
 which leaves out the time it queued.
@@ -60,7 +63,8 @@ factors, each UNKNOWN where its source does not give it:
     model, cpus, probe_one, probe_all
                        the log's `go-cpu runner:` line (.github/scripts/go-cpu-runner.py)
     busy, steal, iowait, new_cache_entries, postgres_cpu
-                       the log's `go-cpu usage:` line; envoy-go-checks prints it without the last
+                       the log's `go-cpu usage:` line; envoy-go-checks, a job of runs from before
+                       the cut, printed it without the last
                        two, and postgres_cpu is NONE for a job given no container, so both are
                        UNKNOWN there
     cache_key, cache_kind
@@ -121,10 +125,10 @@ the packages that `postgres-packages` finds use Postgres under --root, and over 
 package with no directory there being in neither. So a wait on Postgres shows as
 postgres_package_wall rising while postgres_package_cpu does not. A Go job-run whose artifact gives
 no row has each ratio UNKNOWN and is listed under `artifacts not read` with the reason.
-`envoy-go-checks` keeps no CPU artifact, so its ratios are UNKNOWN and it is not listed.
+`envoy-go-checks` kept no CPU artifact, so its ratios are UNKNOWN and it is not listed.
 
-`cpu` reads the CPU record of one run: each job of GO_JOBS (legs 1-5, alone, race-impossible, skip
-counter and natslive). It downloads each one's
+`cpu` reads the CPU record of one run: each native leg and, in a run from before the cut, each
+historical Go job of GO_JOBS (alone, race-impossible, skip counter and natslive). It downloads each one's
 artifact by its name, `gh run download <run> -R cybermonklabs/legion -n go-test-events-<job id>
 -D <dir>`, into a temporary directory it removes, and parses no artifact list: a download gh
 answers with no artifact of that name is a job with no artifact. The rows are the artifact's
@@ -144,6 +148,8 @@ once every job is printed, for a job with no artifact or with no row in its arti
 a log that gives no job line, or a total that does not agree; 0 otherwise.
 A complete all-reused Bazel invocation may have no new rows: the pre-execution ledger and full
 BEP graph must account for every target and Go result, and it is reported as reused, not executed.
+An invocation's Go results are the labels of its ledger's go-targets.txt, a go_test's and a Go
+service_test's alike; an invocation from before that file counts each go_test its BEP configured.
 A Go job the run does not hold is listed as absent.
 
 `cpu --by-invocation` matches each test and outside row to the top-level events file that names
@@ -187,6 +193,16 @@ what they show of it and its rows, then a row for each job; it exits 1, naming e
 package on stderr, where a package that ran has no row, and for a job with no events or no
 artifact (UNKNOWN), unless complete all-reused Bazel evidence explains the absence of events.
 Native jobs retain their no-events refusal.
+In a graph run, one whose test legs ran the step that keeps a leg's evidence, coverage also reads
+each leg's Go ledger, never by a job's id: it downloads the run's bazel-bep-<job>-<leg> artifacts
+by their pattern, as kept does, and for each of the leg's runs (ordinary, and on a scheduled run of
+main the daily pair's fresh run), reads the ledger .github/scripts/ci-leg.sh keeps under
+<run>/go-test-events/ as above, with its bazel/ and go-targets.txt required, so a service-wrapped
+Go test's results are checked as a go_test's are, and a leg that ran Bazel and kept no ledger is
+UNKNOWN, never clean. A leg that ran no test is a validated empty part where its empty-part record
+is there, and UNKNOWN where it is not. It prints a row for each such run of each leg (its Go
+targets, executed and reused results, events files and lines that are no event) after the jobs'
+table, and exits 1 naming each UNKNOWN. Such a run need not hold a Go job.
 
 `rule` runs the same rule over a table in a file, so it can be tested on numbers chosen by hand:
 `{"median_spread": <fraction>, "rows": [{"d": <number>, "<factor>": <value>, ...}, ...]}`, a
@@ -207,7 +223,7 @@ A failed-jobs rerun also lists copies of jobs that already passed under new ids.
 end match, the smallest id owns the log and artifact. The selected job's id and attempt are
 reported together.
 
-`roundtrips` reads the nine envoy-go jobs. Each Postgres package's CPU row is matched as
+`roundtrips` reads the Go jobs `cpu` reads. Each Postgres package's CPU row is matched as
 `cpu --by-invocation` matches it: first to a top-level events file by package and start time,
 then to the skip counter's control step if no events match. The row gives its CPU window, package
 wall, CPU seconds, service and whether another package used that service for at least a tenth of
@@ -247,16 +263,17 @@ arm, or a failed method check; it prints no named rows in those cases.
 `kept --base-runs ID... --head-run ID... --base-sha B --head-sha H [--root DIR]` compares
 each head run separately against each base job: Go tests (including subtests and their execution
 ranks), the skip counter's control cases, and passing proof and changed shell harness cases.
-A head run is a Bazel run. There each changed harness and each proof is a Bazel target, read from
-the test.log in the bazel-bep-<job>-<unit>-<leg> artifact of each leg the job's log names
-(.github/actions/bazel-test): a changed harness's target must have passed, with no `FAIL:` line,
-and the few harnesses a Bazel run still runs as steps of their own (DIRECT_HARNESS_STEPS) must
-have a successful conclusion under their step's name and no failure in the job's log, even if
-every case from the base still passes. A base run may be from before the Bazel cutover, whose
-jobs' logs hold every verdict: kept reads those there, so a comparison across the cutover holds.
-For `.github/scripts/ci-bazel-jobs.test.sh`, a base run must hold both lint-fast's ignored-directory
-case and the other inventory cases. The head run's cases are combined across lint and lint-fast;
-either job's failure still fails the check.
+In a run of the build graph each changed harness is a harness_test target of a test leg: kept
+downloads the run's bazel-bep-<job>-<leg> artifacts and finds the target by its label in their
+ordinary/bep.json, wherever the packing put it, then reads its test.log beside that file. The
+target must have passed, with no `FAIL:` line, even if every case from the base still passes. A
+run from before the graph-only cut keeps its verdicts in its jobs' logs instead: its pooled test
+job's (TEST_JOB), its proof jobs', and those of the harnesses it ran as steps of their own
+(DIRECT_HARNESS_STEPS), which must have a successful conclusion under their step's name and no
+failure in the job's log. kept reads those there, so a changed harness compares across the cut;
+it reads no Bazel target's log of a run from before the cut. A base run from before the cut that
+is no merge group's must have run TEST_JOB when a changed harness is neither database-skips.test.sh
+nor forced-order.test.sh.
 Invocation and test names match across runs despite generated filenames, UUIDs, a test name's
 reference to its own run's commit, and a loopback port (`127.0.0.1:<port>`) in a test's name; a
 changed shell harness case's words match despite a `mktemp` path (`/tmp/tmp.<10 characters>`).
@@ -331,38 +348,39 @@ JOBS_PAGE = 30
 MIN_RUNS = 5
 UNKNOWN = "UNKNOWN"
 
-# The current job names, in the order the tables print them.
-COUNTED_JOBS = (
-    "envoy-go / envoy-go (leg 1)",
-    "envoy-go / envoy-go (leg 2)",
-    "envoy-go / envoy-go (leg 3)",
-    "envoy-go / envoy-go (leg 4)",
-    "envoy-go / envoy-go (leg 5)",
+# The display name of ci.yaml's envoy-go job, which calls ci-job-envoy-go.yaml: GitHub names each
+# called job's check run `<caller> / <called job>`.
+ENVOY_GO_CALLER = "envoy-go"
+# The native legs ci.yaml still runs, in the order the tables print them.
+NATIVE_LEGS = tuple(f"{ENVOY_GO_CALLER} / envoy-go (leg {leg})" for leg in range(1, 6))
+# The Go jobs the graph-only cut deleted, whose work now runs as Bazel targets in ci.yaml's test
+# legs. job_runs asks for them only of a run from before the cut, which holds one of them.
+HISTORICAL_GO_JOBS = (
     "envoy-go / envoy-go (alone share)",
     "envoy-go / envoy-go (race-impossible share)",
     "envoy-go / envoy-go (skip counter share)",
     "envoy-go / envoy-go (natslive share)",
-    "envoy-go-checks / envoy-go-checks-share",
 )
-# The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
-GO_JOBS = COUNTED_JOBS[:9]
+HISTORICAL_JOBS = HISTORICAL_GO_JOBS + ("envoy-go-checks / envoy-go-checks-share",)
+COUNTED_JOBS = NATIVE_LEGS + HISTORICAL_JOBS
+# The Go jobs, whose artifacts keep the CPU rows.
+GO_JOBS = NATIVE_LEGS + HISTORICAL_GO_JOBS
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
-ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
-# Compare historical runs under the current role names without changing their recorded jobs.
+ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = HISTORICAL_GO_JOBS
+# Older names of the historical jobs, read under the names above without changing their recorded jobs.
 HISTORICAL_JOB_NAMES = {
     "envoy-go / envoy-go (alone)": ALONE_JOB,
     "envoy-go / envoy-go (race-impossible)": RACE_IMPOSSIBLE_JOB,
     "envoy-go / envoy-go (skip counter)": SKIP_COUNTER_JOB,
     "envoy-go / envoy-go (natslive)": NATSLIVE_JOB,
-    "envoy-go-checks / envoy-go-checks": COUNTED_JOBS[-1],
+    "envoy-go-checks / envoy-go-checks": HISTORICAL_JOBS[-1],
 }
 SKIP_COUNTER_STEP = "Test the database skip counter"
-# The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
-# .github/actions/bazel-test wrote for the pg-stat unit's one target; then the events it wrote
-# for api_pg_stat_test in the race-impossible unit, which runs the job's four targets in one
-# bazel test; and now that file under the name of its first run, shard and attempt (-1-0-1), which
-# bazel-test gives each executed result's events. The older names stay for the runs that wrote
-# them.
+# The pg-stat run's invocation in the race-impossible job of runs from before the graph-only cut:
+# its gotestsum file before the Bazel cutover; then the events the job's Bazel step wrote for the
+# pg-stat unit's one target; then the events it wrote for api_pg_stat_test in the race-impossible
+# unit, which ran the job's four targets in one bazel test; and last that file under the name of
+# its first run, shard and attempt (-1-0-1).
 PG_STAT_INVOCATIONS = (
     "race-impossible-internal-dispatch-api-pg-stat",
     "bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
@@ -370,8 +388,20 @@ PG_STAT_INVOCATIONS = (
     "bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1",
 )
 PG_STAT_PACKAGE = "internal/dispatch/api"
-# The name of a Go job's artifact, by its job id.
+# The name of a native leg's artifact, and of a Go job's in a run from before the graph-only cut,
+# by its job id. A test leg of the build graph keeps its Go evidence in its bazel-bep-<job>-<leg>
+# artifact instead (graph_go_ledgers), which no job id names.
 ARTIFACT = "go-test-events-{}"
+# The Go results of one invocation of a Go ledger: each go_test, and each wrapper whose data holds
+# a ci-inner go_test (a Go service_test), that its BEP configured, one label a line.
+GO_TARGETS = "go-targets.txt"
+# The runs of a test leg whose Go ledger .github/scripts/ci-leg.sh keeps under
+# <run>/go-test-events/ of the leg's artifact: its ordinary run, and on a scheduled run of main the
+# daily pair's fresh run; and the record its validate step leaves for a validated empty part,
+# which runs neither.
+LEG_RUNS = ("ordinary", "fresh")
+LEG_EVENTS = "go-test-events"
+EMPTY_PART = "empty-part"
 # What gh run download prints when the run has no artifact of the name asked for (gh 2.98.0).
 NO_ARTIFACT = "no artifact matches any of the names or patterns provided"
 # The module's directory in the checkout: a row's cwd is relative to GITHUB_WORKSPACE, the
@@ -519,8 +549,11 @@ def gh_json(endpoint: str) -> object:
         raise Failure(f"gh api {endpoint} printed no JSON: {error}") from error
 
 
+@functools.cache
 def read_jobs(run_id: int, *, first_attempt: bool = False) -> list[dict]:
-    """Read all jobs of a run, including carried-over copies, or only its first attempt."""
+    """Read all jobs of a run, including carried-over copies, or only its first attempt. Read once
+    a process: coverage asks for a run's Go jobs and for its test legs, and the pages do not change
+    while it runs. Callers do not change the list."""
     jobs: list[dict] = []
     page = 1
     while True:
@@ -625,12 +658,16 @@ def read_set(run_ids: list[int]) -> tuple[list[dict], str]:
 def job_runs(
     runs: list[dict], *, names: tuple[str, ...] = COUNTED_JOBS, first_attempt: bool = False,
 ) -> list[dict]:
-    """One entry for each requested job of each run, in run order then job order."""
+    """One entry for each requested job of each run, in run order then job order. A run that holds
+    none of HISTORICAL_JOBS is from after the graph-only cut, so none of them is requested of it."""
     entries = []
     wanted = set(names)
     for run in runs:
         by_name = jobs_by_name(run["id"], first_attempt=first_attempt, names=wanted)
+        before_cut = any(name in by_name for name in HISTORICAL_JOBS)
         for name in names:
+            if name in HISTORICAL_JOBS and not before_cut:
+                continue
             job = by_name.get(name)
             if job is None:
                 absent = {"run": run, "name": name, "id": None, "conclusion": "absent", "wall": None, "job": None}
@@ -702,7 +739,7 @@ def spread_command(args: argparse.Namespace) -> int:
     entries = job_runs(runs, first_attempt=True)
     rows = []
     thin = []
-    for name in COUNTED_JOBS:
+    for name in (name for name in COUNTED_JOBS if any(e["name"] == name for e in entries)):
         mine = [e for e in entries if e["name"] == name]
         others = Counter(e["conclusion"] for e in mine if e["conclusion"] != "success")
         not_counted = ", ".join(f"{conclusion} {count}" for conclusion, count in others.items()) or "-"
@@ -1400,18 +1437,28 @@ def json_events(path: Path):
                 yield event
 
 
-def bazel_cache_evidence(artifact: Path) -> dict:
+def bep_label(event: dict, kind: str) -> str:
+    """The label of a BEP event's id of the kind (testResult, testSummary), without the main
+    repository's @@, or "" for an event of another kind."""
+    return str(event["id"].get(kind, {}).get("label", "")).removeprefix("@@")
+
+
+def bazel_cache_evidence(artifact: Path, *, ledger: bool = False) -> dict:
     """Read observed BEP results, never replayed logs, to account for a job's executed and reused
     Go results.
 
     The pre-execution ledger names every invocation, and each invocation's executed.jsonl names
     the events file of each executed result by its BEP id. Require a complete BEP event graph,
     every selected target, every Go summary/result, and the events of every executed result, so
-    missing evidence cannot look like reuse."""
+    missing evidence cannot look like reuse. An invocation's Go results are the labels of its
+    go-targets.txt (GO_TARGETS), a go_test's and a Go service_test's alike, each of which its BEP
+    must configure; an invocation from before that file counts each go_test rule its BEP
+    configured. With `ledger`, a graph leg's run, whose ledger ci-leg.sh always keeps, a missing
+    bazel/ or go-targets.txt is a why, never an empty pass."""
     root = artifact / "bazel"
     if not root.exists():
-        return {}
-    reused, executed = 0, 0
+        return {"why": f"no Go ledger: no {artifact.name}/bazel/"} if ledger else {}
+    reused, executed, go_targets = 0, 0, 0
     try:
         names = [json.loads(line)["name"] for line in (root / "invocations.jsonl").read_text().splitlines()]
         if not names or len(names) != len(set(names)) or set(names) != {
@@ -1432,16 +1479,24 @@ def bazel_cache_evidence(artifact: Path) -> dict:
                                and event["finished"].get("exitCode", {}).get("code", 0) == 0
                                for event in events)):
                 raise ValueError(f"{name}: incomplete or unsuccessful BEP")
-            configured = {event["id"]["targetConfigured"]["label"]: event.get("configured", {})
+            configured = {event["id"]["targetConfigured"]["label"].removeprefix("@@"): event.get("configured", {})
                           for event in events if "targetConfigured" in event["id"]}
-            if not selected.issubset({label.removeprefix("@@") for label in configured}):
+            if not selected.issubset(configured):
                 raise ValueError(f"{name}: selected target missing from BEP")
-            for label, configured_target in configured.items():
-                if configured_target.get("targetKind") != "go_test rule":
-                    continue
-                results = [event for event in events if event["id"].get("testResult", {}).get("label") == label]
-                summaries = [event["testSummary"] for event in events
-                             if event["id"].get("testSummary", {}).get("label") == label]
+            listed = directory / GO_TARGETS
+            if listed.exists():
+                go_labels = {line.strip() for line in listed.read_text().splitlines() if line.strip()}
+                if not go_labels.issubset(configured):
+                    raise ValueError(f"{name}: {', '.join(sorted(go_labels - configured.keys()))} of {GO_TARGETS} "
+                                     f"missing from BEP")
+            elif ledger:
+                raise ValueError(f"{name}: no {GO_TARGETS}, so which results are Go results is unknown")
+            else:
+                go_labels = {label for label, target in configured.items() if target.get("targetKind") == "go_test rule"}
+            go_targets += len(go_labels)
+            for label in sorted(go_labels):
+                results = [event for event in events if bep_label(event, "testResult") == label]
+                summaries = [event["testSummary"] for event in events if bep_label(event, "testSummary") == label]
                 if (not results or not summaries
                         or any(summary.get("overallStatus") != BAZEL_PASSED for summary in summaries)
                         or sum(summary.get("totalRunCount", 0) for summary in summaries) != len(results)):
@@ -1455,13 +1510,54 @@ def bazel_cache_evidence(artifact: Path) -> dict:
                     else:
                         executed += 1
                         events_file = files.get(json.dumps(identity, sort_keys=True))
-                        if events_file is None or not any(
+                        if events_file is None or not (artifact / events_file).is_file() or not any(
                                 isinstance(row.get("Package"), str) for row in json_events(artifact / events_file)):
                             raise ValueError(f"{name}: no execution events for {label}")
-        return {"reused": reused, "executed": executed,
+        return {"reused": reused, "executed": executed, "go_targets": go_targets,
                 "all_reused": reused > 0 and executed == 0 and not list(artifact.glob("*.jsonl"))}
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as error:
         return {"why": f"Bazel execution/reuse evidence: {error}"}
+
+
+def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str]]:
+    """Each test leg's Go evidence in a graph run, read from its bazel-bep-<job>-<leg> artifact,
+    never from an artifact named for a job's id: a row for each of LEG_RUNS the leg ran, whose
+    ledger under <run>/go-test-events/ bazel_cache_evidence reads with the ledger required, so a run
+    that kept none is UNKNOWN, not clean; and for a leg that ran neither, a validated empty part
+    where its record is there, and UNKNOWN where it is not. Returns the rows and the failures."""
+    into = scratch / f"graph-go-{run}"
+    code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS, "-D", str(into)])
+    try:
+        if code != 0:
+            why = (f"no artifact {LEG_ARTIFACTS}" if NO_ARTIFACT in err
+                   else f"gh run download {run} -R {REPO} -p {LEG_ARTIFACTS} exited {code}: {last_line(err)}")
+            return [["-", "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"]], [f"run {run}'s test legs: UNKNOWN: {why}"]
+        rows, failed = [], []
+        for artifact in sorted(path for path in into.iterdir() if path.is_dir()):
+            ran = [leg_run for leg_run in LEG_RUNS if (artifact / leg_run).is_dir()]
+            if not ran:
+                if (artifact / EMPTY_PART).is_file():
+                    rows.append([artifact.name, "-"] + ["-"] * 5 + ["no test: a validated empty part"])
+                else:
+                    why = f"no {' or '.join(LEG_RUNS)} run and no {EMPTY_PART} record"
+                    rows.append([artifact.name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
+                    failed.append(f"{artifact.name}: UNKNOWN: {why}")
+                continue
+            for leg_run in ran:
+                events = artifact / leg_run / LEG_EVENTS
+                evidence = bazel_cache_evidence(events, ledger=True)
+                if "why" in evidence:
+                    rows.append([artifact.name, leg_run] + ["-"] * 5 + [f"UNKNOWN: {evidence['why']}"])
+                    failed.append(f"{artifact.name} {leg_run}: UNKNOWN: {evidence['why']}")
+                    continue
+                files, bad, _ = event_packages(events)
+                verdict = (f"read: {evidence['executed']} executed, {evidence['reused']} reused"
+                           if evidence["go_targets"] else "read: no Go result")
+                rows.append([artifact.name, leg_run, str(evidence["go_targets"]), str(evidence["executed"]),
+                             str(evidence["reused"]), str(len(files)), str(bad), verdict])
+        return rows, failed
+    finally:
+        shutil.rmtree(into, ignore_errors=True)
 
 
 def fetch(run: int, job: int, scratch: Path, *, inspect=None, bazel: bool = False) -> dict:
@@ -1675,10 +1771,11 @@ def cpu_command(args: argparse.Namespace) -> int:
     return finish("cpu", entries, failed)
 
 
-def finish(command: str, entries: list[dict], failed: list[str]) -> int:
+def finish(command: str, entries: list[dict], failed: list[str], *, legs: bool = False) -> int:
     """How cpu and coverage end, once their tables are printed: each failure on stderr, a run that
-    holds none of the Go jobs among them, and exit 1 where there is one."""
-    if all(e["job"] is None for e in entries):
+    holds none of the Go jobs among them and no test leg of the build graph (`legs`), and exit 1
+    where there is one."""
+    if all(e["job"] is None for e in entries) and not legs:
         failed.append("the run holds none of the Go jobs")
     for line in failed:
         print(f"go_cpu_record.py {command}: {line}", file=sys.stderr)
@@ -1688,9 +1785,14 @@ def finish(command: str, entries: list[dict], failed: list[str]) -> int:
 def coverage_command(args: argparse.Namespace) -> int:
     module = module_of(Path(args.root))
     entries = go_jobs(args.run)
-    summary = []
+    # A graph run's test legs keep their Go results' events in their own artifacts.
+    graph = ran_legs(jobs_by_name(args.run))
+    summary, legs = [], []
     failed = []
     with tempfile.TemporaryDirectory(prefix="go_cpu_record.") as scratch:
+        if graph:
+            legs, leg_failures = graph_go_ledgers(args.run, Path(scratch))
+            failed.extend(leg_failures)
         for e in entries:
             attempt = job_attempt(e["job"])
             if e["job"] is None:
@@ -1743,7 +1845,10 @@ def coverage_command(args: argparse.Namespace) -> int:
         ("job", "id", "events_files", "bad_lines", "ran", "covered", "missing", "verdict", "attempt"),
         summary,
     )
-    return finish("coverage", entries, failed)
+    if graph:
+        table(f"coverage: test legs of run {args.run}",
+              ("artifact", "run", "go_targets", "executed", "reused", "events_files", "bad_lines", "verdict"), legs)
+    return finish("coverage", entries, failed, legs=graph)
 
 
 # -------------------------------------------------------------------------- invocation matching
@@ -1820,9 +1925,10 @@ class Invocation:
 
 
 def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, int, set[str]] | None:
-    """The window of a Bazel events file, which holds no `Time`: .github/actions/bazel-test writes
-    it after the target ran, with `go tool test2json -t` over its test.log, dropping conversion-time
-    `Time` stamps but keeping per-test `Elapsed` and the BEP result's test time as package `Elapsed`.
+    """The window of a Bazel events file, which holds no `Time`: a Go job's Bazel step wrote it, in a
+    run from before the graph-only cut, after the target ran, with `go tool test2json -t` over its
+    test.log, dropping conversion-time `Time` stamps but keeping per-test `Elapsed` and the BEP
+    result's test time as package `Elapsed`.
     Its test binary's own CPU rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
     package whose -test.run selects every top-level test the file ran, else the package's rows
     with no -test.run (a whole-package target). None when no row is its."""
@@ -2256,48 +2362,40 @@ DIRECT_GROUP = re.compile(r"Run (?:exec )?(?:bash )?([^\s]+\.test\.sh)(?:\s|$)")
 DIRECT_EXIT = re.compile(r"##\[error\]Process completed with exit code ([+-]?\d+)\.?")
 SKIP_HARNESS = f"{MODULE_DIR}/scripts/database-skips.test.sh"
 FORCED_HARNESS = f"{MODULE_DIR}/scripts/forced-order.test.sh"
+# The inventory harness of runs from before the graph-only cut, which deleted it; its cases ran in
+# two jobs.
 INVENTORY_HARNESS = ".github/scripts/ci-bazel-jobs.test.sh"
-# The lint-fast step "Check ignored directories contain no tracked files" runs this case.
+# The case of that harness that the lint-fast step "Check ignored directories contain no tracked
+# files" ran.
 INVENTORY_LINT_FAST_CASE = "ignored-directories-untracked"
 CALLOUT_PROOF = "scripts/callout-check.sh"
 # The two scripts whose own go test printed go_test_exit= (database-skips.sh also database_skips=)
 # in its step before the Bazel cutover, each proof named by its script.
 DATABASE_SKIPS_PROOF = "scripts/database-skips.sh"
 BACKEND_COUNT_PROOF = "scripts/backend-count.sh"
-# In a Bazel run each of these proofs is a Bazel target, whose test.log holds the lines its step
-# printed in an older run.
-PROOF_TARGETS = {
-    f"//{MODULE_DIR}/scripts:database_skips_test": SKIP_HARNESS,
-    f"//{MODULE_DIR}/scripts:forced_order_test": FORCED_HARNESS,
-    f"//{MODULE_DIR}/scripts:callout_check_stack_test": CALLOUT_PROOF,
-}
-# The store-form rows whose go test backend-count.sh ran in an older run. In a Bazel run they are
-# these targets, whose test.log the skip counter's step "Count the store-form rows on each
-# backend" hands to backend-count.sh --report, which runs no go test: that go test's exit is their
-# Bazel verdict.
-BACKEND_COUNT_TARGETS = (
-    f"//{MODULE_DIR}/cmd/cipher:cipher_backend_count_test",
-    f"//{MODULE_DIR}/internal/cipher/api:api_backend_count_test",
-)
-# The line .github/actions/bazel-test prints before the targets of a leg, one a line: the leg's
-# artifact is bazel-bep-<job>-<unit>-<leg>.
-BAZEL_LEG = re.compile(r"bazel-test: (\S+)/(\S+) leg (\d+) of \d+ runs (\d+) target\(s\):")
+# The step each test leg of ci.yaml runs to upload its evidence as bazel-bep-<job>-<leg>
+# (.github/scripts/leg-evidence.sh): a run with such a step ran its tests on the build graph.
+LEG_EVIDENCE_STEP = "Keep this leg's evidence"
+LEG_ARTIFACTS = "bazel-bep-*"
+# The directory of a leg's artifact that holds its ordinary run: its BEP file and test logs.
+LEG_RUN = "ordinary"
 # The BEP file's overallStatus of a test that passed.
 BAZEL_PASSED = "PASSED"
-# Current and historical jobs that run forced-order.sh's proof.
+# The jobs of runs from before the graph-only cut that ran forced-order.sh's proof.
 RACE_FORCED_ORDER_JOBS = (
     "envoy-go-race / envoy-go-race (leg 6)",
     "envoy-go-race / envoy-go-race (forced-order share)",
     "envoy-go-race / envoy-go-race (forced-order)",
 )
+# The pooled test job of runs from before the graph-only cut, which ran the shell harnesses.
 TEST_JOB = "test / test"
 # The pool's wait step. In a base run from before the Bazel cutover it is how kept finds the
 # jobs that ran harnesses in the pool beside the test job (envoy-go-checks, envoy-session-stall).
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
-# The harnesses a Bazel run runs as steps of their own, outside Bazel, each by its step's
-# name: gh-read.test.sh's --runner-worker case, since a Bazel test has no Runner.Worker among its
-# parents. kept judges such a step at head by its conclusion.
+# The harnesses a run from before the graph-only cut ran as steps of their own, outside Bazel,
+# each by its step's name: gh-read.test.sh's --runner-worker case, since a Bazel test has no
+# Runner.Worker among its parents. kept judges such a step by its conclusion.
 DIRECT_HARNESS_STEPS = {
     ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
 }
@@ -2400,8 +2498,6 @@ class KeptLog:
     unread: dict[str, str] = field(default_factory=dict)
     cases: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
     proofs: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
-    # The artifact of each leg the job ran through .github/actions/bazel-test, with its targets.
-    legs: list[tuple[str, set[str]]] = field(default_factory=list)
     case_ranks: Counter = field(default_factory=Counter, repr=False)
     proof_ranks: Counter = field(default_factory=Counter, repr=False)
 
@@ -2479,25 +2575,14 @@ class JobLog:
 
 
 def kept_log(lines, harnesses: set[str], steps: list[dict]) -> KeptLog:
-    """What a job's log holds of harness and proof verdicts. A base run from before the Bazel
-    cutover holds them all in its jobs' logs: the pool's groups, the harnesses run as steps of
-    their own and the proofs' steps. A Bazel run's log holds only DIRECT_HARNESS_STEPS and, for
-    each leg the job ran through .github/actions/bazel-test, the leg's artifact and targets, whose
-    test logs kept_targets reads."""
+    """What a job's log holds of harness and proof verdicts: in a run from before the Bazel
+    cutover, all of them, in the pool's groups, the harnesses run as steps of their own and the
+    proofs' steps; in a later run from before the graph-only cut, those of DIRECT_HARNESS_STEPS.
+    A graph run's jobs print none of them (graph_reports)."""
     result = KeptLog()
     direct = pool = case = proof = ""
-    leg_targets = 0
     conclusions = {step["name"]: step["conclusion"] for step in steps if step.get("conclusion") is not None}
     for line in lines:
-        if leg_targets:
-            result.legs[-1][1].add(line.strip())
-            leg_targets -= 1
-            continue
-        if leg := BAZEL_LEG.fullmatch(line.strip()):
-            job, unit, number, count = leg.groups()
-            result.legs.append((f"bazel-bep-{job}-{unit}-{number}", set()))
-            leg_targets = int(count)
-            continue
         if line.startswith(("##[group]", "::group::")):
             header = line.removeprefix("##[group]").removeprefix("::group::").strip()
             if match := POOL_GROUP.match(header):
@@ -2544,7 +2629,7 @@ def kept_log(lines, harnesses: set[str], steps: list[dict]) -> KeptLog:
 def bazel_tests(bep: Path, labels: set[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Of each of the labels a BEP file holds: its verdict (its testSummary's overallStatus), and
     the test.log of the last attempt of each of its shards and runs, by its path under testlogs/,
-    where .github/actions/bazel-test keeps it (the path after the log's URI's /testlogs/)."""
+    where .github/scripts/leg-evidence.sh keeps it (the path after the log's URI's /testlogs/)."""
     statuses, logs = {}, defaultdict(dict)
     for event in json_events(bep) if bep.is_file() else ():
         ident = event.get("id") or {}
@@ -2561,57 +2646,57 @@ def bazel_tests(bep: Path, labels: set[str]) -> tuple[dict[str, str], dict[str, 
     return statuses, {label: [path for _, (_, path) in sorted(shards.items())] for label, shards in logs.items()}
 
 
-def kept_targets(run: int, result: KeptLog, harnesses: set[str], scratch: Path) -> None:
-    """Read into result what a job of a Bazel run holds in its targets' test logs: each changed
-    harness's verdict and cases, and each proof's verdicts, from the bazel-bep-<job>-<unit>-<leg>
-    artifact of each leg its log names that ran one of their targets. The job's log holds none of
-    them, since Bazel prints a test's output only where it failed (.bazelrc's --test_output)."""
+def ran_legs(jobs: dict[str, dict]) -> bool:
+    """Whether the run's jobs ran a test leg of the build graph that kept its evidence."""
+    return any(step.get("name") == LEG_EVIDENCE_STEP and step.get("conclusion") not in (None, "skipped")
+               for job in jobs.values() for step in job.get("steps") or ())
+
+
+def graph_reports(run: int, harnesses: set[str], scratch: Path) -> tuple[list[KeptLog], str | None]:
+    """What a graph run holds of the changed harnesses: a report for each of its
+    bazel-bep-<job>-<leg> artifacts whose ordinary run holds a harness_test target of one, found by
+    its label in that run's BEP file wherever the packing put it, with its verdict and the cases of
+    its test.log. No job's log holds them, since Bazel prints a test's output only where it failed
+    (.bazelrc's --test_output). Where gh gives no artifact: no report, and why."""
     harness_of = {target_label(harness): harness for harness in harnesses}
-    backend_passed = []
-    for artifact, labels in result.legs:
-        wanted = labels & (harness_of.keys() | PROOF_TARGETS.keys() | set(BACKEND_COUNT_TARGETS))
-        if not wanted:
-            continue
-        into = scratch / artifact
-        code, _, err = gh(["run", "download", str(run), "-R", REPO, "-n", artifact, "-D", str(into)])
-        try:
-            statuses, logs = bazel_tests(into / "bep.json", wanted) if code == 0 else ({}, {})
-            for label in sorted(wanted):
-                status, paths = statuses.get(label), [into / "testlogs" / path for path in logs.get(label, ())]
-                if code != 0:
-                    why = (f"no artifact {artifact}" if NO_ARTIFACT in err
-                           else f"gh run download {run} -R {REPO} -n {artifact} exited {code}: {last_line(err)}")
-                elif status is None:
-                    why = f"the bep.json of {artifact} holds no test summary of {label}"
-                elif label not in BACKEND_COUNT_TARGETS and not (paths and all(path.is_file() for path in paths)):
-                    why = f"{artifact} holds no test.log of {label}"
+    into = scratch / f"graph-{run}"
+    code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS, "-D", str(into)])
+    try:
+        if code != 0:
+            return [], (f"no artifact {LEG_ARTIFACTS}" if NO_ARTIFACT in err
+                        else f"gh run download {run} -R {REPO} -p {LEG_ARTIFACTS} exited {code}: {last_line(err)}")
+        reports = []
+        for artifact in sorted(into.iterdir()):
+            evidence = artifact / LEG_RUN
+            statuses, logs = bazel_tests(evidence / "bep.json", set(harness_of))
+            if not statuses and not logs:
+                continue
+            report = KeptLog()
+            for label in sorted(statuses.keys() | logs.keys()):
+                harness, status = harness_of[label], statuses.get(label)
+                paths = [evidence / "testlogs" / path for path in logs.get(label, ())]
+                if status is None:
+                    why = f"the {LEG_RUN}/bep.json of {artifact.name} holds no test summary of {label}"
+                elif not (paths and all(path.is_file() for path in paths)):
+                    why = f"{artifact.name} holds no test.log of {label}"
                 else:
                     why = ""
-                if label in BACKEND_COUNT_TARGETS:
-                    if why:
-                        result.unread.setdefault(BACKEND_COUNT_PROOF, why)
-                    else:
-                        backend_passed.append(status == BAZEL_PASSED)
-                    continue
-                harness, proof = harness_of.get(label, ""), PROOF_TARGETS.get(label, "")
-                if harness:
-                    result.harnesses[harness] = result.harnesses.get(harness, True) and status == BAZEL_PASSED and not why
+                report.harnesses[harness] = report.harnesses.get(harness, True) and status == BAZEL_PASSED and not why
                 if why:
-                    for name in filter(None, (harness, proof)):
-                        result.unread.setdefault(name, why)
+                    report.unread.setdefault(harness, why)
                     continue
                 case = ""
                 for path in paths:
                     with path.open(encoding="utf-8", errors="replace") as log:
                         for line in log:
                             line = line.strip()
-                            if harness and line.startswith("FAIL:"):
-                                result.harnesses[harness] = False
-                            case = result.read(line, harness, proof, case)
-        finally:
-            shutil.rmtree(into, ignore_errors=True)
-    if backend_passed:
-        result.add_proof((BACKEND_COUNT_PROOF, "", "go_test_exit"), "pass" if all(backend_passed) else "fail")
+                            if line.startswith("FAIL:"):
+                                report.harnesses[harness] = False
+                            case = report.read(line, harness, "", case)
+            reports.append(report)
+        return reports, None
+    finally:
+        shutil.rmtree(into, ignore_errors=True)
 
 
 def kept_job_name(jobs: dict[str, dict], name: str) -> str:
@@ -2643,6 +2728,7 @@ class KeptCache:
     metadata: dict[int, dict] = field(default_factory=dict)
     logs: dict[int, tuple[KeptLog, str | None]] = field(default_factory=dict)
     evidence: dict[int, tuple[KeptEvents | None, str | None]] = field(default_factory=dict)
+    graphs: dict[int, tuple[list[KeptLog], str | None]] = field(default_factory=dict)
     used_jobs: dict[tuple[int, str], dict] = field(default_factory=dict)
 
     def load_run(self, run: int) -> dict[str, dict]:
@@ -2651,18 +2737,19 @@ class KeptCache:
             self.jobs[run] = jobs_by_name(run)
         return self.jobs[run]
 
-    def log_at(self, run: int, job: dict, scratch: Path) -> tuple[KeptLog, str | None]:
+    def log_at(self, run: int, job: dict) -> tuple[KeptLog, str | None]:
         self.used_jobs[run, HISTORICAL_JOB_NAMES.get(job["name"], job["name"])] = job
         job_id = job["id"]
         if job_id not in self.logs:
             log = JobLog(job_id)
             result = kept_log(log, self.harnesses, job.get("steps") or [])
-            if log.why:
-                self.logs[job_id] = (KeptLog(), log.why)
-            else:
-                kept_targets(run, result, self.harnesses, scratch)
-                self.logs[job_id] = (result, None)
+            self.logs[job_id] = (KeptLog(), log.why) if log.why else (result, None)
         return self.logs[job_id]
+
+    def graph_at(self, run: int, scratch: Path) -> tuple[list[KeptLog], str | None]:
+        if run not in self.graphs:
+            self.graphs[run] = graph_reports(run, self.harnesses, scratch)
+        return self.graphs[run]
 
     def events_at(self, run: int, name: str, scratch: Path) -> tuple[KeptEvents | None, str | None]:
         job = self.jobs[run].get(name)
@@ -2758,23 +2845,31 @@ def compare_proofs(old_report: tuple[KeptLog, str | None], head_report: tuple[Ke
 
 def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts,
                        scratch: Path) -> tuple[dict[str, list[KeptLog]], bool]:
-    """The harness reports of the run's jobs that ran harnesses, and whether one of them went
-    unread (each such job already failed, naming why). In a Bazel run any job with Bazel may run
-    a harness's target."""
+    """The harness reports of the run, and whether one of them went unread (each such run or job
+    already failed, naming why): those of its jobs' logs, which hold every verdict of a run from
+    before the graph-only cut, and those of its test legs' artifacts (graph_reports)."""
     by_harness, unread = defaultdict(list), False
     for name, job in cache.jobs[run].items():
         if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, *RACE_FORCED_ORDER_JOBS) or any(
-            step.get("name") in (BAZEL_SETUP_STEP, POOL_WAIT_STEP, *DIRECT_HARNESS_STEPS.values())
+            step.get("name") in (POOL_WAIT_STEP, *DIRECT_HARNESS_STEPS.values())
             or ".test.sh" in step.get("name", "")
             for step in job.get("steps", ())
         )):
             continue
-        log, why = cache.log_at(run, job, scratch)
+        log, why = cache.log_at(run, job)
         if why:
             verdicts.fail(f"run {run}, {name}: {why}")
             unread = True
         for harness in log.harnesses:
             by_harness[harness].append(log)
+    if ran_legs(cache.jobs[run]):
+        reports, why = cache.graph_at(run, scratch)
+        if why:
+            verdicts.fail(f"run {run}: {why}")
+            unread = True
+        for report in reports:
+            for harness in report.harnesses:
+                by_harness[harness].append(report)
     return by_harness, unread
 
 
@@ -2786,7 +2881,7 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
     for base in base_runs:
         if cache.metadata[base].get("event") != "merge_group" and any(
             h not in (SKIP_HARNESS, FORCED_HARNESS) for h in cache.harnesses
-        ) and not kept_job_ran(cache.jobs[base].get(TEST_JOB)):
+        ) and not ran_legs(cache.jobs[base]) and not kept_job_ran(cache.jobs[base].get(TEST_JOB)):
             verdicts.fail(f"base run {base}: {TEST_JOB} is {cache.jobs[base].get(TEST_JOB, {}).get('conclusion', 'absent')}")
         reports, unread = kept_shell_reports(base, cache, verdicts, scratch)
         base_unread = base_unread or unread
@@ -2810,8 +2905,8 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
                 continue
             reports = head_shells[harness]
             if harness == INVENTORY_HARNESS:
-                # Its cases run in two jobs. Compare their union, but let a failure in either
-                # report, or in any repeated case, keep its failure.
+                # Its cases ran in two jobs before the graph-only cut. Compare their union, but let
+                # a failure in either report, or in any repeated case, keep its failure.
                 combined = KeptLog(harnesses={harness: all(r.harnesses[harness] for r in reports)})
                 for report in reports:
                     if harness in report.unread:
@@ -2931,8 +3026,7 @@ def kept_command(args: argparse.Namespace) -> int:
                 if head_events is None:
                     hint = "; use --head-job for a missing job" if head_missing else ""
                     verdicts.fail(f"head run {head}, {name}: no head evidence ({why}){hint}")
-                    # Its proofs are in its log and its Bazel targets, not in its Go events, which
-                    # the forced-order job of a Bazel run keeps none of: judge them still.
+                    # Its proofs are in its log, not in its Go events: judge them still.
                     if not proof_job or not kept_job_ran(jobs[head_run].get(head_name)):
                         continue
                 for base, old in sources:
@@ -2944,8 +3038,8 @@ def kept_command(args: argparse.Namespace) -> int:
                     if head_events is not None:
                         compare_go_tests(old, head_events, where, moves, verdicts)
                     if proof_job:
-                        compare_proofs(cache.log_at(base, jobs[base][name], scratch),
-                                       cache.log_at(head_run, jobs[head_run][head_name], scratch), where, verdicts)
+                        compare_proofs(cache.log_at(base, jobs[base][name]),
+                                       cache.log_at(head_run, jobs[head_run][head_name]), where, verdicts)
                     if head_events is None:
                         continue
                     compared += len(old.tests)

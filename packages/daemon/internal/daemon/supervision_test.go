@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -807,6 +808,15 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	return let
 }
 
+// refusedWriteWindow is the probe interval a test that refuses a release (refuseRelease) runs its
+// daemon on. A claim write the store refused opens a window of one probe interval in which no
+// claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
+// the release the orphan sweep tries again waits for its end, which the machine reads on its clock.
+// The daemon tests' clock (stillClock) reads the wall clock and fires no timer, so the probe
+// interval sets nothing else, and testConfig's 30 s would hold the retried release for 30 s of the
+// wall clock after the store takes it.
+const refusedWriteWindow = 100 * time.Millisecond
+
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
 // claim launch_uncertain, which nothing but a release moves on. The daemon tries the release again
 // at each orphan sweep and relaunches the claim once the store takes it, rather than leave it
@@ -814,6 +824,7 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProbeInterval = refusedWriteWindow
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
 	putClaim(t, cfg, supervise.Claim{
@@ -1321,7 +1332,7 @@ func admitIssue(t *testing.T, cfg config.Config, issue string, role claim.Role, 
 			Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: issue, Phase: phase.Admitted,
 			Generation: 1, Status: "in_progress",
 		}
-		if err := records.PutIssue(context.Background(), tx, record); err != nil {
+		if err := recordtest.WriteIssue(context.Background(), tx, records, record); err != nil {
 			return err
 		}
 		return records.PutPhase(context.Background(), tx, recordpkg.PhaseRow{Issue: issue, Role: role, Claim: token})

@@ -1261,8 +1261,9 @@ const (
 var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishLiveUpdate", "Service.applyCaptured"}
 
 // repairRows is what every repair row exercises: applySuppressed and its applyCaptured, and the
-// rewrite under it (rewriteLive).
-var repairRows = []string{"Service.applySuppressed", "Service.applyCaptured", "rewriteLive"}
+// rewrite under it (rewriteLiveWith, which a row names beside rewriteLive where its repair writes
+// through rewriteLive).
+var repairRows = []string{"Service.applySuppressed", "Service.applyCaptured", "rewriteLiveWith"}
 
 // liveCommitRows are the rows of TestEveryCommitIntoALiveRoomIsClassifiedOnce: one for each path
 // into a live room with its real trigger and origin, the room's bootstrap, the negative rows, and
@@ -1522,7 +1523,7 @@ func liveCommitRows() []liveCommitRow {
 					})
 				}}
 		}},
-		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlementReconciliation.writeLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlementReconciliation.writeLive", "rewriteLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1786,6 +1787,41 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
+		{name: "SeedStoredVersionForTest", exercises: []string{"Service.seedLiveTree"}, run: func(t *testing.T) classifiedRow {
+			// The hook writes a tree only into a live tree that holds nothing: the room holds the one
+			// empty paragraph a document with no content holds (pmdoc.EmptyDocument), with a block id
+			// none of the seeded tree's blocks carries, so each id the note names is one block's.
+			empty := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("blk-empty")}}}}
+			room := newClassifiedRoom(t, empty)
+			room.load(t)
+			// The hook takes the tree as a document's whole state in one Yjs V1 update.
+			seeded := identifiedFixture(t, classifiedProse)
+			ids := topBlockIDs(seeded)
+			update, err := encodeDocumentTree(seeded)
+			if err != nil {
+				t.Fatalf("encode the seeded tree: %v", err)
+			}
+			from, touchesFrom := room.marks(t)
+			if _, err := room.service.SeedStoredVersionForTest(context.Background(), room.artifactID, classifiedProse, update, SeedCounted); err != nil {
+				t.Fatalf("seed the version and its tree: %v", err)
+			}
+			room.stream.awaitEntries(t, from+1)
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
+				touches: []touchExpect{{whole: true}},
+				// pmdoc.Update keeps the empty paragraph for the seeded tree's last block, a paragraph
+				// too (an element of the same type), and inserts the heading and the three paragraphs
+				// before it: the note names the kept paragraph by the id it holds after the commit.
+				touched: [][]touchedJSON{{
+					{ID: ids[0], Kind: "inserted"}, {ID: ids[1], Kind: "inserted"}, {ID: ids[2], Kind: "inserted"}, {ID: ids[3], Kind: "inserted"},
+					{ID: ids[4], Kind: "changed"},
+				}},
+				both: func(t *testing.T) {
+					room.stream.requireOrigins(t, from, originApply)
+					if entry := room.stream.entries[from]; !entry.changed || entry.rendering.verdict != "inside" {
+						t.Errorf("%s, want a content change inside the schema", describeEntry(from, entry))
+					}
+				}}
+		}},
 		{name: "the bootstrap from the store", exercises: []string{"decodeStoredState", "Service.onLoadDocument"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -1852,7 +1888,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "a write into a private fork", exercises: []string{"Service.writeDocumentAskStates", "rewriteLive"}, run: func(t *testing.T) classifiedRow {
+		{name: "a write into a private fork", exercises: []string{"Service.writeDocumentAskStates", "rewriteLive", "rewriteLiveWith"}, run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, "Context\n\n"+regionBlock)
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -2121,8 +2157,8 @@ func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 }
 
 // commitCallNames are the calls that commit into a document by name: the service's writers into a
-// room and the rewrite under its repairs.
-var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteBatch", "publishLiveUpdate", "rewriteLive"}
+// room and the rewrites under its repairs.
+var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteBatch", "publishLiveUpdate", "rewriteLive", "rewriteLiveWith"}
 
 // transactionCallNames are ygo's transactions (crdt/doc.go, Transact, TransactE and the
 // TransactContext forms).

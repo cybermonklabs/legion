@@ -1,5 +1,7 @@
 package intake
 
+//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json TestEveryDispatchFactIsReadBackBeforeItApplies builds the check state's pair (checkStatePair, dispatch_readback_rig_test.go) from the check form Envoy's golden writes
+
 import (
 	"encoding/json"
 	"fmt"
@@ -14,14 +16,17 @@ import (
 )
 
 // inventoryRow is one pair of a Dispatch event type and the fact variant it decodes to, read back
-// from its captured pair (testdata/dispatch-readback).
+// from its captured pair (testdata/dispatch-readback), or from the pair its pair builds.
 type inventoryRow struct {
 	name      string
 	eventType string
 	// want is the fact variant the delivered envelope decodes to (factVariant).
 	want string
-	// variant names the captured pair; "" is the digest's, which digestPair builds.
+	// variant names the captured pair of a row whose pair is nil.
 	variant string
+	// pair builds the row's pair where no capture holds one: the digest's (digestPair) and the
+	// check state's (checkStatePair), each from its contract fixture.
+	pair func(t *testing.T) capturedPair
 	// fields are the fact's fields the divergent stored event changes, its sequence among them.
 	fields []string
 	// diverge is the divergent case's stored event and delivered envelope of pair: the stored event
@@ -40,8 +45,9 @@ type inventoryRow struct {
 // event by the subject's issue key and the envelope's id for each delivery, and then the event
 // Dispatch stores applies, or nothing. The table holds one row of each pair of an event type that
 // dispatchFactTypes lists and the fact variant it decodes to, each of a pair captured from a real
-// Dispatch (testdata/dispatch-readback; the digest's is the contract fixture), and it fails for a
-// type the list holds that no row reads back and for a row with no pair of fixtures.
+// Dispatch (testdata/dispatch-readback; the digest's and the check state's are built from their
+// contract fixtures, since no Dispatch of this source writes either event), and it fails for a type
+// the list holds that no row reads back and for a row with no pair of fixtures.
 //
 // For each row: not stored, the reader is asked once and nothing is prepared, applied or recorded,
 // the warn line names the delivery, and the message is acknowledged once, with no termination and
@@ -101,7 +107,8 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
 				object(t, object(t, event, "payload"), "version")["number"] = 3
 			})},
-		{name: "artifact.digest", eventType: "artifact.digest", want: "DispatchArtifact digest", fields: []string{"Mark.Seq", "Version"},
+		{name: "artifact.digest", eventType: "artifact.digest", want: "DispatchArtifact digest", pair: digestPair,
+			fields:  []string{"Mark.Seq", "Version"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) { object(t, event, "payload")["version"] = 3 })},
 		{name: "ask.opened", eventType: "ask.opened", want: "DispatchAskOpened", variant: "ask-opened",
 			fields: []string{"Mark.Seq", "AuthorSession"},
@@ -152,6 +159,11 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 				})
 				return stored, delivered
 			}},
+		{name: "check.state_changed", eventType: "check.state_changed", want: "DispatchCheckState", pair: checkStatePair,
+			fields: []string{"Mark.Seq", "Head"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["head"] = "3333333333333333333333333333333333333333"
+			})},
 		{name: "result.recorded", eventType: "result.recorded", want: "DispatchResultChanged", variant: "result-recorded",
 			fields: []string{"Seq", "Verdict"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
@@ -177,7 +189,7 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 		if !slices.Contains(dispatchFactTypes, row.eventType) {
 			t.Errorf("row %q reads back an event of %s, which dispatchFactTypes does not hold", row.name, row.eventType)
 		}
-		if row.variant == "" {
+		if row.pair != nil {
 			continue
 		}
 		for _, file := range []string{row.variant + ".envelope.json", row.variant + ".ids.json"} {
@@ -381,11 +393,11 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 	}
 }
 
-// inventoryPair is the pair a row reads back: its capture, or the digest's.
+// inventoryPair is the pair a row reads back: the one its pair builds, or else its capture.
 func inventoryPair(t *testing.T, row inventoryRow) capturedPair {
 	t.Helper()
-	if row.variant == "" {
-		return digestPair(t)
+	if row.pair != nil {
+		return row.pair(t)
 	}
 	return readBackPair(t, row.variant)
 }

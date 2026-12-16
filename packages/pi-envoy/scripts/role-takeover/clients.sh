@@ -83,7 +83,7 @@ start_omp() {
   start_proxy "$label"
   mkdir -p "${home}/cwd"
   jq -n --arg url "${proxy_url[$label]}" --arg nats "$nats_url" \
-    '{envoy: {url: $url, natsUrls: [$nats]}, dispatch: {enabled: false}, askgate: {enabled: false}}' \
+    '{envoy: {url: $url, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
     >"${home}/envoy.json"
   client_fifo "$label"
   (cd -- "${repo_root}/packages/pi-envoy" &&
