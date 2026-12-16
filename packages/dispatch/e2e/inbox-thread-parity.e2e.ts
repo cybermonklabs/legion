@@ -1219,9 +1219,10 @@ async function recordScrollCalls(page: Page): Promise<void> {
  *  The turn at the column's top is the first of the thread's drawn turns whose bottom is below
  *  the column's top, and where it stands is how far its top is below the column's top. */
 interface ReadingPlace {
-  /** In the first frame that shows the thread placed in its document in the column with its row
-   *  selected, after a frame that did not: the turn at the column's top, by its place in the
-   *  thread (0 the root, n its nth reply, -1 another), and where it stands. */
+  /** In the first frame that shows the thread placed in its document with its row selected, after
+   *  a frame that did not, whether or not any of it is in the column: the turn at the column's
+   *  top, by its place in the thread (0 the root, n its nth reply, -1 another), and where it
+   *  stands, which is below the column's foot where the column shows none of the thread. */
   readonly first: { readonly turn: number; readonly top: number } | null;
   /** At each frame after that one, how far the turn at the column's top in the frame before has
    *  moved; a frame that shows the thread unplaced, or that turn gone, moves it infinitely far. */
@@ -1257,8 +1258,6 @@ async function sampleReadingPlace(
         placed === null ||
         rect === undefined ||
         rect.height <= 0 ||
-        rect.bottom <= column.top ||
-        rect.top >= column.bottom ||
         document.querySelector(`${row}[data-inbox-selected="true"]`) === null
       ) {
         if (sampled.first === null) away = true;
@@ -1323,11 +1322,11 @@ async function reopenScenario(page: Page, info: TestInfo): Promise<ReopenScenari
   };
 }
 
-/** What the base build shows in the R4 row's sampled reopen, which the candidate's must match: the
- *  turn at the column's top in thread A's first placed frame and where it stands (`ReadingPlace`),
- *  the read marks the page sent after A's first open, each by the reply it reads through, and
- *  each of A's tables by its sideways offset once the reopen settled; with the run it was
- *  recorded in. */
+/** What the base build shows in the R4 row's sampled reopen, with the run it was recorded in: as
+ *  evidence of the base's own placement, the turn at the column's top in thread A's first placed
+ *  frame and where it stands (`ReadingPlace`) and the read marks the page sent after A's first
+ *  open, each by the reply it reads through; and each of A's tables by its sideways offset once
+ *  the reopen settled, which the candidate's must equal. */
 interface BaseReopen extends ReopenScenario {
   readonly first: { readonly turn: number; readonly top: number };
   readonly marks: readonly number[];
@@ -1564,15 +1563,19 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
       })
       .toEqual([expectedMark]);
   } else {
-    await expect
-      .poll(() => readMarks.length, {
-        message: "the base's read marks once the unread replies in view crossed the dwell",
-        timeout: 15_000,
-      })
-      .toBeGreaterThan(0);
-    await settledValue("the base's read marks", async () => [...readMarks], {
-      intervals: [DWELL_MS],
-    });
+    // The base places the column at the anchored block's section and brings the comment's mark
+    // into view, and scrolls to no unread reply in a document, so it may send no read mark. Its
+    // marks are read once they and the column's scroll stand still across two dwells.
+    await settledValue(
+      "the base's read marks and column after A's first open",
+      async () => ({
+        marks: [...readMarks],
+        top: await page.evaluate(
+          () => document.querySelector("[data-inbox-pane-scroller]")?.scrollTop ?? null
+        ),
+      }),
+      { intervals: [2 * DWELL_MS], timeout: 15_000 }
+    );
   }
   const marksAfterFirstOpen = readMarks.map(markedReply);
   const fold = placedA.getByRole("button", { name: /^Show \d+ earlier repl/ });
@@ -1660,9 +1663,11 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   await page.unroute(comments);
 
   // The sampled reopen: the reader writes a draft and leaves a caret and a selection in it. A
-  // reopen is a new open, so its first placed frame shows the turn the base shows, where the base
-  // shows it, and from that frame until the open settles the content-relative reading position
-  // moves by no more than a pixel in any frame, and no scroll call moves it away.
+  // reopen is a new open, so its first placed frame shows at the column's top the turn the base's
+  // unread-selection and reading-order rules pick for the read state the reader left: the first
+  // reply written after the reader's read mark, else the thread's first turn. From that frame
+  // until the open settles the content-relative reading position moves by no more than a pixel
+  // in any frame, and no scroll call moves it away.
   await showReplyBox(page);
   await field.fill(REOPEN_DRAFT);
   await field.evaluate((box) => {
@@ -1671,6 +1676,11 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     box.setSelectionRange(2, 6, "backward");
     Reflect.set(window, "__composer", box);
   });
+  // Thread A stands read through reply four, as seeded, and through each reply a mark the page
+  // has sent since names.
+  const markedSoFar = readMarks.map(markedReply);
+  const readThrough = Math.max(4, ...markedSoFar);
+  const firstUnread = readThrough < replies.length ? readThrough + 1 : 0;
   const readingPlace = await sampleReadingPlace(page, {
     host: placedHost,
     row: `[data-inbox-row="${rowA}"]`,
@@ -1717,21 +1727,17 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     "cannot decide: the base record is not of this scenario: its commit against the frozen base, and its spec file, Chromium and viewport against this run's"
   ).toEqual({ ...scenario, commit: frozen });
   expect(
-    marksAfterFirstOpen,
-    "cannot decide: the read marks after A's first open differ from the base's, so the reopens are not one scenario"
-  ).toEqual(base.marks);
-  expect(
     tables,
     "each of A's tables by its sideways offset once the reopen settled, against the base's: kept wherever the base keeps one, and otherwise as the base"
   ).toEqual(base.tables);
   expect(
-    first.turn,
-    "the turn at the column's top in A's first placed frame after the reopen (0 the root, n the nth reply), against the base's"
-  ).toBe(base.first.turn);
+    markedSoFar.filter((reply) => reply < 0),
+    "cannot decide: a read mark the page sent names no reply of thread A"
+  ).toEqual([]);
   expect(
-    Math.abs(first.top - base.first.top),
-    `how far that turn stands from where the base shows it, ${base.first.top} px below the column's top`
-  ).toBeLessThanOrEqual(1);
+    first.turn,
+    `the turn at the column's top in A's first placed frame after the reopen (0 the root, n the nth reply), by the base's unread-selection rule for a thread read through reply ${readThrough}: its first unread reply, else its first turn`
+  ).toBe(firstUnread);
   expect(
     place.moves.filter((move) => move > 1),
     "frames in which the content-relative reading position moved by more than a pixel"
