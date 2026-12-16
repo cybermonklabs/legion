@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Description: "Read a project document by slug or unambiguous filename. " + documentRetiredText +
 		" A retired document is read here by its slug; a filename finds only a document the project still lists." +
 		" This route reads an artifact that belongs directly to the project, not to an issue. Dispatch " +
-		"resolves the slug within the project named by key.",
+		"resolves the slug within the project named by key. " + earlierPageDocumentText,
 	Handler:   (*server).getArtifact,
 	Successor: deletedFor(http.MethodGet, "/projects/{key}/artifacts?issue=none&slug={slug}"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},

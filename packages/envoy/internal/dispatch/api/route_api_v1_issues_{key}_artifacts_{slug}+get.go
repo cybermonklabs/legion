@@ -10,7 +10,8 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Description: "Read an issue document by slug or unambiguous filename. " + documentRetiredText +
 		" A retired document is read here by its slug; a filename finds only a document the issue still lists." +
-		" Dispatch resolves the slug of a document, file or image within the issue named by key.",
+		" Dispatch resolves the slug of a document, file or image within the issue named by key. " +
+		earlierPageDocumentText,
 	Handler:   (*server).getArtifact,
 	Successor: deletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},

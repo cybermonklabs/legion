@@ -61,8 +61,9 @@ const (
 
 // listArtifacts answers GET /api/v1/issues/{key}/artifacts: the issue's artifacts, a deleted
 // document left out unless the request asks include_deleted=true, which lists it with its mark
-// (loadArtifacts); a value of include_deleted other than true or false is 400 INVALID_QUERY
-// (includeDeletedQuery).
+// (loadArtifacts). An earlier page's list holds every deleted document whatever include_deleted
+// holds, each as it stood before the delete (earlierPageDocuments). A value of include_deleted
+// other than true or false is 400 INVALID_QUERY (includeDeletedQuery).
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -2376,15 +2377,22 @@ func (s *server) earlierPageDocuments(ctx context.Context) bool {
 // earlierPageCaller and earlierPageAsBefore are how the description of each read that
 // earlierPageDocuments steers names an earlier page and what it answers that page, so those
 // routes say it in one wording. The rule holds at a cut too, where the route's AtACut text
-// describes every other caller.
+// describes every other caller; earlierPageNoMark is the same words for a read that serves no
+// cut.
 const (
 	earlierPageCaller = "An earlier page (a request that sends " + contracts.DispatchWebBuildHeader + " and no " +
 		contracts.DispatchWebCapabilitiesHeader + " value holding " + contracts.WebCapabilityDocumentDelete + ")"
-	earlierPageAsBefore = "as it stood before the delete, with no deleted_at and no deleted_by, at the present and at a cut"
+	earlierPageNoMark   = "as it stood before the delete, with no deleted_at and no deleted_by"
+	earlierPageAsBefore = earlierPageNoMark + ", at the present and at a cut"
 	// earlierPageListText is what a list of an issue's or a project's documents says of an
 	// earlier page.
 	earlierPageListText = earlierPageCaller + " gets each deleted document listed " + earlierPageAsBefore +
 		", whatever include_deleted holds; a caller that names no page build, and a page that sends the capability, get the list as above."
+	// earlierPageDocumentText is what a read of one document by its id or its slug says of a
+	// deleted document, to an earlier page and to every other caller.
+	earlierPageDocumentText = "A deleted document is 410 ARTIFACT_DELETED, naming who deleted it and when. " +
+		earlierPageCaller + " reads a deleted document " + earlierPageAsBefore +
+		"; a caller that names no page build, and a page that sends the capability, get the 410."
 )
 
 // withoutTheDeleteMark is artifact as it stood before its delete: its row with no mark, which is
@@ -2550,7 +2558,9 @@ func parseArtifactID(id string) (string, error) {
 // loadArtifactForRequest reads the artifact the request's path names: an agent conversation's file
 // by its slug, an issue's or a project's document by its slug or filename, whichever the route's
 // row names as the owner a slug is read among (routeRow.DocumentOwner), or an artifact by its id.
-// It is the read of every route that reads or writes the document itself, so it refuses a
+// It is the read of every route that reads or writes the document itself, but for an earlier
+// page's read of one document (getArtifact, which reads through loadArtifactOfPath and answers a
+// deleted document as it stood before the delete), so it refuses a
 // document its delete marked, 410 ARTIFACT_DELETED (artifactDeletedError), by whichever of the
 // three the path names it: a filename finds a deleted document as it finds a live one
 // (loadDocumentReferences), so a read by filename is refused as one by slug is, and not answered

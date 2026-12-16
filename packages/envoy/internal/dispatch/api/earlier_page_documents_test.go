@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,36 +44,52 @@ func setSafeDeleteSwitchesForTest(t *testing.T, handler http.Handler, settings m
 	}
 }
 
-// An earlier page cannot draw a deleted document and tears its editor down, losing what the person
-// typed, when its lists stop naming the document it has open. So each read it makes of its
-// documents answers a deleted one as it stood before the delete: the issue's list, the project's
-// list, the conversation's list, the issue read and the read by id all answer the bytes they
-// answered before the mark, with no mark of their own. A page of this build, which sends the
-// capability, and a caller that names no build get today's answers: the document is in no list and
-// its read by id is 410. The text read is 410 for every caller, since the page of an earlier build
-// deletes no saved row of a document whose text read is 410. A test that turns the rule off
+// earlierPageRead is one read a page makes of its documents: the words a failure names it by, and
+// its path.
+type earlierPageRead struct{ name, target string }
+
+// An earlier page cannot draw a deleted document, and it tears its editor down, losing what the
+// person typed, when its lists stop naming the document it has open or its read of that document
+// fails. So each read it makes of its documents answers a deleted one as it stood before the
+// delete: the issue's list, the project's list, the conversation's list, the issue read, the read
+// by id and a project document's read by slug all answer the bytes they answered before the mark,
+// with no mark of their own, and include_deleted=true changes nothing for it. A page of this build,
+// which sends the capability, and a caller that names no build get today's answers: no list names
+// a deleted document, include_deleted=true lists it with its mark, and its read by id or by slug is
+// 410. The text read is 410 for every caller, since the page of an earlier build deletes no saved
+// row of a document whose text read is 410. A test that turns the rule off
 // (earlier_page_lists_off) gets today's answers for the earlier page too.
 func TestAnEarlierPageSeesADeletedDocumentAsItStoodBeforeTheDelete(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{testHooks: true})
 	issue := createArtifactIssue(t, handler)
 	document := createIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nA line.\n")
-	createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
+	projectDocument := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
 	if upload := multipartRequest(t, handler, "/api/v1/agents/"+agentSession+"/artifacts",
 		map[string]string{"name": "shot.png"}, "shot.png", "image/png", pngBytes("pixels"), "alice"); upload.Code != http.StatusCreated {
 		t.Fatalf("upload a file to the conversation: status=%d body=%s", upload.Code, upload.Body.String())
 	}
 
-	reads := []struct{ name, target string }{
-		{"the issue's documents", "/api/v1/issues/" + issue.Key + "/artifacts"},
+	issueList := earlierPageRead{"the issue's documents", "/api/v1/issues/" + issue.Key + "/artifacts"}
+	withDeleted := earlierPageRead{"the issue's documents with include_deleted=true", issueList.target + "?include_deleted=true"}
+	conversation := earlierPageRead{"the conversation's files", "/api/v1/agents/" + agentSession + "/artifacts"}
+	byID := earlierPageRead{"the document by id", "/api/v1/artifacts/" + document.ID}
+	bySlug := earlierPageRead{"the project document by slug", "/api/v1/projects/TEST/artifacts/" + projectDocument.Slug}
+	// lists are the reads that name the documents they hold: every caller but an earlier page finds
+	// a deleted document left out of them.
+	lists := []earlierPageRead{
+		issueList,
 		{"the project's documents", "/api/v1/projects/TEST/artifacts"},
-		{"the document by id", "/api/v1/artifacts/" + document.ID},
 		{"the issue", "/api/v1/issues/" + issue.Key},
-		{"the conversation's files", "/api/v1/agents/" + agentSession + "/artifacts"},
 	}
+	// reads are every read an earlier page makes of its documents.
+	reads := append(slices.Clone(lists), conversation, byID, bySlug)
 	earlier := documentReader{name: "an earlier page", build: "/assets/index-earlier.js"}
 	current := documentReader{name: "a page of this build", build: "/assets/index-current.js", capability: true}
 	noBuild := documentReader{name: "a caller that names no build"}
+	holdsADeletedDocument := func(body string) bool {
+		return strings.Contains(body, document.ID) || strings.Contains(body, projectDocument.ID)
+	}
 
 	before := map[string]string{}
 	for _, read := range reads {
@@ -82,14 +99,19 @@ func TestAnEarlierPageSeesADeletedDocumentAsItStoodBeforeTheDelete(t *testing.T)
 		}
 		before[read.name] = answer.Body.String()
 	}
+	// Before the delete the issue holds no deleted document, so include_deleted=true answers the
+	// issue's list as it is.
+	before[withDeleted.name] = before[issueList.name]
 
-	marked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/delete-mark",
-		map[string]string{"action": "mark"}, "alice")
-	if marked.Code != http.StatusNoContent {
-		t.Fatalf("mark the document deleted: status=%d body=%s, want 204", marked.Code, marked.Body.String())
+	for _, id := range []string{document.ID, projectDocument.ID} {
+		marked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/_test/delete-mark",
+			map[string]string{"action": "mark"}, "alice")
+		if marked.Code != http.StatusNoContent {
+			t.Fatalf("mark document %s deleted: status=%d body=%s, want 204", id, marked.Code, marked.Body.String())
+		}
 	}
 
-	for _, read := range reads {
+	for _, read := range append(slices.Clone(reads), withDeleted) {
 		answer := earlier.get(t, handler, read.target)
 		body := answer.Body.String()
 		if answer.Code != http.StatusOK || body != before[read.name] {
@@ -102,30 +124,30 @@ func TestAnEarlierPageSeesADeletedDocumentAsItStoodBeforeTheDelete(t *testing.T)
 	}
 
 	for _, reader := range []documentReader{current, noBuild} {
-		for _, read := range reads[:2] {
-			answer := reader.get(t, handler, read.target)
-			if answer.Code != http.StatusOK || strings.Contains(answer.Body.String(), document.ID) {
-				t.Errorf("after the delete %s answered %s %d %s, want 200 without the deleted document",
+		for _, read := range lists {
+			if answer := reader.get(t, handler, read.target); answer.Code != http.StatusOK || holdsADeletedDocument(answer.Body.String()) {
+				t.Errorf("after the delete %s answered %s %d %s, want 200 without the deleted documents",
 					read.name, reader.name, answer.Code, answer.Body.String())
 			}
 		}
-		if answer := reader.get(t, handler, "/api/v1/issues/"+issue.Key); answer.Code != http.StatusOK ||
-			strings.Contains(answer.Body.String(), document.ID) {
-			t.Errorf("after the delete the issue answered %s %d %s, want 200 without the deleted document",
-				reader.name, answer.Code, answer.Body.String())
+		for _, read := range []earlierPageRead{byID, bySlug} {
+			if answer := reader.get(t, handler, read.target); answer.Code != http.StatusGone {
+				t.Errorf("after the delete %s answered %s %d %s, want 410", read.name, reader.name, answer.Code, answer.Body.String())
+			}
 		}
-		if answer := reader.get(t, handler, "/api/v1/artifacts/"+document.ID); answer.Code != http.StatusGone {
-			t.Errorf("after the delete the document by id answered %s %d %s, want 410", reader.name, answer.Code, answer.Body.String())
+		if answer := reader.get(t, handler, withDeleted.target); answer.Code != http.StatusOK ||
+			!strings.Contains(answer.Body.String(), document.ID) || !strings.Contains(answer.Body.String(), `"deleted_at"`) {
+			t.Errorf("after the delete %s answered %s %d %s, want 200 naming the document with its delete mark",
+				withDeleted.name, reader.name, answer.Code, answer.Body.String())
 		}
-		if answer := reader.get(t, handler, "/api/v1/agents/"+agentSession+"/artifacts"); answer.Code != http.StatusOK ||
-			answer.Body.String() != before["the conversation's files"] {
-			t.Errorf("after the delete the conversation's files answered %s %d %s, want the bytes of before the delete",
-				reader.name, answer.Code, answer.Body.String())
+		if answer := reader.get(t, handler, conversation.target); answer.Code != http.StatusOK || answer.Body.String() != before[conversation.name] {
+			t.Errorf("after the delete %s answered %s %d %s, want the bytes of before the delete",
+				conversation.name, reader.name, answer.Code, answer.Body.String())
 		}
 	}
 
 	for _, reader := range []documentReader{earlier, current, noBuild} {
-		text := reader.get(t, handler, "/api/v1/artifacts/"+document.ID+"/text")
+		text := reader.get(t, handler, byID.target+"/text")
 		if text.Code != http.StatusGone || responseCode(t, text) != "ARTIFACT_DELETED" {
 			t.Errorf("after the delete the document's text answered %s %d %s, want 410 ARTIFACT_DELETED",
 				reader.name, text.Code, text.Body.String())
@@ -133,26 +155,23 @@ func TestAnEarlierPageSeesADeletedDocumentAsItStoodBeforeTheDelete(t *testing.T)
 	}
 
 	setSafeDeleteSwitchesForTest(t, handler, map[string]any{"earlier_page_lists_off": true})
-	for _, read := range reads[:2] {
-		answer := earlier.get(t, handler, read.target)
-		if answer.Code != http.StatusOK || strings.Contains(answer.Body.String(), document.ID) {
-			t.Errorf("with the rule off %s answered %s %d %s, want 200 without the deleted document",
+	for _, read := range lists {
+		if answer := earlier.get(t, handler, read.target); answer.Code != http.StatusOK || holdsADeletedDocument(answer.Body.String()) {
+			t.Errorf("with the rule off %s answered %s %d %s, want 200 without the deleted documents",
 				read.name, earlier.name, answer.Code, answer.Body.String())
 		}
 	}
-	if answer := earlier.get(t, handler, "/api/v1/issues/"+issue.Key); answer.Code != http.StatusOK ||
-		strings.Contains(answer.Body.String(), document.ID) {
-		t.Errorf("with the rule off the issue answered %s %d %s, want 200 without the deleted document",
-			earlier.name, answer.Code, answer.Body.String())
-	}
-	if answer := earlier.get(t, handler, "/api/v1/artifacts/"+document.ID); answer.Code != http.StatusGone {
-		t.Errorf("with the rule off the document by id answered %s %d %s, want 410", earlier.name, answer.Code, answer.Body.String())
+	for _, read := range []earlierPageRead{byID, bySlug} {
+		if answer := earlier.get(t, handler, read.target); answer.Code != http.StatusGone {
+			t.Errorf("with the rule off %s answered %s %d %s, want 410", read.name, earlier.name, answer.Code, answer.Body.String())
+		}
 	}
 
 	setSafeDeleteSwitchesForTest(t, handler, map[string]any{})
-	if answer := earlier.get(t, handler, "/api/v1/artifacts/"+document.ID); answer.Code != http.StatusOK ||
-		answer.Body.String() != before["the document by id"] {
-		t.Errorf("with the rule on again the document by id answered %s %d %s, want the bytes of before the delete",
-			earlier.name, answer.Code, answer.Body.String())
+	for _, read := range []earlierPageRead{byID, bySlug} {
+		if answer := earlier.get(t, handler, read.target); answer.Code != http.StatusOK || answer.Body.String() != before[read.name] {
+			t.Errorf("with the rule on again %s answered %s %d %s, want the bytes of before the delete",
+				read.name, earlier.name, answer.Code, answer.Body.String())
+		}
 	}
 }
