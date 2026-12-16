@@ -363,7 +363,7 @@ Attribution events come from three writers, each of which appends both sides in 
 
 - The drop of a legacy head row stored under a second spelling of the repository, inside that same write and before its own move (`rekeyAndDropHead` → `dropMoveEvents`, same file).
 
-- The reconcile's database-only walk of the stored delivery rows, which moves a merged pull request's head row and delivery row together where the stored inputs credit another issue than the head row (`Attributor.AttributePullRequests` in `packages/envoy/internal/dispatch/delivery/stored_attribution.go`).
+- The reconcile's database-only walk of the stored delivery rows (`Attributor.AttributePullRequests` in `packages/envoy/internal/dispatch/delivery/stored_attribution.go`): where the pull request has a merged head row, it moves the head row and the delivery rows together where the owner row's stored inputs credit another issue than the head row; where it has no head row, it moves the owner delivery row where its stored inputs credit another issue than that row holds.
 
 The driver exercises three distinct inputs to the head write, with the following real-process triggers:
 
@@ -414,7 +414,7 @@ Each explicit/quoted shape exercises:
 The six stored arrays must equal the fixture lists read by the complete path.
 For each SQL-only path the driver first gives the delivery row the old owner, waits for completion and compares event counts before and after.
 The head row already credits the trailer's owner, or nobody for quoted evidence, so the delivery row's owner must change back to it without an attribution event: the completion stores the head row's issue, and the walk copies the head row's issue to a delivery row that holds another, with no event.
-The walk appends events only where the stored inputs credit another issue than the head row, and then it moves the head row too; these paths give it no such row.
+The walk appends events only where the owner row's stored inputs credit another issue than the head row, which it then moves too, or, for a pull request with no head row, another issue than the owner row holds; these paths give it neither.
 
 ### Required negative controls
 
