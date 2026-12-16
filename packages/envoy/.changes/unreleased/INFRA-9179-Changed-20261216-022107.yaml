@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A page of a build before the `document-delete` capability reads a deleted document as it stood
+  before the delete: the issue's documents, the project's documents, an agent conversation's files,
+  the issue read and the read of one document by its id or its slug all answer it, with no
+  `deleted_at` and no `deleted_by`. Such a page cannot draw a delete, and it destroys its editor,
+  with typing the editor has not read, when the lists it reads stop naming the document it has
+  open. A page that sends the capability, and a caller that names no page build, read a deleted
+  document as before: it is in no list, and its read by id answers `410 ARTIFACT_DELETED`. The
+  document's text read answers that refusal to every caller.
+time: 2026-12-16T02:21:07.566299713Z
+custom:
+    Issue: INFRA-9179

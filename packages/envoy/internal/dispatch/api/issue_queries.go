@@ -2292,8 +2292,17 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.artifacts {
-		first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
+		// An earlier page reads each deleted document of the issue as it stood before the delete
+		// (earlierPageDocuments), so its read lists them and drops their marks.
+		statement, earlierPage := issueArtifactsStatement, s.earlierPageDocuments(ctx)
+		if earlierPage {
+			statement = issueArtifactsWithDeletedStatement
+		}
+		first.Queue(statement, key).Query(func(rows pgx.Rows) error {
 			scanned, err := collectArtifacts(rows)
+			if earlierPage {
+				withoutTheDeleteMarks(scanned)
+			}
 			read.artifacts = scanned
 			return err
 		})

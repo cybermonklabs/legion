@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -1275,15 +1276,26 @@ func (s *server) storeArtifact(
 // with Dispatch-Document-Retired (contracts.DispatchDocumentRetiredHeader) beside its body: the
 // body keeps the shape every client of a release before reads strictly, and no list of its owner's
 // documents names it, so the header is how a reader that named it learns it is retired. A
-// refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders).
+// refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders). An
+// earlier page reads a deleted document as it stood before the delete (earlierPageDocuments), so
+// its read takes the row the path names (loadArtifactOfPath) and answers it with no mark, where
+// every other caller's read is refused 410 ARTIFACT_DELETED (loadArtifactForRequest). The text
+// read is refused whoever asks (getArtifactText).
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	load, earlierPage := s.loadArtifactForRequest, s.earlierPageDocuments(r.Context())
+	if earlierPage {
+		load = s.loadArtifactOfPath
+	}
+	artifact, err := load(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if earlierPage {
+		artifact = withoutTheDeleteMark(artifact)
 	}
 	// The artifact detail is the artifact. Its inbound edges are the graph's to read
 	// (`GET /api/v1/references?to=`, and `GET /api/v1/artifacts/{id}/references` for agents),
@@ -2351,21 +2363,49 @@ const issueArtifactsWithDeletedStatement = `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
 	`
 
+// earlierPageDocuments reports whether this request reads a deleted document as it stood before
+// the delete: an earlier page's read (webcaps.EarlierPage), unless a test has turned the rule off
+// (safedeletehooks.Switches.EarlierPageListsOn). Such a page's code cannot be changed, and it
+// destroys its editor, with input the person typed that the editor has not read, when the lists
+// it reads stop naming the document it has open. A page that sends the document-delete
+// capability, and a caller that names no page build, read a deleted document as they do today.
+func (s *server) earlierPageDocuments(ctx context.Context) bool {
+	return webcaps.EarlierPage(ctx) && s.deps.SafeDeleteHooks.EarlierPageListsOn()
+}
+
+// withoutTheDeleteMark is artifact as it stood before its delete: its row with no mark, which is
+// what an earlier page's read answers for a deleted document (earlierPageDocuments).
+func withoutTheDeleteMark(artifact model.Artifact) model.Artifact {
+	artifact.DeletedAt, artifact.DeletedBy = nil, nil
+	return artifact
+}
+
+// withoutTheDeleteMarks is each artifact of a list withoutTheDeleteMark, in place.
+func withoutTheDeleteMarks(artifacts []model.Artifact) {
+	for index := range artifacts {
+		artifacts[index] = withoutTheDeleteMark(artifacts[index])
+	}
+}
+
 // loadArtifacts is the issue's artifacts as its list answers them, every deleted document among
-// them where includeDeleted holds.
+// them where includeDeleted holds. An earlier page's read lists them too, each as it stood
+// before the delete (earlierPageDocuments), whatever includeDeleted holds: before the delete the
+// list named the document either way.
 func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string, includeDeleted bool) ([]model.Artifact, error) {
 	statement := issueArtifactsStatement
-	if includeDeleted {
+	if includeDeleted || s.earlierPageDocuments(ctx) {
 		statement = issueArtifactsWithDeletedStatement
 	}
-	return listedArtifacts(ctx, q, statement, issueKey)
+	return s.listedArtifacts(ctx, q, statement, issueKey)
 }
 
 // listedArtifacts is the artifacts query names, as every list of them is read: the rows scanned
 // (collectArtifacts), then each given the versions and the rest of the detail a read carries
 // (loadArtifactDetails). An issue's list, a project's and an agent conversation's differ in the
-// statement alone, so each is that statement and this call.
-func listedArtifacts(ctx context.Context, q queryer, query string, args ...any) ([]model.Artifact, error) {
+// statement alone, so each is that statement and this call. An earlier page's list carries no
+// delete mark: its route's statement lists the deleted documents too, and each answers as it
+// stood before the delete (earlierPageDocuments).
+func (s *server) listedArtifacts(ctx context.Context, q queryer, query string, args ...any) ([]model.Artifact, error) {
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -2377,6 +2417,9 @@ func listedArtifacts(ctx context.Context, q queryer, query string, args ...any) 
 	if err := loadArtifactDetails(ctx, q, artifactPointers(artifacts)); err != nil {
 		return nil, err
 	}
+	if s.earlierPageDocuments(ctx) {
+		withoutTheDeleteMarks(artifacts)
+	}
 	return artifacts, nil
 }
 
@@ -2387,7 +2430,7 @@ func listedArtifacts(ctx context.Context, q queryer, query string, args ...any) 
 // read it rather than repeating how a list is read. At a cut each artifact's approval leaves out
 // what the records at the cut do not give of it (approvalsAtTheCut); at no cut that names nothing.
 func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query string, args ...any) {
-	artifacts, err := listedArtifacts(r.Context(), s.deps.Store.Pool, query, args...)
+	artifacts, err := s.listedArtifacts(r.Context(), s.deps.Store.Pool, query, args...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
