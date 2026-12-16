@@ -18,20 +18,22 @@ import (
 )
 
 // heldHandshakeClient is a client of its own, owning the stream and connected with options, through
-// a handshake hold of its own (testnats.HandshakeHold) on the package's shared server. The hold is
-// released and the proxy restored before the client closes, since nats.go's Close waits for its
-// connection lock, which a held handshake or a held write holds. Its windows run on the real clock,
-// where a first send's wait for a connection ends at publishAcknowledgementTimeout, unless options
-// set a window clock. The rows of this file and of conn_lives_check_test.go pass
-// WithWindowClock(clocktest.Held()), a fake they never move, so a first send's wait for a connection
-// and a Probe's flush are each ended by nothing but the answer the row waits for; they make each
-// first send of such a window through firstSend, or on a goroutine of its own whose answer they
-// Receive, so a pin that never comes fails the row naming it.
+// a handshake hold of its own (testnats.HandshakeHold) on the package's shared server. Its start and
+// requests wait to the test's give-up (answered, put before options, which win over it), not the
+// bus's 36 s start guard and 10 s request wait, which a loaded runner can pass while the row only
+// holds what it means to hold. The hold is released and the proxy restored before the client
+// closes, since nats.go's Close waits for its connection lock, which a held handshake or a held
+// write holds. Its windows run on the real clock, where a first send's wait for a connection ends
+// at publishAcknowledgementTimeout, unless options set a window clock. The rows of this file and of
+// conn_lives_check_test.go pass WithWindowClock(clocktest.Held()), a fake they never move, so a
+// first send's wait for a connection and a Probe's flush are each ended by nothing but the answer
+// the row waits for; they make each first send of such a window through firstSend, or on a
+// goroutine of its own whose answer they Receive, so a pin that never comes fails the row naming
+// it.
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	// No shared wait: each caller names its options, answered(t) or a clock it holds or moves.
-	client, err := ConnectOwningStream([]string{hold.URL()}, options...)
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
