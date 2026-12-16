@@ -359,11 +359,13 @@ func (r *statesProof) seed() {
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			// The seed writes the issue at testing with the plan, the task and the tester's open run
+			// that put it there, as the daemon holds an issue whose tester works (seedIssueAt).
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: listed.Title, Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
-			}); err != nil {
+			}, phase.Testing); err != nil {
 				return err
 			}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{

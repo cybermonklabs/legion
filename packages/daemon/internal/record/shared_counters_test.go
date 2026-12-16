@@ -22,7 +22,7 @@ func TestTheCountersAddedToSharedTablesAreNullableAndReadNoSerialAsNone(t *testi
 	records := NewStore()
 	issue := issueFixture("LEGION-286")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "legion-286-tester", StatesSerial: new(int64(5)), ReturnTo: 2}))
 	})
 	for _, column := range []string{"states_serial", "return_to"} {

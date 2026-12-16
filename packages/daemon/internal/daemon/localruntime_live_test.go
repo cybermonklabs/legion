@@ -75,6 +75,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // localStopGrace is how long a stop waits for a child to end after the shutdown frame and then
@@ -162,7 +163,8 @@ type localRuntime struct {
 	// makes it, tells its pane it as XDG_STATE_HOME, and ends what the pane's generation left
 	// under it once the pane's process group has ended (endRoleProcesses). The rig keeps one for
 	// each claim (rigRoleStateHome).
-	stateHome func(stateDir string, token claim.Token) string
+	stateHome    func(stateDir string, token claim.Token) string
+	workspaceDir func(issue string) string
 
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
@@ -588,7 +590,29 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 // workDir is the working directory of every pane of issue, which launch makes: the roles of one
 // issue share it, as they share the issue's jj workspace in a pod.
 func (r *localRuntime) workDir(issue string) string {
+	if r.workspaceDir != nil && issue != "" {
+		return r.workspaceDir(issue)
+	}
 	return filepath.Join(r.stateDir, "workspaces", issue)
+}
+
+// canonicalWorkspaces makes each issue's working directory the one Provision makes for it in
+// repository (workspace.Location). The legion tool takes no other LEGION_WORKSPACE as the issue's
+// working copy (taskDir in packages/pi-shared/src/handoff-record.ts), so a proof whose panes
+// complete their steps through it needs this.
+func (r *localRuntime) canonicalWorkspaces(repository string) {
+	r.t.Helper()
+	repo, err := ghrepo.Parse("the proof's repository", repository)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.workspaceDir = func(issue string) string {
+		located, err := workspace.Location(r.stateDir, repo, issue)
+		if err != nil {
+			panic(err)
+		}
+		return located.Dir
+	}
 }
 
 // paneEnvironment is the child's whole environment. It holds the variables a pane is told, and
@@ -750,7 +774,11 @@ func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 }
 
 // Observe is the periodic sweep: every tracked process reported every interval, plus the Gone each
-// Wait goroutine reports the moment its child ends.
+// Wait goroutine reports the moment its child ends. The channel it returns closes when ctx ends,
+// as runtime.Runtime's Observe says: the daemon's stop waits for the goroutine that reads it
+// (supervision.stop), and a channel that never closed would run every stop out to its whole budget
+// (stopBudget). Reports go to the runtime's own buffer (obs), which outlives each call, so a daemon
+// the rig restarts reads what the stopped one left unread.
 func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	go func() {
 		ticker := time.NewTicker(localObserveInterval)
@@ -772,7 +800,23 @@ func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation,
 			}
 		}
 	}()
-	return r.obs, nil
+	out := make(chan runtime.Observation)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case o := <-r.obs:
+				select {
+				case out <- o:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, nil
 }
 
 // report puts one observation on the channel, dropping it when nothing is reading: an observation

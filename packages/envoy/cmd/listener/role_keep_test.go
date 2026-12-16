@@ -117,12 +117,15 @@ func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, rol
 }
 
 // keptRoleDeps is the publish route and the role-claim route over one listener's stores, as main
-// wires them.
+// wires them, with the routes' bounds (holdRouteBounds) and the delivery configuration's bounds
+// (holdDeliveryBounds) held.
 func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client
 }
 
 // heldSessionHarness is newListenerDeliveryHarnessOn over client with its session registry on a
@@ -148,7 +151,9 @@ func heldSessionKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client, *clockte
 	t.Helper()
 	client := setupPublishTestClient(t)
 	stores, held := heldSessionHarness(t, setupPublishTestClient(t))
-	return withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}), client, held
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client, held
 }
 
 // publishToRole sends message to role's topic through the publish route and returns its answer.
@@ -802,7 +807,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
 			delivered := make(chan contracts.Envelope, 8)
 			consumer := "listener-kept-" + id.New()
-			durable, err := startListenerSubscription(harness.client, consumer, func(message *natsgo.Msg) {
+			durable, err := startListenerSubscription(t.Context(), harness.client, consumer, func(message *natsgo.Msg) {
 				var item contracts.Envelope
 				if err := json.Unmarshal(message.Data, &item); err == nil {
 					delivered <- item

@@ -1,6 +1,10 @@
 package gcp
 
-import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+import (
+	"testing"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
 
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
@@ -15,6 +19,23 @@ var (
 	ScriptContext                    = scriptContext
 	UntilTheTestDeadline             = untilTheTestDeadline
 )
+
+// ScriptTests are the tests inside the package whose stand-ins and scripts take a path under the
+// test's own directory as shell text, the tailnet service's (tailnet_service_test.go), each by its
+// name, for the test outside the package that runs them again under GOTMPDIRs and TMPDIRs whose
+// names a script reads (quoted_paths_test.go).
+var ScriptTests = map[string]func(*testing.T){
+	"TestTailnetServiceAdvertiserExitsOnSIGTERM":                        TestTailnetServiceAdvertiserExitsOnSIGTERM,
+	"TestTailnetServiceIsReadyOnlyOnceApproved":                         TestTailnetServiceIsReadyOnlyOnceApproved,
+	"TestTailnetServiceRecoversAStuckAdvertisement":                     TestTailnetServiceRecoversAStuckAdvertisement,
+	"TestTailnetServiceStaysQuietWhileDraining":                         TestTailnetServiceStaysQuietWhileDraining,
+	"TestTailnetServiceFollowsANewNode":                                 TestTailnetServiceFollowsANewNode,
+	"TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode":    TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode,
+	"TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt": TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt,
+	"TestTailnetServiceWithACertificateBoundsItsOrders":                 TestTailnetServiceWithACertificateBoundsItsOrders,
+	"TestTailnetServicePreStopDrainsThenLogsOut":                        TestTailnetServicePreStopDrainsThenLogsOut,
+	"TestTailnetServiceProbes":                                          TestTailnetServiceProbes,
+}
 
 // ResolveNatsHub is newSettings' refusal, for gcp_test's refusal table, which needs no engine.
 func ResolveNatsHub(args *NatsHubArgs) error {
@@ -195,6 +216,9 @@ type DispatchSettings struct {
 	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+
+	GitHubLinkClientSecretName string
+	GitHubLinkClientSecretKey  string
 }
 
 // ResolveDispatch resolves Dispatch's plain inputs for the external refusal and default tests.
@@ -225,6 +249,9 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+
+		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
+		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
 	}
 	if rolling := strategy.rollingUpdate; rolling != nil {
 		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}

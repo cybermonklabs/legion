@@ -7,24 +7,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testerRow is the tester's row of LEGION-208 as the store holds it: the completion the testing
-// move decides on, with the moment it was taken (CompletedAt).
+// testerRow is the tester's row of LEGION-208 where its task stands, as the engine reads it
+// (Engine.phaseRow): the completion the testing move decides on, with the moment it was taken
+// (CompletedAt).
 func (r *statesRig) testerRow() record.PhaseRow {
 	r.t.Helper()
-	var row record.PhaseRow
-	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
-		rows, err := record.NewStore().Phases(r.t.Context(), tx, "LEGION-208")
-		row = record.PhaseRowOf(rows, claim.RoleTester)
-		return err
-	})
+	row := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleTester)
 	if !row.Completed() {
 		r.t.Fatalf("the tester's row of LEGION-208 = %+v, want a completed one", row)
 	}

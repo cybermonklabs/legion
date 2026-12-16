@@ -10,6 +10,32 @@ is wrong and, usually, what to do. This page collects the ones an operator or a 
 by where they show up. The commands assume `legion.yaml` and the operator token are in the current
 directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 
+## A task waits while another task runs
+
+Independent tasks can run at the same time in separate working copies of one issue.
+A task with dependencies waits for their own final-step passes and for its join.
+A task also waits if its logical agent or claim is already working another step.
+`legion state --json` shows each task's position, wait and worker.
+
+An input's own pass does not attest its merge.
+A dependent tester or reviewer must attest the current input commit.
+If a joined test fails, only the inputs named by that failure return.
+The dependent task rejoins their fixes before its tester continues.
+
+## A worker has declared a wait
+
+State and issue records list each wait's id, task, attempt, claim, text and wake time.
+`legion state --json` includes those facts under the issue's `waits`.
+An ordinary reminder, silence repair or backstop wake does not interrupt a standing wait.
+The same session retains its wait across a daemon restart, pod release and pod update.
+New work, actual session news, the wake time, a fresh session or the run's end ends it.
+
+A declaration replaces the previous declaration on that run.
+An old news report or timer cannot cancel the replacement.
+The plugin retains failed news reports for its next turn or relaunch.
+While a news report is pending, ordinary reminders are active again.
+WAITING-line waits and the worker's own background-work quiet handling still operate.
+
 ## The daemon will not start
 
 **Run the configuration check first.** It makes every refusal the boot would make from the file,
@@ -502,7 +528,9 @@ issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
 its slot already, and its `why.state` is `waiting`.
 `waitingLine.priority` gives the decision's band only under priority first.
-If the decision is not current, the daemon lists the waiting issues but starts none of them from the line, this resume included,
+If the last decision does not rank the root, such as when it was answered after that decision's read, the root waits behind the issues the decision ranks until the daemon reads the next decision,
+and the root's `reason` says that Dispatch's last delivery rank decision does not rank it, so it waits behind the issues that decision ranks.
+If no decision ranks the line, the daemon lists the waiting issues but starts none of them from the line, this resume included,
 and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
 Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
 and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
@@ -793,30 +821,31 @@ record carries that failure under the cause word `provider_error`, with the same
 `detail`.
 
 **OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
-refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400,
-and a request Oh My Pi held after such a refusal carries none). Oh My Pi's router serves the
-session's next run on the next model of its `retry.fallbackChains` that is not cooling, in the same
-session, and pi-legion reads the refusal as a content filter, as it reads every provider's: where
-Oh My Pi left a refusal where it is, pi-legion records it with Oh My Pi
-(`ctx.models.recordFailure`) and makes no switch of its own. Oh My Pi cools every OpenAI route
-for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
-cooldown runs; the first turn after it ends serves on the session's own model again, in the same
-task: the run on the fallback ends before that turn's request, and the session goes on with the
-task in a new run on its own model, with no prompt of the daemon's between. Nothing else ends that
-cooldown: no prompt of the daemon's, no message and no input. pi-legion keeps no cooldown and no
-deadline, and makes no return of its own. The daemon sends the task again on the ladder above, as
-for every error that
-clears, and the re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
+refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400).
+Within the refused turn, Oh My Pi sends the refused content to no other OpenAI model and to no chat
+model whose family its catalog cannot tell (a web search engine and an on-device model still
+proceed), and goes on to a model of another family in the session's `retry.fallbackChains` where
+one is left; where none is left, the turn ends refused. Oh My Pi itself cools no route for this
+refusal and keeps nothing of it past that turn (`session/refusal-scope.ts` of the pinned build).
+pi-legion reads the refusal as a content filter, as it reads every provider's: where Oh My Pi left
+the refusal in place, pi-legion records it with Oh My Pi (`ctx.models.recordFailure`), which cools
+that route as any recorded failure does, and makes no switch of its own. So a session whose
+refused turn a model of another family took over serves on its own model again from the next
+turn, while one whose refused turn ended in place waits out the cooldown pi-legion recorded before
+it serves on that model again. pi-legion keeps no deadline, and makes no return of its own. The
+daemon sends the task again on the ladder above, as for every error that clears, and the re-sent
+prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
 of this session's content`. The return sends the session's history to OpenAI again, the refused
-content included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
-ladder that retried the refused request four times inside the turn is removed, with its
-`LEGION_CYBER_POLICY_*` settings.
+content included, so OpenAI may refuse the next turn too, which then falls back the same way. The
+cyber_policy ladder that retried the refused request four times inside the turn is removed, with
+its `LEGION_CYBER_POLICY_*` settings.
 
 **A claim a daemon before this release failed under `cyber_policy` is retried as any claim a
 provider error failed.** One rule holds for every model fallback
 (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
 the turn goes on in the same session on the next model of the chain, the model that failed waits
-out a cooldown, and only the end of that cooldown sends the session back to it. That daemon failed
+out a cooldown, and only the end of that cooldown sends the session back to it; OpenAI's
+`cyber_policy` refusal, above, starts none. That daemon failed
 such a claim and held it: it refused every start of its own of the claim, and launched its agent
 again only for a start someone decided, in a new session. This release holds no claim. Store
 migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, so each claim that
@@ -856,6 +885,10 @@ for such a turn: it carried no task.
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
 model where the prompt's result named one, and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
+For a Claude Code claim, a prompt's provider error counts in no run if the daemon already holds
+another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
+like any other, until a clean turn ends the run. Either way, its task is still sent again on the
+ladder when the error can clear.
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
@@ -863,9 +896,14 @@ and nothing is stopped by that count. A prompt's task is still kept and still se
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
 a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
-turn of that claim that ends with no provider error, at a compaction of its session that ran
-(`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped resets
-nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
+turn of that claim that ends with no provider error (for a Claude Code claim, the bridge numbers
+each turn's report by when the provider answered its last own step: such a turn's clean report
+ends the run only if no report of a later turn reached the daemon before it, and a prompt's clean
+result ends it unless the newest report the daemon holds is another turn's provider error numbered
+after it), at a compaction of
+its session that ran (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused
+or skipped resets nothing, since the session is as it was), and when the claim's recorded session
+is forgotten, by
 `legion claims retry --fresh-session`, the controller's `fresh_session` or
 `legion claims forget-session`.
 Only after one of those can another notice go. The notice is the claim's own — the issue and the
@@ -1046,6 +1084,7 @@ What brings a root's architect back depends on where its tree stands:
   the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
   moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
   `todo`, once `legion state` shows the root's claims stopped.
+  On a root whose work merged, the pair starts one next change of it instead.
 
   ```sh
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
@@ -1053,6 +1092,11 @@ What brings a root's architect back depends on where its tree stands:
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
   legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
+
+  A root that closed with no merge in its record is the exception. The controller's pair and this
+  pair leave it waiting for its merge read. Only a person's pair in the Dispatch dashboard runs its
+  tree again. The operator's grant proves no person: under `controller: operator`, the
+  controller's agent holds the operator token too.
 
 `legion claims retry --claim <token>` relaunches a failed architect on its session with fresh
 budgets, or on a new one once supervise's `forgetSession` has dropped that, and retries a failed
@@ -1078,8 +1122,11 @@ and the generation, the review rounds, the pod and the issue's place in
 the admission line stay as they were. A person's move of the root to `todo` in the Dispatch
 dashboard and the controller's own `set_status` do the same, since all three write the one status
 the daemon reads. It reaches a root alone: a held child set to `todo` comes back at a new generation
-of its own, and a root whose tree lingers or stands at `phase: done` is re-admitted at a new
-generation, which is what the restart above does.
+of its own, and a root whose tree lingers or stands at `phase: done` is re-admitted. Where its work
+merged, that is one next change of it. Where it was parked and its record shows no merge, it is a
+new generation of its tree. A closed root whose record shows no merge waits for its merge read
+instead. To confirm that its work never merged, a person sets it to `backlog`, then `todo`, in the
+Dispatch dashboard.
 
 `legion claims compact --claim <token>` is the first recovery for a claim whose session a
 provider keeps refusing: the daemon has Oh My Pi write a handoff document of that session, with
@@ -1533,13 +1580,18 @@ Past the 24 hours it writes one `worker-silent` notice that names that bound and
 At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
 The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
 
-The daemon sends the worker its work again, chosen by the phase entry the issue's phase row names for the role: the work of that entry where the worker's claim was never given it, and the phase's task again where the claim is on that entry already.
+The daemon sends the worker its work again, chosen by the phase entry of the open run of the role's step: the work of that entry where the worker's claim was never given it, and the phase's task again where the claim is on that entry already.
 The notice says what the daemon wrote, which is that start row, so the worker is coming back and there is nothing to do.
 A suspension the operator or the controller holds over the agent is the one thing that refuses the start when the outbox runs it, and the notice says so as well.
 Resume the agent, or have the architect message the role and the controller start its session again with `fresh_session`.
 Under your own suspension, the daemon refuses the controller's `fresh_session` with `409 SUSPENDED_BY_OPERATOR`, so lift that hold first with your own `legion claims resume`.
 
 The daemon writes the same record to its own log, as `workflow: a phase worker nothing will prompt was found silent; its architect is told`, so an operator finds every silence without a Dispatch notice.
+
+A worker whose process comes back is given its phase's task at its ready, unless a rule says it needs none.
+The daemon then logs `workflow: a ready phase worker is given no phase task`, with `reason` naming that rule.
+One reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing, and the worker's plugin reminds it of the owed phase 2 minutes after the resume (`LEGION_STALL_RESUME_MS`).
+Another is `the claim holds work of the phase`: the claim still holds a task, and its send delivers that task.
 
 The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
@@ -1632,7 +1684,7 @@ In a pod the image's jj wrapper hands each push to the step.
 Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper where that is the first jj on the daemon's `PATH` (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
 
 **The adoption sets the author of `@`.**
-Before the daemon sends a role a phase task, it asks that role's shim to adopt the working copy under the role's App identity.
+Before the daemon sends a phase task to a role that commits in that phase, it asks that role's shim to adopt the shared working copy under the role's App identity.
 The shim runs `jj log` on `@`, which snapshots the working copy.
 Then it runs `jj metaedit --update-author` on an `@` that has no description, or `jj new` on an `@` that has one.
 The metaedit fills an author that is empty: an `@` that jj makes with no identity has an empty author.
@@ -1640,7 +1692,7 @@ The metaedit fills an author that is empty: an `@` that jj makes with no identit
 An adoption can also make one role the author of edits that another role left in `@`.
 
 **Which tasks adopt the working copy.**
-The daemon adopts only for a task that names a phase, and only for the role that owns that phase:
+The daemon adopts only for a task that names a phase, and only for the role that owns that phase and commits in it (`plan.Deployment.CommitsInPhase`, read with the role the issue's plan defines):
 
 - the phase start that a move into the phase sends to its role;
 
@@ -1655,7 +1707,11 @@ The daemon adopts only for a task that names a phase, and only for the role that
 
   - the daemon repairs a slot whose worker has no task, or a worker that went silent.
 
+A daemon with no GitHub Apps configured adopts nothing.
+
 These tasks adopt nothing:
+
+- a review role's phase task, including the built-in reviewer;
 
 - the ask of a pod update round or a plugin update round;
 
@@ -1671,11 +1727,16 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for other claims that hold adoption, for background work, and for its own agent's turn.**
-The daemon does not send a phase task while another non-architect claim of the same issue is in a turn.
-A prompt on its way to any other claim of that issue also holds adoption.
+**Adoption and branch starts wait for other claims that hold adoption in their working copy, for background work there, and for the agent's own turn.**
+A phase task adopts the working copy of its task: the issue's own for the first task of a plan, and for each other task the copy of the task's branch, `legion/<KEY>.<slug>`.
+A task that must start the working copy at its issue's branch (`Delivery.StartAt`) waits the same way as a task that adopts it, even if it adopts no identity.
+The daemon holds either task while another claim of the same issue holds adoption in that working copy: while that claim is in a turn there, unless it is an architect, or while a prompt is on its way to it there.
 An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
 An architect's send in flight and any background work that the architect reports still hold adoption.
+A review claim, the reviewer's or that of a role of type review that the deployment or the issue's plan defines (the plan's type decides for a name both define), works in the same working copy as its task's other roles, so its turn and its send in flight hold adoption too, though its own phase task adopts nothing.
+A claim's agent works in the copy of the last phase task whose prompt it took, and its turns and jobs stay there after that task ends.
+Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
+So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -1683,9 +1744,9 @@ A daemon restart starts that wait clock again because no stored record dates the
 The daemon queues no further turn-hold notice for that delivery while the task remains held.
 
 The notice does not release the hold.
-After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
+After the holding turn or send ends, the daemon runs the adoption or branch start and sends the task at its next decision, unless another hold remains.
 
-The daemon holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+The daemon also holds adoption or a branch start while a live claim of the issue that may work in that copy reports background work running, and while the waiting claim itself reports it, in any copy.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
@@ -1723,12 +1784,12 @@ A search that finds no line for a time before the first line does not show that 
   The release that carries cybermonklabs/legion#3971 is the first to write this line.
 
 - `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
-  `inTurn` names the claim whose turn or send holds it.
+  `inTurn` names the claim whose turn or send holds it, and `branch` the branch of the working copy the task waits to adopt.
   `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
-  `background` names the holding claim, and `kinds` names the work the session reported, if any.
+  `background` names the holding claim, `branch` the branch of the working copy the task waits to adopt, and `kinds` the work the session reported, if any.
   `reason` distinguishes reported running work from a missing report near turn end.
   `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
@@ -2021,6 +2082,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `supervise: claim failed`, `supervise: the agent reported its exit`, `supervise: the process
   speaks another plugin contract; relaunching it onto the current plugin`, or `supervise: the
   update round is over for this claim`, each of which says what became of the turn instead.
+  An end names no `delivery=` though its start named one when an answer took the task back during
+  the turn (a busy answer, a refusal, or a prompt that ran no turn): the turn was another input's,
+  and the task is sent again at its end.
+- **`supervise: an answer of the task reached its send before the prompt was written; the prompt
+  is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
+  prompt of the task made moot while the send was still starting, marking or adopting the working
+  copy. The daemon writes no prompt and follows that answer: a result whose turn ran the task
+  confirms it, and a refusal, a result with no turn or a provider error sends the task again under
+  a new id. Where a refused claim write rebuilt the machine in between, the send's outcome is the
+  Warn line `supervise: dropped a stale event` with `fence=answered`, and no send failure is
+  counted. Nothing to do.
 - **`supervise: the agent's busy answer records the claim working; its task waits for the end of
   the turn the agent is in`** at Info, with the `delivery` and the prompts still `outstanding`, is
   Oh My Pi answering a prompt with `Agent is already processing`: at the send, after its
@@ -2693,7 +2765,7 @@ that handling's own line from the eleven above.
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
 
-The daemon gives the message up, and stops taking it, for one of five reasons, which the record
+The daemon gives the message up, and stops taking it, for one of six reasons, which the record
 keeps:
 
 - **`bound`**: JetStream has delivered the message 21 times, and its first failure is at least an
@@ -2709,6 +2781,13 @@ keeps:
   message within a few minutes. Its record keeps the error `the consumer moved past it without
   delivering it again`, so the error of its handling is in the earlier failure warnings (those
   that carry `retry_in` and `delivered`) with the same `stream_seq`.
+- **`gone`**: a review of a pull request the daemon did not record yet was kept, and when a path
+  recorded the pull request, GitHub answered the read of the review's body or of its author's
+  permission with 404 or 410. The recording gives the review up and records the pull request. The
+  record holds the review's message as the stream stored it, and its error names GitHub's answer;
+  the give-up line carries `answer` (the status) and `pull_request`. A replay reads GitHub again:
+  it applies the review once GitHub answers the read, and fails, leaving the record open, while
+  GitHub still answers 404 or 410. Discard the record if the review stays gone.
 
 A message given up is terminated: JetStream does not deliver it again, and its consumer counts it
 as handled and moves past it. The daemon writes one error line, `intake: a message was given up`,
@@ -3034,13 +3113,20 @@ tells nothing: that completion decides the issue.
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the
     field in `reason`, and the `sha`, `generation` and `snapshot` of the payload where each
     reads), `workflow: a checks settlement was dropped: no pull request is recorded
-    for it`, `workflow: a checks settlement stands for no head the record holds` (with
-    `recorded_head` and `head_run_open`), and `workflow: a checks settlement of the head was not
-    applied` (with `classification`, `stale` or `conflict`). The daemon gives up a settlement
-    envelope that it cannot decode at all, such as one whose source is not `github`, at its first
-    delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the message
-    in its database and writes the error line `intake: a message was given up`, with the reason
-    `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
+    for it` (only for a settlement the daemon applies with no stream position), `workflow: a checks
+    settlement stands for no head the record holds` (with `recorded_head` and `head_run_open`), and
+    `workflow: a checks settlement of the head was not applied` (with `classification`, `stale` or
+    `conflict`). A settlement of a pull request the daemon does not record yet is kept, not
+    dropped: when the pull request is recorded, the daemon applies it and writes `intake: a pull
+    request was recorded, and the facts kept for it applied in stream order`, with the counts
+    `applied` and `older`. A settlement of a pull request no path records within the stream's
+    MaxAge (72 hours where the stream's MaxAge is 0) is deleted, and the deletion pass writes
+    `intake: kept facts of pull requests no path recorded were deleted after their bound` with the
+    count `deleted`. The daemon gives up a
+    settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
+    its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
+    message in its database and writes the error line `intake: a message was given up`, with the
+    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
     controller is registered, the `intake-gave-up` notice also counts it. A settlement delivered
     again after it applied writes no line.
 

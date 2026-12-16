@@ -829,7 +829,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:557-577 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:656-678 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -1405,7 +1405,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         regained: undefined,
         slackRoleOwned: false,
         controllerProcess: false,
-        readControllerNotice: undefined,
       },
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
@@ -2183,7 +2182,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ensureOnDisk: options.ensureOnDisk,
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
-            return Response.json(state.issues["REPO-43"]);
+            // A read for the claim, the one handoff_complete makes, carries the daemon's
+            // completion metadata for that claim: REPO-43's implementer, the one role here that
+            // completes, runs the retro REPO-43 stands in, and its claim serves no retro of no
+            // phase.
+            const claimed =
+              url.searchParams.has("claim") && (options.role ?? "implementer") === "implementer"
+                ? { completionPhase: "retro", completionRetroReport: false }
+                : {};
+            return Response.json({ ...state.issues["REPO-43"], ...claimed });
           }
           if (url.pathname === "/legion/v1/claims/owed") return owed(init);
           if (url.pathname === "/legion/v1/grants") {
@@ -2886,7 +2893,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7111-7117`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:6981-6987`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -3270,6 +3277,54 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
     });
 
+    test.each(["legion-workspace-recreated", "other-context-note"])(
+      "an idle context-only %s message preserves the owed resume reminder",
+      async (customType) => {
+        const resumed = await bootStalling({
+          branch: branchAt({ state: "active", count: 2, reported: false }),
+        });
+        expect(resumed.timers.map((timer) => timer.delayMs)).toEqual([
+          DEFAULT_STALL_LIMITS.resumeMs,
+        ]);
+        const message = {
+          role: "custom",
+          customType,
+          content: "Context for the next run.",
+          display: true,
+          timestamp: Date.now(),
+        };
+
+        await resumed.arrives({ message });
+        await hook(resumed.handlers, "message_end")(
+          { message: structuredClone(message) },
+          resumed.context
+        );
+        await fires(resumed);
+
+        expect(steered(resumed)).toHaveLength(1);
+        expect(steered(resumed)[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: true });
+        expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
+        expect(turnOutcomes(resumed)).toEqual([]);
+        expect(
+          daemonRequests(resumed.requests).filter(
+            (request) => request.path === "/legion/v1/claims/owed"
+          )
+        ).toEqual([
+          {
+            path: "/legion/v1/claims/owed",
+            body: {
+              claimToken: resumed.claimToken,
+              sessionId: "ses_stall",
+              secret: resumed.registration.secret,
+            },
+          },
+        ]);
+
+        await fires(resumed);
+        expect(steered(resumed)).toHaveLength(1);
+      }
+    );
+
     // What the worker said before the relaunch rides the record with the count, so the architect
     // notice a resume reminder earns can still quote it: the process that heard it is gone.
     test("a resumed worker's record carries what it last said before the relaunch", async () => {
@@ -3294,11 +3349,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         branch: branchAt({ state: "active", count: 2, reported: false }),
       });
 
-      // Whatever started the turn — the daemon re-sending the task it interrupted, the worker's
-      // own first reply — every timer armed before it is stale.
-      await resumed.arrives({
-        message: { role: "assistant", content: [{ type: "text", text: "Picking it up." }] },
-      });
+      await resumed.starts();
+      await hook(resumed.handlers, "turn_start")({}, resumed.context);
       await fires(resumed);
 
       expect(steered(resumed)).toEqual([]);
@@ -3355,6 +3407,23 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           },
         },
       ]);
+    });
+
+    test("a retired claim's owed answer writes no warning, unlike a live claim's 403", async () => {
+      for (const [status, answer, wantWarning] of [
+        [200, { owes: false, work: "" }, false],
+        [403, { error: "Invalid session secret" }, true],
+      ] as const) {
+        const worker = await bootStalling({ owed: () => Response.json(answer, { status }) });
+        await worker.arrives(assignment);
+        const { warnings } = await loggedWarnings(async () => worker.settles("Pushed."));
+        const unread = warnings.filter(
+          (warning) =>
+            warning.message ===
+            "legion: the daemon did not say what this claim owes; no reminder is sent"
+        );
+        expect(unread.length).toBe(wantWarning ? 1 : 0);
+      }
     });
 
     test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake", async () => {
@@ -3697,6 +3766,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
       expect(hasUpdateAnswered("ses_stall")).toBe(true);
       expect(daemonRequests(worker.requests.slice(before)).map((call) => call.path)).toEqual([
+        "/legion/v1/issues/REPO-43/record",
         "/legion/v1/claims/ready-for-update",
       ]);
       expect(recorded(worker).at(-1)).toEqual({ state: "waiting", count: 0, reported: false });
@@ -4111,7 +4181,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: [
           {
             type: "text",
-            text: "handoff_complete is not available to a root architect session, which runs no phase",
+            text: "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason",
           },
         ],
       });
@@ -8221,10 +8291,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       }
     });
 
-    // A Slack topic subscribed by hand is registered with the listener, which restores it at every
-    // resume. The resumed controller drops one whose channel its list does not name before it
-    // restores anything, so it is never delivered; the session's other interests come back.
-    test("a resume unregisters a Slack topic an earlier session subscribed to by hand for a channel its list does not name, and never hears it", async () => {
+    // A Slack topic in the listener's stored row is restored at every resume. A resumed daemon
+    // controller retires one its ledger does not remember as its own subscription before it
+    // restores anything, so it is never delivered; the session's other interests come back. The
+    // resumed process here restores no ledger state, so the earlier process's subscription by hand
+    // is such a topic.
+    test("a resume unregisters a stored Slack topic its ledger does not remember, for a channel its list does not name, and never hears it", async () => {
       const old = mention("COLD00001");
       const kept = "notifications.dispatch.issue.LEGION-1.>";
       const first = await daemonController("ses_controller_slack_old", "");
@@ -8263,10 +8335,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
 
     // A Slack topic the listener restores is a plain interest, which outlives the controller
-    // role, so a resumed controller drops every one, a listed channel's team-qualified topic
-    // included, and registers its channels only through the topics its role owns: once another
-    // session takes the role, the old session registers no Slack topic at all.
-    test("a resume drops a listed channel's persisted Slack interest too, so losing the role leaves no Slack subscription", async () => {
+    // role, so a resumed daemon controller retires every one its ledger does not remember as its
+    // own, a listed channel's team-qualified topic included, and registers its channels only
+    // through the topics its role owns: once another session takes the role, the old session
+    // registers no Slack topic at all.
+    test("a resume retires a listed channel's stored Slack interest its ledger does not remember too, so losing the role leaves no Slack subscription", async () => {
       const persisted = "notifications.slack.T00000000.C00000000.mention";
       const first = await daemonController("ses_controller_slack_owned", "");
       await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_owned"));
@@ -8389,8 +8462,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   // Controllers no longer follow watched workflows; the daemon's alert route handles those
-  // runs. A resumed session still drops topics an older controller left in its stored interests
-  // before claiming, so an edge repository outage cannot refuse the role claim or notice lane.
+  // runs. A resumed session still retires the GitHub topics an older controller left in its stored
+  // interests and did not subscribe to itself, before claiming, so an edge repository outage cannot
+  // refuse the role claim or notice lane.
   describe("watched workflows", () => {
     const lane = "notifications.legion.omp.controller";
     const mention = slackMentionTopic("C00000000");

@@ -587,7 +587,175 @@ describe.skipIf(withoutPython)("nats_endpoint", () => {
   });
 });
 
+function checkRigPrograms() {
+  const dir = freshDir("rig-program");
+  const current = path.join(dir, "current");
+  const old = path.join(dir, "old");
+  const tools = path.join(dir, "tools");
+  mkdirSync(path.join(current, "packages/envoy"), { recursive: true });
+  mkdirSync(path.join(old, "packages/envoy"), { recursive: true });
+  mkdirSync(tools);
+  const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(entry, { recursive: true });
+  writeFileSync(path.join(entry, "label-texts.sh"), "#!/bin/sh\necho tree-one\n");
+  const supplied = path.join(dir, "supplied");
+  writeFileSync(supplied, "#!/bin/sh\necho prebuilt\n", { mode: 0o755 });
+  writeFileSync(
+    path.join(tools, "go"),
+    '#!/bin/sh\nprintf \'#!/bin/sh\\necho historical\\n\' >"$3"\nchmod +x "$3"\n',
+    { mode: 0o755 }
+  );
+  const result = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `current=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener)\n` +
+      `old=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener)\n` +
+      `SKILL_SCENARIOS_PREBUILT_KEY=tree-two SKILL_SCENARIOS_REQUIRE_PREBUILT=0\n` +
+      `changed=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener)\n` +
+      `"$current"; "$old"; "$changed"`,
+    [current, old, dir],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(result).toEqual({ code: 0, stdout: "prebuilt\nhistorical\nhistorical\n", stderr: "" });
+  const refused = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+    [current, path.join(dir, "unexpected-bin")],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LISTENER");
+  expect(existsSync(path.join(dir, "unexpected-bin"))).toBe(false);
+  const mismatched = bash(
+    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+    [current, path.join(dir, "mismatched-bin")],
+    {
+      PATH: `${tools}:${callerPath}`,
+      SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+      SKILL_SCENARIOS_PREBUILT_KEY: "tree-two",
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+    }
+  );
+  expect(mismatched.code).not.toBe(0);
+  expect(mismatched.stderr).toContain("current tree");
+  expect(existsSync(path.join(dir, "mismatched-bin"))).toBe(false);
+}
+function checkPrebuiltConnections() {
+  const dir = freshDir("rig-connections");
+  const binary = path.join(dir, "connections");
+  writeFileSync(binary, '#!/bin/sh\n[ "$1" = -process ] || exit 1\necho 17\n', {
+    mode: 0o755,
+  });
+  const result = bash(
+    `set -euo pipefail\n${fn("fail")}\n${fn("connections_needed")}\n` +
+      `current_prebuilt() { return 0; }\nroot=$1\nparallel=3\nconnections_needed\nprintf '%s %s\\n' "$per_run" "$needs"`,
+    [dir],
+    { SKILL_SCENARIOS_PREBUILT_CONNECTIONS: binary }
+  );
+  expect(result).toEqual({ code: 0, stdout: "17 71\n", stderr: "" });
+  const refused = bash(
+    `set -euo pipefail\n${fn("fail")}\n${fn("connections_needed")}\n` +
+      `current_prebuilt() { return 0; }\nroot=$1\nparallel=3\nconnections_needed`,
+    [dir],
+    { SKILL_SCENARIOS_PREBUILT_CONNECTIONS: "", SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_CONNECTIONS");
+}
+
+function checkPrebuiltLoopback() {
+  const dir = freshDir("prebuilt-nats-host");
+  const checkout = path.join(dir, "checkout");
+  const scripts = path.join(checkout, "packages/pi-legion/scripts/skill-scenarios");
+  const binary = path.join(dir, "loopbackhost");
+  const calls = path.join(dir, "calls");
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(path.join(scripts, "label-texts.sh"), "#!/bin/sh\necho tree-one\n");
+  writeFileSync(
+    binary,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(calls)}\n` +
+      `if [ "$#" = 2 ]; then echo 127.66.10.11; fi\n`,
+    { mode: 0o755 }
+  );
+  const result = bash(
+    `set -euo pipefail\n. "$1"\n${fn("current_prebuilt")}\n${fn("claim_rig_nats_host")}\n` +
+      `claim_nats_host() { echo fallback; }\nroot=$2\n` +
+      `claim_rig_nats_host "$3"\nprintf 'claimed %s\\n' "$nats_host"\n` +
+      `release_nats_host\nSKILL_SCENARIOS_PREBUILT_KEY=tree-two\nclaim_rig_nats_host "$3"`,
+    [path.join(root, "packages/envoy/scripts/lib/nats-host.sh"), checkout, dir],
+    { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: binary, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
+  );
+  expect(result).toEqual({ code: 0, stdout: "claimed 127.66.10.11\nfallback\n", stderr: "" });
+  const [claim, release] = readFileSync(calls, "utf8").trim().split("\n");
+  expect(claim).toMatch(/^-owner [0-9]+$/);
+  expect(release).toBe(`${claim} -release 127.66.10.11`);
+  const refused = bash(
+    `set -euo pipefail\n${fn("claim_rig_nats_host")}\n` +
+      `current_prebuilt() { return 0; }\nclaim_nats_host() { echo unexpected-fallback; }\n` +
+      `root=$1\nclaim_rig_nats_host "$1"`,
+    [checkout],
+    { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: "", SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+  );
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST");
+  expect(refused.stdout).not.toContain("unexpected-fallback");
+}
+
+function checkRunfileOnlyCopy() {
+  const dir = freshDir("runfile-copy");
+  const source = path.join(dir, "runfiles", "_main");
+  const temp = path.join(dir, "temp");
+  mkdirSync(source, { recursive: true });
+  mkdirSync(temp);
+  symlinkSync(path.join(root, ".bazelversion"), path.join(source, ".bazelversion"));
+  writeFileSync(path.join(source, "declared-source"), "source");
+  writeFileSync(path.join(source, "generated-binary"), "binary");
+  const treeArtifact = path.join(dir, "tree-artifact");
+  mkdirSync(treeArtifact);
+  writeFileSync(path.join(treeArtifact, "parser"), "parser");
+  writeFileSync(path.join(treeArtifact, "source.sha256"), "digest");
+  symlinkSync(treeArtifact, path.join(source, "generated-tree"));
+  const env = {
+    TEST_SRCDIR: path.join(dir, "runfiles"),
+    TEST_TMPDIR: temp,
+    BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/generated-binary",
+    BUN_RUNNER_RUNFILE_ONLY_TREE: "_main/generated-tree",
+  };
+  const argv = [
+    "bash",
+    path.join(root, "bazel/bun/runner.sh"),
+    "_main/unused-bun",
+    "-",
+    ".",
+    "--",
+    "bash",
+    "-c",
+    'test "$(cat declared-source)" = source && test ! -e generated-binary && test ! -e generated-tree && test "$(cat "$TEST_SRCDIR/_main/generated-binary")" = binary && test "$(cat "$TEST_SRCDIR/_main/generated-tree/parser")" = parser && test "$(cat "$TEST_SRCDIR/_main/generated-tree/source.sha256")" = digest && test ! -e undeclared-source',
+  ];
+  const copied = childSpawn(RIG_STEP, argv, env);
+  expect(copied.exitCode).toBe(0);
+  const collision = childSpawn(RIG_STEP, argv, {
+    ...env,
+    BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/.bazelversion",
+  });
+  expect(collision.exitCode).not.toBe(0);
+  expect(collision.stderr.toString()).toContain("collides with checkout path");
+}
+
 test("services_down frees the NATS address lease after services_up returns", () => {
+  checkRigPrograms();
+  checkPrebuiltConnections();
+  checkPrebuiltLoopback();
+  checkRunfileOnlyCopy();
   const dir = freshDir("services-address-lease");
   const bin = path.join(dir, "bin");
   const services = path.join(dir, "services");
@@ -635,7 +803,7 @@ test("services_down frees the NATS address lease after services_up returns", () 
   const result = bash(
     `set -euo pipefail\n. "$1"\n` +
       `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
-      `${fn("services_up")}\n${fn("services_down")}\n` +
+      `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
       `connections_needed() { per_run=1; needs=32; }\n` +
       `until_true() { shift 2; "$@"; }\n` +
       `listener_up() { envoy_port=$$; }\n` +
@@ -866,7 +1034,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const result = bash(
       `set -euo pipefail\n. "$1"\n. "$2"\n${fn("fail")}\n${fn("given_services")}\n` +
         `${fn("safe_url")}\n${fn("pg_sql")}\n${fn("nats_endpoint")}\n${fn("connections_needed")}\n` +
-        `${fn("owner_only")}\n${fn("note")}\n${fn("listener_up")}\n${fn("services_up")}\n` +
+        `${fn("owner_only")}\n${fn("note")}\n${fn("rig_program")}\n${fn("listener_up")}\n${fn("services_up")}\n` +
         `until_true() { echo "waiting for $2" >&2; shift 2; "$@" >/dev/null; }\n` +
         `nats_ready() { printf '%s\\n' "$*" >>${JSON.stringify(ready)}; }\n` +
         `start_listener() { echo "the listener started" >&2; envoy_port=1; }\n` +
@@ -2127,9 +2295,9 @@ sleep() { open_gate; command sleep 0.05; }`;
 
   // Catches: a bubblewrap started with the tmux server's environment. Its process 1 in the agent's
   // PID namespace keeps that environment, which the agent reads at /proc/1/environ: the batch's
-  // askgate case, the variable naming the label's texts and the operator's own variables.
+  // spec source, the variable naming the label's texts and the operator's own variables.
   test("bubblewrap starts with an empty environment", () => {
-    const { code, read } = launchRun("", { SKILL_SCENARIOS_ASKGATE_CASE: "nochange-block" });
+    const { code, read } = launchRun("", { SKILL_SCENARIOS_SOURCE: "acme-7" });
     expect({ code, bwrapEnvironment: read("bwrap-env") }).toEqual({
       code: 0,
       bwrapEnvironment: "",
@@ -3622,6 +3790,59 @@ scored_attempt forward-only head retro-defect 1`,
     expect(existsSync(path.join(bare, "stored"))).toBe(false);
   });
 
+  // Catches: a pack that leaves out the files that can carry the batch's NATS credential at the
+  // run's top alone, so each owner-cases sub-owner's and the owner's question turn's pane.env and
+  // launch request and answer, which their sessions write in their own directories, are packed and
+  // uploaded. The control: in rig.sh store_scored_run, the prune of `pane.env` and of the launch's
+  // texts put back to the run's top alone (`-path "$run_tree/pane.env"` and its two texts).
+  test("a pack leaves out pane.env and the launch's request and answer at every depth of the run, and keeps the session's other files", () => {
+    const store = plantStore();
+    const pod = freshDir("store-nested");
+    const name = "owner-cases-infra6680-h-claude-head-1";
+    const id = "0123456789abcdef";
+    const dir = path.join(pod, "runs", id);
+    const { url: natsUrl } = natsWithToken();
+    for (const session of ["", "sub-owners/INFRA-6680/build", "question"]) {
+      mkdirSync(path.join(dir, session, "texts"), { recursive: true });
+      writeFileSync(path.join(dir, session, "pane.env"), `NATS_URLS=${natsUrl}\n`);
+      for (const text of ["launch-request.json", "launch-answer.json"])
+        writeFileSync(path.join(dir, session, "texts", text), `{"natsUrls":["${natsUrl}"]}\n`);
+      writeFileSync(path.join(dir, session, "texts", "world-request.json"), "{}\n");
+      writeFileSync(path.join(dir, session, "out.txt"), "exit=0\n");
+    }
+    writeFileSync(path.join(dir, "row.json"), JSON.stringify({ outcome: "scored", run: name }));
+    mkdirSync(path.join(pod, "maps", "runs"), { recursive: true });
+    mkdirSync(path.join(pod, "maps", "built-from"), { recursive: true });
+    symlinkSync(`../../runs/${id}`, path.join(pod, "maps", "runs", name));
+    writeFileSync(path.join(pod, "maps", "built-from", name), "checkout /checkouts/head\n");
+    const stored = bash(
+      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      [pod, name],
+      { RT_STORE: store.bin }
+    );
+    expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(members(path.join(store.bucket, "runs", `${name}.tar.gz`))).toEqual(
+      [
+        `${name}/`,
+        `${name}/built-from`,
+        `${name}/out.txt`,
+        `${name}/row.json`,
+        `${name}/texts/`,
+        `${name}/texts/world-request.json`,
+        `${name}/question/`,
+        `${name}/question/out.txt`,
+        `${name}/question/texts/`,
+        `${name}/question/texts/world-request.json`,
+        `${name}/sub-owners/`,
+        `${name}/sub-owners/INFRA-6680/`,
+        `${name}/sub-owners/INFRA-6680/build/`,
+        `${name}/sub-owners/INFRA-6680/build/out.txt`,
+        `${name}/sub-owners/INFRA-6680/build/texts/`,
+        `${name}/sub-owners/INFRA-6680/build/texts/world-request.json`,
+      ].sort()
+    );
+  });
+
   // Catches: a pack that follows a link of the run's tree. find lists the run's regular files and
   // directories, and a process still running can swap a listed file for a link to a credential
   // before tar packs it; a tar that follows every listed path (--dereference) then packs and
@@ -3966,11 +4187,17 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
 });
 
 /**
- * A stand-in of Oh My Pi in RPC mode for launch_rpc: it answers `prompt` and `get_state` as the
- * real one does, runs each turn as agent_start and agent_end, its plan's (FAKE_OMP_PLAN)
+ * A stand-in of Oh My Pi in RPC mode for launch_rpc: it answers `prompt`, `get_state` and `abort`
+ * as the real one does, runs each turn as agent_start and agent_end, its plan's (FAKE_OMP_PLAN)
  * turnSeconds apart (0.2 unless the plan says), and writes to the daemon stand-in's log
  * (`$FAKE_OMP_EVIDENCE/daemon.log`) the claim's claims/ready and the activity reports its plan
- * gives, as the label's plugin does at the claim's boot and at session_stop.
+ * gives, as the label's plugin does at the claim's boot and at session_stop. Where the plan gives a
+ * `notice`, a turn starts once the claim is ready, as a published notice starts one: it makes the
+ * acts of its case (`$SKILL_SCENARIO_RUN/acts-made`) at `acts` tenths of a second, where the plan
+ * gives that, and ends at `ends` tenths, or at once on an abort. Where the notice is `held`, the
+ * fake makes `$SKILL_SCENARIO_RUN/hold` before the claim is ready, and answers get_state as
+ * streaming while that file stands, so the session settles only once a run's own act check takes
+ * it away: the test, not the clock, sets the look after which the turn reads settled.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN evidence=$FAKE_OMP_EVIDENCE
@@ -3989,8 +4216,24 @@ turn() {
   rm -f "$run/fake-omp.streaming"
   echo '{"type":"agent_end"}'
 }
+notice() {
+  local acts ends i=0
+  acts=$(jq -r '.notice.acts // -1' "$plan") ends=$(jq -r '.notice.ends' "$plan")
+  : >"$run/fake-omp.streaming"
+  echo '{"type":"agent_start"}'
+  while [ "$i" -lt "$ends" ] && [ ! -e "$run/fake-omp.aborted" ]; do
+    [ "$i" != "$acts" ] || : >"$run/acts-made"
+    sleep 0.1
+    i=$((i + 1))
+  done
+  report 0
+  rm -f "$run/fake-omp.streaming"
+  echo '{"type":"agent_end"}'
+}
 (sleep 0.5 &&
-  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log") &
+  { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
+  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
+  if jq -e .notice "$plan" >/dev/null; then notice; fi) &
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
   case $(jq -r .type <<<"$line") in
@@ -4004,8 +4247,12 @@ while IFS= read -r line; do
     ;;
   get_state)
     streaming=false
-    [ ! -e "$run/fake-omp.streaming" ] || streaming=true
+    [ ! -e "$run/fake-omp.streaming" ] && [ ! -e "$run/hold" ] || streaming=true
     jq -cn --arg id "$id" --argjson s "$streaming" '{type: "response", id: $id, command: "get_state", success: true, data: {isStreaming: $s}}'
+    ;;
+  abort)
+    [ ! -e "$run/fake-omp.streaming" ] || : >"$run/fake-omp.aborted"
+    jq -cn --arg id "$id" '{type: "response", id: $id, command: "abort", success: true}'
     ;;
   esac
 done
@@ -4014,21 +4261,31 @@ done
 interface FakeOmpPlan {
   reports?: { running: boolean }[];
   turnSeconds?: number;
+  /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
+   * acts at, where it makes them, the tenth it ends at unless an abort ends it first, and whether
+   * the session reads as streaming until the act check takes the hold away (`held`). */
+  notice?: { acts?: number; ends: number; held?: boolean };
 }
 
 /** FAKE_OMP's own release, made by the first rpcRun: rig_omp holds each run's copy of FAKE_OMP to
  * bin/omp of this archive, at the archive's digest. */
 let fakeOmpRelease: FakeRelease | undefined;
 
-/** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, with rpc_poll at POLL
- * seconds. PANE's lines go after the run's own, and its bin goes first on the pane's PATH and on
- * the rig's. */
+/** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
+ * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command, each turn
+ * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds. PANE's lines go after the
+ * run's own, and its bin goes first on the pane's PATH and on the rig's. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
   starts: string[],
   pane: { bin?: string; lines?: string[] },
-  poll = 0.3
+  {
+    thens = [],
+    check,
+    bound = 30,
+    poll = 0.3,
+  }: { thens?: string[]; check?: string; bound?: number; poll?: number } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -4066,15 +4323,20 @@ function rpcRun(
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
     `rpc_poll=${poll} rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
+    ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
   ].join("\n");
-  const result = bash(script, [root, R, "30", ...files("start", starts), "--"], {
-    SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
-    SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
-    ...(pane.bin === undefined ? {} : { PATH: panePath }),
-  });
+  const result = bash(
+    script,
+    [root, R, String(bound), ...files("start", starts), "--", ...files("then", thens)],
+    {
+      SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
+      SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
+      ...(pane.bin === undefined ? {} : { PATH: panePath }),
+    }
+  );
   return {
     ...result,
     R,
@@ -4139,6 +4401,231 @@ describe("launch_rpc", () => {
     expect(evidence).toContain("/legion/v1/claims/activity");
   });
 
+  /** The commands launch_rpc sent run R's session, as rpc-sent.jsonl holds them, get_state's
+   * polls left out: each one's type, its epoch milliseconds and its message, where it has one. */
+  const sentOf = (R: string) =>
+    readFileSync(path.join(R, "rpc-sent.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { ms: number; sent: { type: string; message?: string } })
+      .filter((line) => line.sent.type !== "get_state")
+      .map((line) => ({ type: line.sent.type, ms: line.ms, message: line.sent.message }));
+  /** Run R's part-ended.txt: its epoch milliseconds (the second word of rpc_now's time) and what
+   * ended the part. */
+  const partEnded = (R: string) => {
+    const [, ms, ...why] = readFileSync(path.join(R, "part-ended.txt"), "utf8").trim().split(" ");
+    return { ms: Number(ms), why: why.join(" ") };
+  };
+  /** The epoch milliseconds of the first agent_end run R's session printed. */
+  const firstEnd = (R: string) =>
+    readFileSync(path.join(R, "rpc-events.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { ms: number; got: unknown })
+      .find((line) => (line.got as { type?: string } | null)?.type === "agent_end")?.ms;
+
+  // Catches: an owner's question sent before the planning part of its notice-started turn ended,
+  // or while that turn works on past the case's acts, so what it does after them reaches the plans
+  // scored; no abort once the acts are made, so the turn runs on; no record of how the part
+  // ended, or the wrong one; or a turn that ends with no acts made left without its question.
+  test("the question comes after the planning part: the abort and part-ended.txt before its prompt when the acts are made mid-turn, and the turn's end before it when they are not", () => {
+    const question = "The question.\n";
+    const check = 'test -e "$R/acts-made"';
+    const made = rpcRun(
+      "rpc-part-acts",
+      { notice: { acts: 5, ends: 100 } },
+      [],
+      {},
+      { thens: [question], check }
+    );
+    expect({ code: made.code, stderr: made.stderr, out: made.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    const [abort, prompt, ...rest] = sentOf(made.R);
+    expect({ abort: abort?.type, prompt: prompt?.type, message: prompt?.message, rest }).toEqual({
+      abort: "abort",
+      prompt: "prompt",
+      message: question,
+      rest: [],
+    });
+    const part = partEnded(made.R);
+    expect(part.why).toBe("each act of the case was made");
+    // part-ended.txt was written at the look that saw the acts, before the abort, which ended the
+    // notice turn long before its own end at 10 seconds; the question's prompt came once the
+    // session settled.
+    expect(existsSync(path.join(made.R, "fake-omp.aborted"))).toBe(true);
+    const order = [part.ms, abort?.ms, firstEnd(made.R), prompt?.ms].map((ms) => ms ?? Number.NaN);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+
+    const ended = rpcRun(
+      "rpc-part-ended",
+      { notice: { ends: 5 } },
+      [],
+      {},
+      {
+        thens: [question],
+        check,
+      }
+    );
+    expect({ code: ended.code, stderr: ended.stderr, out: ended.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    const sent = sentOf(ended.R);
+    expect(sent.map(({ type, message }) => ({ type, message }))).toEqual([
+      { type: "prompt", message: question },
+    ]);
+    const turnEnded = partEnded(ended.R);
+    expect(turnEnded.why).toBe("the turn ended");
+    const endMs = firstEnd(ended.R) ?? Number.NaN;
+    expect(endMs <= turnEnded.ms && turnEnded.ms <= (sent[0]?.ms ?? Number.NaN)).toBe(true);
+  });
+
+  // Catches: part-end.json written from another look than the one that ended the planning part:
+  // an earlier one, or, where the turn settled first, the last look made before it settled rather
+  // than one after, which would leave out what the turn wrote in its last poll; and a turn that
+  // made its acts and settled within one poll recorded as one whose turn ended. The check counts
+  // its looks and prints that count and whether the turn still ran (the fake's own mark). In the
+  // held runs the fake reads as streaming until the check takes its hold away, which the check
+  // does at the first look after the turn's agent_end and answers "not done" there: the session
+  // settles only after that look, so the look after it is the first after the turn settled, and
+  // there the acts, made in the turn's last tenths, read made, never sooner. The control, which
+  // fails both held runs every time: replace the final `if rpc_part_look` block, inside
+  // `if rpc_settled "$1"`, with `rpc_part_end 'the turn ended'`, leaving no final look.
+  test("part-end.json holds what the look that ended the planning part printed: the look that saw the acts made while the turn ran, or the first look once the turn settled, which reads acts made within its last poll as made", () => {
+    const counter = path.join(freshDir("rpc-part-mark-check"), "check.sh");
+    writeFileSync(
+      counter,
+      [
+        'looks=$(($(cat "$1/looks" 2>/dev/null || echo 0) + 1))',
+        'echo "$looks" >"$1/looks"',
+        'if [ -e "$1/hold" ]; then',
+        `  if grep -qF '{"type":"agent_end"}' "$1/rpc-events.jsonl"; then`,
+        '    rm "$1/hold"',
+        '    echo "look $looks, the hold taken away"',
+        "  else",
+        '    echo "look $looks, held"',
+        "  fi",
+        "  exit 1",
+        "fi",
+        'if [ -e "$1/fake-omp.streaming" ]; then turn=running; else turn=ended; fi',
+        'echo "look $looks, the turn $turn"',
+        'test -e "$1/acts-made"',
+        "",
+      ].join("\n")
+    );
+    const check = `bash ${JSON.stringify(counter)} "$R"`;
+    for (const [name, notice, why, turn, sent] of [
+      [
+        "rpc-part-mark-acts",
+        { acts: 5, ends: 100 },
+        "each act of the case was made",
+        "running",
+        ["abort"],
+      ],
+      ["rpc-part-mark-ended", { ends: 5, held: true }, "the turn ended", "ended", []],
+      [
+        "rpc-part-mark-acts-ended",
+        { acts: 2, ends: 5, held: true },
+        "each act of the case was made",
+        "ended",
+        [],
+      ],
+    ] as const) {
+      const ran = rpcRun(name, { notice }, [], {}, { check });
+      expect({ name, code: ran.code, stderr: ran.stderr, out: ran.out }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+        out: "exit=0\n",
+      });
+      const looks = readFileSync(path.join(ran.R, "looks"), "utf8").trim();
+      expect({
+        name,
+        why: partEnded(ran.R).why,
+        mark: readFileSync(path.join(ran.R, "part-end.json"), "utf8"),
+        sent: sentOf(ran.R).map(({ type }) => type),
+      }).toEqual({ name, why, mark: `look ${looks}, the turn ${turn}\n`, sent: [...sent] });
+    }
+  });
+
+  // Catches: where the planning part ended written only once the session settled after the
+  // abort, so a session that does not settle before its bound leaves no part-ended.txt and is
+  // scored on every write it made after its acts. The fake's hold, which this check never takes
+  // away, keeps the session streaming past the abort. The control: in rpc_part, the line
+  // `rpc_part_end 'each act of the case was made'` moved below `rpc_wait "$1" "$2"`, with the
+  // wait's failure returned before it.
+  test("the part's end is written at the look that saw the acts, before the abort's wait, so a run that then meets its bound keeps it", () => {
+    const check = path.join(freshDir("rpc-part-unsettled-check"), "check.sh");
+    writeFileSync(check, `echo '{"writes":7}'\ntest -e "$1/acts-made"\n`);
+    const ran = rpcRun(
+      "rpc-part-unsettled",
+      { notice: { acts: 3, ends: 100, held: true } },
+      [],
+      {},
+      { check: `bash ${JSON.stringify(check)} "$R"`, bound: 3 }
+    );
+    expect({
+      code: ran.code,
+      stderr: ran.stderr,
+      out: ran.out,
+      held: readFileSync(path.join(ran.R, "held.txt"), "utf8"),
+      sent: sentOf(ran.R).map(({ type }) => type),
+    }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=bound\n",
+      held: "the run did not end within 3 seconds: a turn running\n",
+      sent: ["abort"],
+    });
+    expect({
+      why: existsSync(path.join(ran.R, "part-ended.txt")) ? partEnded(ran.R).why : undefined,
+      end: existsSync(path.join(ran.R, "part-end.json"))
+        ? readFileSync(path.join(ran.R, "part-end.json"), "utf8")
+        : undefined,
+    }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
+  });
+
+  // Catches: a write of where the planning part ended that fails while the run goes on to the
+  // question and exit=0: with no part-ended.txt the scorer reads every write the owner made, its
+  // answer to the question among them, as the part's (run-files.ts partEndOf). The check makes a
+  // directory at the file's path, which fails that file's write, and answers "not done", so the
+  // part ends at the turn's end and nothing of the session is left running once the run fails.
+  // The controls, one for each row: in rpc.sh rpc_part_end, that file's `|| fail ...` taken off
+  // its write.
+  test("a write of the planning part's end that fails fails the run, naming the file, and sends no question", () => {
+    const check = path.join(freshDir("rpc-part-unwritten-check"), "check.sh");
+    writeFileSync(check, 'mkdir -p "$1"\nexit 1\n');
+    for (const [name, file] of [
+      ["rpc-part-unwritten-end", "part-end.json"],
+      ["rpc-part-unwritten-ended", "part-ended.txt"],
+    ] as const) {
+      const ran = rpcRun(
+        name,
+        { notice: { ends: 5 } },
+        [],
+        {},
+        { thens: ["The question.\n"], check: `bash ${JSON.stringify(check)} "$R/${file}"` }
+      );
+      expect({
+        file,
+        code: ran.code,
+        refusal: ran.stderr.trimEnd().split("\n").at(-1),
+        out: ran.out,
+        sent: sentOf(ran.R).map(({ type }) => type),
+      }).toEqual({
+        file,
+        code: 1,
+        refusal: `skill-scenarios: could not write ${path.join(ran.R, file)}`,
+        out: "",
+        sent: [],
+      });
+    }
+  });
+
   // Catches: a look at a run's end that waits out rpc_poll once the turn has ended, as launch_rpc's
   // sleep of rpc_poll between two looks did: a scored run sat up to 10 s past its last turn. The
   // frame loop wakes the look at each agent_end (rpc_rest), so the get_state that confirms the end
@@ -4146,7 +4633,7 @@ describe("launch_rpc", () => {
   // send it about 18 s after. rpc_end removes the wake FIFO, so a run's pack has none to leave out.
   test("a turn's agent_end wakes the look at the run's end at once, and rpc_poll only bounds it", () => {
     const poll = 20;
-    const run = rpcRun("rpc-wake", { turnSeconds: 2 }, ["Do the work.\n"], {}, poll);
+    const run = rpcRun("rpc-wake", { turnSeconds: 2 }, ["Do the work.\n"], {}, { poll });
     expect({
       code: run.code,
       out: run.out,

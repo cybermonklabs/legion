@@ -138,6 +138,7 @@ type startupLeases struct {
 	maintenanceSweep        duty.Leases
 	registryPrune           duty.Leases
 	embeddingProjectKeyFill duty.Leases
+	meaningVectorsFill      duty.Leases
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
 	checkStates             duty.Leases
@@ -150,6 +151,7 @@ type startupLeases struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
+	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals

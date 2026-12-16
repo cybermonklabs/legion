@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -158,13 +159,16 @@ type workflowRuntime struct {
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
 	catchUps   *catchUpPacing
-	// totalsClock is the clock of each read of an agent's totals before a fact (readTotals):
-	// plan.totalsClock, which run sets before any fact applies. nil, in a runtime a test builds by
-	// hand, is the wall clock.
+	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
+	// final totals (readTotals): plan.totalsClock, which run sets before any fact applies. nil, in
+	// a runtime a test builds by hand, is the wall clock.
 	totalsClock supervise.Clock
 	// totalsRead is overrides.totalsRead, a test's seam after each fact's reads (readTotals). nil
 	// runs nothing.
 	totalsRead func(agents []claim.Token, reads workflow.FactReads)
+	// finalsWaitBegan is overrides.finalsWaitBegan, a test's seam once a fact begins to wait for
+	// writes of final totals (awaitKept). nil runs nothing.
+	finalsWaitBegan func(agents []claim.Token)
 	// taskConfirmedApplied is overrides.taskConfirmedApplied, a test's seam after each
 	// confirmation of a task has been applied (taskConfirmed). nil runs nothing.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
@@ -222,6 +226,10 @@ type workflowRuntime struct {
 	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
 	// the timers.
 	controllerTicks <-chan time.Time
+	// keptSweepTicks is overrides.keptSweepTicks, the intake consumers' KeptSweepTicks (connect):
+	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
+	// production, is the pass's ticker.
+	keptSweepTicks <-chan time.Time
 	// idlePeriod is how long an issue pod must have had no turn in progress and no turn due
 	// before the daemon releases it (runtime.kubernetes.idle_release.idle_minutes); zero turns
 	// release off, as `idle_minutes: 0` and every runtime but Kubernetes do. idleStore is the
@@ -254,6 +262,10 @@ type workflowRuntime struct {
 	// admission pass.
 	lingerWake *lingerWake
 	rankWake   chan struct{}
+	// rankClock is the rank reader's clock (rankReadClock): the request stamp of each decision, and
+	// the waits for a retry and for a decision's expiry. nil means real; a test supplies a
+	// clocktest.Fake to choose when a wait ends.
+	rankClock legionclock.Clock
 	// owedPasses carries each owe and each committed pass admission reports (admit's pass rule,
 	// Admission.Apply) to the daemon's one timer for the owed admission pass (wakeForOwedPasses);
 	// openWorkflow registers it with the admission. owedRest is the floor of the rest that timer
@@ -977,6 +989,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
+	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
@@ -997,8 +1010,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// issue, which the API's routes and the outbox's status rows share (issueLocks).
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
-	w.engine = workflow.New(w.records, engineCfg, log)
-	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
+	var handlers []intake.Handler
+	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
@@ -1025,7 +1038,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
+	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
@@ -1538,27 +1551,36 @@ var errTotalsBound = errors.New("the read of an agent's calls ran out its bound"
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 
 // readTotals is the engine's read, before a fact's transaction, of the totals of each live launch
-// of agents (workflow.Config.ReadTotals). It reaches the supervisor through the outbox attach
-// stored, so a fact the boot applies before attach reads nothing.
+// of agents (workflow.Config.ReadTotals), and its wait for the writes of their final totals a
+// step's end reads (supervisor.finals). It reaches the supervisor through the outbox attach stored,
+// so a fact the boot applies before attach reads nothing.
 //
 // A claim the daemon does not supervise, or whose machine records no process, is skipped. A launch
 // with no connection fails at once. Every other launch is read on a goroutine of its own, and all
-// of them share one context. The read's clock (totalsClock) ends that context at streamDrainBound,
-// and the timer is stopped once every read has returned. So the whole fact waits at most that
-// bound, however many agents it reads.
+// of them share one context, while the fact waits for each write of its agents' final totals
+// already under way: a launch that ended before the fact. After the reads it waits for the write of
+// each launch whose read the shim refused because its harness exited, which the shim sends next
+// (shimwire.ModelTotalsExited), and, once the pump has taken every frame the stream read
+// (stream.Listener.Pass), for each write of a launch whose connection was gone or closed under the
+// read. Only the pump answers that mark, so before it runs (supervisor.pumping), as in the boot's
+// replay of terminal facts, the fact asks for none. The read's clock (totalsClock) ends that one
+// context at streamDrainBound, which bounds the reads and every wait, and the timer is stopped
+// once the fact goes on. So the whole fact waits at most that bound, however many agents it reads.
 //
 // A read answered by a launch other than the one the machine records is dropped. Each read that
 // gives no totals writes one line at once, with its reason and how long it waited on the read's
-// clock. Each answer is stamped with that clock's time. It answers the reads that gave totals.
-func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) workflow.FactReads {
+// clock, and so does each write of final totals the bound left under way (awaitKept). Each answer
+// is stamped with that clock's time. It answers the reads that gave totals (FactReads), and marks
+// in FactPendingFinals every launch whose final totals are still on the way: each write already
+// under way, each read the shim refused because its harness exited, and each gone launch the pump
+// passed. The step end awaits those marks.
+func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
-		return nil
+		return nil, nil
 	}
-	clock := w.totalsClock
-	if clock == nil {
-		clock = supervise.RealClock{}
-	}
+	sup := r.supervisor
+	clock := w.readClock()
 	started := clock.Now()
 	type launchRead struct {
 		token      claim.Token
@@ -1569,8 +1591,9 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		at         time.Time
 	}
 	var launches []*launchRead
+	var gone []claim.Token
 	for _, agent := range agents {
-		machine, ok := r.supervisor.supervisedMachine(agent)
+		machine, ok := sup.supervisedMachine(agent)
 		if !ok {
 			continue
 		}
@@ -1578,18 +1601,22 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		if view.Locator == nil {
 			continue
 		}
-		conn, ok := r.supervisor.deps.Conns.Conn(agent)
+		conn, ok := sup.deps.Conns.Conn(agent)
 		if !ok {
 			w.logNoTotals(agent, view.Generation, "no connection", clock.Now().Sub(started))
+			gone = append(gone, agent)
 			continue
 		}
 		launches = append(launches, &launchRead{token: agent, generation: view.Generation, conn: conn})
 	}
+	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
-	if len(launches) > 0 {
+	var pending workflow.FactPendingFinals
+	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
 		bounded, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
+		defer bound.Stop()
 		var read sync.WaitGroup
 		for _, launch := range launches {
 			read.Go(func() {
@@ -1597,23 +1624,105 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				launch.at = clock.Now()
 			})
 		}
+		w.awaitKept(bounded, under, clock, started)
 		read.Wait()
-		bound.Stop()
+		var follow []keptWrite
+		pending = workflow.FactPendingFinals{}
+		for _, write := range under {
+			pending[write.key] = true
+		}
 		for _, launch := range launches {
+			key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 			switch {
 			case launch.err != nil:
-				w.logNoTotals(launch.token, launch.generation, totalsFailure(launch.err), launch.at.Sub(started))
+				reason := totalsFailure(launch.err)
+				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
+				if finalsFollow(launch.err) {
+					if !pending[key] {
+						follow = append(follow, sup.finals.expect(key))
+					}
+					pending[key] = true
+				} else if reason == "no connection" {
+					gone = append(gone, launch.token)
+				}
 			case launch.totals.Generation != launch.generation:
 				w.logNoTotals(launch.token, launch.generation, "another launch answered", launch.at.Sub(started))
 			default:
-				reads[record.LaunchKey{Claim: launch.token, Generation: launch.generation}] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
+				reads[key] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
 			}
 		}
+		if len(gone) > 0 && sup.streamPassed != nil && sup.pumping.Load() {
+			select {
+			case <-sup.streamPassed():
+			case <-bounded.Done():
+			}
+			for _, write := range sup.finals.underWay(gone) {
+				if !pending[write.key] {
+					follow = append(follow, write)
+				}
+				pending[write.key] = true
+			}
+		}
+		if len(pending) == 0 {
+			pending = nil
+		}
+		w.awaitKept(bounded, follow, clock, started)
 	}
 	if w.totalsRead != nil {
 		w.totalsRead(agents, reads)
 	}
-	return reads
+	return reads, pending
+}
+
+// readClock is the clock of each read of an agent's totals and each wait for final totals:
+// totalsClock, or the wall clock in a runtime a test builds by hand.
+func (w *workflowRuntime) readClock() supervise.Clock {
+	if w.totalsClock == nil {
+		return supervise.RealClock{}
+	}
+	return w.totalsClock
+}
+
+// finalsFollow is whether err is a shim's refusal of a read because its harness exited, which the
+// shim follows with the launch's final totals (shimwire.ModelTotalsExited).
+func finalsFollow(err error) bool {
+	var refused *stream.RefusedError
+	return errors.As(err, &refused) && refused.Command == shimwire.TypeModelTotals && refused.Reason == shimwire.ModelTotalsExited
+}
+
+// finalsWaitLine is the message of the log line of a write of a launch's final totals that was
+// still under way, or not yet begun, when a fact's bound ended its wait for it.
+const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends may not know that launch's calls yet"
+
+// awaitKept waits for each of writes to end, or for ctx: a fact's one bound (readTotals). Where
+// ctx ends first it writes one line for each write still not ended, naming its
+// claim and generation and how long the fact had waited on clock since started. With writes to
+// wait for, it first runs the test's seam (finalsWaitBegan) with their claims.
+func (w *workflowRuntime) awaitKept(ctx context.Context, writes []keptWrite, clock supervise.Clock, started time.Time) {
+	if len(writes) == 0 {
+		return
+	}
+	if w.finalsWaitBegan != nil {
+		claims := make([]claim.Token, 0, len(writes))
+		for _, write := range writes {
+			claims = append(claims, write.key.Claim)
+		}
+		w.finalsWaitBegan(claims)
+	}
+	for i, write := range writes {
+		select {
+		case <-write.done:
+		case <-ctx.Done():
+			for _, left := range writes[i:] {
+				select {
+				case <-left.done:
+				default:
+					w.log.Warn(finalsWaitLine, "claim", string(left.key.Claim), "generation", left.key.Generation, "waited", clock.Now().Sub(started))
+				}
+			}
+			return
+		}
+	}
 }
 
 // totalsFailure is the reason a read of a launch's totals that failed with err gave none. A shim
@@ -1699,6 +1808,16 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		// it false.
 		TestingLeavesCI: false,
 	}
+}
+
+// composeWorkflow is the workflow engine over records from engineCfg, its admission from cfg on
+// the daemon's one clock (workflowAdmission), and the chain every fact applies through
+// (admit.Handlers): the composition openWorkflow boots with. The runtime rig of the kept-facts
+// tests composes its handlers with it too, so it runs the daemon's own chain.
+func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	engine := workflow.New(records, engineCfg, log)
+	admission := workflowAdmission(records, engine, cfg, clock, log)
+	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)
 }
 
 // workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it
@@ -1841,7 +1960,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
-		NakDelay: time.Second, Logger: w.log,
+		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
@@ -1877,25 +1996,30 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	return nil
 }
 
-// phaseHolds answers supervise's Deps.PhaseHolds from the issue record: a task carries the phase
-// and the run (generation) it was queued for, so once the issue is in another phase, or on another
-// run, a delivery still queued for that one is finished work and is dropped rather than sent. The
-// phase is compared, not the role that works it: one role runs several phases — the implementer
+// stepStands answers supervise's Deps.StepStands from the record, in one read-only transaction: a
+// task carries the phase and the run (generation) it was queued for, and it is still the work of
+// its claim while the claim runs an open run of the issue at that phase and run whose task is
+// neither held nor stopped (stepStandsIn, over record.Store.StepStands). Once that run ended — its
+// task moved to another step, or a stop ended it — or its task is held, or the issue is on another
+// run, a delivery still queued for it is finished work and is dropped rather than sent. The step
+// is read by the run, never by the issue's phase: one role runs several phases — the implementer
 // runs implementing and retro, and the role the project's `production_check` named at the open
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
-// not the work of the third. At the phase step the role is compared too: every role a deployment
-// defines runs as step, so a task written for the step of one role is not the work of the step of
-// another, whose phase reads the same (record.Issue.HoldsQueued). The run is compared because a
-// re-admission can restart the issue in the phase it stood in: an operator suspension keeps a
-// claim's queued task (supervise's settle), so without it the operator's resume would send the run
-// that is over's task into the new run, ahead of the new run's own. A task of no run (generation
-// 0) is held to its phase alone. A task that carries a phase entry (Delivery.Entry) is held to it
-// as well: one of an entry below the one its role's phases row stands at now is work a later entry
+// not the work of the third; two tasks of one plan stand at two phases at once, each of its own
+// run. The run is compared too, against the issue's, because a re-admission can restart the
+// issue in the phase it stood in: an operator suspension keeps a claim's queued task (supervise's
+// settle), so without it the operator's resume would send the run that is over's task into the
+// new run, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
+// A task that carries a phase entry (Delivery.Entry) is held to it as well: one of an entry below
+// the one its claim's run stands on now (record.Store.RunOfClaim, the run the claim runs or last ran
+// at the task's generation, as the outbox's start fence reads it, startEntry) is work a later entry
 // has superseded, so it is dropped, which closes the window between the outbox's start fence and
-// the delivery.
+// the delivery. Such a task, and one that names a plan task (Delivery.PlanTask), is dropped too
+// where the claim ran no run at that generation, or that run is of another task or role than the
+// task names.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
-// by hand through the API is not dropped for the phase its issue is in: the operator asked for
+// by hand through the API is not dropped for the step its issue stands at: the operator asked for
 // it, was answered 200, and dropping it would make the work silently not happen. An architect's
 // task belongs to no phase and names none for the same reason. This predicate is not the only
 // way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
@@ -1905,69 +2029,154 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
 // path rewrites it.
 //
+// The steps of a join stand at the phase of its first step, `testing` for tester+reviewer, so the
+// issue stays in it while a step that has reported waits for the other. So a task of the tester or
+// the reviewer is judged by the claim's own run too, never by the issue's phase: a task queued for
+// a step whose run has ended, one a provider error took back among them, holds no longer, since the
+// ladder would hand its agent the work it has reported. A start names no task (supervise's
+// startHolds, a delivery with no id), and is judged by the same read of its claim's run.
+//
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
-// issue key need not be an issue key at all. The comparison itself, and the choice of it for a
-// start that brings a role back and hands it nothing (supervise.Delivery.BringsBack), which is
-// held to its phase and run alone as the outbox's own read holds it (record.Issue.HoldsStart), is
-// record.DeliveryHolds, which a test that wires this answer without a daemon calls too.
-//
-// One task holds although its issue has left its phase: a task of the retro phase of run g while
-// the retro after the close of run g that was running at the close is open (record.RunRetro, its
-// Entry set), read with the issue in the same read. The close keeps that retro's turn and sends it
-// no task of its own (workflow's retroAtClose), so this task is the
-// retro's whole work: one the claim holds and no turn has taken yet, its claim booting after a
-// resume, queued behind a turn of the agent's own or in a send's backoff, and one a provider error
-// took back from the turn that had it, which goes again on the ladder. Dropped, it would leave the
-// retro to end at its bound with no rating; held, its turn's completion is the retro's report
-// (api's servedRetroRun, on the record's entry). A retro the close started instead (Entry 0) is
-// sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
-// handed the retro twice.
+// issue key need not be an issue key at all.
 //
 // A marked merger (supervise.Claim.SignOffMarked) is held to its work's entry too, read in the same
-// transaction (signOffEntryHolds): a task or a launch of merging it holds while the issue has moved
-// back out of merging and entered it again, signed off or not, is of no work its mark was written
-// for, so it is judged left at its admission and at the release of a parked launch.
-func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	var issue *record.Issue
-	var retro *record.RunRetro
-	var rows []record.PhaseRow
-	signOffHolds := true
+// transaction (signOffEntryHolds). A task or launch of an earlier entry no longer holds after
+// the task moves back out of merging and enters it again.
+func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	stands := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
 			return err
 		}
-		if d.Phase == phase.Retro && d.Generation > 0 && !record.DeliveryHolds(issue, c.Role, d) {
-			if retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation); err != nil {
+		generation := d.Generation
+		switch {
+		case generation == 0:
+			generation = issue.Generation
+		case generation != issue.Generation:
+			stands = false
+			return nil
+		}
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil {
+			return err
+		}
+		if !stands && d.ID == "" {
+			stands, err = reportedJoinedStartStands(ctx, tx, w.records, *issue, generation, c, d)
+		}
+		if err != nil || !stands {
+			return err
+		}
+		// A task of an entry its claim's run has left is dropped rather than sent, the rule the
+		// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
+		// fence reads it at (the outbox's start): only a task that carries an entry or a plan task and
+		// names a phase is held to it, against the run the claim runs or last ran at the generation,
+		// read as the fence reads it (startEntry, record.Store.RunOfClaim). It closes the window
+		// between that fence's read and the delivery: a move that raises the entry between them
+		// leaves the task dropped.
+		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
+			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
+			if err != nil {
 				return err
 			}
+			if !found || run.Ref.Generation() != generation ||
+				d.PlanTask != "" && run.Ref.Task().String() != d.PlanTask ||
+				d.Role != "" && run.Role != d.Role {
+				stands = false
+				return nil
+			}
+			if d.Entry > 0 {
+				stands = entryHolds(d.Entry, run.Entry.Entry)
+			}
 		}
-		if d.Entry > 0 && d.Phase != "" {
-			rows, err = w.records.Phases(ctx, tx, c.Issue)
-		}
-		if err == nil && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
-			signOffHolds, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
+		if stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
+			stands, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
 		}
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read %s for the phase of its task: %w", c.Issue, err)
+		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
-	if retro != nil && retro.Open() && retro.Entry > 0 {
-		return true, nil
-	}
-	if !record.DeliveryHolds(issue, c.Role, d) || !signOffHolds {
+	return stands, nil
+}
+
+// reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
+// task still stands at that join. It never admits a queued task: those must not repeat the report.
+func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	if c.Role != claim.RoleTester && c.Role != claim.RoleReviewer {
 		return false, nil
 	}
-	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
-	// fence judges a start of that entry by (entryHolds), under the same guard the fence reads it at
-	// (the outbox's start): only a task that carries an entry and names a phase is held to it, where
-	// the phases rows read above name the role's entry now. It closes the window between that fence's
-	// read and the delivery: a move that raises the entry between them leaves the task dropped.
-	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
+	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, generation, c.Token)
+	if err != nil || !found {
+		return false, err
+	}
+	if run.Mark != record.RunOpen || run.Role != c.Role || run.Ref.Kind() != record.PlaceStep ||
+		d.PlanTask != "" && d.PlanTask != run.Ref.Task().String() || d.Role != "" && d.Role != run.Role {
 		return false, nil
 	}
-	return true, nil
+	stored, err := records.Plan(ctx, tx, issue.Key, generation)
+	if err != nil || stored == nil {
+		return false, err
+	}
+	task, found := stored.TaskOf(run.Ref.Task().String())
+	if !found || task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep ||
+		!slices.Contains(task.JoinReported, run.Ref.Position()) {
+		return false, nil
+	}
+	steps := stored.Steps[task.Task]
+	lead := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Position == task.Place.Position })
+	if lead < 0 || lead+1 >= len(steps) || !steps[lead+1].Together {
+		return false, nil
+	}
+	end := lead + 1
+	for end+1 < len(steps) && steps[end+1].Together {
+		end++
+	}
+	if run.Ref.Position() < steps[lead].Position || run.Ref.Position() > steps[end].Position {
+		return false, nil
+	}
+	leadRole := claim.Role(steps[lead].Role)
+	leadRun, found, err := records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+	if err != nil {
+		return false, err
+	}
+	if found && leadRun.Ref.Generation() == generation &&
+		(leadRun.Mark == record.RunOpen || slices.Contains(task.JoinReported, task.Place.Position)) {
+		leadRole = leadRun.Role
+	}
+	at, ok := pods.RunPhase(record.PlaceStep, leadRole)
+	return ok && at == d.Phase, nil
+}
+
+// stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
+// for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
+// run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
+// the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
+// stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
+// (outbox's supervise).
+//
+// The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
+// its run open while the issue has left its phases, and decides a task of the retro phase on its
+// own: such a task stands where that retro was running at the close (its Entry set). The close
+// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose), so
+// this task is the retro's whole work: one the claim holds and no turn
+// has taken yet, its claim booting after a resume, queued behind a turn of the agent's own or in a
+// send's backoff, and one a provider error took back from the turn that had it, which goes again
+// on the ladder. Dropped, it would leave the retro to end at its bound with no rating; held, its
+// turn's completion is the retro's report (api's servedRetroRun, on the record's entry). A retro
+// the close or the move into merging opened instead (Entry 0) is sent its own task of no phase,
+// and a task of the retro phase does not stand, though that retro's run is open, so the agent is
+// not handed the retro twice.
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+	if at == phase.Retro {
+		retro, err := records.RunRetro(ctx, tx, issue, generation)
+		if err != nil {
+			return false, err
+		}
+		if retro != nil && retro.Open() {
+			return retro.Entry > 0, nil
+		}
+	}
+	return records.StepStands(ctx, tx, issue, generation, token, at)
 }
 
 // signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the
@@ -1975,12 +2184,11 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 // (supervise.Claim.SignOffMarkEntry). A move back out of merging and each later entry into it
 // leave it.
 func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {
-	rows, err := records.Phases(ctx, tx, issue.Key)
+	now, merger, err := roleEntryTx(ctx, tx, records, issue.Key, claim.RoleMerger)
 	if err != nil {
 		return false, err
 	}
-	merger := record.PhaseRowOf(rows, claim.RoleMerger)
-	return entry != 0 && merger.Entry == entry && merger.Given.Entry == entry && merger.Given.Generation == issue.Generation, nil
+	return entry != 0 && now == entry && merger.Entry.Given != "" && merger.Ref.Generation() == issue.Generation, nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
@@ -2002,7 +2210,7 @@ func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look superv
 // retroWakeHolds answers supervise's Deps.RetroWakeHolds from the record: whether the tree root
 // key, whose architect's claim holds the task of a retro's wake, still takes that wake
 // (workflow.RetroWakeStands, the rule the outbox's start of the wake is fenced on too), at this
-// daemon's clock. A root the record does not hold holds the task, as phaseHolds holds a task of an
+// daemon's clock. A root the record does not hold holds the task, as stepStands holds a task of an
 // issue it does not record.
 func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool, error) {
 	stands := true
@@ -2030,7 +2238,7 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 // retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
 // report or its bound ended has nothing left to ask either. A run of which the record holds no
 // retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
-// the record does not hold holds the task, as phaseHolds holds a task of an issue it does not
+// the record does not hold holds the task, as stepStands holds a task of an issue it does not
 // record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	open := true
@@ -2523,28 +2731,45 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// (listingAncestry); each listed issue's fact carries that chain, or that setter, to admission.
 	// The records are what say which arm a summary takes, and what keep judges a summary against,
 	// so they are read with that walk once for the whole listing, before any summary is judged.
+	//
+	// A listed issue's status write a caller asked for whose event the listing would pass over is
+	// applied first, as its event, from Dispatch's event log (catchUpListedOwnWrites): the listing
+	// names no actor, so in that event's place it would make the request a person's. The records
+	// are read after it, so they hold what it applied. An issue whose log that read cannot decode,
+	// whose log page the Dispatch client cannot read, or whose read Dispatch answers with a 5xx is
+	// left out of admission's decision with an ERROR line naming it, and the listing goes on; a write
+	// the catch-up leaves pending (a RetryLater) is logged at Info and left out the same way, and
+	// every other failure of the catch-up fails the listing.
+	held, err := w.catchUpListedOwnWrites(ctx, issues)
+	if err != nil {
+		return nil, nil, err
+	}
 	var records map[string]*record.Issue
 	var walk ancestry
-	var err error
 	if keep != nil || len(issues) > 0 {
 		if records, walk, err = w.listingAncestry(ctx, issues); err != nil {
 			return nil, nil, err
 		}
 	}
+	// Every kept summary is in scope, an issue left out of admission's decision below too: scope
+	// feeds the copy of Dispatch's issues, the claims the boot releases, and the boot refill's check
+	// of which keys the listing holds.
 	scope := make([]dispatch.IssueSummary, 0, len(issues))
-	listed := make([]intake.DispatchIssue, 0, len(issues))
+	for _, summary := range issues {
+		if keep == nil || keep(records, summary) {
+			scope = append(scope, summary)
+		}
+	}
+	decides, err := w.personsMoveDecide(ctx, records, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	listed := make([]intake.DispatchIssue, 0, len(scope))
 	// leftOut is each recorded issue this listing leaves out of admission on a failed read of the
 	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
 	// once the listing commits.
 	leftOut := map[string]listedWriteOwed{}
-	for _, summary := range issues {
-		if keep != nil && !keep(records, summary) {
-			continue
-		}
-		// Every kept summary is in scope, an issue left out of admission's decision below too:
-		// scope feeds the copy of Dispatch's issues, the claims the boot releases, and the boot
-		// refill's check of which keys the listing holds.
-		scope = append(scope, summary)
+	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
@@ -2582,12 +2807,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// from the status change it shows, where listedWrite reads one. A person's proven move
 			// carries that change's sequence (intake.DispatchIssue.StatusMoveSeq), so it bypasses the
 			// edit test when it returns to the last observed Dispatch status only while the record
-			// has not applied that change when the fact applies (workflow's statusMoved).
+			// has not applied that change when the fact applies (workflow's statusMoved). It names
+			// that person too (intake.DispatchIssue.PersonActor), as the change's own event would, so
+			// a request it makes keeps who asked, and a done or a backlog it shows is that person's.
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the retry after the boot;
 			// every other failed read fails the listing (listedWriteLeftOut says which is which).
 			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact)
+				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
 				if w.listedWriteLeftOut(summary.Key, err) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
@@ -2598,7 +2825,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if change != nil {
 					fact.DaemonActor = change.DaemonActor
 					if change.Actor.Person() {
-						fact.StatusMoveSeq = change.Seq
+						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}
 					if change.WriteID != "" {
 						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
@@ -2724,8 +2951,15 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		if !boot {
 			reconcile = w.admission.Recover
 		}
-		var err error
-		if refused, err = reconcile(ctx, tx, listed, target, position); err != nil {
+		// A write the catch-up still left pending, one whose writer has not had Dispatch's answer
+		// yet or whose issue's event log the catch-up could not read, keeps its issue out of
+		// admission's decision: the listing's actorless view must not stand in for the event that
+		// says who asked, which applies when it arrives.
+		decided, err := w.outsidePendingOwnWrites(ctx, tx, listed, held)
+		if err != nil {
+			return err
+		}
+		if refused, err = reconcile(ctx, tx, decided, target, position); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
@@ -2826,9 +3060,9 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-// ensureReviewObjects fills an issue workspace's shared object store with a tmux reviewer launch's
-// two commits through the outbox (outbox.ensureReviewObjects), which orders it with every other
-// provision of the shared clone, as ensureWorkspace does.
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux review role's
+// launch's two commits through the outbox (outbox.ensureReviewObjects), which orders it with every
+// other provision of the shared clone, as ensureWorkspace does.
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
 		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)
@@ -2992,7 +3226,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
-	w.outbox.openPullRequestsOn, w.outbox.heardSpelling = w.openPullRequestsOn, w.heardSpelling
+	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts = w.alerts
@@ -3002,6 +3236,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.engine = w.engine
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()
+		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
 	w.outboxWake.Store(w.outbox)
@@ -3022,19 +3257,17 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 // openRuns is, for each of issues that holds one, the run of a step that started and has not
 // ended whose start wrote the latest moment, read in one read-only transaction: what the silence
 // sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error) {
-	open := make(map[string]record.IssueStepRun, len(issues))
+func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
+	open := make(map[string]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		runs, err := w.records.StepRuns(ctx, tx, issues)
+		runs, err := w.records.OpenRuns(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
 		for _, run := range runs {
-			if run.Run != record.RunOpen {
-				continue
-			}
-			if kept, ok := open[run.Issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[run.Issue] = run
+			issue := run.Ref.Issue()
+			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
+				open[issue] = run
 			}
 		}
 		return nil
@@ -3125,15 +3358,8 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 		return
 	}
 	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
-	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, record.IssueStanding(issue, standing), claims)
-	})
-	// The cancel and the arm of a role's backstop read the claim that works its step in Go, since
-	// the backstop each acts on is OwnsBackstop's one rule over that worker, and the store cannot
-	// import record either, so the daemon hands in the same reader the daemon's own arm uses
-	// (store.WorkerClaimReader, record.ReadWorkerClaim).
-	w.idleStore.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
-		return record.ReadWorkerClaim(ctx, w.records, tx, project, issue, role)
+	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, w.records, tx, issue, generation, standing, claims)
 	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
@@ -3251,17 +3477,42 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // that owns its issue's current phase and that the daemon or its own exit suspended. The fact
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
-// the boot's other stages are done and before the fact is applied, and a boot that retries reads
-// again.
+// the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
+// retries reads again.
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
-	source, eventID := w.bootFact(bootID)
-	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
-		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
+}
+
+// applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
+// review kept for it holds back (intake.KeptReviewHold: the review's read failed, or a review was
+// still kept after the last of the recorder's attempts) does not hold back the boot: the fact is
+// applied again at once without that pull request's read (intake.BootWithout), which leaves it
+// unrecorded with
+// its facts kept, its link read queued by the boot. Each run leaves out one more read, so the boot
+// applies at most once more than it has reads.
+func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
+	source, eventID := w.bootFact(fact.Boot)
+	for {
+		_, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...)
+		if err == nil {
+			break
+		}
+		var held *intake.KeptReviewHold
+		without, left := fact, false
+		if errors.As(err, &held) {
+			without, left = intake.BootWithout(fact, held)
+		}
+		if !left {
+			return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+		}
+		w.log.Warn("legion daemon's boot leaves out a pull request a kept review holds back; it stays unrecorded with its facts kept, and its link read is queued",
+			"source", source, "event_id", eventID, "repo", held.PullRequest.Repo, "number", held.PullRequest.Number, "error", err)
+		fact = without
 	}
 	if fact.Links != nil {
-		// The pull requests the boot read are recorded now, and the decoder's index holds their links
-		// (linksTaken), so each takes the head branch and the repository GitHub showed.
+		// The pull requests whose reads the boot applied are recorded now, and the decoder's index
+		// holds their links (linksTaken), so each takes the head branch and the repository GitHub
+		// showed. One the boot left out takes them from the link read that records it.
 		for _, read := range fact.Links.Reads {
 			if read.Branch != "" {
 				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)
@@ -4256,9 +4507,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	// the notice's walk starts at the child's parent (record.NoticeStartsAtParent), so the
 	// architect above the child hears it, which is who can narrow that child's work.
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	// Only the controller's notice names the claim, and only where it is not the role's own token
-	// (record.Notice.Claim, intake.NamedClaim): the claim is the key of admission's check for a
-	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue (record.WorkerClaim).
+	// The controller's notice is keyed by this claim, not by another agent of its role.
 	told := record.ControllerNotice(notice)
 	told.Claim = intake.NamedClaim(c)
 	go func() {

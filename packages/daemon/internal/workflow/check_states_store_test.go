@@ -52,8 +52,8 @@ const heldLine = "workflow: a check state is held"
 func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo,
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo,
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"}, phase.Testing)
 	var logged bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
 	at := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -100,9 +100,9 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 
 	seedArchitectClaim(t, pool, "LEGION-208")
 	var agents []claim.Token
-	engine.cfg.ReadTotals = func(_ context.Context, tokens []claim.Token) FactReads {
+	engine.cfg.ReadTotals = func(_ context.Context, tokens []claim.Token) (FactReads, FactPendingFinals) {
 		agents = append(agents, tokens...)
-		return nil
+		return nil, nil
 	}
 	engine.ReadFact(t.Context(), pool, firstFact)
 	if len(agents) != 0 {
@@ -260,7 +260,7 @@ func TestAStateEventEndsNoStepOnAReadMadeForAnother(t *testing.T) {
 				r.complete(headOne, 2)
 			}
 			assertPhase(t, r.pool, phase.Testing)
-			r.engine.cfg.ReadTotals = func(context.Context, []claim.Token) FactReads { return nil }
+			r.engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
 			between := &betweenReadAndWrite{t: t, pool: r.pool}
 			if tc.move != nil {
 				between.move = func() { tc.move(r) }
@@ -308,13 +308,14 @@ func TestAnUnrecordedIssuesStateEventsAreHeldAndMoveTheLaterCompletionWithNoRead
 		t.Fatalf("the events of unrecorded LEGION-208 left the set %v, states %+v and serial 1 %t; want [k1 k2], both yes, and the serial held", held.Checks, held.States, reachedOne)
 	}
 
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
-		Title: "root", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
+		Title: "root", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "test-complete", intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Summary: "Every check passes.",
 		Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(2)),
 	}, engine, admissionStub{})
 	if err != nil || result.Refusal != nil {

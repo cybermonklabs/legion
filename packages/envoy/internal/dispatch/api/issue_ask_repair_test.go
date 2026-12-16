@@ -409,8 +409,11 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 // A closed issue with no issue.closed event has no closer to name: the repair logs it and leaves
 // its asks open, writing nothing.
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
+	t.Parallel()
 	f := newRepairFixture(t)
+	// The repair runs on the fixture's Deps (repairNow), so it writes its lines to this logger.
+	logs, logger := serverLog()
+	f.deps.Logger = logger
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closed with no event", "Context\n")
 	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
 	// The creation's settlement is done before the close: one still running at the close would
@@ -420,7 +423,6 @@ func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	closeWithoutWithdrawing(t, f, issue.Key, nil, time.Now().Add(-time.Hour))
 	rows := askRowTexts(t, f.database, ask)
 	events := eventCount(t, f.database, issue.Key)
-	logs := captureLogs(t)
 
 	if repair := repairNow(t, f); repair.Changed() {
 		t.Fatalf("repair = %+v, want nothing changed", repair)

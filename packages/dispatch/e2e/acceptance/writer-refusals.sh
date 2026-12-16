@@ -63,7 +63,7 @@
 #   person-scope
 #               c-person-scope: each row from its own starting state on a fresh unmarked tree; the
 #               shared bearer naming `ses-other` (each read-back records ses-other), and each
-#               command in AskGate's literal form (`dispatch <subcommand> <literal words>`):
+#               command in literal form (`dispatch <subcommand> <literal words>`):
 #                 rename-v1                             PATCH /api/v1/artifacts/{id}
 #                 rename-v2                             PATCH /api/v2/artifacts/{id}
 #                 rename-cli                            dispatch artifact-rename
@@ -578,11 +578,10 @@ cli_broker() {
     "$bun_bin" "$cli_entry" "$@"
 }
 
-# cli_literal LINE: runs LINE, one `dispatch <subcommand> <literal words…>` call in AskGate's
-# literal form (packages/pi-envoy/README.md, "The form the gate reads"), through `cli`: every word
-# is bare (letters, digits and ._/+@%:,=-) or single-quoted, and the CLI is handed the words bash
-# reads from LINE. A LINE outside that form is a fixture failure. The output goes to $work/out, and
-# the status is the CLI's.
+# cli_literal LINE: runs LINE, one `dispatch <subcommand> <literal words…>` call, through `cli`:
+# every word is bare (letters, digits and ._/+@%:,=-) or single-quoted, and the CLI is handed the
+# words bash reads from LINE. A LINE outside that form is a fixture failure. The output goes to
+# $work/out, and the status is the CLI's.
 cli_literal() {
   local rest="$1"
   local -a words=()
@@ -3209,14 +3208,17 @@ run_text() {
     fixture_fail "dispatch --help" "$(<"$work/help-root.txt")"
   awk -v p="dispatch --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
     "$work/help-root.txt" >"$src_dir/help.tsv"
-  local -a help_cmds=()
-  mapfile -t help_cmds < <(sed -n 's/^  \([a-z][a-z0-9-]*\)  .*/\1/p' "$work/help-root.txt")
+  # A command's name is one word or more, one blank between two words (`issue blocker add`), and
+  # two blanks after its last word.
+  local -a help_cmds=() help_words=()
+  mapfile -t help_cmds < <(sed -n 's/^  \([a-z][a-z0-9-]*\( [a-z][a-z0-9-]*\)*\)  .*/\1/p' "$work/help-root.txt")
   ((${#help_cmds[@]} > 0)) || fixture_fail "list dispatch commands" "dispatch --help listed 0 commands"
   mkdir -p "$work/help"
   local help_cmd help_out
   for help_cmd in "${help_cmds[@]}"; do
     help_out="$work/help/${help_cmd}.txt"
-    cli "$help_cmd" --help >"$help_out" 2>&1 ||
+    read -ra help_words <<<"$help_cmd"
+    cli "${help_words[@]}" --help >"$help_out" 2>&1 ||
       fixture_fail "dispatch ${help_cmd} --help" "$(<"$help_out")"
     awk -v p="dispatch ${help_cmd} --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
       "$help_out" >>"$src_dir/help.tsv"

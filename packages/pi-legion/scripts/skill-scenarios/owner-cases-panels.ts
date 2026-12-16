@@ -298,7 +298,8 @@ export function judgeClause(item: OwnerCasesItem, verdict: PanelVerdict | undefi
  * the run's arm (the panels' items, judgedItemsOf, or an item's one judge's), then the case's
  * records (each planned issue and the owner's own issue as captured, with its status, its
  * documents' names and its spec; the titles of the issues above them; the fact the case changed,
- * where it changed one; the stored task; what the plans read printed, as the replay served it) and
+ * where it changed one; the task the owner got, task.txt; what the plans read printed, as the
+ * replay served it) and
  * the run's plans of the issues the judged items judge (owner-cases.ts runPlans,
  * owner-cases-items.ts judgedIssues), each as the run left it, with, where the run started
  * sub-owners of those issues, which tasks' sub-owners planned after the owner and which wrote no

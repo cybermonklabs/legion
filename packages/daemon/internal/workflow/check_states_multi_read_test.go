@@ -45,7 +45,7 @@ func TestAStateEventReadsEveryCompletedTestingTask(t *testing.T) {
 				HandoffCommit: headTwo, HandoffRecord: "test-b", HandoffVersion: 1, StatesSerial: new(int64(1))})
 			engine := returnEngine()
 			reads := 0
-			engine.cfg.ReadTotals = func(_ context.Context, _ []claim.Token) FactReads { reads++; return nil }
+			engine.cfg.ReadTotals = func(_ context.Context, _ []claim.Token) (FactReads, FactPendingFinals) { reads++; return nil, nil }
 			fact := intake.DispatchCheckState{Key: root.Key, Serial: 1, Repo: statesRepo, Head: headTwo,
 				Check: "k1", State: "yes", Checks: []string{"k1"}}
 			read := engine.ReadFact(t.Context(), pool, fact)

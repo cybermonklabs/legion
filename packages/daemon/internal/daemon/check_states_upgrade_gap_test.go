@@ -195,10 +195,10 @@ func TestBootHoldsAnAcknowledgedStateOfAnUnrecordedIssue(t *testing.T) {
 	}
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		issue := acmeIssue(key, phase.Testing, workflow.PhaseStatus(phase.Testing))
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "test-claim"}); err != nil {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: projectTokens(t, "acme")(key, claim.RoleTester)}); err != nil {
 			return err
 		}
 		return openAt(ctx, tx, records, key, 71, statesHeadTwo)

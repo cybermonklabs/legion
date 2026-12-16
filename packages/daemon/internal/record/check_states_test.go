@@ -228,7 +228,7 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 		}
 		return seq
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, issue, issue.Phase) })
 	if got := cursor(); got != 0 {
 		t.Fatalf("the cursor of an issue never read = %d, want 0", got)
 	}
@@ -283,7 +283,7 @@ func TestTheCheckStatesCursorOfAnIssueWithNoRowIsKept(t *testing.T) {
 	if got := cursor(); got != 30 {
 		t.Fatalf("the cursor of an issue with no row after a raise to 12 = %d, want 30: it is never lowered", got)
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, writeIssue(ctx, tx, records, issue)) })
 	if got := cursor(); got != 30 {
 		t.Fatalf("the cursor once the store records the issue = %d, want 30, the one raised before its row", got)
 	}

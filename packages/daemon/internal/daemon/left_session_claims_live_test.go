@@ -665,7 +665,9 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[string]any, string, bool) {
 	t := r.t
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, r.d.base+"/legion/v1/issues/"+url.PathEscape(key)+"/record", nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, r.d.base+"/legion/v1/issues/"+url.PathEscape(key)+"/record", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,10 +28,8 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/look-names-its-check.sh")
 	proof.cfg.ReviewRoundCap = 3
-	root := liveCLICheckout(t)
-	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 1,
-		config.Project{ProductionCheck: claim.RoleTester})
-	l := &ownerStepsClientLive{ownerStepsRig: rig, root: root}
+	l := newOwnerStepsClientLive(t, proof, 1, config.Project{ProductionCheck: claim.RoleTester})
+	root := l.root
 	binary := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages/daemon")
@@ -43,7 +41,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		t.Helper()
 		command := exec.Command(binary, "state", "--json")
 		command.Dir = home
-		command.Env = append(os.Environ(), "HOME="+home, "LEGION_DAEMON_URL="+rig.d.base)
+		command.Env = append(os.Environ(), "HOME="+home, "LEGION_DAEMON_URL="+l.d.base)
 		out, err := command.CombinedOutput()
 		if err != nil {
 			t.Fatalf("legion state --json: %v\n%s", err, out)
@@ -52,16 +50,28 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		if err := json.Unmarshal(out, &got); err != nil {
 			t.Fatalf("decode legion state --json: %v\n%s", err, out)
 		}
-		issue, ok := got.Issues[rig.key]
+		issue, ok := got.Issues[l.key]
 		if !ok {
-			t.Fatalf("legion state --json enumerates no issue %s", rig.key)
+			t.Fatalf("legion state --json enumerates no issue %s", l.key)
 		}
 		return issue
 	}
 	l.givePlan("implementer", "tester")
 	l.openGate(phase.Implementing)
-	l.walkSteps([]string{"implementer", "tester"})
+	l.implement()
 	tester := l.worker(claim.RoleTester)
+	tester.take()
+	// The check state at the head the tester tested, which the store holds before its completion
+	// as Dispatch's event of the tester's result puts it there, moves the issue on.
+	testedAs(t, l.st.Pool(), l.key, l.headOf(l.key), true)
+	passed := l.client(root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds"}, l.report(tester))
+	if !passed.OK {
+		t.Fatalf("the tester's phase completion %s, want it taken", passed)
+	}
+	tester.endTurn()
+	l.waitPhase(phase.Merging)
+	l.retro()
+	l.merge()
 	opened, lookID := l.lookOpens(tester)
 	l.check("state-lists-the-open-check", func() {
 		got := state()
@@ -73,7 +83,6 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.check("control-client-look-unnamed", func() {
 		// Without check_opened_at the plugin prepares the tester's phase completion.
 		report := l.report(tester)
-		report["commit"] = stepRecordsHead
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked"}, report)
 		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)
@@ -88,7 +97,6 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		// The same report with the verdict pass is a phase completion that carries a verdict. The
 		// tool refuses it with VERDICT_NOT_TAKEN, and look 1 stays open.
 		report := l.report(tester)
-		report["commit"] = stepRecordsHead
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
 		if outcome.OK || !strings.HasPrefix(outcome.Message, "VERDICT_NOT_TAKEN") {
 			t.Fatalf("unnamed report with the verdict pass: the client %s, want VERDICT_NOT_TAKEN", outcome)

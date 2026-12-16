@@ -28,7 +28,9 @@
         "program_not_named",
         "no_deploy",
         "deploy_not_merged",
-        "no_result_from_deploy"
+        "no_result_from_deploy",
+        "no_pull_request_on_branches",
+        "not_yet_due"
       ],
       "type": "string"
     },

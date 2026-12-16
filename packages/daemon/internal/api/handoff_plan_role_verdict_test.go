@@ -23,7 +23,6 @@ import (
 func seedProberStep(t *testing.T, h *harness) {
 	t.Helper()
 	const key = "LEGION-208"
-	seedIssueAt(t, h, key, phase.Step)
 	ctx, records := context.Background(), record.NewStore()
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)}
@@ -40,10 +39,12 @@ func seedProberStep(t *testing.T, h *harness) {
 			Type: plan.TypeTesting, Prompt: "# Prober\n\nProbe the change."}}); err != nil {
 			return err
 		}
-		return records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		return nil
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	seedIssueAt(t, h, key, phase.Step)
+	seedEntry(t, h, key, "prober", 1)
 }
 
 // A role the issue's plan defines reports its step as a role of the deployment does, by the role's
@@ -60,6 +61,7 @@ func TestARoleOfThePlanReportsItsStepWithAVerdict(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		seedProberStep(t, h)
 		prober := newLiveClaim(t, h, "LEGION-208", "prober")
+		takeTask(t, h, prober.token, "outbox:prober", "Probe the change.", 1, 1)
 		completion(t, h.complete(HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "every probe holds", Verdict: "pass", Commit: "bbccdd"}))
 		assertIssuePhase(t, h, phase.Retro)
 	})
@@ -67,6 +69,7 @@ func TestARoleOfThePlanReportsItsStepWithAVerdict(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		seedProberStep(t, h)
 		prober := newLiveClaim(t, h, "LEGION-208", "prober")
+		takeTask(t, h, prober.token, "outbox:prober", "Probe the change.", 1, 1)
 		refused(t, h.complete(HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "every probe holds", Commit: "bbccdd"}),
 			http.StatusBadRequest, "STEP_VERDICT_REQUIRED")
 		assertIssuePhase(t, h, phase.Step)

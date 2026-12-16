@@ -32,3 +32,8 @@ The helper fails, naming both sides, when a binary:
 The stamp does not hash a changed tree, so an edit made after the build to a tree that was already changed goes unseen.
 Inline-build callers run the helper right after their build.
 The prebuilt-input modes of [`claude-backend-tmux.sh`](../claude-backend-tmux.md#prebuilt-public-inputs) supplement that stamp with the arm's effective tree and recorded output digests; ordinary callers keep the original interface.
+
+Under git, the stamp and the helper both read `git status --porcelain`, which lists an untracked file that git does not ignore.
+An untracked file that another process has in the checkout when `go build` reads the status, and has removed before the helper runs, makes the stamp say modified while the tree is clean, so the helper refuses the binary.
+CI runs several targets outside the sandbox in one checkout at once, so none of them may write such a file there, even for a moment.
+A tool's scratch file goes outside the checkout, as Vite's bundled config goes in a directory of its own under the system's temporary directory (`patches/vite@5.4.21.patch`).

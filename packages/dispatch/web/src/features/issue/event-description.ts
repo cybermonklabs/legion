@@ -17,6 +17,7 @@ import {
 import { capabilityLabel } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 
@@ -145,7 +146,7 @@ export function pullRequestCloseLine(
   const label = pullRequest.replace(/[()[\]\\*_`~&<>!]/gu, "\\$&");
   return [
     `${verb} pull request `,
-    { prose: `[${label}](${url})`, source: undefined, tree: undefined },
+    { prose: `[${label}](${url})`, source: undefined, taskComments: WHOLE_TEXT, tree: undefined },
     `: ${reason}`,
   ];
 }
@@ -229,6 +230,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Thread read";
     case "decision.kept":
       return "Kept a decision";
+    case "github_repository.invalidated":
+      return "GitHub snippet authority invalidated";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
     case "references.published":

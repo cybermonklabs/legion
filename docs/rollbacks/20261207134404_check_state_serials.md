@@ -14,9 +14,11 @@ With `TestingLeavesCI` off, as this daemon wires it, a CI check whose job is not
 At a former head that check does not pass, since Dispatch reconciles CI only at the current head; the task names the check and both heads.
 When every check passes, the task moves to its next step, `reviewing` in the default steps.
 When the checks no longer hold the move and any check does not pass, the task goes back and names each such check.
+A tester may name the implementation inputs that failed (`failed_tasks`), which the daemon keeps on the tester's row beside its return step.
+When the check states decide, the tester's attestation passes every input on a pass, and on a fail fails the named inputs, or every input where it named none.
 
 **Every daemon of one database moves to this release, and back from it, together.**
-Migration `20261207134405_phase_verdict_gone` rewrites every project's queued phase-finished step notices from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets DisallowUnknownFields and has no `step_verdict` field), and its ways back drop `phases.states_serial` and `phases.return_to`, which this release reads for every project.
+Migration `20261207134405_phase_verdict_gone` rewrites every project's queued phase-finished step notices from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets DisallowUnknownFields and has no `step_verdict` field), and its ways back drop `phases.states_serial`, `phases.return_to` and `phases.failed_tasks`, which this release reads for every project.
 So this is not a rolling upgrade: stop every daemon of the database before the migration, and start the earlier release only after the full set of ways back has run.
 
 **Deploy a Dispatch that publishes check states first, then the daemon.**
@@ -29,13 +31,14 @@ If the rest reads but its state word is unknown, the daemon neither applies the 
 Catch-up retries the event at each boot, so deploy a daemon that reads a new state word before the Dispatch that publishes it.
 
 **Stop every daemon of the database and run the three transactions below, newest first, before starting the earlier image.**
-The way back of `20261207134406_phase_return_to` drops the tester's stored return step and deletes the migration's row so the roll-forward can apply it again.
-After the roll-forward a completed tester that lost its named return step goes back on failure to the first implementation step before it.
+The way back of `20261207134406_phase_return_to` drops the tester's stored return step and failed inputs and deletes the migration's row so the roll-forward can apply it again.
+After the roll-forward a completed tester that lost its named return step goes back on failure to the first implementation step before it, and its failure fails every input of its attestation.
 
 ```sh
 psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 alter table phases drop column if exists return_to;
+alter table phases drop column if exists failed_tasks;
 delete from schema_version where version = 20261207134406;
 commit;
 SQL
@@ -76,7 +79,12 @@ SQL
 Run the way back of `20261207134404_check_state_serials` last.
 It drops `check_state_serials` and `check_state_cursors`, deletes every queued `testing_head_read` row of `outbox`, which the earlier daemon does not decode, and deletes the migration's row; the roll-forward creates both tables empty and resets the catch-up cursor again.
 A rollback that also drops the check states and their cursor runs the ways back of `20261207134403_check_states_seq` and `20261207134402_check_states` after these three, newest first.
-This release, which holds `20261207134404_check_state_serials`, `20261207134405_phase_verdict_gone` and `20261207134406_phase_return_to`, reaches main after the release of those two and after that of `20261208143936_step_commits`, despite its lower stamps, so a rollback that also runs the ways back of either release runs these three before them, as this order already puts them before those two; they drop `check_state_serials`, `check_state_cursors`, `phases.return_to` and `phases.states_serial`, rewrite only the `verdict` and handoff columns of tester rows of `phases` and the keys `head`, `waits_for`, `waiting`, `failing`, `step_verdict` and `verdict` of queued `notice` rows of `outbox`, delete the queued `testing_head_read` rows of `outbox`, and delete their own version rows, and touch no column, table or outbox key of the step-commits release.
+This release holds `20261207134404_check_state_serials`, `20261207134405_phase_verdict_gone` and `20261207134406_phase_return_to`.
+It reaches main after every migration main held at its merge, up to `20261215015540_kept_review_hold`, despite its lower stamps, so a database applies these three after all of those.
+So a rollback that also runs the ways back of an earlier release, such as that of `20261208143936_step_commits` or the two check-state migrations above, runs these three first.
+They drop `check_state_serials`, `check_state_cursors`, `phases.return_to`, `phases.failed_tasks` and `phases.states_serial`.
+They rewrite only the `verdict` and handoff columns of tester rows of `phases` and the keys `head`, `waits_for`, `waiting`, `failing`, `step_verdict` and `verdict` of queued `notice` rows of `outbox`.
+They delete the queued `testing_head_read` rows of `outbox` and their own version rows, and touch no column, table or outbox key of the step-commits release.
 
 ```sh
 psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'

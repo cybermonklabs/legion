@@ -33,7 +33,7 @@ func TestARestartOfTheTesterLeavesNoCompletionTheStatesDecideOn(t *testing.T) {
 	}
 	// The restarted tester writes its own record, as a phase's completion always names a new one.
 	completed, err := intake.ApplyFact(context.Background(), r.pool, "api", "test-restarted", intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: r.tester, Summary: "Every check passes.",
 		Commit: headOne, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: new(int64(2)),
 	}, r.engine, admissionStub{})
 	if err != nil || completed.Refusal != nil {

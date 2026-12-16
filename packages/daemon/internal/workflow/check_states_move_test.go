@@ -347,7 +347,7 @@ func TestATesterRowMissingItsHeadOrSerialMovesNothing(t *testing.T) {
 				}
 			}
 			completion := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester,
-				Claim: "test-claim", Summary: "Every check passes.", Commit: tc.head, HandoffRecord: "test-1",
+				Claim: r.tester, Summary: "Every check passes.", Commit: tc.head, HandoffRecord: "test-1",
 				HandoffVersion: 1, StatesSerial: tc.serial}
 			apply(completion)
 			stays("the incomplete completion")
@@ -481,7 +481,7 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 					engine := stepEngine(nil)
 					engine.cfg.TestingLeavesCI = tc.leaveCI
 					if walk.plan == nil {
-						stepRoot(t, pool, phase.Implementing)
+						seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 					} else {
 						root := stepRoot(t, pool, phase.Admitted)
 						seedStepsPlan(t, pool, root.Key, root.Generation, walk.plan...)

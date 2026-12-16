@@ -83,7 +83,7 @@ func TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied(t *testing
 	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": log}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
+		return seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
 	})
 	held := &heldApplication{pool: pool, issue: "ACME-1", head: statesHeadOne, per: 2}
 	w.handlers = append([]intake.Handler{held}, w.handlers...)
@@ -136,7 +136,7 @@ func TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost(t *testing.T) {
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
+		return seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
 	})
 	for _, statement := range []string{
 		`create sequence slow_cursor_once`,
@@ -355,7 +355,7 @@ func newStalledPagesRig(t *testing.T) *stalledPagesRig {
 	r.log.board.show(issue.Key, issue.Status)
 	r.log.board.sequence(issue.Key, "U", issue.LastDispatchSeq)
 	seedCatchUp(t, r.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, AdmittedAt: time.Now().UTC()}); err != nil {

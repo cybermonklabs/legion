@@ -992,7 +992,8 @@ With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 It defaults to an empty list, which leaves the window off even if the worker runs.
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
-`mergeBotGroupSizes` gives each print-mode repository its fixed maximum group size N.
+`mergeBotGroupSizes` gives each print, stage or land repository its fixed maximum group size N.
+`mergeBotCI` selects how the merge bot starts CI, and is unset by default.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1371,17 +1372,29 @@ An empty map is the default: the component omits the variable and no repository 
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
-`mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off` or `print`: in `print` Dispatch records, at each pass of the merge window that judges the repository, the group of ready pull requests the bot would build, and how each pull-request head that leaves the merge queue ended, and writes nothing to GitHub.
+`mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
+Stage also builds, pushes and reads staging groups; land also posts tested-tree checks.
+Land starts CI for a different final tree and follows its result: in staging CI mode through `ci.yaml`'s intent dispatch; in dispatch CI mode stage dispatches CI for the staging ref, and land dispatches the same way on the merge-group ref.
 The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and every repository's bot is off.
-Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a mode other than `off` or `print`, and the map with `clusterOnly`.
-Print mode is for cybermonklabs/legion alone: a deployment names that repository `print` and leaves every other repository off.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
+Production stays in off or print mode until the owner's cutover approval.
+`DISPATCH_MERGE_BOT_RETRY_RECORD` has no separate component input and remains unset, so flaky-test retries stay off. The generated server configuration reference describes its activation and refusals.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
-Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647; the component refuses any other entry and the map with `clusterOnly`.
-Every repository in print mode needs N: cybermonklabs/legion uses 4.
-With no repository in print mode, an empty map is allowed and renders no variable.
+Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647.
+Stage and land repositories require N at most 64, matching the staging worker.
+The component refuses any other entry and the map with `clusterOnly`.
+Every repository in print, stage or land mode needs N: cybermonklabs/legion uses 4.
+With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
+
+`mergeBotCI` is `staging` or `dispatch`, rendered as `DISPATCH_MERGE_BOT_CI`.
+Staging reads the run that a staging ref's push starts; dispatch starts `ci.yaml` by `workflow_dispatch` with `merge-bot-staging: true` and the staging base as `migration-base`, on each staging ref and on a final merge group whose tree no staging tested, and judges that run's `ci-ok (dispatch)`.
+Unset is the default: the component omits the variable and Dispatch uses staging.
+The component refuses any other value, without echoing it, and the input with `clusterOnly`.
+
+The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and tested-tree checks.
 
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
@@ -2163,6 +2176,16 @@ Setting the App also starts Dispatch's webhook redelivery sweep, which needs the
 bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
 exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
 
+`githubLinkClientSecretName` and `githubLinkClientSecretKey` (plain, optional, set together with the App configured) name an existing Kubernetes Secret and its key in the component's namespace.
+The key holds the GitHub App's existing OAuth client secret, which the account link's code exchange and refresh send to GitHub.
+An external sync such as GKE SecretSync creates that Secret; the component never reads the value, creates the Secret or copies it into Pulumi config, outputs or state.
+The app's container receives `DISPATCH_GITHUB_LINK_CLIENT_SECRET` as a `secretKeyRef` and `DISPATCH_GITHUB_LINK_CALLBACK_URL` as `<DISPATCH_SERVER_URL>/auth/github/callback`, using the same canonical origin as the `url` output.
+Register that one callback in the GitHub App, even when Dispatch serves several origins.
+The consumer orders the component after its SecretSync with `DependsOn`; the pod starts once the Secret exists.
+Unset, neither variable renders and existing pod templates stay unchanged.
+There is no `githubWebOrigin` input: Dispatch uses GitHub's own web origin by default.
+Without the client secret, Dispatch refuses a link start with `503 GITHUB_LINK_UNCONFIGURED` rather than sending a browser to GitHub.
+
 `verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
 rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
 CI reconcile pass, which the App's key runs, records a `tester` or `architect` check run only from
@@ -2304,7 +2327,10 @@ inputs or with an entry Dispatch would refuse, an
 others (each missing input named), an `appId` that is not digits or is outside 1 to
 9223372036854775807 (Dispatch reads it as an int64), an
 `appPrivateKeySecretName` that is not a DNS subdomain, an `appPrivateKeySecretKey` that is no
-Secret's key (as `seedSecretKey`'s rule above), a `verdictAppId` without the App, blank, or not a
+Secret's key (as `seedSecretKey`'s rule above), a `githubLinkClientSecretName` or
+`githubLinkClientSecretKey` set without the other or without `appClientId`, a
+`githubLinkClientSecretName` that is not a DNS subdomain, a `githubLinkClientSecretKey` that is no
+Secret's key, a `verdictAppId` without the App, blank, or not a
 GitHub App id (a whole number above 0 with no leading zero),
 a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
@@ -5156,7 +5182,18 @@ Legion stall notice, whose sender waits the seconds and sends it again, at most 
 
 A counted message costs one when the listener stores it, may have stored it (any answer after an
 earlier forward of the same role send, or a `503` after the listener sent the message to the
-stream and the write's acknowledgement did not arrive in time) or reports a wake for it. A role
+stream and no acknowledgement came: the write's did not arrive in time, or the connection's loss
+took it and no resend answered) or reports a wake for it. When the connection's loss takes a
+publish's acknowledgement, the bus sends the publish again under the same `Nats-Msg-Id` once the
+connection is back, within the request's budget, so the stream keeps one copy. A write under an
+expected sequence and a write with no `Nats-Msg-Id` are sent once and answer the loss. Under a
+held lock, or on the session consumers' client, whose callers all hold one, the caller sends the
+publish again itself once the connection is back; a send there that went to a connection the
+client had already replaced sent nothing, and is made at once on the current connection when it is
+up, or answers the loss, unsent, when it is down. `/v1/messages/send` and `/v1/messages/publish`
+answer that `503` with `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same
+event-naming key answers the stored copy with `duplicate: true` and costs nothing if the first send
+landed. Otherwise it stores the first copy and costs one. A role
 send's `504` costs one whether or not a forward went out, also when the window ended before the
 first forward. The listener does not tell a `504` that forwarded nothing from one whose forward
 the stream may hold. A refusal before any store or wake report, such as a `400`, `403`, `413` or
@@ -5164,8 +5201,9 @@ a `503` before the listener sent anything (one while it waits for NATS to reconn
 nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer, a
 repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
 made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
-A `duplicate` that answers the listener's own second send, made after its connection to NATS
-closed under the first, costs one, since the first may have stored the message. A role send's
+A `duplicate` that answers the listener's own second send, the bus's resend after the connection's
+loss took the first send's answer or a publish made again after an unanswered send was refused as
+still in process, costs one, since the first may have stored the message. A role send's
 echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
 message is. The listener's own two settings are on the documentation site's
@@ -7097,27 +7135,20 @@ go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
 go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
-scripts/quoted-path-control.sh                  # the quoted gcp fixtures' head-only proof
 ```
 
 The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered shell scripts
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
 
-`scripts/quoted-path-control.sh` checks shell-word quoting in `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go`.
-It uses three TMPDIR paths: one with a space, one with a single quote, and one with a question mark.
-The script compiles `./gcp` once under `-race` (`go test -c -race`), then runs the three forcing samples in parallel through `go tool test2json` from `gcp/`.
-Each path has one head sample that runs the same 12 named tests one after another, with GOTMPDIR unset.
-Each test runs in its own process with `-test.run` anchored to its name, `-test.timeout=90s`, `-test.count=1` and `-test.v`.
-The 90 s is set from envoy-infra-build CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
-The shell helpers reserve the last 30 s of each process's deadline to report failures, so each test has its own work cutoff about 60 s after its process starts.
-Every named test must pass exactly once; skips, missing or duplicate results, unrelated tests and package failures fail the script.
-The script copies `scripts/quoted-path-control.jq` into its record before the samples start and uses that frozen reader on each test's native event stream alone, with a one-element test list.
-Each forcing must pass all 12 runs, for 36 passing runs in total.
-The script needs `go`, `jq` and `sha256sum`.
-Its record keeps each test's native events, command, stderr, exit status and reading under `samples/<forcing>-head/<test>.{jsonl,command,stderr,exit,reading}`.
-The record also holds `expected.tsv` (every forcing and test must pass), `statuses.tsv` (each run's status and verdict), `reader.jq` (the frozen reader), `frozen.sha256`, `build.stdout`, `build.stderr`, `seconds` (measured wall time) and `verdict`.
-The script checks the source and frozen hashes after the last run.
+`gcp`'s `TestTheScriptFixturesWriteEachTemporaryPathAsOneShellWord` (`gcp/quoted_paths_test.go`)
+runs the script tests of `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go` again, as its
+subtests, with `GOTMPDIR` and `TMPDIR` at a directory whose name holds a space, then one whose
+name holds a single quote, then one whose name holds a question mark. A path under a test's
+`t.TempDir` that one of those tests writes into shell text without quoting it fails the test
+there; under a plain `TMPDIR` a quoted path and an unquoted one read the same. A new script test
+whose fixture writes such a path goes into that test's list, or, for a test inside the package,
+into `ScriptTests` in `gcp/export_test.go`.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
@@ -7127,7 +7158,7 @@ The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
-CI runs the unit and `natslive` tests and that proof in
+CI runs the unit and `natslive` tests in
 `.github/workflows/ci-job-envoy-infra-go.yaml` at the repository root, and the `pulumilive` tests
 in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
 

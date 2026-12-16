@@ -90,10 +90,11 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 			CheckRuns: []record.AttemptRun{}, Base: "main"}); err != nil {
 			return err
 		}
-		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim", Entry: 1})
+		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim"})
 	}); err != nil {
 		t.Fatalf("record the tester's phase: %v", err)
 	}
+	seedEntryRun(t, pool, key, claim.RoleTester, record.RunEntry{Entry: 1}, time.Time{})
 	publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester)))
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: head,
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,

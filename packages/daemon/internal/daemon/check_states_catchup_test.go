@@ -141,12 +141,19 @@ func openAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string
 }
 
 // testerCompletes applies the tester's completion of key's testing at head, its test record
-// naming serial, through the rig's handlers, as the API route applies it.
+// naming serial, through the rig's handlers, as the API route applies it, under the claim the
+// seeded run of the tester's step names (seedCheckStateIssue).
 func testerCompletes(t *testing.T, w *workflowRuntime, key, head string, serial int64) {
 	t.Helper()
 	applyFact(t, w.pool, "api", "test-complete:"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester,
-		Claim: "test-claim", Summary: "tested", Commit: head, HandoffRecord: "test-" + key, HandoffVersion: 1, StatesSerial: new(serial)},
+		Claim: projectTokens(t, "acme")(key, claim.RoleTester), Summary: "tested", Commit: head, HandoffRecord: "test-" + key, HandoffVersion: 1, StatesSerial: new(serial)},
 		w.handlers...)
+}
+
+// seedCheckStateIssue writes the issue and the task/run rows that put it at its requested phase.
+func seedCheckStateIssue(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue) error {
+	_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+	return err
 }
 
 // textRows is every row query answers over pool, each as the text of its one column.
@@ -243,11 +250,11 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 		return issue
 	}
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, stands("ACME-3", phase.Done)); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, stands("ACME-3", phase.Done)); err != nil {
 			return err
 		}
 		for index, issue := range []record.Issue{stands("ACME-1", phase.Testing), stands("ACME-2", phase.Planning)} {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := seedCheckStateIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 			if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
@@ -325,7 +332,7 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	// serial 2.
 	d.stop()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-2", phase.Testing, "in_progress")); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-2", phase.Testing, "in_progress")); err != nil {
 			return err
 		}
 		return openAt(ctx, tx, records, "ACME-2", 71, statesHeadTwo)
@@ -362,7 +369,7 @@ func TestATestingMoveReadsTheStatesOfAnIssueTheWorkflowRecordedAfterThem(t *test
 		issue.DispatchStatus = issue.Status
 		board.show(key, issue.Status)
 		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := seedCheckStateIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
@@ -418,7 +425,7 @@ func TestATestingMoveReadsTheStatesOfAnIssueTheWorkflowRecordedAfterThem(t *test
 	// serial, as the daemon's API applies it.
 	completes := func(key, head string, serial int64) {
 		t.Helper()
-		applied("api", "test-complete:"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: "test-claim",
+		applied("api", "test-complete:"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: projectTokens(t, "acme")(key, claim.RoleTester),
 			Summary: "tested", Commit: head, HandoffRecord: "test-" + key, HandoffVersion: 1, StatesSerial: new(serial)})
 	}
 
@@ -490,7 +497,7 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
+		return seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
 	})
 	healthy := w.handlers
 	w.handlers = append([]intake.Handler{failingState{serial: 2}}, healthy...)
@@ -537,10 +544,10 @@ func TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing(t *testing.T) {
 				logs: map[string][]json.RawMessage{"ACME-2": {passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1")}}}
 			pool, w := checkStatesRig(t, client)
 			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-				if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
+				if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
 					return err
 				}
-				return records.PutIssue(ctx, tx, acmeIssue("ACME-2", phase.Implementing, "in_progress"))
+				return seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-2", phase.Implementing, "in_progress"))
 			})
 			if err := w.catchUpCheckStates(context.Background()); err != nil {
 				t.Fatalf("the catch-up with an issue Dispatch refuses = %v, want the issue passed over", err)
@@ -575,7 +582,7 @@ func TestTheBootReadsNoLogOfAnIssueWhoseCursorReachedItsLastSequence(t *testing.
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, key := range []string{"ACME-1", "ACME-2"} {
-			if err := records.PutIssue(ctx, tx, acmeIssue(key, phase.Implementing, "in_progress")); err != nil {
+			if err := seedCheckStateIssue(ctx, tx, records, acmeIssue(key, phase.Implementing, "in_progress")); err != nil {
 				return err
 			}
 			if err := records.SetCheckStatesSeq(ctx, tx, key, 30); err != nil {
@@ -613,7 +620,7 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
 			return err
 		}
 		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
@@ -723,7 +730,7 @@ func TestTheFirstBootAfterTheUpgradeHoldsTheSerialsAnEarlierBootRead(t *testing.
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
 			return err
 		}
 		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
@@ -789,7 +796,7 @@ func TestTheBootHoldsAStateOfACICaseThisReleaseDoesNotKnow(t *testing.T) {
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
 			return err
 		}
 		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
@@ -844,7 +851,7 @@ func TestTheCheckStatesCatchUpReadsAStateWordItDoesNotKnowAgainAtEachBoot(t *tes
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
 			return err
 		}
 		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)

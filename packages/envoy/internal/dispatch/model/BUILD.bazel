@@ -23,6 +23,7 @@ go_test(
         "actor_proven_test.go",
         "anchor_test.go",
         "approval_wire_test.go",
+        "block_attribute_wire_test.go",
         "canonical_login_test.go",
         "check_state_payload_test.go",
         "command_line_test.go",
@@ -35,6 +36,7 @@ go_test(
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
     ],
     embed = [":model"],
+    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/contracts"],
 )
 

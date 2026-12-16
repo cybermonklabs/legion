@@ -94,9 +94,9 @@ func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	since := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress",
-		Rank: "U", Awaiting: &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 3, At: since}}})
+		Rank: "U", Awaiting: &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 3, At: since}}}, phase.AwaitingPerson)
 
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "close",
 		intake.CloseRoot{Issue: "LEGION-1", Reason: "the person answered: close this"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
@@ -146,7 +146,7 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 				seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
 			}
 			tc.issue.Project, tc.issue.Title, tc.issue.Generation, tc.issue.Rank = "LEGION", tc.issue.Key, 1, "V"
-			seedIssue(t, pool, tc.issue)
+			seedAt(t, pool, tc.issue, tc.issue.Phase)
 			result, err := intake.ApplyFact(context.Background(), pool, "api", "close", intake.CloseRoot{Issue: tc.issue.Key, Reason: "moot"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Code != tc.code {
 				t.Fatalf("close = %+v, %v; want refused %s", result.Refusal, err, tc.code)
@@ -177,8 +177,8 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
-				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, tc.stands)
 			seedTreeLifecycle(t, pool, "LEGION-1")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := func(id string, fact intake.Fact) intake.Result {
@@ -221,9 +221,9 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 	}
 }
 
-// Every phase change is one journal line once its fact commits: the issue, its tree, the phases it
-// moved between, the trigger, and the status it now holds. Here the design gate is off, so the
-// architect's registration opens it and the admitted root moves to planning.
+// Every phase change is one journal line once its fact commits, naming the issue, tree, phases,
+// trigger and resulting status. Here the design gate is off, so the architect's registration
+// opens it and the admitted root moves to planning.
 func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -242,8 +242,13 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 			got = append(got, line[strings.Index(line, "msg="):])
 		}
 	}
-	if want := `msg="workflow: phase changed" issue=LEGION-1 tree=LEGION-1 from=admitted to=planning trigger=gate_opened status=in_progress`; fmt.Sprint(got) != "["+want+"]" {
-		t.Fatalf("phase lines %q, want %q", got, want)
+	if len(got) != 1 {
+		t.Fatalf("phase lines %q, want one, of the move from admitted to planning", got)
+	}
+	for _, attr := range []string{" issue=LEGION-1 ", " tree=LEGION-1 ", " from=admitted ", " to=planning ", " trigger=gate_opened ", " status=in_progress "} {
+		if !strings.Contains(got[0]+" ", attr) {
+			t.Fatalf("the phase line %q, want it to carry %q", got[0], strings.TrimSpace(attr))
+		}
 	}
 }
 
@@ -267,8 +272,8 @@ func TestATakenCloseDropsTheSetBackItsRouteQueued(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
-				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, tc.stands)
 			seedTreeLifecycle(t, pool, "LEGION-1")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

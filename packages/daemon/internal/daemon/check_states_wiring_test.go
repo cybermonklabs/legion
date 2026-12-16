@@ -53,7 +53,7 @@ func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 			engine := workflow.New(record.NewStore(), engineCfg, quietLogger())
 			w.engine, w.handlers = engine, []intake.Handler{engine}
 			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-				if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+				if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
 					return err
 				}
 				return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)

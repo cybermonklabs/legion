@@ -68,26 +68,29 @@ func inCI(state intake.DispatchCheckState, ciCase string) intake.DispatchCheckSt
 	return state
 }
 
-// statesRig is LEGION-208 at a phase, with its pull request #42 open at headOne and the tester's
-// claim on its row, and the engine every fact of the test applies through, which logs as JSON into
-// logged (lines).
+// statesRig is LEGION-208 standing at a phase (seedAt), with its pull request #42 open at headOne
+// and the tester's claim on its row, the claim of the tester's step (wakeTokenOf), and the engine
+// every fact of the test applies through, which logs as JSON into logged (lines).
 type statesRig struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
 	engine *Engine
 	logged *bytes.Buffer
+	tester claim.Token
 }
 
 func newStatesRig(t *testing.T, at phase.Phase) *statesRig {
 	t.Helper()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
-		Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
+		Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"}, at)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
 	logged := &bytes.Buffer{}
-	return &statesRig{t: t, pool: pool, engine: testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged: logged}
+	return &statesRig{t: t, pool: pool, engine: testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged: logged,
+		tester: tester}
 }
 
 // lines is each line of the engine's log whose message is msg, in the order written, with its
@@ -145,7 +148,7 @@ func (r *statesRig) states(head string, serial int64, states ...intake.DispatchC
 func (r *statesRig) complete(head string, serial int64) {
 	r.t.Helper()
 	result, err := intake.ApplyFact(context.Background(), r.pool, "api", fmt.Sprintf("test-%s-%d", head, serial), intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: r.tester, Summary: "Every check passes.",
 		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(serial),
 	}, r.engine, admissionStub{})
 	if err != nil || result.Refusal != nil {

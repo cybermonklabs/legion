@@ -78,6 +78,25 @@ BASE_FILES = {
     'web/words.ts': '''\
         export const words = ["a", "bc"];
         ''',
+    'calc/steps_test.go': '''\
+        package calc
+
+        import "testing"
+
+        type walk struct{ n int }
+
+        func (w *walk) step(name string, run func()) { run() }
+
+        func (w *walk) first() { w.n++ }
+
+        func TestWalksItsSteps(t *testing.T) {
+        	w := &walk{}
+        	w.step("first", w.first)
+        	if w.n != 1 {
+        		t.Fatal("first")
+        	}
+        }
+        ''',
     'calc/rounds_test.go': '''\
         package calc
 
@@ -329,6 +348,25 @@ HEAD_FILES = {
         echo "== calc-live"
         go test -tags e2e -count=1 -run '^TestCalcLive$' ./calc && echo "ok calc-live"
         ''',
+    'calc/steps_test.go': '''\
+        package calc
+
+        import "testing"
+
+        type walk struct{ n int }
+
+        func (w *walk) step(name string, run func()) { run() }
+
+        func (w *walk) first() { w.n += 1 }
+
+        func TestWalksItsSteps(t *testing.T) {
+        	w := &walk{}
+        	w.step("first", w.first)
+        	if w.n != 1 {
+        		t.Fatal("first")
+        	}
+        }
+        ''',
     'calc/rounds_test.go': '''\
         package calc
 
@@ -474,6 +512,7 @@ go calc ^TestRoundsStep$ calc/rounds_test.go
 bun web ^doubles$ web/sum.test.ts
 go calc ^TestSeeded$ calc/seeded_test.go calc/calctest/calctest.go calc/calctest/seed.json
 go calc ^TestRoundsTwice$ calc/rounds_test.go
+go calc ^TestWalksItsSteps$ calc/steps_test.go
 '''
 
 
@@ -610,7 +649,7 @@ class CensusTest(unittest.TestCase):
     def assertNotMissing(self, text):
         # A census that listed nothing would leave out every test; only a run that counted the
         # tests it read says a test was left out.
-        self.assertIn('census: 13 tests', self.all.stdout, self.all.stderr)
+        self.assertIn('census: 14 tests', self.all.stdout, self.all.stderr)
         self.assertFalse(any(text in line for line in self.missing()),
                          f'{text!r} listed:\n{self.all.stdout}\n{self.all.stderr}')
 
@@ -660,7 +699,7 @@ class CensusTest(unittest.TestCase):
         # Control B: a helper no test calls changed (unusedHelper, unusedTwice), a helper a test
         # calls did not (rounds.peek), and the production module a test imports changed
         # (web/math.ts's half). None of them lists a test.
-        self.assertIn('census: 13 tests', self.all.stdout, self.all.stderr)
+        self.assertIn('census: 14 tests', self.all.stdout, self.all.stderr)
         self.assertNotMissing('TestRoundsPeek')
         self.assertNotMissing('"halves"')
         self.assertNotIn('unused', self.all.stdout)
@@ -673,6 +712,10 @@ class CensusTest(unittest.TestCase):
         # rounds.peek gains only a comment, and TestRoundsPeek calls it.
         self.assertNotMissing('TestRoundsPeek')
         self.assertNotIn('peek', self.all.stdout)
+
+    def test_a_test_that_passes_a_changed_method_of_its_file_as_a_value_is_listed(self):
+        # TestWalksItsSteps hands walk.first to walk.step uncalled; walk.first changed.
+        self.assertMissing('go calc TestWalksItsSteps (calc/steps_test.go:11, changed through walk.first)')
 
     def test_a_helper_of_another_file_is_information_and_needs_no_line(self):
         self.assertNotMissing('"sizes a word"')
@@ -696,28 +739,28 @@ class CensusTest(unittest.TestCase):
         run = self.fixture.rows(listing)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('; 1 by case 1; 0 case-1 records refused', run.stdout)
-        self.assertIn('CASE 1 line 14: go calc TestRoundsStep (calc/rounds_test.go:13, changed through rounds.step)',
+        self.assertIn('CASE 1 line 15: go calc TestRoundsStep (calc/rounds_test.go:13, changed through rounds.step)',
                       run.stdout)
 
     def test_a_case_one_record_of_a_test_whose_own_text_changes_is_refused(self):
         listing = without(FULL_LIST, '^TestAddChanged$') + '# case 1: go calc TestAddChanged\n'
         run = self.fixture.rows(listing)
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        self.assertIn('CASE 1 REFUSED line 14: go calc TestAddChanged (calc/calc_test.go:', run.stdout)
+        self.assertIn('CASE 1 REFUSED line 15: go calc TestAddChanged (calc/calc_test.go:', run.stdout)
         self.assertIn('its own text changes', run.stdout)
 
     def test_a_case_one_record_beside_a_line_or_of_no_test_is_refused(self):
         listing = FULL_LIST + '# case 1: go calc TestRoundsStep\n# case 1: go calc TestNothing\n'
         run = self.fixture.rows(listing)
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        self.assertIn('CASE 1 REFUSED line 15: go calc TestRoundsStep', run.stdout)
+        self.assertIn('CASE 1 REFUSED line 16: go calc TestRoundsStep', run.stdout)
         self.assertIn('line 11 runs it as well', run.stdout)
-        self.assertIn('CASE 1 STALE line 16: go calc TestNothing', run.stdout)
+        self.assertIn('CASE 1 STALE line 17: go calc TestNothing', run.stdout)
 
     def test_each_line_copies_the_test_files_its_build_at_the_base_needs(self):
         run = self.fixture.copies(FULL_LIST)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn('census: 6 go lines read against', run.stdout)
+        self.assertIn('census: 7 go lines read against', run.stdout)
         self.assertIn('; 0 do not copy each test file they need', run.stdout)
 
     def test_a_line_that_leaves_out_a_test_helper_it_needs_fails_naming_it(self):
@@ -743,17 +786,17 @@ class CensusTest(unittest.TestCase):
         listing = FULL_LIST + 'go calc ^TestUsesShared$ calc/uses_shared_test.go\n'
         run = self.fixture.copies(listing)
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        self.assertIn('COPY line 15: go calc ^TestUsesShared$ -- needs calc/shared_test.go '
+        self.assertIn('COPY line 16: go calc ^TestUsesShared$ -- needs calc/shared_test.go '
                       '(shared: the base holds it otherwise)', run.stdout)
 
     def test_the_census_counts_each_test_it_lists(self):
-        self.assertEqual(len(self.missing()), 13, self.all.stdout)
-        self.assertIn('census: 13 tests', self.all.stdout)
+        self.assertEqual(len(self.missing()), 14, self.all.stdout)
+        self.assertIn('census: 14 tests', self.all.stdout)
 
     def test_a_row_for_each_test_passes(self):
         run = self.fixture.rows(FULL_LIST)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn('census: 13 tests', run.stdout)
+        self.assertIn('census: 14 tests', run.stdout)
         self.assertIn('0 without a row', run.stdout)
 
     def test_a_row_naming_a_file_the_head_lacks_fails_naming_it(self):

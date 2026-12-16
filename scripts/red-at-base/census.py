@@ -14,8 +14,9 @@ rows. The census reads each test of the diff from base to head:
   - each Go test function (func TestXxx(t *testing.T)) of a package directory that holds a test
     file the diff adds, changes or removes; a test is one of the diff where head's package holds a
     test of its name and base's package holds none, or one whose body's tokens differ (a change of
-    comments or blank lines alone is no change), or one that calls a function or method of its
-    own file whose body the diff changes or adds there, directly or through others of that file;
+    comments or blank lines alone is no change), or one that calls, or hands on as a value, a
+    function or method of its own file whose body the diff changes or adds there, directly or
+    through others of that file;
   - each case of a Bun test file the diff adds or changes, by the name bun test -t matches: each
     enclosing describe's name and its own, with a blank between them, each row of a test.each table
     and each pass of a for ... of loop over a literal array named on its own; a case is one of the
@@ -66,7 +67,9 @@ Go file names in a "//ci:reads <path>" line that the base lacks or holds otherwi
 production code is the base's to lack: that is what the line's BUILD-FAILED reads. It prints
 "COPY line <n>: go <dir> <regex> -- needs <file> (<name>: <why>)" and a count. Exit 0 when each go
 line copies each file it needs, 1 when one does not or the list holds no go line (UNKNOWN), and 2
-when it refuses its arguments.
+when it refuses its arguments. It reads one direction only: what a copied file uses, not what a
+copied file no longer declares, which a file of the base that the line leaves alone may still
+use. A base build that fails on such a name needs the base's caller copied from head as well.
 
 causes. For each BUILD-FAILED line of a run's stdout, it reads what the build errors name and
 says whether the change's production code is what the base lacks:

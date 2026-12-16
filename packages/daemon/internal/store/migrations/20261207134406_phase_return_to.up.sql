@@ -1,13 +1,14 @@
 -- 20261207134406_phase_return_to.up.sql — the step a tester's completion names for its task to
--- return to, kept with the completion until Dispatch's check states decide the testing step.
+-- return to, and the implementation inputs it names as failed, kept with the completion until
+-- Dispatch's check states decide the testing step.
 --
 -- Every daemon of one database moves to this release, and back from it, together. Migration
 -- 20261207134405_phase_verdict_gone rewrites every project's queued phase-finished step notices
 -- from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets
 -- DisallowUnknownFields and has no `step_verdict` field), and its ways back drop
--- `phases.states_serial` and `phases.return_to`, which this release reads for every project. So
--- this is not a rolling upgrade: stop every daemon of the database before the migration, and start
--- the earlier release only after the full set of ways back has run.
+-- `phases.states_serial`, `phases.return_to` and `phases.failed_tasks`, which this release reads
+-- for every project. So this is not a rolling upgrade: stop every daemon of the database before
+-- the migration, and start the earlier release only after the full set of ways back has run.
 --
 -- phases.return_to is the place in the issue's running task of the step a completion of the phase
 -- named (record.PhaseRow.ReturnTo, 1 for the task's first step), and 0 where it named none. On the
@@ -20,29 +21,41 @@
 -- clearHandoff), and a new generation clears it too (record.Postgres.ClearGeneration). Every
 -- completion with no step, and every other row, holds 0.
 --
--- The column is nullable with a default of 0, as phases.states_serial is. Every row the table
--- already holds takes the default, 0, and a completion the release before recorded names a step
--- this release can read on no row, since that release moved its issue at the completion. A row
--- that holds no value reads as 0 (record's Phases reads coalesce(return_to, 0)), and the check
+-- phases.failed_tasks is the implementation inputs a completion of the phase named as failed
+-- (record.PhaseRow.FailedTasks, intake.HandoffComplete.FailedTasks), by task id, and the empty
+-- array where it named none. A tester sends no verdict, so the inputs it names are kept with the
+-- completion as the step is, and the move reads them when the check states decide: on a pass every
+-- input of the tester's attestation passes; on a fail the named inputs fail, or every input where
+-- it named none. The next phase's start and a new generation clear it as they clear return_to. The
+-- column is not null with the default '{}', so every row the table holds, and every write of a
+-- phase row that names no failed_tasks, holds the empty array.
+--
+-- phases.return_to is nullable with a default of 0, as phases.states_serial is. Every row the
+-- table already holds takes the default, 0, and a completion the release before recorded names a
+-- step this release can read on no row, since that release moved its issue at the completion. A
+-- row that holds no value reads as 0 (record's Phases reads coalesce(return_to, 0)), and the check
 -- refuses a negative place.
 --
--- The release before this one names no such column of phases (record's Phases and PutPhase), and
+-- The release before this one names neither column of phases (record's Phases and PutPhase), and
 -- it does not run on this schema: as the paragraph that opens this header says, it starts only
 -- after the full set of ways back has run.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
--- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The drop and the
--- delete of this migration's row go together. The release before needs neither, since it never
--- names the column: both are owed to the roll-forward. With the column dropped and the row deleted,
--- store.apply finds no row of this version and runs this file again, which adds the column again at
--- its default; an add of a column that stands would fail. What the drop costs is the step a tester's
--- completion still waiting for its states named: after the roll-forward its fail returns the task
--- to the first implementation step before the tester.
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The drops and the
+-- delete of this migration's row go together. The release before needs none of them, since it
+-- never names the columns: all are owed to the roll-forward. With the columns dropped and the row
+-- deleted, store.apply finds no row of this version and runs this file again, which adds the
+-- columns again at their defaults; an add of a column that stands would fail. What the drops cost
+-- is the step and the failed inputs a tester's completion still waiting for its states named: after
+-- the roll-forward its fail returns the task to the first implementation step before the tester,
+-- and fails every input of its attestation.
 --
 -- begin;
 -- alter table phases drop column if exists return_to;
+-- alter table phases drop column if exists failed_tasks;
 -- delete from schema_version where version = 20261207134406;
 -- commit;
 alter table phases add column return_to integer default 0 check (return_to >= 0);
+alter table phases add column failed_tasks text[] not null default '{}';

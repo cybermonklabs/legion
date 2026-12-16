@@ -36,7 +36,7 @@ const (
 	headReadSkipped  = "outbox testing head read finished without a read"
 )
 
-// seedTestingCapture is a readRig's seed: CAPTURE-1 in testing with no plan rows, its pull request
+// seedTestingCapture is a readRig's seed: CAPTURE-1 in testing (seedCheckStateIssue), its pull request
 // 86 open at head as seedCapture records it, and the tester's claim on its row. No implementer row
 // stands, so a move back starts the implementer and its start carries the task.
 func seedTestingCapture(head string) func(*testing.T, *store.Pool) {
@@ -44,7 +44,7 @@ func seedTestingCapture(head string) func(*testing.T, *store.Pool) {
 		t.Helper()
 		records := record.NewStore()
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			if err := seedCheckStateIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}); err != nil {
 				return err
 			}
@@ -53,7 +53,7 @@ func seedTestingCapture(head string) func(*testing.T, *store.Pool) {
 				Generation: 1, Snapshot: "settled", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}); err != nil {
 				return err
 			}
-			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
+			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: captureClaim(t, claim.RoleTester)})
 		}); err != nil {
 			t.Fatalf("seed CAPTURE-1: %v", err)
 		}
@@ -72,7 +72,7 @@ func testerCompletesAtTested(t *testing.T, w *workflowRuntime) record.PhaseRow {
 		{Check: "k3", State: "no", Reason: "no_result", CICase: "not_completed"},
 	}, w.handlers...)
 	applyFact(t, w.pool, "api", "test-complete:CAPTURE-1", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester,
-		Claim: "test-claim", Summary: "tested", Commit: headReadTested, HandoffRecord: "test-CAPTURE-1", HandoffVersion: 1, StatesSerial: new(int64(3))},
+		Claim: captureClaim(t, claim.RoleTester), Summary: "tested", Commit: headReadTested, HandoffRecord: "test-CAPTURE-1", HandoffVersion: 1, StatesSerial: new(int64(3))},
 		w.handlers...)
 	var tester *record.PhaseRow
 	if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -137,9 +137,9 @@ func headReadNotices(t *testing.T, pool *store.Pool, waitsFor string) int {
 	return notices
 }
 
-// implementerTask is the task the implementer's newest queued start of CAPTURE-1 carries, "" for
-// none.
-func implementerTask(t *testing.T, pool *store.Pool) string {
+// captureImplementerStartTask is the task the implementer's newest queued start of CAPTURE-1
+// carries, "" for none.
+func captureImplementerStartTask(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var task string
 	if err := pool.QueryRow(context.Background(), `select coalesce(max(payload->>'task'), '') from outbox where issue = 'CAPTURE-1'
@@ -156,7 +156,7 @@ func movedBackNaming(t *testing.T, pool *store.Pool, movedTo string) {
 	if at, _ := capturePhase(t, pool); at != phase.Implementing {
 		t.Fatalf("CAPTURE-1 stands in %s, want implementing", at)
 	}
-	if task := implementerTask(t, pool); !strings.Contains(task, "k3") || !strings.Contains(task, headReadTested) || !strings.Contains(task, movedTo) {
+	if task := captureImplementerStartTask(t, pool); !strings.Contains(task, "k3") || !strings.Contains(task, headReadTested) || !strings.Contains(task, movedTo) {
 		t.Fatalf("the implementer's task = %q, want it to name k3, the tested head %s and %s", task, headReadTested, movedTo)
 	}
 }
@@ -283,7 +283,7 @@ func TestATestingHeadReadRowReadsGitHubUntilItDecidesOrItsBound(t *testing.T) {
 		if stands, _ := capturePhase(t, rig.pool); stands != phase.Testing {
 			t.Fatalf("CAPTURE-1 stands in %s after the bound, want testing", stands)
 		}
-		if task := implementerTask(t, rig.pool); task != "" {
+		if task := captureImplementerStartTask(t, rig.pool); task != "" {
 			t.Fatalf("the bound queued the implementer's start %q, want none", task)
 		}
 		if got := headReadNotices(t, rig.pool, "head-unread"); got != 1 {
@@ -355,7 +355,7 @@ func TestATestersCompletionAtItsCleanupHeadWaitsForTheHandoffRead(t *testing.T) 
 	if at, _ := capturePhase(t, rig.pool); at != phase.Testing {
 		t.Fatalf("CAPTURE-1 stands in %s after the tester's completion at its cleanup head, want testing: no read after the completion showed code", at)
 	}
-	if task := implementerTask(t, rig.pool); task != "" {
+	if task := captureImplementerStartTask(t, rig.pool); task != "" {
 		t.Fatalf("the completion queued the implementer's start %q, want none", task)
 	}
 
@@ -366,7 +366,7 @@ func TestATestersCompletionAtItsCleanupHeadWaitsForTheHandoffRead(t *testing.T) 
 	if at, _ := capturePhase(t, rig.pool); at != phase.Testing {
 		t.Fatalf("CAPTURE-1 stands in %s after the handoff's read found the tested head, want testing: k3 has not ended there", at)
 	}
-	if task := implementerTask(t, rig.pool); task != "" {
+	if task := captureImplementerStartTask(t, rig.pool); task != "" {
 		t.Fatalf("the handoff's read queued the implementer's start %q, want none", task)
 	}
 

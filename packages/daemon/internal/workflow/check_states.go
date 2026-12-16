@@ -146,10 +146,10 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 // here means no completion the states decide stands, and the tester still works the phase. This
 // is the rule for both readers of a tester's claim that ended: the failure that holds nothing
 // (claimFailed's holdsNothingFor) and the report of the claims nothing will wake (Stranded). The
-// row read is the tester's row of the step at place of task (record.StepRowOf), and the tester's
-// row now (record.PhaseRowOf) for a run with no plan rows, which names task "". It reads the
-// rows only where role is the tester and at is testing, so a reader that asks it of many claims
-// reads them for those alone.
+// row read is the tester's row of the step at place of task (record.StepRowOf), which for a run
+// with no plan rows, task "" and place 0, is the tester's row of no step. It reads the rows only
+// where role is the tester and at is testing, so a reader that asks it of many claims reads them
+// for those alone.
 func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, at phase.Phase, task string, place int, role claim.Role) (string, error) {
 	if role != claim.RoleTester || at != phase.Testing {
 		return "", nil
@@ -158,10 +158,7 @@ func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue r
 	if err != nil {
 		return "", err
 	}
-	row := record.PhaseRowOf(rows, claim.RoleTester)
-	if task != "" {
-		row, _ = record.StepRowOf(rows, claim.RoleTester, task, place)
-	}
+	row, _ := record.StepRowOf(rows, claim.RoleTester, task, place)
 	if row.StatesSerial == nil {
 		return "", nil
 	}
@@ -255,9 +252,16 @@ const testingHeadReadAfter = 30 * time.Second
 // wait, in one phase-finished notice that names what the move waits for, and so does the end of
 // the owed read with no read where the move still waits for the head (testingWaits); each other
 // fact that leaves the move waiting tells nothing more.
+//
+// At a join of the tester's step with others (record.PlanStep.Together, tester+reviewer), the
+// tester completes with no verdict as at a step of its own, and the move waits and owes its read
+// the same way. Its decision moves nothing by itself: it is the report of the tester's step
+// (reportJoined, naming the step the completion named only for a fail), and the join moves once
+// each of its steps has reported, judging the tester's step again on the states held then
+// (settleJoin, judgeTested).
 func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by testingCause) error {
 	issue := s.issue
-	repo, head := testedHead(issue, row, pr)
+	_, head := testedHead(issue, row, pr)
 	if head == "" {
 		if by == atTesterCompletion {
 			e.warnOnCommit(ctx, "workflow: the testing move has no tested head; the completion route refuses such a completion", "issue", issue.Key)
@@ -270,48 +274,31 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 		}
 		return nil
 	}
-	serial := *row.StatesSerial
-	former, observed := formerHead(pr, row, head)
-	owesRead := former != "" && !observed && !e.cfg.TestingLeavesCI
-	if owesRead && (by == atTesterCompletion || by == atHeadMove) {
+	judged, err := e.judgeTested(ctx, tx, issue, row, pr)
+	if err != nil {
+		return err
+	}
+	if judged.owesRead && (by == atTesterCompletion || by == atHeadMove) {
 		read := record.TestingHeadRead{Repo: pr.Repo, Number: pr.Number, Task: row.StepTask, Entry: row.Entry, Tested: head, CompletedAt: row.CompletedAt.Truncate(time.Microsecond)}
 		if err := e.enqueueAt(ctx, tx, issue.Key, read, e.now().Add(testingHeadReadAfter)); err != nil {
 			return err
 		}
 	}
-	reached, err := e.store.StatesFenceReached(ctx, tx, issue.Key, serial)
-	if err != nil {
-		return err
+	if judged.wait != nil {
+		return e.testingWaits(ctx, tx, issue, row, by, *judged.wait)
 	}
-	if !reached {
-		return e.testingWaits(ctx, tx, issue, row, by, testingMove{Head: head, WaitsFor: waitsForFence, Serial: serial})
-	}
-	// Dispatch keys each state by the configured rename's new name, lower-cased, and lower-cases a
-	// name no rename moves as well. The move reads that key alone, so a state set under an old name
-	// is never a fallback, and the recorded repository stays as the record spells it.
-	held, err := e.store.HeadStates(ctx, tx, issue.Key, e.cfg.RepositoryRenames.CanonicalKey(repo), head)
-	if err != nil {
-		return err
-	}
-	movedTo := ""
-	if observed {
-		movedTo = former
-	}
-	judgement, judged := judgeStates(held, e.cfg.TestingLeavesCI, movedTo)
-	switch {
-	case !judged:
-		return e.testingWaits(ctx, tx, issue, row, by, testingMove{Head: head, WaitsFor: waitsForSet})
-	case len(judgement.Waiting) > 0:
-		wait := testingMove{Head: head, WaitsFor: waitsForChecks, Waiting: judgement.Waiting}
-		if owesRead {
-			if atFormer, _ := judgeStates(held, e.cfg.TestingLeavesCI, former); len(atFormer.Waiting) == 0 {
-				wait.WaitsFor, wait.Recorded = waitsForHead, former
-			}
+	if place := s.walk.joinedPlace(claim.RoleTester); place > 0 && s.walk.joins() {
+		returnTo := 0
+		if judged.back != nil {
+			returnTo = e.namedReturn(ctx, s, row).Position
 		}
-		return e.testingWaits(ctx, tx, issue, row, by, wait)
-	case len(judgement.Failing) > 0:
-		move := testingMove{Head: head, Failing: judgement.Failing}
-		return e.transition(ctx, tx, s, TriggerTesterFailed, e.namedReturn(ctx, s, row), row, pr, moveWhy{Testing: &move})
+		return e.reportJoined(ctx, tx, s, place, returnTo, pr)
+	}
+	if s, err = e.testerAttestations(ctx, tx, s, row, judged.back != nil); err != nil {
+		return err
+	}
+	if judged.back != nil {
+		return e.transition(ctx, tx, s, TriggerTesterFailed, e.namedReturn(ctx, s, row), row, pr, moveWhy{Testing: judged.back})
 	}
 	if err := e.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, row, pr, moveWhy{}); err != nil || row.ReturnTo <= 0 {
 		return err
@@ -325,11 +312,70 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 	if err != nil {
 		return err
 	}
-	if moved.issue.Phase != phase.Testing {
+	if moved.at() != phase.Testing {
 		e.logOnCommit(ctx, "workflow: the testing step passed, so the step the tester's completion named is not used",
 			"issue", issue.Key, "head", head, "returnTo", row.ReturnTo)
 	}
 	return nil
+}
+
+// testedJudgement is what the states the daemon holds at the tested head decide of a tester's
+// completion (judgeTested): a wait (wait), a move back naming each check that does not pass
+// (back), or, with neither, a pass. owesRead says the pull request stands at another head that no
+// read answered after the completion (formerHead), so the move owes a read of it.
+type testedJudgement struct {
+	wait     *testingMove
+	back     *testingMove
+	owesRead bool
+}
+
+// judgeTested judges row, a tester's completion of issue naming its tested head and its test
+// record's serial, on the states held at that head and pr, the pull request of its task, as
+// decideTesting's comment says, and writes nothing. decideTesting acts on the judgement, and a
+// join judges its tester's step by it when the join settles (settleJoin), so the step moves on
+// the one rule wherever it stands. A row that names no head or no serial waits for the fence.
+func (e *Engine) judgeTested(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest) (testedJudgement, error) {
+	repo, head := testedHead(issue, row, pr)
+	if head == "" || row.StatesSerial == nil {
+		return testedJudgement{wait: &testingMove{Head: head, WaitsFor: waitsForFence}}, nil
+	}
+	serial := *row.StatesSerial
+	former, observed := formerHead(pr, row, head)
+	judged := testedJudgement{owesRead: former != "" && !observed && !e.cfg.TestingLeavesCI}
+	reached, err := e.store.StatesFenceReached(ctx, tx, issue.Key, serial)
+	if err != nil {
+		return testedJudgement{}, err
+	}
+	if !reached {
+		judged.wait = &testingMove{Head: head, WaitsFor: waitsForFence, Serial: serial}
+		return judged, nil
+	}
+	// Dispatch keys each state by the configured rename's new name, lower-cased, and lower-cases a
+	// name no rename moves as well. The move reads that key alone, so a state set under an old name
+	// is never a fallback, and the recorded repository stays as the record spells it.
+	held, err := e.store.HeadStates(ctx, tx, issue.Key, e.cfg.RepositoryRenames.CanonicalKey(repo), head)
+	if err != nil {
+		return testedJudgement{}, err
+	}
+	movedTo := ""
+	if observed {
+		movedTo = former
+	}
+	judgement, ok := judgeStates(held, e.cfg.TestingLeavesCI, movedTo)
+	switch {
+	case !ok:
+		judged.wait = &testingMove{Head: head, WaitsFor: waitsForSet}
+	case len(judgement.Waiting) > 0:
+		judged.wait = &testingMove{Head: head, WaitsFor: waitsForChecks, Waiting: judgement.Waiting}
+		if judged.owesRead {
+			if atFormer, _ := judgeStates(held, e.cfg.TestingLeavesCI, former); len(atFormer.Waiting) == 0 {
+				judged.wait.WaitsFor, judged.wait.Recorded = waitsForHead, former
+			}
+		}
+	case len(judgement.Failing) > 0:
+		judged.back = &testingMove{Head: head, Failing: judgement.Failing}
+	}
+	return judged, nil
 }
 
 // What a testing move that waits waits for, as the tester's notice names it (record.Notice's
@@ -409,7 +455,7 @@ func (e *Engine) namedReturn(ctx context.Context, s TaskScope, row record.PhaseR
 	if row.ReturnTo <= 0 {
 		return record.TaskPlace{}
 	}
-	target, refusal := returnStep(s.issue, s.walk, standingIn(s.issue.Phase), row.ReturnTo, completionReport)
+	target, refusal := returnStep(s.issue, s.walk, standingIn(s.at()), row.ReturnTo, completionReport)
 	if refusal != nil {
 		e.logOnCommit(ctx, "workflow: the step the tester's completion named is no step its task can go back to now, so the walk's default takes the fail",
 			"issue", s.issue.Key, "returnTo", row.ReturnTo, "why", refusal.cause)
@@ -548,7 +594,7 @@ func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Is
 				return err
 			}
 		}
-		if s.issue.Phase != phase.Testing {
+		if s.at() != phase.Testing {
 			continue
 		}
 		if err := e.redecideTestingOn(ctx, tx, s, nil, atStateEvent); err != nil {
@@ -567,7 +613,7 @@ func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Is
 // task with no pull request of its own moves nothing on another pull request's fact. It tells the
 // architect of no other wait.
 func (e *Engine) redecideTestingOn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, by testingCause) error {
-	if s.issue.Phase != phase.Testing {
+	if s.at() != phase.Testing {
 		return nil
 	}
 	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
@@ -601,7 +647,7 @@ func (e *Engine) testingHeadUnread(ctx context.Context, tx pgx.Tx, fact intake.T
 		return intake.Result{}, err
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok || s.issue.Phase != phase.Testing {
+	if err != nil || !ok || s.at() != phase.Testing {
 		return intake.Result{}, err
 	}
 	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)

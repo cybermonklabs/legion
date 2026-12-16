@@ -300,8 +300,9 @@ func files(name string, src []byte) (fileDecls, error) {
 
 // refs is each name a function's body uses that may be a function or method of its own package:
 // "f:<name>" for a name no declaration inside a function binds (a call, or a function passed as a
-// value), and "m:<name>" for a method called on a value that is no imported package. A field read
-// and a local variable that shares a helper's name are neither.
+// value), and "m:<name>" for a name read after a dot from a value that is no imported package: a
+// method called, or a method value passed to be called later. A local variable that shares a
+// helper's name is neither.
 func refs(body ast.Node, imports map[string]string, file *ast.Scope) []string {
 	seen := map[string]bool{}
 	local := func(id *ast.Ident) bool {
@@ -310,13 +311,10 @@ func refs(body ast.Node, imports map[string]string, file *ast.Scope) []string {
 	var walk func(ast.Node) bool
 	walk = func(n ast.Node) bool {
 		switch n := n.(type) {
-		case *ast.CallExpr:
-			if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
-				if id, ok := sel.X.(*ast.Ident); !ok || imports[id.Name] == "" || local(id) {
-					seen["m:"+sel.Sel.Name] = true
-				}
-			}
 		case *ast.SelectorExpr:
+			if id, ok := n.X.(*ast.Ident); !ok || imports[id.Name] == "" || local(id) {
+				seen["m:"+n.Sel.Name] = true
+			}
 			ast.Inspect(n.X, walk)
 			return false
 		case *ast.Ident:

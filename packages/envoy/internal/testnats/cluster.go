@@ -61,8 +61,25 @@ func StartCluster(t testing.TB, n int) *Cluster {
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	cluster := noFileStoreLimit.startCluster(t, n, config)
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	return cluster
+}
+
+// awaitInitial measures only construction, including any recovery inside AwaitReady.
+// With observations disabled it adds no clock read or member allocation.
+func (c *Cluster) awaitInitial(t testing.TB) {
+	t.Helper()
+	began := observeBegin()
+	c.AwaitReady(t)
+	if began.IsZero() {
+		return
+	}
+	took := time.Since(began)
+	members := make([]string, len(c.Servers))
+	for i, server := range c.Servers {
+		members[i] = server.id
+	}
+	writeTiming(t, "nats-ready", took, "", "cluster", members)
 }
 
 // FileStoreLimit is a file store limit in bytes, which each member of a cluster started through
@@ -90,7 +107,7 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
 	cluster := l.startCluster(t, n, "")
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	return cluster
 }
 
@@ -134,7 +151,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluste
 				return "", errors.New("the NATS server has not started")
 			}
 			return server.clusterAddress()
-		}, false)
+		}, false, "")
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
@@ -243,12 +260,12 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
 // AwaitReady waits until one running member leads the JetStream meta group, that leader counts
 // every running member, and no stopped one, as an online peer, every running member is current
-// with it, JetStream answers an account info request on every running member, and every running
-// member's routes hold the reply wildcard that request made on every other running member
-// (replyRoutesReady), each until the end of a wait on a server's own fact (testDeadline): a
-// cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
-// calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
-// for anything that needs the meta group.
+// with it, has been heard by another running member's meta group since its own start (heard), and
+// holds every running member's JetStream statistics (statisticsHeld). JetStream answers an account
+// info request on every running member, and every running member's routes hold the reply wildcard
+// that request made on every other running member (replyRoutesReady), each until the end of a wait
+// on a server's own fact (testDeadline). A test calls it after starting or stopping a member,
+// before it asks JetStream for anything that needs the meta group.
 //
 // The wait ends on that state, not on a fixed time, and a cluster that never converges fails the
 // wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound failed
@@ -259,18 +276,21 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // most muteRestarts times in one call. Each restart starts the listening over for every member,
 // since a restarted member has heard no one yet.
 //
-// nats-server 2.10.29, the server these tests linked before v2.15.1, could start a member whose
-// every Raft message is dropped: its setSystemAccount started the Raft send queue's goroutine
-// (server/server.go:1710), which registered its client with s.SystemAccount() (server/sendq.go:48,
-// newSendQ() taking no account) before setSystemAccount stored the account (server/server.go:1717),
-// and a client with no account delivers nothing (server/client.go:3882). Such a member followed the
-// leader but never answered it or voted, so the leader never counted it, for as long as that start
-// ran; a restart is a fresh start. Under -race on two CPUs with four test processes, 29 of 1,920
-// fresh clusters had such a member. nats-server v2.15.1, the server these tests link now, hands the
+// nats-server 2.10.29, which forced-order.sh still links with -server 2.10.29, can start a member
+// whose every Raft message is dropped: its setSystemAccount starts the Raft send queue's goroutine
+// (server/server.go:1710), which registers its client with s.SystemAccount() (server/sendq.go:48,
+// newSendQ() taking no account) before setSystemAccount stores the account (server/server.go:1720),
+// and a client with no account delivers nothing (server/client.go:3882). Under -race on two CPUs
+// with four test processes, 29 of 1,920 fresh clusters had such a member. The leader of a fresh
+// cluster never counts it online, since its peer set holds only the members that answered it. After
+// a restart the leader counts it from the peer set it recovered and from the statistics the member
+// sends through another queue, and the member's recovered log makes it current, so only the wait
+// for every member to be heard since its start finds it. Left in the cluster, it campaigns in each
+// group whose leader it has not heard yet and is never heard, so its term passes the leader's, it
+// refuses the leader's appends, and its copies store nothing more. nats-server v2.15.1 hands the
 // queue its account instead: newSendQ(acc) stores it and the loop registers sq.a
 // (server/sendq.go:35-48), and both callers pass it (server/server.go:1898,
-// server/raft_transport.go:74). The restarts stay as a guard against a member that goes mute for
-// another reason.
+// server/raft_transport.go:74).
 func (c *Cluster) AwaitReady(t testing.TB) {
 	t.Helper()
 	c.awaitMeta(t)
@@ -408,7 +428,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	listening := time.Now()
 	restarts := 0
 	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
-		err := c.metaReady()
+		err := c.metaReady(peerRecords)
 		if err == nil {
 			return nil, true
 		}
@@ -653,11 +673,13 @@ func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 }
 
 // metaReady reports why the meta group is not ready yet, or nil when it is.
-func (c *Cluster) metaReady() error {
+func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord, error)) error {
 	leaders, running := 0, 0
 	var online []string
+	groups := make([]*natsserver.RaftzGroup, len(c.Servers))
+	started := make([]time.Time, len(c.Servers))
 	for i, server := range c.Servers {
-		srv := server.natsServer()
+		srv, since := server.runningSince()
 		if srv == nil {
 			continue
 		}
@@ -669,6 +691,7 @@ func (c *Cluster) metaReady() error {
 			leaders++
 			online = srv.JetStreamClusterPeers()
 		}
+		groups[i], started[i] = metaGroup(srv), since
 	}
 	if leaders != 1 {
 		return fmt.Errorf("%d running members lead the meta group, want 1", leaders)
@@ -676,5 +699,13 @@ func (c *Cluster) metaReady() error {
 	if len(online) != running {
 		return fmt.Errorf("the meta leader counts %d members online (%v), want the %d running", len(online), online, running)
 	}
-	return nil
+	for i, group := range groups {
+		if group == nil {
+			continue
+		}
+		if up := time.Since(started[i]); !heard(groups, i, up) {
+			return fmt.Errorf("no other running member's JetStream meta group has heard from member %s in the %s since it started", c.Name(i), up.Round(time.Millisecond))
+		}
+	}
+	return c.statisticsHeld(read)
 }

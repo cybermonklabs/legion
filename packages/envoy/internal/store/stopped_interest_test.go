@@ -23,7 +23,7 @@ const stoppedTestTopic = "notifications.github.acme.widgets.pr.3370.>"
 // reapGone runs one pass in which every session is gone and requires the expected sweep.
 func reapGone(t *testing.T, reg *Registry, want InterestSweep) {
 	t.Helper()
-	got, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
+	got, err := reg.Reap(t.Context(), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
 	if err != nil || got != want {
 		t.Fatalf("Reap = %+v, %v; want %+v", got, err, want)
 	}
@@ -174,7 +174,7 @@ func TestAPassStopsNoRowItsSessionWroteDuringThePass(t *testing.T) {
 	const id = "ses_back"
 	upsertOrFail(t, reg, id, stoppedTestTopic)
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
-	sweep, err := reg.Reap(func(id string) (bool, error) {
+	sweep, err := reg.Reap(t.Context(), func(id string) (bool, error) {
 		upsertWhileReaping(t, reg, Interest{SessionID: id, MachineID: "m2"}, []string{"notifications.agent." + id})
 		return false, nil
 	}, interestLastWrite(reg), InterestReapGrace)

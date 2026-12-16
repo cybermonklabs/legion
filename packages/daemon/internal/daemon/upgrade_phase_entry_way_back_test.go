@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,19 +112,38 @@ func headerWayBack(t *testing.T, version int) string {
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
 	t.Helper()
 	ctx := context.Background()
-	// Before the phase entry's own block, run two ways back, newest first. The testing release's
-	// 20261207134405_phase_verdict_gone (docs/rollbacks/20261207134404_check_state_serials.md)
-	// empties tester verdicts, reopens testers who completed while still in testing, and drops
-	// phases.states_serial. The guide's 20261116234034_phase_reviewed_head then strips roundNamed
-	// from queued reviewer starts, which the earlier release decodes strictly. Other ways back,
-	// including 20261207134406_phase_return_to and 20261207134404_check_state_serials, remove
-	// columns or tables these earlier reads don't name.
+	// Restore the earlier row and payload shapes before the frozen decoder reads them, newest first.
+	// These selected shape conversions are part of this fixture, not a complete release inventory.
+	// The testing release's 20261207134405_phase_verdict_gone
+	// (docs/rollbacks/20261207134404_check_state_serials.md) empties tester verdicts, reopens testers
+	// who completed while still in testing, and drops phases.states_serial. Other ways back,
+	// including 20261207134406_phase_return_to and 20261207134404_check_state_serials, remove columns
+	// or tables these earlier reads don't name.
 	verdictWayBack, err := migrations.WayBack(phaseVerdictGoneVersion)
 	if err != nil {
 		t.Fatalf("read the way back of migration %d: %v", phaseVerdictGoneVersion, err)
 	}
 	if _, err := pool.Exec(ctx, verdictWayBack, pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", phaseVerdictGoneVersion, err)
+	}
+	allMigrations, err := migrations.All()
+	if err != nil {
+		t.Fatalf("list the embedded migrations: %v", err)
+	}
+	for _, suffix := range []string{"_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
+		var found string
+		for _, migration := range allMigrations {
+			if strings.HasSuffix(migration.Name, suffix) {
+				found = headerWayBack(t, migration.Version)
+				break
+			}
+		}
+		if found == "" {
+			t.Fatalf("no embedded migration ends %s", suffix)
+		}
+		if _, err := pool.Exec(ctx, found, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("run the way back of %s: %v", suffix, err)
+		}
 	}
 	if _, err := pool.Exec(ctx, headerWayBack(t, reviewedHeadMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", reviewedHeadMigration, err)
@@ -252,10 +272,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 				gone.table, gone.column)
 		}
 	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
 	var armed, recorded int
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version where version = $1::bigint", phaseEntryMigration).Scan(&armed); err != nil {
 		t.Fatalf("read whether the phase entry migration is still recorded: %v", err)
@@ -266,11 +282,11 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// The three deletes are the phase entry block's, and the ways back of the reviewed commit and
-	// of the phase verdict's removal, run before it.
-	if recorded != len(all)-3 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the three ways back each delete one version, and store.apply decides each migration on its own row",
-			recorded, len(all)-3)
+	// Each of phase_verdict_gone, step_runs, task_held, claim_session_agent, reviewed_head and
+	// phase_entry deletes its own version, so the roll-forward must apply all six again.
+	if recorded != len(allMigrations)-6 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the six ways back each delete one version",
+			recorded, len(allMigrations)-6)
 	}
 }
 
@@ -327,7 +343,11 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := tx.Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, dispatch_status, rank,
+			last_dispatch_seq, repo, default_branch, github_repo)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12, $13)`,
+			issue.Key, issue.Tree, parent, issue.Project, issue.Title, string(issue.Phase), int64(issue.Generation),
+			issue.Status, issue.DispatchStatus, issue.Rank, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 			return err
 		}
 		return records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 10, AdmittedAt: time.Now().UTC()})
@@ -354,8 +374,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 3 {
-		t.Fatalf("the roll-forward applied %d migrations, want the phase entry migration, the reviewed commit's and the phase verdict's removal run a second time: each way back deletes its version row, and store.apply decides each migration on its own row",
+	if applied != 6 {
+		t.Fatalf("the roll-forward applied %d migrations, want the six rolled-back migrations run a second time: each way back deletes its version row",
 			applied)
 	}
 	var entry int64
@@ -376,6 +396,9 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if given != 0 || served != 0 {
 		t.Fatalf("the claim of %s was given entry %d and served entry %d, want 0 and 0: it serves no token, so the fill counts it as holding none of that entry's work",
 			key, given, served)
+	}
+	if err := w.openUncountedRuns(ctx); err != nil {
+		t.Fatalf("open the uncounted runs of the rolled-forward record at boot: %v", err)
 	}
 
 	elsewhere := func() (n int) {

@@ -305,7 +305,7 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 	if recordError {
 		attrs = append(attrs, slog.Bool("record_error", true))
 	}
-	slog.LogAttrs(ctx, slog.LevelInfo, message, attrs...)
+	s.log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
 
 // recordWithdrawals preserves the session's order for the response. The database takes locks

@@ -63,7 +63,7 @@ import { signIn } from "./users";
 /**
  * A rolling release of Dispatch runs two builds at once behind one load balancer: a page one
  * build's process served names chunks only that build emitted, and the other process may be the
- * one asked for them. Here Dispatch A serves this tree's `web/dist`, and Dispatch B serves the web
+ * one asked for them. Here Dispatch A serves this tree's web dist, and Dispatch B serves the web
  * dist of a release: CI's previous release, or the deployed release a tester names, as
  * packages/envoy/scripts/build-dispatch-build.sh builds either (`DISPATCH_E2E_WEB_DIST_B`, or the
  * `web/` beside `DISPATCH_E2E_BINARY_B`). B is never a second build of this tree. Before any row
@@ -1548,7 +1548,7 @@ test.describe(() => {
     }
     const pair = retention;
     try {
-      // The row's own reset put back the build the run gave each process (e2e/seed.ts), so R is
+      // The row's own reset put back the build the run gave each process (e2e/reset.ts), so R is
       // started here, in the row.
       await startProcess("b", { webDist: join(pair.dir, "web") });
       expect(await pageFrom("b"), "Dispatch B serves R's page").toContain(

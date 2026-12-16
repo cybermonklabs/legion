@@ -40,9 +40,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // clientPlan is the plan every issue of the run is given: one task a, the planner, the implementer
@@ -58,13 +62,17 @@ func (l *ownerStepsClientLive) toImplementing() {
 	l.runStep("planner", answerPass, phase.Implementing)
 }
 
-// ownerStepsClientLive is one run: the rig over four issues, the checkout the client runs from,
-// and the tree and contract of the release before, which older-client-tree builds.
+// ownerStepsClientLive is one run: the rig over its issues, the checkout the client runs from, the
+// tree and contract of the release before, which older-client-tree builds, and the home, the git
+// and jj runner and, by issue, the working copy of the clones each completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	root        string
 	oldTree     string
 	oldContract int
+	home        string
+	fixture     fixturegit.Runner
+	workspaces  map[string]string
 }
 
 // clientOutcome is what one run of owner-steps-client.ts printed: the client's answer, or the
@@ -126,8 +134,18 @@ func heldOlder(outcome clientOutcome, contract int) error {
 }
 
 func TestOwnerStepsClientLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsClientLive).
-	l := newOwnerStepsClientLive(t)
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
+	fixtureenv.Live(t)
+	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
+	// The plugin's client reads the state's settings with review_round_cap above 0, which the
+	// loader's default always gives a deployment; the package's test config leaves the field 0, so
+	// the run names the default the loader would.
+	proof.cfg.ReviewRoundCap = config.DefaultReviewRoundCap
+	l := newOwnerStepsClientLive(t, proof, 4, config.Project{DefaultSteps: steps})
 	planned, returnRefused, stopped, older := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
 	l.note("Dispatch %s, project %s, issues %s, %s, %s and %s; daemon at %s (contract %d); client of %s",
 		l.dispatch.base, l.cfg.Project, planned, returnRefused, stopped, older, l.d.base, api.DaemonAPIVersion(), l.root)
@@ -180,10 +198,10 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// tested head (testedAs). When that state fails the step, handoff_complete naming returnTo 1
 	// returns the task to the planner. With no step named, the fail returns it to the implementer.
 	l.check("client-return-to", func() {
-		l.runStep("implementer", answerPass, phase.Testing)
+		l.implement()
 		tester := l.worker(claim.RoleTester)
 		tester.take()
-		testedAs(t, l.st.Pool(), l.key, stepRecordsHead, false)
+		testedAs(t, l.st.Pool(), l.key, l.headOf(l.key), false)
 		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "return_to": 1}, l.report(tester))
 		if !outcome.OK {
 			t.Fatalf("the tester's handoff_complete with return_to 1, on a failing check, %s, want it taken", outcome)
@@ -196,7 +214,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("%s's step starts after the return are %v, want task a's step 1, the planner, started a second time and step 2, the implementer, once", planned, starts)
 		}
 		l.note("executePhaseOp handoff_complete {return_to 1} by the tester, its check failing at %s: %s; %s stands in planning, task a's step 1 started again and step 2 not (%v)",
-			stepRecordsHead, outcome, planned, starts)
+			l.headOf(l.key), outcome, planned, starts)
 	})
 
 	// The control of returnTo: a place that is not earlier in the task is refused, so the field
@@ -207,10 +225,10 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.on(returnRefused)
 		l.givePlan(clientPlan...)
 		l.toImplementing()
-		l.runStep("implementer", answerPass, phase.Testing)
+		l.implement()
 		tester := l.worker(claim.RoleTester)
 		tester.take()
-		testedAs(t, l.st.Pool(), l.key, stepRecordsHead, false)
+		testedAs(t, l.st.Pool(), l.key, l.headOf(l.key), false)
 		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "return_to": 3}, l.report(tester))
 		if err := refused(outcome, http.StatusConflict, "RETURN_REFUSED"); err != nil {
 			t.Fatalf("return_to 3, the tester's own place: %v", err)
@@ -219,7 +237,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("%s stands in %s after the refused return, want testing", returnRefused, got)
 		}
 		l.note("control: handoff_complete {return_to 3} %s; %s still stands in testing, so the check of client-return-to fails on it", outcome, returnRefused)
-		testedAs(t, l.st.Pool(), l.key, stepRecordsHead, true)
+		testedAs(t, l.st.Pool(), l.key, l.headOf(l.key), true)
 		taken = l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds"}, l.report(tester))
 		if !taken.OK {
 			t.Fatalf("the tester's pass after the refused return %s, want it taken", taken)
@@ -246,7 +264,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.on(older)
 		l.givePlan(clientPlan...)
 		l.toImplementing()
-		l.runStep("implementer", answerPass, phase.Testing)
+		l.implement()
 		tester := l.worker(claim.RoleTester)
 		tester.take()
 		l.restartWith(func() {
@@ -303,7 +321,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.on(stopped)
 		l.givePlan(clientPlan...)
 		l.toImplementing()
-		l.runStep("implementer", answerPass, phase.Testing)
+		l.implement()
 		l.worker(claim.RoleTester).take()
 		absent := l.client(l.root, l.worker(claim.RoleArchitect), "stop_task", map[string]any{"issue": stopped, "task": "zz"}, nil)
 		if err := stopTaken(absent); err == nil {
@@ -320,7 +338,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 	l.check("client-stopped-report-refused", func() {
 		tester := l.worker(claim.RoleTester)
-		testedAs(t, l.st.Pool(), l.key, stepRecordsHead, true)
+		testedAs(t, l.st.Pool(), l.key, l.headOf(l.key), true)
 		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds"}, l.report(tester))
 		if err := refused(outcome, http.StatusConflict, "TASK_STOPPED"); err != nil {
 			t.Fatalf("the stopped task's report: %v", err)
@@ -334,23 +352,71 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 }
 
-// newOwnerStepsClientLive boots the rig over four issues, as newOwnerStepsLive does, with the
-// project's default_steps named so the served settings carry the key.
-func newOwnerStepsClientLive(t *testing.T) *ownerStepsClientLive {
+// newOwnerStepsClientLive boots the owner's rig of proof over issues issues of one project, which
+// runs as project says, on a Dispatch this checkout builds and a GitHub that serves liveRepo as a
+// real bare repository (serveRepository). Before the boot each issue gets a commit on its branch
+// there and a colocated jj clone at the path workspace.Location gives it, standing on that branch,
+// so each pull request, handoff and completion of the run names that real commit.
+func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project config.Project) *ownerStepsClientLive {
 	t.Helper()
-	fixtureenv.Live(t)
-	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
+	root := liveCLICheckout(t)
+	owner, name, _ := strings.Cut(liveRepo, "/")
+	home := t.TempDir()
+	origin := githubtest.GitRepository(t, owner, name, "main")
+	l := &ownerStepsClientLive{
+		root: root, home: home, fixture: fixturegit.Isolated(t, home),
+		workspaces: map[string]string{},
+	}
+	rig := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, project, newStepRecordsGitHub(t))
+	l.ownerStepsRig = rig
+	rig.github.serveRepository(origin)
+	for _, issue := range rig.issues {
+		branch := claim.IssueBranch(issue.key)
+		head := origin.Commit(t, branch, map[string]string{"implementation.txt": issue.key + "\n"}, "implement "+issue.key)
+		located, err := workspace.Location(rig.cfg.StateDir, ghrepo.MustParse(liveRepo), issue.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(located.Dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		l.fixture.Run(home, "jj", "git", "clone", "--colocate", origin.Dir(), located.Dir)
+		l.fixture.Run(located.Dir, "jj", "bookmark", "track", branch+"@origin")
+		l.fixture.Run(located.Dir, "jj", "new", branch+"@origin")
+		l.workspaces[issue.key] = located.Dir
+		l.note("%s's isolated working copy %s stands on %s at %s@origin", issue.key, located.Dir, head, branch)
+	}
+	rig.boot()
+	rig.registerArchitects()
+	return l
+}
+
+func (l *ownerStepsClientLive) implement() {
+	t := l.t
+	t.Helper()
+	c := l.worker(claim.RoleImplementer)
+	c.take()
+	body, err := json.Marshal(map[string]string{"title": c.issue, "head": claim.IssueBranch(c.issue), "base": "main", "body": "Dispatch: " + c.issue})
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
-	// The plugin's client reads the state's settings with review_round_cap above 0, which the
-	// loader's default always gives a deployment; the package's test config leaves the field 0, so
-	// the run names the default the loader would.
-	proof.cfg.ReviewRoundCap = config.DefaultReviewRoundCap
-	root := liveCLICheckout(t)
-	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{DefaultSteps: steps})
-	return &ownerStepsClientLive{ownerStepsRig: rig, root: root}
+	request, err := http.NewRequest(http.MethodPost, l.github.url+"/repos/"+liveRepo+"/pulls", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if status, answer := l.send(request); status != http.StatusCreated {
+		t.Fatalf("open %s's pull request = %d %s, want 201", c.issue, status, answer)
+	}
+	head := l.fixture.Run(l.workspaces[c.issue], "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	id, version := l.writeHandoffBodyOf(c.issue, c.session, "implement", string(headBody(c.issue, "implement", head)))
+	if status, answer := l.complete(c, api.HandoffCompleteRequest{
+		Summary: "implemented", Commit: head, HandoffID: id, HandoffVersion: version,
+	}); status != http.StatusOK {
+		t.Fatalf("the implementer's completion of %s = %d %s, want 200", c.issue, status, answer)
+	}
+	c.endTurn()
+	l.waitPhase(phase.Testing)
 }
 
 // contractScript prints a commit's daemon API contract: the `const DaemonAPIVersion` of version.go
@@ -450,8 +516,14 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	ctx, cancel := replyContext(t)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
-	cmd.Dir = l.root
-	cmd.Env = append(os.Environ(), "OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
+	cmd.Dir = l.workspaces[c.issue]
+	cmd.Env = append(slices.Clone(l.fixture.Env),
+		"ENVOY_CONFIG_FILE="+filepath.Join(l.home, "envoy.json"),
+		"DISPATCH_STATE_DIR="+filepath.Join(l.home, "dispatch-state"),
+		"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID="+c.session,
+		"DISPATCH_URL="+l.dispatch.base, "DISPATCH_TOKEN="+l.dispatch.token,
+		"LEGION_ISSUE="+c.issue, "LEGION_WORKSPACE="+l.workspaces[c.issue],
+		"OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -477,12 +549,16 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 func (l *ownerStepsClientLive) report(c *stepClaimant) map[string]any {
 	l.t.Helper()
 	word := map[claim.Role]string{claim.RoleTester: "test", claim.RoleImplementer: "implement"}[c.role]
-	id, version := l.writeHandoff(c.session, word)
-	report := map[string]any{"handoffId": id, "handoffVersion": version}
-	if c.role == claim.RoleTester {
-		report["commit"] = stepRecordsHead
-	}
-	return report
+	head := l.headOf(c.issue)
+	id, version := l.writeHandoffBodyOf(c.issue, c.session, word, string(headBody(c.issue, word, head)))
+	return map[string]any{"commit": head, "handoffId": id, "handoffVersion": version}
+}
+
+// headOf is the commit issue's working copy stands on, the head its pull request names: each
+// completion reports it, and the testing move reads the check states the store holds there.
+func (l *ownerStepsClientLive) headOf(issue string) string {
+	l.t.Helper()
+	return l.fixture.Run(l.workspaces[issue], "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
 }
 
 // waitHeld waits for key to stand held with holdReason reason in the state this contract serves.

@@ -185,7 +185,7 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 				t.Fatalf("the row followed the leader's record with the watcher stopped: %+v", cached)
 			}
 
-			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+			z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			if pub.count() != 0 {
 				t.Fatalf("published %d settlements from a leader record that does not carry the claim waited on", pub.count())
 			}

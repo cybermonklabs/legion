@@ -53,6 +53,30 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 	}
 }
 
+func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		want   bool
+	}{
+		{"coded conflict", http.StatusConflict, "ISSUE_CHANGED", true},
+		{"uncoded conflict", http.StatusConflict, "", false},
+		{"unauthorized", http.StatusUnauthorized, "UNAUTHORIZED", false},
+		{"timeout", http.StatusRequestTimeout, "TIMEOUT", false},
+		{"rate limit", http.StatusTooManyRequests, "RATE_LIMIT", false},
+		{"stored keyed 503", http.StatusServiceUnavailable, CheckStatesUnsettled, false},
+		{"other 503", http.StatusServiceUnavailable, "UNAVAILABLE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Unlanded(&Error{Status: tc.status, Code: tc.code}); got != tc.want {
+				t.Fatalf("Unlanded(%d, %q) = %t, want %t", tc.status, tc.code, got, tc.want)
+			}
+		})
+	}
+}
+
 // An acceptance write carries its key, and the client reads whether each answer names it back and
 // was replayed: a 2xx naming it is the issue the write left; a 2xx naming none is no answer of the
 // keyed layer, an *Error whose verdict is Unsettled; a replayed refusal is Refused, with its code.

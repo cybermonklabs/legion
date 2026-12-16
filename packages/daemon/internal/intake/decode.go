@@ -189,7 +189,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		var dispatched dispatchDecoded
 		dispatched, err = decodeProjectUpdate(subject, []byte(envelope.Payload))
 		fact, claimedSeq = dispatched.fact, dispatched.seq
-		projectKey = strings.TrimSuffix(strings.TrimPrefix(subject, projectTopicPrefix), projectUpdatedSuffix)
+		projectKey = projectOfSubject(subject)
 	case strings.HasPrefix(subject, "notifications.github."):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
@@ -385,34 +385,81 @@ func roleOfProject(role, project string) (string, bool) {
 	return name, (legacy || named == project) && strings.HasPrefix(name, "legion-"+token+"-")
 }
 
-const (
-	projectTopicPrefix   = "notifications.dispatch.project."
-	projectUpdatedSuffix = ".project.updated"
-)
+const projectTopicPrefix = "notifications.dispatch.project."
 
-func projectUpdatedSubject(project string) string {
-	return projectTopicPrefix + project + projectUpdatedSuffix
+// projectRankEventTypes are the project events that can change a delivery-rank input: a
+// project.updated (its rank order) and a project.access_changed (its visibility). The daemon takes
+// both as the same fact, ProjectUpdated.
+var projectRankEventTypes = []string{"project.updated", "project.access_changed"}
+
+// projectEventSubject is the subject Dispatch publishes a project's event of type on.
+func projectEventSubject(project, eventType string) string {
+	return projectTopicPrefix + project + "." + eventType
+}
+
+// projectOfSubject is the project key a project event subject names.
+func projectOfSubject(subject string) string {
+	trimmed := strings.TrimPrefix(subject, projectTopicPrefix)
+	for _, eventType := range projectRankEventTypes {
+		if key, found := strings.CutSuffix(trimmed, "."+eventType); found {
+			return key
+		}
+	}
+	return trimmed
+}
+
+// projectEvent is a Dispatch project event as the daemon reads it.
+type projectEvent struct {
+	ID      int64           `json:"id"`
+	Type    string          `json:"type"`
+	Project string          `json:"project"`
+	Seq     int64           `json:"seq"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+func unmarshalProjectEvent(payload []byte) (projectEvent, error) {
+	var event projectEvent
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return projectEvent{}, fmt.Errorf("decode Dispatch project event: %w", err)
+	}
+	return event, nil
 }
 
 // decodeProjectUpdate reads the event's id, project and sequence, checking the subject's owner.
 func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error) {
-	var event struct {
-		ID      int64           `json:"id"`
-		Type    string          `json:"type"`
-		Project string          `json:"project"`
-		Seq     int64           `json:"seq"`
-		Payload json.RawMessage `json:"payload"`
+	event, err := unmarshalProjectEvent(payload)
+	if err != nil {
+		return dispatchDecoded{}, err
 	}
-	if err := json.Unmarshal(payload, &event); err != nil {
-		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project event: %w", err)
+	return event.decoded(subject)
+}
+
+// decodeProjectReadBack decodes a project event read back from Dispatch's log for project: its
+// owner is project, so it is checked against the subject Dispatch publishes project's event on.
+func decodeProjectReadBack(project string, payload []byte) (dispatchDecoded, error) {
+	event, err := unmarshalProjectEvent(payload)
+	if err != nil {
+		return dispatchDecoded{}, err
 	}
-	if event.Type != "project.updated" {
+	return event.decoded(projectEventSubject(project, event.Type))
+}
+
+// decoded is the event as the fact the daemon takes, published on subject: a ProjectUpdated with
+// the project's rank revision for an event of projectRankEventTypes, and no fact for another.
+func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
+	if !slices.Contains(projectRankEventTypes, event.Type) {
 		return dispatchDecoded{id: event.ID, seq: event.Seq}, nil
 	}
-	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectUpdatedSubject(event.Project) || !isJSONObject(event.Payload) {
-		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch project.updated event")
+	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectEventSubject(event.Project, event.Type) || !isJSONObject(event.Payload) {
+		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch %s event", event.Type)
 	}
-	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq}, id: event.ID, seq: event.Seq}, nil
+	var project struct {
+		RankRevision *int64 `json:"rank_revision"`
+	}
+	if err := json.Unmarshal(event.Payload, &project); err != nil {
+		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project rank revision: %w", err)
+	}
+	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
 }
 
 // decodeWatchedForeignIssue is another project's issue event as admission's rank read takes it
@@ -451,22 +498,23 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 		IssueKey string `json:"issue_key"`
 		Seq      int64  `json:"seq"`
 		Payload  struct {
-			Status   string   `json:"status"`
-			Blockers []string `json:"blocked_by"`
+			Status       string   `json:"status"`
+			RankRevision *int64   `json:"rank_revision"`
+			Blockers     []string `json:"blocked_by"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(payload, &event); err != nil {
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch foreign issue event: %w", err)
 	}
 	decoded := dispatchDecoded{id: event.ID, seq: event.Seq}
-	if !isIssueEvent(event.Type) {
+	if !IsIssueEvent(event.Type) {
 		return decoded, nil
 	}
 	if event.ID <= 0 || event.IssueKey != key || event.Seq <= 0 || event.Payload.Status == "" {
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
 	}
 	if watch != nil && watch(key, event.Payload.Blockers) {
-		decoded.fact = ForeignIssue{Key: event.IssueKey, Seq: event.Seq, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
+		decoded.fact = ForeignIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: event.Payload.RankRevision, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
 	}
 	return decoded, nil
 }
@@ -560,13 +608,14 @@ func DecodeDispatchEvent(project, key string, event []byte) (Fact, []string, err
 
 // issueEventTypes is every type of Dispatch event that is an issue event: one that carries the
 // issue as the event leaves it. decodeDispatchEvent reads a DispatchIssue from each such event,
-// and walkIssueEvents gives each such event of an issue's event log, so the two read one list,
-// and TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape ranges over it too, so a
+// walkIssueEvents gives each such event of an issue's event log, and reopenreport reads the
+// issue's status from each such event of its log, so they read one list (IsIssueEvent), and
+// TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape ranges over it too, so a
 // type added here fails that test until a fixture of the resolved shape holds an event of it.
 var issueEventTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
-// isIssueEvent says whether a Dispatch event of type typ is an issue event (issueEventTypes).
-func isIssueEvent(typ string) bool {
+// IsIssueEvent says whether a Dispatch event of type typ is an issue event (issueEventTypes).
+func IsIssueEvent(typ string) bool {
 	return slices.Contains(issueEventTypes, typ)
 }
 
@@ -586,20 +635,21 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 })
 
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
-// to unread each field it took as unknown. It reads dispatchFactTypes as isIssueEvent reads
+// to unread each field it took as unknown. It reads dispatchFactTypes as IsIssueEvent reads
 // issueEventTypes: an event of a type outside the list decodes to no fact.
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	if !slices.Contains(dispatchFactTypes, event.Type) {
 		return nil, nil
 	}
-	if isIssueEvent(event.Type) {
+	if IsIssueEvent(event.Type) {
 		var issue struct {
-			Key      string          `json:"key"`
-			Status   string          `json:"status"`
-			Title    string          `json:"title"`
-			Parent   *string         `json:"parent"`
-			Rank     string          `json:"rank"`
-			Priority json.RawMessage `json:"priority"`
+			Key          string          `json:"key"`
+			Status       string          `json:"status"`
+			Title        string          `json:"title"`
+			Parent       *string         `json:"parent"`
+			Rank         string          `json:"rank"`
+			RankRevision *int64          `json:"rank_revision"`
+			Priority     json.RawMessage `json:"priority"`
 			// ResolvedPriority and PriorityFrom are the priority Dispatch resolves the issue to and
 			// the issue it comes from (J1 of dispatch://INFRA-5793); an event of a Dispatch release
 			// before it carries neither, and its resolved priority reads as unknown
@@ -651,11 +701,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if event.Actor.Kind == "session" && !daemonActor {
 			actorSession = event.Actor.ID
 		}
-		// Only a user actor with an id is a person who wrote the event (DispatchIssue.PersonActor).
-		personActor := ""
-		if dispatch.Actor(event.Actor).Person() && event.Actor.ID != "" {
-			personActor = event.Actor.ID
-		}
+		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		// The event that carries a write id is that write's status event, so its own sequence is
@@ -664,7 +710,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
@@ -1455,6 +1501,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 	base, _ := rawString(raw, "base_ref")
 	body, _ := rawString(raw, "body")
 	updatedAt, _ := rawTimestamp(raw, "updated_at")
+	// The listener sends "true" or "false" for every pull_request action; an older one sends none.
+	var draft *bool
+	if action == "opened" || action == "reopened" || action == "synchronize" {
+		if flag, ok := rawString(raw, "draft"); ok && (flag == "true" || flag == "false") {
+			draft = new(flag == "true")
+		}
+	}
 	switch action {
 	case "opened", "reopened":
 		// A reopened pull request is open again, recorded as when it opened.
@@ -1463,7 +1516,7 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		}
 		url, _ := rawString(raw, "url")
 		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
-			Reopened: action == "reopened"}, nil
+			Reopened: action == "reopened", Draft: draft}, nil
 	case "synchronize":
 		if sha == "" {
 			return nil, nil
@@ -1471,7 +1524,7 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		before, _ := rawString(raw, "before")
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
-			UpdatedAt: updatedAt}, nil
+			UpdatedAt: updatedAt, Draft: draft}, nil
 	case "closed":
 		merged, _ := rawString(raw, "merged")
 		if merged == "true" {
@@ -1496,6 +1549,8 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 			return nil, nil
 		}
 		return PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: sha}, nil
+	case "converted_to_draft", "ready_for_review":
+		return PullRequestDraft{Repo: repo, Number: number, HeadSHA: sha, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
 	default:
 		return nil, nil
 	}
@@ -1544,17 +1599,18 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
 }
 
-// decodePush decodes a push to a branch: to an issue's branch (claim.BranchIssue), or to the head
-// branch of a pull request an issue links (links), it is the Push the workflow applies to the pull
-// requests it records there, and to any other branch it is a BasePush, the only notice the daemon
-// gets that a pull request's base moved. GitHub recomputes whether each head on a base still merges
-// into it when the base moves and sends no event for the pull request itself, so a head the record
-// holds as clean goes behind or dirty unheard. A push names its branch and no pull request, so the
-// head branch of a linked pull request is one the index holds once a read of it told it
-// (Consumers.SetLinkHead); until then a push of it is a BasePush, as it was before the link. That
-// branch can be the base of other pull requests too, so the workflow applies the Push of it as the
-// base push of that branch as well (workflow's push). A push of the head branch of a pull request
-// the index holds under another name, which a read answered as the event's repository
+// decodePush decodes a push to a branch: to an issue's branch, or a task's (claim.BranchIssue), or
+// to the head branch of a pull request an issue links (links), it is the Push the workflow applies
+// to the pull requests it records there, and to any other branch it is a BasePush. Each is the
+// notice the daemon gets that a pull request's base moved: the workflow applies a Push as a push to
+// a base as well (workflow's push), since the pull request of a task that needs another is based on
+// that task's branch, and a linked pull request's head branch can be the base of other pull
+// requests too. GitHub recomputes whether each head on a base still merges into it when the base
+// moves and sends no event for the pull request itself, so a head the record holds as clean goes
+// behind or dirty unheard. A push names its branch and no pull request, so the head branch of a
+// linked pull request is one the index holds once a read of it told it (Consumers.SetLinkHead);
+// until then a push of it is a BasePush, as it was before the link. A push of the head branch of a
+// pull request the index holds under another name, which a read answered as the event's repository
 // (Consumers.SetLinkRepository), names it by that name, and carries the event's repository as its
 // BaseRepo, under which the other pull requests on that branch are recorded.
 //
