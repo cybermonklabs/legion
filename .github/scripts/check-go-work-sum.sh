@@ -24,11 +24,21 @@
 # (so a line both workspaces need is named once, for the root workspace), and the go.mod and go.sum
 # of each module left. go mod download all runs there, as the stage's go mod download does: with no
 # argument in a workspace it downloads all. Any line it adds to go.work.sum fails the check.
-# The edit is read from the Dockerfile, not written here: each -dropuse flag of a `go work edit`
-# command in packages/daemon/docker/worker.Dockerfile, applied in the Dockerfile's order, so a
-# flag the stage gains or loses changes the second copy too. The check fails, naming the
-# Dockerfile, when no such flag is there, since the second download would then only repeat the
-# first, and naming the flag's line when a flag drops no module go.work uses.
+# The edit is read from the Dockerfile, not written here: the -dropuse flags of each `go work edit`
+# command in the RUN instructions of the go-modules stage (the stage `FROM … AS go-modules`
+# names) of packages/daemon/docker/worker.Dockerfile, up to the command that runs its go mod
+# download, applied in the Dockerfile's order, so a flag the stage gains or loses changes the
+# second copy too. The instructions are read as the image checks read them
+# (workflow_paths.dockerfile_instructions, which skips comment and blank lines inside a
+# continuation, as Docker does), each RUN's simple commands as shell_commands.py reads a shell
+# line, and a command's flags as Go's flag package reads its words: so a word another command
+# prints or is handed, a LABEL, a comment, an edit after the download and an edit in another stage
+# count for nothing. The check fails, naming the Dockerfile, when that stage holds no -dropuse
+# before its download, since the second download would then only repeat the first, when no stage
+# is named go-modules, or when that stage runs no go mod download; and naming the line, when a
+# flag drops no module go.work uses, when a `go work edit` there changes go.work with a flag other
+# than -dropuse, which the second copy would not make, or when a RUN there holds a heredoc, whose
+# lines the instruction reader does not join.
 #
 # Why each module's go.sum: those module-mode builds read one module's go.mod and go.sum alone,
 # and with -mod=readonly a hash missing there, such as a raised version's go.mod hash, fails them
@@ -115,6 +125,143 @@ copy_inputs() {
   done
 }
 
+# The worker image's workspace, as the go-modules stage of the Dockerfile builds it. image_drops
+# holds the stage's edit, one "<line>\t<value>" row for each -dropuse flag of a `go work edit`
+# command, <line> being the line its instruction starts on; image_uses the modules left and
+# image_dropped the modules the edit drops, in go.work's order, relative to the repository's root.
+# The Dockerfile is read before either download, so a refusal costs no download.
+dockerfile=packages/daemon/docker/worker.Dockerfile
+image_stage=go-modules
+image="$scratch/image"
+image_uses=()
+image_dropped=()
+image_noops=()
+
+# The reader exits 3 when it refuses the Dockerfile, with an ::error line of its own, and with any
+# other status when it could not run. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
+# __pycache__ in the tree.
+read_status=0
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - "$dockerfile" "$image_stage" \
+  > "$scratch/image-drops" 2> "$scratch/image.err" <<'PY' || read_status=$?
+import json
+import re
+import sys
+
+from shell_commands import commands_of
+from workflow_paths import dockerfile_instructions, read_docker_file
+
+path, stage_name = sys.argv[1], sys.argv[2]
+# Docker's own RUN flags (--mount, --network, --security, --device), before the command.
+RUN_FLAGS = re.compile(r"^(?:--[A-Za-z][\w-]*(?:=\S*)?\s+)*")
+# A heredoc's start, `<<WORD` or `<<-WORD`, quoted or not, and no here-string (`<<<`).
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[\"']?[A-Za-z_]")
+# go work edit's flags that take no value. -print and -json print the edited go.work and write
+# nothing; -fmt only reformats it.
+BOOLEAN_FLAGS = {"fmt", "print", "json"}
+
+
+def refuse(line, message):
+    where = f"file={path},line={line}" if line else f"file={path}"
+    print(f"::error {where}::{message}", file=sys.stderr)
+    sys.exit(3)
+
+
+def runs(words):
+    """The command words run: the words themselves, or, when the first is a shell script handed
+    a command (the stage's `sh /tmp/retry-fetch.sh go mod download`, which shell_commands has
+    already looked through `sh` for), the words after it."""
+    return words[1:] if words and words[0].endswith(".sh") else words
+
+
+def is_go(words, subcommand):
+    return len(words) >= 3 and (words[0] == "go" or words[0].endswith("/go")) and words[1:3] == subcommand
+
+
+def dropuse_values(line, words):
+    """The -dropuse values of one `go work edit` command, whose words after `edit` are words, read
+    as Go's flag package reads them: flags up to `--` or the first word that is no flag, each value
+    after `=` or in the next word. Any flag that changes go.work other than -dropuse is refused,
+    since the second download would not make that change. A command that writes no go.work
+    (-print or -json), or writes a file other than go.work, drops nothing."""
+    values, writes, i = [], True, 0
+    while i < len(words) and words[i] != "--" and words[i].startswith("-") and words[i] != "-":
+        flag, has_value, value = words[i].partition("=")
+        name = flag.lstrip("-")
+        if not has_value and name not in BOOLEAN_FLAGS:
+            i += 1
+            value = words[i] if i < len(words) else ""
+        if name == "dropuse":
+            values.append(value)
+        elif name in ("print", "json"):
+            writes = False
+        elif name != "fmt":
+            refuse(line, f"go work edit {flag}, in this RUN of stage {stage_name}, changes go.work in a way "
+                         f"this check does not make in its copy of the worker image's workspace, which it "
+                         f"edits with the stage's -dropuse flags alone; teach "
+                         f".github/scripts/check-go-work-sum.sh the flag, or make the edit with -dropuse")
+        i += 1
+    if words[i:] and words[i:] != ["--"] and words[i:][-1] != "go.work":
+        writes = False
+    return values if writes else []
+
+
+# Each RUN of the stage, up to the command that runs its go mod download, in order.
+stage, found, downloaded = None, False, False
+for line, command, arguments in dockerfile_instructions(read_docker_file(path)):
+    if command == "FROM":
+        words = [word for word in arguments.split() if not word.startswith("--")]
+        stage = words[2].lower() if len(words) >= 3 and words[1].upper() == "AS" else None
+        found = found or stage == stage_name
+        continue
+    if stage != stage_name or command != "RUN" or downloaded:
+        continue
+    body = RUN_FLAGS.sub("", arguments, count=1)
+    if body.startswith("["):
+        try:
+            commands = [json.loads(body)]
+        except json.JSONDecodeError as error:
+            refuse(line, f"this RUN of stage {stage_name} is a malformed JSON array ({error.msg}), so this "
+                         f"check cannot read its go work edit flags; write it as valid JSON")
+        if not all(isinstance(word, str) for word in commands[0]):
+            refuse(line, f"this RUN of stage {stage_name} is a JSON array of other than strings; write "
+                         f"each word as a string")
+    elif HEREDOC.search(body):
+        refuse(line, f"this RUN of stage {stage_name} holds a heredoc, whose lines this check does not "
+                     f"read as the RUN's, so it cannot tell whether they run go work edit; write the "
+                     f"commands on the RUN's own lines")
+    else:
+        commands = commands_of(body)
+    for words in map(runs, commands):
+        if is_go(words, ["mod", "download"]):
+            downloaded = True
+            break
+        if is_go(words, ["work", "edit"]):
+            for value in dropuse_values(line, words[3:]):
+                print(f"{line}\t{value}")
+if not found:
+    refuse(None, f"no stage of this Dockerfile is named {stage_name} (FROM … AS {stage_name}), the "
+                 f"stage whose go mod download the worker image ships, so this check cannot read the "
+                 f"edit that stage makes to go.work. Make this check's image_stage the stage that "
+                 f"downloads the image's Go modules now")
+if not downloaded:
+    refuse(None, f"no RUN of stage {stage_name} runs go mod download, directly or through a shell "
+                 f"script it hands the command, so this check cannot tell which of the stage's go work "
+                 f"edit flags apply to the download the worker image ships. Make this check's "
+                 f"image_stage the stage that downloads the image's Go modules now")
+PY
+if ((read_status == 3)); then
+  cat -- "$scratch/image.err" >&2
+  exit 1
+elif ((read_status != 0)); then
+  printf '::error file=%s::Could not read the worker image'"'"'s Dockerfile, so this check says nothing about the checksums its download needs:\n' "$dockerfile" >&2
+  cat -- "$scratch/image.err" >&2
+  exit 1
+fi
+if [[ ! -s "$scratch/image-drops" ]]; then
+  printf '::error file=%s::no `go work edit` in a RUN of this Dockerfile'"'"'s %s stage drops a module with -dropuse before its go mod download, so that download reads the root workspace, which the first download already checks, and the second download would only repeat it. If the stage drops no module now, take the second download out of .github/scripts/check-go-work-sum.sh.\n' "$dockerfile" "$image_stage" >&2
+  exit 1
+fi
+
 {
   goroot=$(GOWORK="$PWD/go.work" go env GOROOT) &&
     GOTOOLCHAIN=local "$goroot/bin/go" work edit -json go.work > "$scratch/work.json" &&
@@ -125,49 +272,6 @@ copy_inputs() {
   cat -- "$scratch/check.err" >&2
   exit 1
 }
-
-# The worker image's workspace, as the go-modules stage of the Dockerfile builds it. image_drops
-# holds the stage's edit, one "<line>\t<value>" row for each -dropuse flag of a `go work edit`
-# command, <line> being the line its instruction starts on; image_uses the modules left and
-# image_dropped the modules the edit drops, in go.work's order, relative to the repository's root.
-dockerfile=packages/daemon/docker/worker.Dockerfile
-image="$scratch/image"
-image_uses=()
-image_dropped=()
-image_noops=()
-
-# The awk program joins each instruction's continued lines, skips comment lines (Docker skips them
-# inside a continued instruction too), and prints a row for each -dropuse or --dropuse flag, in
-# its `=value` or ` value` form, of an instruction that runs `go work edit`, with the value's
-# quotes taken off.
-awk -v q="'" '
-  /^[[:space:]]*#/ { next }
-  {
-    if (joined == "") start = NR
-    text = $0
-    if (sub(/\\[[:space:]]*$/, "", text)) { joined = joined text " "; next }
-    joined = joined text
-    if (joined ~ /(^|[^[:alnum:]_.-])go[[:space:]]+work[[:space:]]+edit([[:space:]]|$)/) {
-      n = split(joined, word, /[[:space:]]+/)
-      for (i = 1; i <= n; i++) {
-        if (word[i] ~ /^--?dropuse=/) { value = word[i]; sub(/^--?dropuse=/, "", value) }
-        else if (word[i] ~ /^--?dropuse$/ && i < n) value = word[++i]
-        else continue
-        gsub("^[\"" q "]|[\"" q "]$", "", value)
-        print start "\t" value
-      }
-    }
-    joined = ""
-  }
-' "$dockerfile" > "$scratch/image-drops" 2> "$scratch/image.err" || {
-  printf '::error file=%s::Could not read the worker image'"'"'s Dockerfile, so this check says nothing about the checksums its download needs:\n' "$dockerfile" >&2
-  cat -- "$scratch/image.err" >&2
-  exit 1
-}
-if [[ ! -s "$scratch/image-drops" ]]; then
-  printf '::error file=%s::no `go work edit` in this Dockerfile drops a module with -dropuse, so the worker image'"'"'s go-modules stage downloads the root workspace, which the first download already checks, and the second download would only repeat it. If the stage drops no module now, take the second download out of .github/scripts/check-go-work-sum.sh.\n' "$dockerfile" >&2
-  exit 1
-fi
 
 # use_dirs <work-file> <out>: write the directories <work-file> uses to <out>, NUL-separated, as
 # it names them.
