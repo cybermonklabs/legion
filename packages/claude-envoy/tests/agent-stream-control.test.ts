@@ -3841,9 +3841,10 @@ async function identityPlaces(
 // Claude Code writes a note a plugin appends during a request only with that request's response,
 // seconds after the mod reports it: the note's line follows a line stamped after it, and comes in
 // one write with the response's rows. The note's identity is noted without a place, then the
-// step's rows', then each again with the place the follower gives it. The note waits for that
-// place however long it takes, and goes out once, there, below the step that answers it, live, in
-// a restart's replay and in a later process's earlier page.
+// step's rows', then each again with the place the follower gives it. The turn can end before the
+// follower reads those rows: the follower's read past the turn's end places the note first. The note
+// goes out once, at that place, below the step that answers it, live, in a restart's replay and in
+// a later process's earlier page.
 test("a reported row whose transcript line the follower reads long after the report goes out once, at the follower's place, below the step that answers it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -3885,11 +3886,15 @@ test("a reported row whose transcript line the follower reads long after the rep
       pluginNoteLine("note", "ready", 1_101, words) +
         responseLine("answer-row", "note", 1_600, "OK"),
     )
+    live.mod.push(stepAt("turn", "OK", 1_500, true), {
+      kind: "turn-complete",
+      stopReason: "answer",
+      turnId: "turn",
+    })
     await waitFor(
       async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
       "the step's row noted with its place",
     )
-    live.mod.push(stepAt("turn", "OK", 1_500, true))
     await settle()
     expect(await identityPlaces(identities, ["note", "answer-row"])).toEqual([
       ["note", null],
@@ -4023,6 +4028,98 @@ test("a follower that cannot find the transcript sends the rows waiting for it a
     expect(idsAndPlaces(live.frames(SESSION))).toEqual([
       { at: 60_000, id: "u:waiting" },
       { at: 60_100, id: "u:later" },
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// The tester's stopped-note probe: a plugin appends its note as the turn starts, the live view's
+// Stop cuts the answer while it streams, and Claude Code writes the note only then, with the cut
+// answer's rows, which can reach the file after the turn's end. The note waits for its line
+// however the turn ended, and goes out once, at the follower's place.
+test("a note reported as its turn starts and written only at the turn's Stop goes out once, at the follower's place", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const words = "A plugin's note."
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(
+      { kind: "turn-start", turnId: "turn" },
+      pluginNote("note", words, 1_099),
+      stepAt("turn", "A cut answer.", 1_500, false),
+      responseRow("answer-row", "A cut answer."),
+      { kind: "turn-complete", stopReason: "aborted", turnId: "turn" },
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+      "the cut answer's row noted without a place",
+    )
+    await replayOf(live, "_INBOX.stopped")
+    await appendFile(
+      path,
+      pluginNoteLine("note", "ready", 1_101, words) +
+        responseLine("answer-row", "note", 1_600, "A cut answer."),
+    )
+    await waitFor(
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
+      "the cut answer's row noted with its place",
+    )
+    await settle()
+    expect(placesById(live.frames(SESSION)).get("e:note")).toEqual([1_101])
+    expect(idsAndPlaces((await replayOf(live, "_INBOX.after-stop")).frames)).toEqual([
+      { at: 1_000, id: "e:ready" },
+      { at: 1_101, id: "e:note" },
+      { at: 1_500, id: "a:turn:0" },
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// A row the mod reports that Claude Code never writes - a note its turn's Stop cut, with no row of
+// that turn written after it - waits past the turn's end until the follower reads a row reported
+// after it, which Claude Code writes after it: here the next turn's. It goes out then, once, at the
+// publisher's own place, just before that row.
+test("a reported row the transcript never holds goes out at the publisher's place once the follower reads a row reported after it", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const next = "A note of the next turn."
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(
+      { kind: "turn-start", turnId: "cut" },
+      pluginNote("cut", "A note the cut response never wrote.", 1_100),
+      { kind: "turn-complete", stopReason: "aborted", turnId: "cut" },
+      { kind: "turn-start", turnId: "next" },
+      pluginNote("next", next, 1_300),
+    )
+    await settle()
+    expect(placesById(live.frames(SESSION)).has("e:cut")).toBe(false)
+    await appendFile(path, pluginNoteLine("next", "ready", 1_301, next))
+    await waitFor(
+      async () => placesById(live.frames(SESSION)).has("e:next"),
+      "the next turn's note",
+    )
+    expect(idsAndPlaces(live.frames(SESSION))).toEqual([
+      { at: 1_000, id: "e:ready" },
+      { at: 1_100, id: "e:cut" },
+      { at: 1_301, id: "e:next" },
     ])
   } finally {
     live.runner.stop()

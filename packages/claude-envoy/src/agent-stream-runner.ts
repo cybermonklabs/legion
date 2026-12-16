@@ -686,6 +686,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         placement.endStep()
       }
       if (event.kind === "turn-start" || event.kind === "turn-complete") placement.endStep()
+      if (event.kind === "append") placement.reported(event.uuid)
       if (event.kind === "append" && event.door === "response") {
         placement.anchorResponse(event.uuid)
       }

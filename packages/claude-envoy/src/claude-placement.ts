@@ -66,12 +66,17 @@ export interface ClaudePlacementOptions {
  * next whole place, as `timelineStep` says: if the mod then reports it, it goes out there at once
  * and its identity keeps it; if nobody does, it is never used. A reported row whose line the
  * follower has not read yet waits for that place while the follower looks for the transcript or
- * reads it, however long: Claude Code writes a row a plugin appends during a request only with that
- * request's response, seconds after the mod reports it, and a row that went out sooner would move
- * once its line was read. Where no follower will place it, it goes out at the publisher's own place
- * (`releaseHeld`): once the follower stops, its search for the transcript fails or the session's
- * events end, and for the oldest such row once more than `AGENT_STREAM_SEEN_ROWS_MAX` wait. A
- * session that never writes a transcript holds its reported rows until then.
+ * reads it: Claude Code writes a row a plugin appends during a request only with that request's
+ * response, seconds after the mod reports it, and a row that went out sooner would move once its
+ * line was read. Claude Code writes rows in the order it appends them, the order the mod reports
+ * them in, so a held row the follower has not read by the time it reads a row reported after it is
+ * one Claude Code never wrote - a note in a response a Stop cut short, which the row the Stop writes
+ * then follows - and it goes out at the publisher's own place. A turn's end proves nothing by
+ * itself: Claude Code writes a stopped turn's rows at the Stop, which can reach the file after the
+ * turn's end. Where no follower will place a row, it goes out there too (`releaseHeld`): once the
+ * follower stops, its search for the transcript fails or the session's events end, and for the
+ * oldest held row once more than `AGENT_STREAM_SEEN_ROWS_MAX` wait. A session that never writes a
+ * transcript holds its reported rows until then.
  */
 export class ClaudePlacement {
   readonly #options: ClaudePlacementOptions
@@ -103,6 +108,9 @@ export class ClaudePlacement {
   #stepAnchor: StepAnchor | undefined
   /** The byte after the last line the follower read before it went live, once it has. */
   #caughtUpThrough: number | undefined
+  /** The order the mod reported the rows of the conversation in, by uuid (`reported`). */
+  readonly #reportOrder = new Map<string, number>()
+  #reports = 0
 
   constructor(options: ClaudePlacementOptions) {
     this.#options = options
@@ -152,6 +160,14 @@ export class ClaudePlacement {
     rememberBounded(this.#anchoredRows, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
   }
 
+  /** The mod reported the row `uuid` of the conversation, which Claude Code writes after every row
+   *  reported before it. */
+  reported(uuid: string): void {
+    if (this.#reportOrder.has(uuid)) return
+    rememberBoundedEntry(this.#reportOrder, uuid, this.#reports, AGENT_STREAM_SEEN_ROWS_MAX)
+    this.#reports += 1
+  }
+
   /**
    * Places the row `uuid` the follower has read, of time `time`, and publishes what waits for that
    * place; `takesPlace` says whether the row takes one by itself. Answers its place, or undefined
@@ -162,6 +178,8 @@ export class ClaudePlacement {
     time: number | undefined,
     takesPlace: boolean,
   ): AgentStreamPosition | undefined {
+    const reportedAt = this.#reportOrder.get(uuid)
+    if (reportedAt !== undefined) this.#releaseReportedBefore(reportedAt)
     const kept = this.#positions.get(uuid)
     if (kept !== undefined) return kept
     const recorded = this.#options.recordedPlace(uuid)
@@ -339,6 +357,16 @@ export class ClaudePlacement {
       target.position = position
       this.#unplacedSteps.delete(target.key)
       this.#options.publisher.reposition(this.#options.framesSubject(), target.key, position)
+    }
+  }
+
+  /** Publishes at the publisher's own place every held row reported before the one reported
+   *  `reportedAt`, whose line the follower has read: Claude Code never wrote them. */
+  #releaseReportedBefore(reportedAt: number): void {
+    for (const [uuid, rows] of this.#held) {
+      if ((this.#reportOrder.get(uuid) ?? -1) >= reportedAt) continue
+      this.#held.delete(uuid)
+      for (const row of rows) this.#send(row)
     }
   }
 }
