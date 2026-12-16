@@ -1060,10 +1060,10 @@ func openItemsRefused(r *doneByChecksRig, c *stepClaimant) {
 }
 
 // A child filed after the boot holds its root's close (c-children-read). After the daemon's boot,
-// the architect files a child of the merged root in backlog in Dispatch. The root's check passes,
-// and the root stays in verifying, close-wait.md naming the child, until the child moves to
-// icebox: the controller's tick reads the root's children from Dispatch again, and the root
-// closes at that read.
+// the architect files a child of the merged root in Dispatch, and a person moves it to backlog. The
+// root's check passes, and the root stays in verifying, close-wait.md naming the child, until a
+// person moves the child to icebox: the controller's tick reads the root's children from Dispatch
+// again, and the root closes at that read.
 func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{controllerWake: 2 * time.Second, issues: []doneByChecksIssueSpec{
@@ -1102,7 +1102,8 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	// that sees the move can begin before the write. Each read that read the children before the
 	// write names the child in backlog and does not hold, and close_reads keeps only the newest
 	// read, so the read that holds read the children after the move.
-	r.sessionStatus(child, architect, "icebox")
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "icebox"}, http.StatusOK, nil)
+	t.Logf("a person moved %s to icebox in Dispatch", child)
 	r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
 		if filed, listed := read.child(child); listed && filed.Status != "icebox" {
 			return fmt.Errorf("the read's children name %s as %+v, want it in icebox", child, filed)
@@ -1113,9 +1114,11 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 }
 
 // fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch
-// create` files one, and moving it to backlog, where Dispatch files it elsewhere. It answers the
-// child's key. Dispatch takes the create only from an architect it names on the walk's issue or
-// above it, so the create waits for Dispatch to name c's session (awaitHolds).
+// create` files one, and a person moving it to backlog, where Dispatch files it elsewhere: only a
+// person or the controller moves a child, and the daemon sets back an agent session's status write
+// on a child it does not record (workflow's recordChildUnderLiveTree). It answers the child's key.
+// Dispatch takes the create only from an architect it names on the walk's issue or above it, so
+// the create waits for Dispatch to name c's session (awaitHolds).
 func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	t := r.t
 	t.Helper()
@@ -1134,9 +1137,9 @@ func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 		t.Fatalf("decode %s's child of %s %s: %v", c.token, r.key, body, err)
 	}
 	if filed.Status != "backlog" {
-		r.sessionStatus(filed.Key, c, "backlog")
+		r.person(http.MethodPatch, "/api/v1/issues/"+filed.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	}
-	t.Logf("%s filed %s under %s after the boot, in backlog", c.token, filed.Key, r.key)
+	t.Logf("%s filed %s under %s after the boot, and a person moved it to backlog", c.token, filed.Key, r.key)
 	return filed.Key
 }
 
