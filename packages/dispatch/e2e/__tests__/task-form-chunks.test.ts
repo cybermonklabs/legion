@@ -4,8 +4,9 @@ import type { Page, Route } from "@playwright/test";
 
 import { keepMarkdownHandle } from "../task-form/browser";
 
-// Exercise the real route callback without starting Chromium. A kept fetch must serve the
-// rewritten bytes to every page, but never retain a refusal or a redirected answer as a chunk.
+// Exercise the real route callback without starting Chromium. Two pages that ask for one chunk at
+// once share one fetch, and each is served the setMarkdown rewrite and counts its call sites. The
+// cache's own rules (refusals, redirects, failed fetches, other origins) are kept-assets.test.ts's.
 type Load = (route: Route) => Promise<void>;
 type Answer = Parameters<Route["fulfill"]>[0];
 
@@ -91,64 +92,4 @@ test("two concurrent pages fetch one chunk and both receive its rewritten call s
   expect(a.sites()).toBe(1);
   expect(b.sites()).toBe(1);
   expect(fetched.disposed()).toBe(true);
-});
-
-test("a redirected 200 is not retained under the chunk's requested URL", async () => {
-  const page = await instrumentedPage();
-  const url = chunkURL();
-  const redirected = requested(url, async () => response(`${url}?redirected`, "redirected"));
-  await page.load(redirected.route);
-  const actual = requested(url, async () => response(url, "actual.setMarkdown(text)"));
-  await page.load(actual.route);
-  expect(actual.fulfilled[0]?.body).toBe('actual["__taskFormMarkdown"](text)');
-});
-
-test("a non-200 answer is not retained as a successful chunk", async () => {
-  const page = await instrumentedPage();
-  const url = chunkURL();
-  const refused = requested(url, async () => response(url, "unavailable", 503));
-  await page.load(refused.route);
-  expect(refused.fulfilled[0]?.status).toBe(503);
-  const actual = requested(url, async () => response(url, "actual.setMarkdown(text)"));
-  await page.load(actual.route);
-  expect(actual.fulfilled[0]?.body).toBe('actual["__taskFormMarkdown"](text)');
-});
-
-test("a failed kept fetch makes a still-open page fetch its own chunk", async () => {
-  const a = await instrumentedPage();
-  const b = await instrumentedPage();
-  const url = chunkURL();
-  const entered = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  const first = requested(url, async () => {
-    entered.resolve();
-    await released.promise;
-    throw new Error("the first context closed");
-  });
-  const second = requested(url, async () => response(url, "actual.setMarkdown(text)"));
-  const firstLoad = a.load(first.route);
-  await entered.promise;
-  const concurrent = b.load(second.route);
-  released.resolve();
-  const [failure, served] = await Promise.allSettled([firstLoad, concurrent]);
-  expect(failure.status).toBe("rejected");
-  expect(served.status).toBe("fulfilled");
-  expect(second.fulfilled[0]?.body).toBe('actual["__taskFormMarkdown"](text)');
-});
-
-test("different stack origins and non-asset scripts do not reuse another answer", async () => {
-  const page = await instrumentedPage();
-  const path = `/assets/editor-${randomUUID()}.js`;
-  const aURL = chunkURL("http://127.0.0.1:32101", path);
-  const bURL = chunkURL("http://127.0.0.1:32102", path);
-  await page.load(requested(aURL, async () => response(aURL, "stackA")).route);
-  const otherStack = requested(bURL, async () => response(bURL, "stackB"));
-  await page.load(otherStack.route);
-  expect(otherStack.fulfilled[0]?.body).toBe("stackB");
-
-  const mutableURL = chunkURL("http://127.0.0.1:32101", `/${randomUUID()}.js`);
-  await page.load(requested(mutableURL, async () => response(mutableURL, "earlier")).route);
-  const changed = requested(mutableURL, async () => response(mutableURL, "later"));
-  await page.load(changed.route);
-  expect(changed.fulfilled[0]?.body).toBe("later");
 });
