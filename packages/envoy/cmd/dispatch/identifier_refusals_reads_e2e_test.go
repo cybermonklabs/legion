@@ -303,7 +303,6 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	if _, err := stack.Pool.Exec(context.Background(), `UPDATE agent_tokens SET last_used_at = now() - interval '59.5 seconds' WHERE token_hash = sha256(convert_to($1, 'UTF8'))`, stack.Creds.PersonalPersonToken); err != nil {
 		t.Fatalf("boundary: hold the token's stamp 59.5 s old: %v", err)
 	}
-	famKeyedSettleTokenUse(t, stack.Role+" before read "+entry.ID, stack, famKeyedBuiltAuthorization(stack, clean), []string{"agent_tokens"})
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	cleanAnswer, _, cleanWindow, _, cleanClocks := stack.sendBuiltWitnessed(t, clean)
 	dirtyAnswer, _, dirtyWindow, logs, dirtyClocks := stack.sendBuiltWitnessed(t, dirty)
