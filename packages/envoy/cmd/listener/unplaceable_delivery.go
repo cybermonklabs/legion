@@ -16,14 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// unplaceableDeferralCap bounds how many first deliveries of agent messages this listener holds
-// back for the agent wait at one time, across every handler it builds (unplaceableDeferrals). A
-// message that waits is NAKed rather than ACKed, so it keeps one of the durable's MaxAckPending
-// slots (consumerMaxAckPending, durable.go: 256) for the whole wait instead of giving it back at
-// once: without a bound, enough messages to sessions with no record would hold every slot this
+// unplaceableDeferralCap bounds how many agent messages this listener holds back at one time,
+// across every handler it builds (unplaceableDeferrals): the first deliveries of messages to
+// sessions with no record, which wait the agent wait, and the copies it holds back for a
+// session's own consumer to take (consumer_hold.go), which wait consumerCopyHold. A message that
+// waits is NAKed rather than ACKed, so it keeps one of the durable's MaxAckPending slots
+// (consumerMaxAckPending, durable.go: 256) for the whole wait instead of giving it back at
+// once: without a bound, enough such messages would hold every slot this
 // machine's durable has and stall it for every topic. A quarter of the budget leaves three
 // quarters for that traffic. A first delivery that arrives while the cap is reached reports its
-// wake at once. A message sent back after a report the stream did not store, or after a read of
+// wake at once, whichever of the two holds it asked for. A message sent back after a report the
+// stream did not store, or after a read of
 // the record that did not answer, takes a free slot when there is one and is sent back whether or
 // not it got one (reportNoRecordWake, unreadAgentDelivery), so the cap bounds the first
 // deliveries' waits alone. TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins the relation.
@@ -53,7 +56,9 @@ const defaultUnplaceableRetryWindow = 60 * time.Second
 // that is not coming back here - the stream dropped or purged it, or its redelivery reached
 // another subscriber - and take reclaims it. TestUnplaceableRetryWindowFitsTheBoundsItDependsOn
 // pins that it exceeds the first two terms, so a message that is still pending never has its slot
-// reclaimed early.
+// reclaimed early. A copy held for a session's consumer waits consumerCopyHold, which is below
+// the window every deployment runs (consumer_hold.go), so the same expiry bounds it with room to
+// spare; it also bounds how long the set remembers that it held such a copy (heldForConsumer).
 func unplaceableDeferralExpiry(window time.Duration) time.Duration {
 	return max(window, 0) + 2*listenerConsumerAckWait()
 }
@@ -89,28 +94,60 @@ func unplaceableDeferralExpiry(window time.Duration) time.Duration {
 // unread is the second record the set keeps, on the same keys and the same expiry: the messages
 // for which this listener has logged that a read of the session record did not answer, so it logs
 // that once per message however many deliveries the failing read spans (firstUnread).
+//
+// consumerHeld is the third, on the same keys and the same expiry: the copies this listener held
+// back for a session's own consumer to take (consumer_hold.go). It outlives the slot, which the
+// copy's next delivery gives back, because it is what tells that delivery which decision the
+// copy is owed: a copy this listener held is decided on whether the consumer took it, and one it
+// did not hold takes the path its session's record names. It is read, never cleared: a decided
+// copy is acknowledged, so no delivery of it reads the mark again, and a report the stream did
+// not store sends the copy back with the mark standing, so its next delivery decides it again.
+// The expiry sweeps it out.
 type unplaceableDeferrals struct {
 	mu sync.Mutex
-	// expiry is how long a slot or an unread mark lasts after the delivery that took it
-	// (unplaceableDeferralExpiry).
+	// expiry is how long a slot, an unread mark or a consumer-hold mark lasts after the delivery
+	// that took it (unplaceableDeferralExpiry).
 	expiry time.Duration
 	// held maps each held message's stream sequence to the time its slot expires.
 	held map[uint64]time.Time
 	// unread maps the stream sequence of each message whose unanswered read was logged to the
 	// time that mark expires.
 	unread map[uint64]time.Time
+	// consumerHeld maps the stream sequence of each copy this listener held back for a session's
+	// consumer to the time that mark expires.
+	consumerHeld map[uint64]time.Time
 	// now is the clock the expiries are read against: time.Now, which a test replaces to step
 	// past an expiry without waiting it out.
 	now func() time.Time
 }
 
+// heldBack is what this listener last held a message back for, as its next delivery reads it
+// (unplaceableDeferrals.release).
+type heldBack uint8
+
+const (
+	// neverHeld: this listener did not hold the message back. A redelivery is no evidence that it
+	// did - an expired AckWait redelivers too, and a listener that restarted forgot what it held.
+	neverHeld heldBack = iota
+	// heldForWait: for the agent wait, a message to a session with no record
+	// (noRecordAgentDelivery), or one sent back after an unanswered read or a report the stream
+	// did not store.
+	heldForWait
+	// heldForConsumer: for the session's own consumer to take the copy (consumer_hold.go). It
+	// outranks heldForWait: a copy whose wake report the stream refused is sent back under a
+	// wait slot while its consumer mark stands, and its next delivery owes the consumer's
+	// decision.
+	heldForConsumer
+)
+
 // newUnplaceableDeferrals is the set for a listener whose agent wait is window.
 func newUnplaceableDeferrals(window time.Duration) *unplaceableDeferrals {
 	return &unplaceableDeferrals{
-		expiry: unplaceableDeferralExpiry(window),
-		held:   make(map[uint64]time.Time, unplaceableDeferralCap),
-		unread: make(map[uint64]time.Time),
-		now:    time.Now,
+		expiry:       unplaceableDeferralExpiry(window),
+		held:         make(map[uint64]time.Time, unplaceableDeferralCap),
+		unread:       make(map[uint64]time.Time),
+		consumerHeld: make(map[uint64]time.Time),
+		now:          time.Now,
 	}
 }
 
@@ -125,6 +162,25 @@ func newUnplaceableDeferrals(window time.Duration) *unplaceableDeferrals {
 func (d *unplaceableDeferrals) take(seq uint64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.takeLocked(seq)
+}
+
+// holdForConsumer is take for a copy held back for a session's own consumer to take
+// (consumer_hold.go): it takes the slot and, when it got one, marks the copy as one this listener
+// held for that consumer, so the copy's next delivery is decided on whether the consumer took it
+// (release). A copy the cap refuses is neither held nor marked, and its caller decides it at once.
+func (d *unplaceableDeferrals) holdForConsumer(seq uint64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.takeLocked(seq) {
+		return false
+	}
+	d.consumerHeld[seq] = d.now().Add(d.expiry)
+	return true
+}
+
+// takeLocked is take with d.mu held.
+func (d *unplaceableDeferrals) takeLocked(seq uint64) bool {
 	now := d.now()
 	d.sweepLocked(now)
 	if _, ok := d.held[seq]; !ok && len(d.held) >= unplaceableDeferralCap {
@@ -135,11 +191,22 @@ func (d *unplaceableDeferrals) take(seq uint64) bool {
 }
 
 // release gives back the slot the message at stream sequence seq holds, and nothing when it holds
-// none: a delivery this listener never held back has no slot to return.
-func (d *unplaceableDeferrals) release(seq uint64) {
+// none: a delivery this listener never held back has no slot to return. It reports what this
+// listener last held the message back for, which its delivery reads to know the decision the
+// message is owed (heldBack): the consumer mark, which outlives the slot, before the slot itself.
+func (d *unplaceableDeferrals) release(seq uint64) heldBack {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.sweepLocked(d.now())
+	_, slot := d.held[seq]
 	delete(d.held, seq)
+	if _, marked := d.consumerHeld[seq]; marked {
+		return heldForConsumer
+	}
+	if slot {
+		return heldForWait
+	}
+	return neverHeld
 }
 
 // firstUnread marks the message at stream sequence seq as one whose unanswered read this listener
@@ -167,7 +234,7 @@ func (d *unplaceableDeferrals) size() int {
 
 // sweepLocked deletes every slot and mark whose expiry is at or before now. The caller holds d.mu.
 func (d *unplaceableDeferrals) sweepLocked(now time.Time) {
-	for _, entries := range []map[uint64]time.Time{d.held, d.unread} {
+	for _, entries := range []map[uint64]time.Time{d.held, d.unread, d.consumerHeld} {
 		for seq, expiry := range entries {
 			if !now.Before(expiry) {
 				delete(entries, seq)
@@ -215,7 +282,28 @@ func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMe
 // the session's interest row names, or every listener when no row does - hands it off under the
 // one MsgId, so the stream stores it once. Only a message no daemon took has the session's wake
 // reported (reportNoRecordWake), whose project is that of the registry entry the offer read.
+//
+// Before any of that, a stored copy is checked against the session's consumer
+// (consumerTookCopy): a session whose consumer took the copy before the session went owes no
+// hand-off and no wake for it, so the copy is acknowledged as a skip, as one a live consumer
+// took is (acknowledgeConsumerCopy). That is the order a copy reaches here in when the
+// session's process read it and the session's stop then landed before this listener's durable
+// delivered it. A read of the consumer that did not answer is no evidence that it took the copy,
+// and is logged and decided on as one it did not take. A core delivery, or a durable one whose
+// metadata will not parse, has no sequence to read the consumer against, and an edge listener
+// decides nothing a read could change (reportNoRecordWake), so neither reads it.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	if metadata := message.metadata; metadata != nil && cfg.edge == nil {
+		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
+		if err != nil {
+			cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not read how far the session's consumer has read, so it decides the message as one the consumer did not take",
+				sessionID, item.Topic, item.EventID, "consumer_unread", slog.String("error", err.Error()))
+		}
+		if took {
+			acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
+			return
+		}
+	}
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID)
 	if offered {
 		return
@@ -223,8 +311,11 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 	reportNoRecordWake(cfg, message, item, sessionID, read)
 }
 
-// reportNoRecordWake reports the wake of sessionID, a session with no record whose message no
-// Legion daemon took (decideNoRecordAgentMessage), with one attempt the stream must store on the
+// reportNoRecordWake reports the wake of sessionID for a message nothing read: a session with no
+// record whose message no Legion daemon took (decideNoRecordAgentMessage), or a copy this
+// listener held for the session's own consumer that the consumer did not take, or could not hold
+// (decideConsumerCopy), which makes no hand-off and passes no entry read. It makes one attempt the
+// stream must store on the
 // shared wake subject and, where the session's registry entry names a project, on that project's
 // (storeAgentWake), and settles the message on its answer. The project is the one the entry read
 // names (read, the hand-off's read of it), or, where the hand-off made no read, the one a read

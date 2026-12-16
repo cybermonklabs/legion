@@ -1,0 +1,560 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"sync/atomic"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// holdRig is one copy on a session's agent subject driven through the listener's own durable
+// handler over a real durable, beside the session's own consumer, which the row reads, takes
+// the copy from, or deletes (consumer_hold.go). The handler's hold and agent wait are capWait,
+// which no row waits out: a row that needs the delivery after a hold asks the server for it
+// (ackWatch.redeliverNow) once it has read, or changed, what the hold waits on.
+type holdRig struct {
+	unplaceableDeliveryRun
+	target    string
+	consumers *bus.SessionConsumers
+	// name is the session consumer's name, empty for a session the row gave none.
+	name  string
+	wakes *natsgo.Subscription
+	acks  *ackWatch
+	held  *unplaceableDeferrals
+}
+
+// holdSession says what the row registers for its session before the copy is stored.
+type holdSession uint8
+
+const (
+	// holdLive: a record the listener's cache holds, naming consumer delivery, and the
+	// consumer it names, created before the copy is stored, so the copy is in it.
+	holdLive holdSession = iota
+	// holdBucketOnly: the same record and consumer, with the listener's cache stopped before the
+	// record is written, so the durable's gate finds no record and the delivery path reads the
+	// bucket (agentSubjectDelivery, session.AgentHasRecord).
+	holdBucketOnly
+	// holdNone: no record and no consumer.
+	holdNone
+)
+
+// holdOptions are what a row changes of the rig: the session it registers, the copy's subject
+// when it is not the copy's topic (a role forward's copy), the slots the set starts with, and a
+// handler put in front of the listener's that sees each delivery first.
+type holdOptions struct {
+	session holdSession
+	item    *contracts.Envelope
+	preload int
+	front   func(msg *natsgo.Msg, handler natsgo.MsgHandler)
+}
+
+// startHold registers target as opts says, stores the copy on target's agent subject and runs
+// the listener's handler over it, returning once the handler is bound. The wake probe and the
+// answer watch are made before anything is delivered.
+func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
+	t.Helper()
+	harness := unplaceableHarness(t)
+	consumers := observeConsumers(t, testnats.URL(t))
+	rig := &holdRig{target: target, consumers: consumers, wakes: agentWakeProbe(t, harness), acks: watchHarnessAcks(t)}
+	subject := contracts.LegacyAgentSubject(target)
+	if opts.session != holdNone {
+		start, err := consumers.Ensure(testwait.Context(t), target, []string{subject}, 0)
+		if err != nil {
+			t.Fatalf("create the consumer of %s: %v", target, err)
+		}
+		rig.name = start.Name
+		entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Delivery: session.DeliveryConsumer, Epoch: "e", ConsumerStart: start.StartSeq}
+		sessions := harness.sessions
+		if opts.session == holdBucketOnly {
+			harness.sessions.StopWatch()
+			registrar, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+			if err != nil {
+				t.Fatalf("open the registering listener's session registry: %v", err)
+			}
+			sessions = registrar
+		}
+		if err := sessions.Put(target, entry); err != nil {
+			t.Fatalf("register %s: %v", target, err)
+		}
+		if _, state := harness.sessions.Lookup(target); notGone(state) != (opts.session == holdLive) {
+			t.Fatalf("the listener's cache answers %s as %v, want it to hold the record %v", target, state, opts.session == holdLive)
+		}
+	}
+	cfg := harness.config
+	cfg.unplaceableRetryWindow = capWait
+	cfg.consumerHold = capWait
+	rig.held = newUnplaceableDeferrals(capWait)
+	preloadDeferrals(t, rig.held, opts.preload)
+	cfg.deferredUnplaceable = rig.held
+	handler := jetStreamDeliveryHandler(cfg)
+	if opts.front != nil {
+		listener := handler
+		handler = func(msg *natsgo.Msg) { opts.front(msg, listener) }
+	}
+	item := listenerTestEnvelope(subject, "hold-"+target)
+	if opts.item != nil {
+		item = *opts.item
+	}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item)
+	return rig
+}
+
+// requireHeld fails the test unless the handler's answer to delivery delivered is the hold: a
+// NAK asking the server to wait capWait, the rig's hold. It returns that answer, for
+// ackWatch.redeliverNow.
+func (r *holdRig) requireHeld(t *testing.T, delivered uint64) ackRecord {
+	t.Helper()
+	answer := r.acks.answer(t, r.consumer, r.seq, delivered)
+	if !answer.waited(capWait) {
+		t.Fatalf("the handler sent %s to delivery %d of the copy for %s, want a NAK holding it %s for the session's consumer", answer, delivered, r.target, capWait)
+	}
+	return answer
+}
+
+// requireAcknowledged fails the test unless the handler acknowledged delivery delivered, and
+// waits until the durable holds the copy acknowledged with nothing pending, so the server
+// delivers it no more.
+func (r *holdRig) requireAcknowledged(t *testing.T, delivered uint64) {
+	t.Helper()
+	if answer := r.acks.answer(t, r.consumer, r.seq, delivered); !answer.acknowledged() {
+		t.Fatalf("the handler sent %s to delivery %d of the copy for %s, want its acknowledgement", answer, delivered, r.target)
+	}
+	awaitDurableState(t, r.harness.client, r.consumer, 0, r.seq)
+}
+
+// take has the session's consumer deliver the copy and acknowledges it, as the session's relay
+// does once the session answers the frame, and waits until the consumer holds it acknowledged.
+func (r *holdRig) take(t *testing.T) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	pull, err := r.consumers.Pull(ctx, r.target, r.name)
+	if err != nil {
+		t.Fatalf("pull the consumer of %s: %v", r.target, err)
+	}
+	defer pull.Stop()
+	msg, err := pull.Next(ctx)
+	if err != nil || msg.StreamSeq != r.seq {
+		t.Fatalf("the consumer of %s delivered stream sequence %d, %v; want the copy at %d", r.target, msg.StreamSeq, err, r.seq)
+	}
+	if err := msg.Ack(); err != nil {
+		t.Fatalf("acknowledge the copy for %s: %v", r.target, err)
+	}
+	awaitAcked(t, r.consumers, r.target, r.seq)
+}
+
+// end stops the session as its clean stop does: its record is deleted, and then its consumer,
+// whose delete records the consumer's floor on the session's resume lane. taken says whether the
+// consumer took the copy before it went, which the recorded floor must say too.
+func (r *holdRig) end(t *testing.T, taken bool) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if err := r.harness.sessions.Delete(ctx, r.target); err != nil {
+		t.Fatalf("delete the record of %s: %v", r.target, err)
+	}
+	floor, err := r.consumers.Delete(ctx, r.target, nil)
+	if err != nil {
+		t.Fatalf("delete the consumer of %s: %v", r.target, err)
+	}
+	if took := floor >= r.seq; took != taken {
+		t.Fatalf("the delete of %s's consumer recorded floor %d against the copy at %d, want it taken %v", r.target, floor, r.seq, taken)
+	}
+}
+
+// requireWake waits for the agent wake report naming the session and fails the test unless it is
+// keyed on the copy's own dedupe key (agentWakeID), the key the gone path and the send route
+// report the same message under; then requires one INFO wake line for the copy and no second
+// report of the session (requireNoWake).
+func (r *holdRig) requireWake(t *testing.T) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for {
+		msg, err := r.wakes.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("no agent wake report named %s: %v", r.target, err)
+		}
+		report := wakeReportIn(t, msg)
+		if !wakeNamed(report, wakeKindAgent, r.target) {
+			requireNotForbidden(t, r.wakes, report)
+			continue
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &item); err != nil {
+			t.Fatalf("decode the wake report of %s: %v", r.target, err)
+		}
+		if want := agentWakeID(r.target, r.item.DedupeKey); item.DedupeKey != want {
+			t.Fatalf("the wake report of %s is keyed %q, want the copy's own key %q", r.target, item.DedupeKey, want)
+		}
+		break
+	}
+	if reports := deliveryRecords(t, r.harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].Level != "INFO" || reports[0].SessionID != r.target || reports[0].EventID != r.item.EventID {
+		t.Fatalf("want one INFO wake line naming %s and event %s, got %+v", r.target, r.item.EventID, reports)
+	}
+	requireNoWake(t, newWakeReporter(t.Context(), r.harness.client), r.wakes, wakeKindAgent, r.target)
+}
+
+// requireNoWake proves no wake report of the session was raised, by a marker after the
+// handler's last answer (requireNoWake), and no wake line written.
+func (r *holdRig) requireNoWake(t *testing.T) {
+	t.Helper()
+	requireNoWake(t, newWakeReporter(t.Context(), r.harness.client), r.wakes, wakeKindAgent, r.target)
+	if reports := deliveryRecords(t, r.harness.logs.String(), "listener agent wake reported"); len(reports) != 0 {
+		t.Fatalf("want no wake line for %s, got %+v", r.target, reports)
+	}
+}
+
+// TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt is dispatch://INFRA-9190's
+// fix, R2 of dispatch://INFRA-3740: a message the listener leaves to a session's own consumer is
+// held in the stream until that consumer takes it, and the session's wake is reported, under the
+// message's own key, when it did not. Before the fix the listener acknowledged such a copy at its
+// first delivery and reported nothing, so a session whose process had ended while its record
+// still stood - the Legion daemon sends a role's clean stop after the process has ended - never
+// woke for a message sent in between.
+//
+// Each row drives one copy through the listener's own durable handler over a real durable,
+// beside the session's real consumer, with a hold and an agent wait of capWait, which no row waits
+// out: the row asks the server for the delivery after a hold itself (ackWatch.redeliverNow) once
+// it has taken the copy from the consumer, ended the session, or left both as they were. Each row
+// that expects a hold fails at its first answer on a listener that acknowledges the copy at once,
+// and each row that expects a wake fails on one that reports none.
+func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("consumed, then the session goes: no wake", func(t *testing.T) {
+		t.Parallel()
+		rig := startHold(t, "ses_hold_taken_gone_"+id.New(), holdOptions{})
+		first := rig.requireHeld(t, 1)
+		rig.take(t)
+		rig.end(t, true)
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, 2)
+		rig.requireNoWake(t)
+		if got := counterValue(t, metricsBody(t, rig.harness), deliveredSeries("skipped")); got != 1 {
+			t.Errorf("%s = %d, want 1: the copy the consumer took is acknowledged as a skip", deliveredSeries("skipped"), got)
+		}
+		requireNoException(t, rig.unplaceableDeliveryRun)
+	})
+
+	t.Run("not consumed, record stands: one wake under the copy's key", func(t *testing.T) {
+		t.Parallel()
+		rig := startHold(t, "ses_hold_untaken_live_"+id.New(), holdOptions{})
+		first := rig.requireHeld(t, 1)
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, 2)
+		rig.requireWake(t)
+		body := metricsBody(t, rig.harness)
+		if got := counterValue(t, body, deliveredSeries("wake_reported")); got != 1 {
+			t.Errorf("%s = %d, want 1", deliveredSeries("wake_reported"), got)
+		}
+		if got := counterValue(t, body, nakedCounter); got != 1 {
+			t.Errorf("%s = %d, want 1: the hold's NAK and no other", nakedCounter, got)
+		}
+		requireNoException(t, rig.unplaceableDeliveryRun)
+	})
+
+	t.Run("not consumed, record gone during the hold: one wake", func(t *testing.T) {
+		t.Parallel()
+		rig := startHold(t, "ses_hold_untaken_gone_"+id.New(), holdOptions{})
+		first := rig.requireHeld(t, 1)
+		rig.end(t, false)
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, 2)
+		rig.requireWake(t)
+		requireNoException(t, rig.unplaceableDeliveryRun)
+	})
+
+	// The cached-live fast path: the durable's gate finds the session's record in its cache and
+	// holds the copy before it decodes it (agentSubjectNeedsDelivery), where it acknowledged it
+	// before. The hold writes no line, and the skip is counted only once the consumer took it.
+	t.Run("the cached-live fast path holds the copy before it decodes it", func(t *testing.T) {
+		t.Parallel()
+		rig := startHold(t, "ses_hold_fast_path_"+id.New(), holdOptions{})
+		first := rig.requireHeld(t, 1)
+		if lines := eventLines(rig.harness.logs.String(), rig.item.EventID); len(lines) != 0 {
+			t.Errorf("the held copy wrote %v, want no line: the gate holds it before any delivery path", lines)
+		}
+		if got := counterValue(t, metricsBody(t, rig.harness), deliveredSeries("skipped")); got != -1 {
+			t.Errorf("%s = %d while the copy is held, want no series: the skip is counted when the consumer's read acknowledges it", deliveredSeries("skipped"), got)
+		}
+		rig.take(t)
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, 2)
+		rig.requireNoWake(t)
+		if got := counterValue(t, metricsBody(t, rig.harness), deliveredSeries("skipped")); got != 1 {
+			t.Errorf("%s = %d, want 1 once the consumer took the copy", deliveredSeries("skipped"), got)
+		}
+	})
+
+	// A record only the bucket holds: the gate finds none in the cache and delivers the copy, and
+	// the delivery path reads the record from the bucket (session.AgentHasRecord) and holds it.
+	t.Run("a record only the bucket holds is held on the delivery path", func(t *testing.T) {
+		t.Parallel()
+		rig := startHold(t, "ses_hold_bucket_"+id.New(), holdOptions{session: holdBucketOnly})
+		first := rig.requireHeld(t, 1)
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, 2)
+		rig.requireWake(t)
+	})
+
+	// A role forward's copy keeps the role's topic on its holder's agent subject. It is decided by
+	// the session its subject names, as every copy on that subject is: held for a live holder's
+	// consumer, and waited for and woken for a holder with no record. Before the fix every such
+	// copy was acknowledged at once as a stored forward copy.
+	t.Run("a role forward's copy", func(t *testing.T) {
+		t.Parallel()
+		forward := func(holder string) *contracts.Envelope {
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"hold-role-"+id.New(), "hold-forward-"+holder)
+			item.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
+			return &item
+		}
+		t.Run("to a live holder whose consumer did not take it: one wake", func(t *testing.T) {
+			t.Parallel()
+			holder := "ses_hold_forward_live_" + id.New()
+			rig := startHold(t, holder, holdOptions{item: forward(holder)})
+			first := rig.requireHeld(t, 1)
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireWake(t)
+		})
+		t.Run("to a live holder whose consumer took it: no wake", func(t *testing.T) {
+			t.Parallel()
+			holder := "ses_hold_forward_taken_" + id.New()
+			rig := startHold(t, holder, holdOptions{session: holdBucketOnly, item: forward(holder)})
+			first := rig.requireHeld(t, 1)
+			rig.take(t)
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireNoWake(t)
+		})
+		t.Run("to a holder with no record: the agent wait, then one wake", func(t *testing.T) {
+			t.Parallel()
+			holder := "ses_hold_forward_gone_" + id.New()
+			rig := startHold(t, holder, holdOptions{session: holdNone, item: forward(holder)})
+			first := rig.acks.answer(t, rig.consumer, rig.seq, 1)
+			if !first.waited(capWait) {
+				t.Fatalf("the handler sent %s to the forward's copy for a holder with no record, want a NAK asking the server to wait the agent wait, %s", first, capWait)
+			}
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireWake(t)
+		})
+	})
+
+	// The stream's last delivery: the server sends the copy no more after it, so the copy is
+	// decided there on the consumer's read and never sent back, with one WARN naming the delivery.
+	// The rig's own handler NAKs every delivery before the last, so the listener's first sight of
+	// the copy is the last delivery.
+	t.Run("the stream's last delivery is decided, never held", func(t *testing.T) {
+		t.Parallel()
+		last := func(t *testing.T, target string, taken bool) *holdRig {
+			ready := make(chan struct{})
+			rig := startHold(t, target, holdOptions{front: func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+				if meta, err := msg.Metadata(); err == nil && meta.NumDelivered < consumerMaxDeliver {
+					if err := msg.Nak(); err != nil {
+						t.Errorf("NAK delivery %d of the copy for %s: %v", meta.NumDelivered, target, err)
+					}
+					return
+				}
+				select {
+				case <-ready:
+					handler(msg)
+				case <-t.Context().Done():
+				}
+			}})
+			if taken {
+				rig.take(t)
+			}
+			close(ready)
+			rig.requireAcknowledged(t, consumerMaxDeliver)
+			if lines := linesIn(rig.harness.logs.String(), consumerCopyUnheldLine, map[string]any{"session_id": target, "reason": "last_delivery", "level": "WARN"}); len(lines) != 1 {
+				t.Errorf("want one WARN %q naming %s and the last delivery, got %v", consumerCopyUnheldLine, target, lines)
+			}
+			if got := counterValue(t, metricsBody(t, rig.harness), nakedCounter); got != -1 {
+				t.Errorf("%s = %d, want no series: the listener sends nothing back at the last delivery", nakedCounter, got)
+			}
+			return rig
+		}
+		t.Run("not consumed: one wake", func(t *testing.T) {
+			t.Parallel()
+			last(t, "ses_hold_last_untaken_"+id.New(), false).requireWake(t)
+		})
+		t.Run("consumed: no wake", func(t *testing.T) {
+			t.Parallel()
+			last(t, "ses_hold_last_taken_"+id.New(), true).requireNoWake(t)
+		})
+	})
+
+	// The cap: a copy that finds unplaceableDeferralCap messages already held reports its wake at
+	// once, with one WARN naming the cap, takes no slot and is acknowledged.
+	t.Run("a copy that finds the cap reached reports its wake at once", func(t *testing.T) {
+		t.Parallel()
+		target := "ses_hold_cap_" + id.New()
+		rig := startHold(t, target, holdOptions{preload: unplaceableDeferralCap})
+		rig.requireAcknowledged(t, 1)
+		rig.requireWake(t)
+		if lines := linesIn(rig.harness.logs.String(), consumerCopyUnheldLine, map[string]any{"session_id": target, "reason": "deferral_cap", "level": "WARN"}); len(lines) != 1 {
+			t.Errorf("want one WARN %q naming %s and the cap, got %v", consumerCopyUnheldLine, target, lines)
+		}
+		if got := rig.held.size(); got != unplaceableDeferralCap {
+			t.Errorf("the set holds %d slots after the copy, want the %d it started with", got, unplaceableDeferralCap)
+		}
+		if got := counterValue(t, metricsBody(t, rig.harness), nakedCounter); got != -1 {
+			t.Errorf("%s = %d, want no series: a copy decided at once is never NAKed", nakedCounter, got)
+		}
+	})
+
+	// A listener that restarts during the hold has forgotten that it held the copy: the stream
+	// still holds it, and redelivers it to the new process, which holds it once more and decides it
+	// at the delivery after that. The restart is a second handler, built from the same
+	// configuration with a new set of held-back messages, as the new process starts with, taking
+	// every delivery after the first.
+	t.Run("a listener that restarts during the hold decides the copy after holding it again", func(t *testing.T) {
+		t.Parallel()
+		restart := func(t *testing.T, target string, taken bool) *holdRig {
+			var current atomic.Pointer[natsgo.MsgHandler]
+			rig := startHold(t, target, holdOptions{front: func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+				if restarted := current.Load(); restarted != nil {
+					(*restarted)(msg)
+					return
+				}
+				handler(msg)
+			}})
+			first := rig.requireHeld(t, 1)
+			cfg := rig.harness.config
+			cfg.unplaceableRetryWindow = capWait
+			cfg.consumerHold = capWait
+			cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+			restarted := jetStreamDeliveryHandler(cfg)
+			current.Store(&restarted)
+			if taken {
+				rig.take(t)
+			}
+			rig.acks.redeliverNow(t, first)
+			second := rig.requireHeld(t, 2)
+			rig.acks.redeliverNow(t, second)
+			rig.requireAcknowledged(t, 3)
+			return rig
+		}
+		t.Run("not consumed: one wake", func(t *testing.T) {
+			t.Parallel()
+			restart(t, "ses_hold_restart_untaken_"+id.New(), false).requireWake(t)
+		})
+		t.Run("consumed: no wake", func(t *testing.T) {
+			t.Parallel()
+			restart(t, "ses_hold_restart_taken_"+id.New(), true).requireNoWake(t)
+		})
+	})
+}
+
+// TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage: a session whose process read a
+// copy, and whose stop then landed before this listener's durable delivered the copy, has no
+// record at that delivery, so the copy takes the gone path. That path waits once and then decides
+// the copy, and it reads the session's consumer first (decideNoRecordAgentMessage): the floor its
+// delete recorded is at or past the copy, so the copy is acknowledged with no wake. The control is
+// the same order with a consumer that did not take the copy, which is woken.
+func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T) {
+	t.Parallel()
+	gone := func(t *testing.T, target string, taken bool) *holdRig {
+		t.Helper()
+		ready := make(chan struct{})
+		var rig *holdRig
+		rig = startHold(t, target, holdOptions{front: func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+			select {
+			case <-ready:
+				handler(msg)
+			case <-t.Context().Done():
+			}
+		}})
+		if taken {
+			rig.take(t)
+		}
+		rig.end(t, taken)
+		testwait.Until(t, "the listener's cache to hold no record of "+target, func() (session.State, bool) {
+			_, state := rig.harness.sessions.Lookup(target)
+			return state, !notGone(state)
+		})
+		close(ready)
+		first := rig.acks.answer(t, rig.consumer, rig.seq, 1)
+		if !first.waited(capWait) {
+			t.Fatalf("the handler sent %s to the first delivery of a copy whose session has no record, want a NAK asking the server to wait the agent wait, %s", first, capWait)
+		}
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, 2)
+		return rig
+	}
+	t.Run("the consumer took the copy before the stop: no wake", func(t *testing.T) {
+		t.Parallel()
+		gone(t, "ses_gone_taken_"+id.New(), true).requireNoWake(t)
+	})
+	t.Run("control: the consumer did not take it: one wake", func(t *testing.T) {
+		t.Parallel()
+		gone(t, "ses_gone_untaken_"+id.New(), false).requireWake(t)
+	})
+}
+
+// TestASuccessorConsumerCreatedPastACopyIsNotReadAsHavingTakenIt pins the start rule of the
+// consumer read (consumerTookCopy): a consumer that has acknowledged nothing reports the sequence
+// before its start as its floor (bus.AckFloor), so a consumer created past a copy - a fresh-mode
+// relaunch's own consumer, or one a caller's resume point started late - reads a floor at or past
+// a copy it was never given. Reading that floor alone would end the copy with no wake while
+// nothing reads it. The control is the same consumer created before the copy, which took it.
+func TestASuccessorConsumerCreatedPastACopyIsNotReadAsHavingTakenIt(t *testing.T) {
+	t.Parallel()
+	harness := unplaceableHarness(t)
+	consumers := observeConsumers(t, testnats.URL(t))
+	ctx := testwait.Context(t)
+	store := func(t *testing.T, target string) uint64 {
+		t.Helper()
+		ack, err := harness.client.PublishAckWithin(ctx, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "successor-"+target))
+		if err != nil {
+			t.Fatalf("store a copy for %s: %v", target, err)
+		}
+		return ack.Sequence
+	}
+	took := func(t *testing.T, target string, seq uint64) bool {
+		t.Helper()
+		taken, err := consumerTookCopy(harness.config, target, seq)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", target, err)
+		}
+		return taken
+	}
+
+	successor := "ses_successor_" + id.New()
+	seq := store(t, successor)
+	// The consumer starts past the copy, as a successor created at the stream's end would.
+	start, err := consumers.Ensure(ctx, successor, []string{contracts.LegacyAgentSubject(successor)}, seq+1)
+	if err != nil {
+		t.Fatalf("create %s's consumer past the copy: %v", successor, err)
+	}
+	read, err := harness.client.ReadSessionFloor(context.Background(), successor)
+	if err != nil || !read.Known || read.Floor < seq || read.Start != start.StartSeq {
+		t.Fatalf("the consumer of %s reads %+v, %v; want a floor at or past the copy at %d and its start %d, the floor that alone would read as taken", successor, read, err, seq, start.StartSeq)
+	}
+	if took(t, successor, seq) {
+		t.Errorf("a consumer created at %d, past the copy at %d, read as having taken it", start.StartSeq, seq)
+	}
+
+	control := "ses_successor_control_" + id.New()
+	controlStart, err := consumers.Ensure(ctx, control, []string{contracts.LegacyAgentSubject(control)}, 0)
+	if err != nil {
+		t.Fatalf("create %s's consumer: %v", control, err)
+	}
+	controlSeq := store(t, control)
+	if took(t, control, controlSeq) {
+		t.Fatalf("control: a consumer that has not taken the copy at %d read as having taken it", controlSeq)
+	}
+	rig := &holdRig{target: control, consumers: consumers, name: controlStart.Name}
+	rig.seq = controlSeq
+	rig.take(t)
+	if !took(t, control, controlSeq) {
+		t.Errorf("control: a consumer created at %d that took the copy at %d read as not having taken it", controlStart.StartSeq, controlSeq)
+	}
+}

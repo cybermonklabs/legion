@@ -1,0 +1,214 @@
+// The policy for a copy on a session's agent subject that this listener leaves to the session's
+// own consumer: the hold it takes in the stream until that consumer takes it, the read of the
+// consumer that decides it, and the wake reported for a copy the consumer did not take
+// (dispatch://INFRA-9190, R2 of dispatch://INFRA-3740).
+//
+// The window this closes: the Legion daemon ends a role's agent process and then, on a goroutine
+// of its own, sends the clean stop of the session's registration (cleanSessionStop,
+// packages/daemon/internal/daemon/daemon.go). Until that stop lands, the session's record stands
+// and every listener reads the session as live, so a direct send or a role publish in that time
+// is left to the session's consumer and acknowledged at once. The process that would read that
+// consumer is gone, so nothing read the message and nothing woke the role.
+//
+// What the listener knows at the first delivery cannot tell that window from a healthy session:
+// both have a record, a consumer and a message that consumer has not taken yet. What tells them
+// apart is time, and the only place a listener may keep a message while time passes is the
+// stream. So the copy is held there - NAKed for consumerCopyHold rather than acknowledged - and
+// at the delivery that follows the listener reads how far the session's consumer has
+// acknowledged: a consumer that took the copy ends it with no wake, and one that did not has the
+// session's wake reported under the copy's own key.
+
+package main
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// consumerCopyHold is how long a copy left to a session's consumer is held in the stream before
+// this listener reads whether that consumer took it. It is not the agent wait: that wait is for a
+// session's process to come back and register again, where this is for a live consumer's relay to
+// hand one frame over and take its receipt.
+//
+// It is above the relay's own round trip for a session that misses a frame: the relay pauses once
+// the oldest unanswered frame has waited relayReceiptWait (3 s), waits relayPauseFirst (2 s), then
+// restarts at the ack floor and sends again, and that send has its own receipt wait (3 s). So a
+// session that answers at all has acknowledged the copy within about 8 s of its store, and one
+// that has not by 9 s is one the relay itself has given up on for now. Beyond that the relay's
+// backoff doubles, and a session still silent is the window this holds for. A session that
+// answers later still is woken although it reads the copy, which costs a mark on a live claim
+// (listenerWake in packages/daemon/internal/workflow) and loses nothing.
+//
+// It also bounds how many such copies this listener holds at once together with the deferral cap
+// (unplaceableDeferralCap, 64): a cap's worth of copies each held for this long is about seven
+// copies a second of steady agent-subject traffic before a copy finds the cap reached and has its
+// wake reported at once instead (decideConsumerCopy). The holds never take more than the cap of
+// the durable's MaxAckPending slots (consumerMaxAckPending, 256), which the same cap bounds for
+// the agent wait's own holds. It is not the agent wait, 10 s in the Legion daemon's own rig
+// (packages/daemon/internal/daemon's idleRigAgentWait), which reads the delay of a listener's NAK
+// to tell this hold from that wait. TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins the
+// relations this rests on.
+const consumerCopyHold = 9 * time.Second
+
+// copyHold is the hold cfg's copies take for their sessions' consumers: consumerHold where the
+// configuration set one, which an in-process test sets to a hold no row waits out, so that it
+// asks the server for the copy's next delivery itself once it has read or changed what the hold
+// waits on; and consumerCopyHold otherwise, which main.go sets and every listener binary a test
+// starts runs with, the server timing the copy's next delivery.
+func (cfg listenerDeliveryHandlerConfig) copyHold() time.Duration {
+	if cfg.consumerHold > 0 {
+		return cfg.consumerHold
+	}
+	return consumerCopyHold
+}
+
+// consumerFloorReadBound bounds the read of a session consumer's position that decides a held
+// copy (consumerTookCopy). It is the delivery's own bound on its read of the session record
+// (deliverySessionReadBound), for the same reason: no caller waits on it, and the cost of waiting
+// is a copy held rather than a request kept open. A read that does not answer inside it is no
+// evidence that the consumer took the copy, so the copy's wake is reported.
+func consumerFloorReadBound() time.Duration {
+	return deliverySessionReadBound()
+}
+
+// decideConsumerCopy decides a stored copy on the agent subject of a session whose own consumer
+// holds it: a message the session's record says its consumer delivers (session.AgentHasRecord,
+// SessionEntry.ConsumerHoldsStored), which this listener delivers to nobody.
+//
+// A copy this listener has not held yet is held: it takes a slot in the capped deferral set and
+// is NAKed for the hold (copyHold, consumerCopyHold in every deployed build), counted NAKed, with
+// nothing recorded of it and no line written. A copy it held is decided on one read of the
+// session's consumer (consumerTookCopy): a consumer that took it is answered with the
+// acknowledgement this path always gave, counted as a skip, and no wake; a consumer that did not
+// take it has the session's wake reported under the copy's own key (reportNoRecordWake,
+// agentWakeID), the key the gone path and the send route report that message under, so the
+// stream keeps one report of it whichever path reports it and whichever listener decides it. A
+// report the stream did not store sends the copy back for the agent wait with its mark standing,
+// so its next delivery decides it again, and at the stream's last delivery it is logged and
+// acknowledged (reportNoRecordWake).
+//
+// Three cases are decided with no hold, since a hold would lose the wake outright:
+//   - the stream's last delivery (consumerMaxDeliver), after which the server sends the copy no
+//     more, so a copy sent back there would end in silence. It is decided on the consumer's read
+//     as a held copy is, and writes one WARN naming that it could not hold;
+//   - the cap is reached, so this listener may hold nothing more. The copy's wake is reported at
+//     once, as a message to a session with no record that finds the cap reached reports its own
+//     (noRecordAgentDelivery), with one WARN naming the cap. A wake for a copy a live session was
+//     about to take costs a mark on a live claim (listenerWake in
+//     packages/daemon/internal/workflow), where a copy acknowledged in silence costs the wake
+//     itself, and the load that reaches the cap is the release storm this fix is for;
+//   - a core delivery, or a durable one whose metadata will not parse, which has no sequence to
+//     hold by and nothing that redelivers it. It is acknowledged as before: nothing redelivers it
+//     to decide later, and no consumer read can be made without its sequence.
+//
+// What a crash leaves: the hold is the stream's, so a listener that stops during a hold loses
+// nothing - the copy is redelivered once its NAK delay ends, the restarted listener, which has
+// forgotten the mark, holds it once more, and the delivery after that decides it. The decision
+// comes only from a delivery this process settles: JetStream stops at max_deliver with no word,
+// so a 20th delivery the server counted but this process never settled (a crash, a kill, the
+// bounded shutdown while it runs) ends the copy with no wake and no line, as it ends a message
+// the gone path decides there (unreadAgentDelivery). A held copy reaches its 20th delivery only
+// after nineteen deliveries that each held it, sent it back or failed its report.
+//
+// An edge listener holds nothing: its grant may not publish the wake topic (natsgrant.Edge), so
+// it could never report what a hold decides, and the shared listeners read the same copy from
+// their own durables.
+//
+// timer, when not nil, times the acknowledgement this path makes as the delivery it came from
+// timed it.
+func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
+	metadata := message.metadata
+	if cfg.edge != nil || metadata == nil {
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+		return
+	}
+	if message.heldFor != heldForConsumer {
+		if metadata.NumDelivered >= consumerMaxDeliver {
+			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "last_delivery",
+				slog.String("reason", "last_delivery"), slog.Uint64("delivered", metadata.NumDelivered))
+		} else if cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream) {
+			// The attempt agentSubjectDelivery recorded goes first, or the copy's next delivery,
+			// should it reach that path, would be skipped as one already on its way.
+			cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+			cfg.messagesNAKed.Inc()
+			message.finalizeAfter(cfg.copyHold())
+			return
+		} else {
+			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
+				slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
+			reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+			return
+		}
+	}
+	took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
+	if err != nil {
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not read how far the session's consumer has read, so the copy it holds reports the session's wake",
+			sessionID, item.Topic, item.EventID, "consumer_unread", slog.String("error", err.Error()))
+	}
+	if took {
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+		return
+	}
+	reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+}
+
+// consumerCopyUnheldLine is the WARN a copy that could not be held writes before it is decided:
+// the cap was reached, and its wake is reported at once, or the stream's last delivery leaves
+// nothing to hold for, and the consumer's read decides it. Its reason attribute says which. A
+// deployment that logs the cap's often is one whose agent-subject traffic is past what the cap
+// and the hold bear together.
+const consumerCopyUnheldLine = "listener could not hold a copy for its session's consumer"
+
+// acknowledgeConsumerCopy ends a copy the session's consumer has - took it, or is an edge
+// listener's to leave to the shared ones - as this path always ended one: counted as a skipped
+// delivery, with no dedupe key written and the attempt rolled back, since it handed the message
+// to nobody and a record of it would have the next copy of the same event, or a redelivery of
+// this one, skipped as already taken or already on its way.
+func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{
+		sessionID:    sessionID,
+		metricStatus: "skipped",
+		duration:     timer,
+		clearAttempt: true,
+	})
+	message.finalize(false)
+}
+
+// consumerTookCopy reports whether session sessionID's consumer took the stored copy at stream
+// sequence seq: the copy is at or below the sequence that consumer has everything acknowledged
+// through, and that consumer started at or below the copy, so the copy is one it was given rather
+// than one it was created past.
+//
+// The floor is the consumer's own while it exists, and the one the listener recorded when it
+// deleted the consumer otherwise (bus.Client.ReadSessionFloor): a session whose stop landed
+// during the hold, whose consumer read the copy before it went, took it. A floor read off that
+// record names no start, and names a real acknowledgement, so it decides on the floor alone.
+//
+// The start matters for a consumer that is not the one that held the copy. In the fresh naming
+// mode a relaunch gets a consumer of its own (bus/session_fresh.go), and a consumer that has
+// acknowledged nothing reports the sequence before its start as its floor (bus.AckFloor), so a
+// successor created past the copy would read as having taken a copy it will never be given.
+// A successor created at or below the copy will be given it and has not taken it yet, which this
+// reports as not taken: the wake that follows costs a mark on a live claim, where reading it as
+// taken costs the wake (listenerWake in packages/daemon/internal/workflow).
+//
+// No floor at all - no consumer and no resume record that counts - is not taken: the copy is in
+// no consumer this listener can find, so nothing is reading it.
+//
+// The read is bounded by consumerFloorReadBound on cfg's clock. Its error is returned for the
+// caller to log, with not taken, so a read that did not answer reports the wake rather than lose
+// it.
+func consumerTookCopy(cfg listenerDeliveryHandlerConfig, sessionID string, seq uint64) (bool, error) {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), consumerFloorReadBound())
+	defer cancel()
+	read, err := cfg.client.ReadSessionFloor(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return read.Known && read.Floor >= seq && read.Start <= seq, nil
+}

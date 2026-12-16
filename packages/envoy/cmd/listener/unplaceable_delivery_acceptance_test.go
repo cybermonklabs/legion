@@ -345,7 +345,14 @@ func startDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler
 // run reaches the probe, so a run that reads none there reads the listener's silence.
 func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target string, item contracts.Envelope) unplaceableDeliveryRun {
 	t.Helper()
-	subject := item.Topic
+	return startStoredDeliveryThrough(t, harness, handler, target, item.Topic, item)
+}
+
+// startStoredDeliveryThrough is startEnvelopeDeliveryThrough with item stored on subject, which
+// need not be its topic: a role forward's copy keeps the role's topic on its holder's agent
+// subject (consumer_hold_test.go). The exception probe and the run's durable are on subject.
+func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target, subject string, item contracts.Envelope) unplaceableDeliveryRun {
+	t.Helper()
 	exceptions, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + subject)
 	if err != nil {
 		t.Fatalf("subscribe the exception probe for %s: %v", subject, err)
@@ -354,15 +361,28 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception probe: %v", err)
 	}
-	if err := publishDeliveryException(harness.client, item, "delivery_failed", ""); err != nil {
+	// The control's exception names the subject the copy is stored on, whose lane the probe reads.
+	control := item
+	control.Topic = subject
+	if err := publishDeliveryException(harness.client, control, "delivery_failed", ""); err != nil {
 		t.Fatalf("control: publish an exception on %s's lane: %v", subject, err)
 	}
 	if _, err := exceptions.NextMsgWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("control: the exception probe for %s did not read the exception published on its lane: %v", subject, err)
 	}
-	ack, err := harness.client.PublishAckWithin(testwait.Context(t), item)
-	if err != nil {
-		t.Fatalf("publish %s to %s: %v", item.EventID, subject, err)
+	var seq uint64
+	if subject == item.Topic {
+		ack, err := harness.client.PublishAckWithin(testwait.Context(t), item)
+		if err != nil {
+			t.Fatalf("publish %s to %s: %v", item.EventID, subject, err)
+		}
+		seq = ack.Sequence
+	} else {
+		ack, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
+		if err != nil {
+			t.Fatalf("store %s on %s: %v", item.EventID, subject, err)
+		}
+		seq = ack.Sequence
 	}
 
 	inbox := natsgo.NewInbox()
@@ -390,7 +410,7 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
 	}
 	t.Cleanup(func() { _ = harness.client.JS().DeleteConsumer(bus.Stream, consumer) })
-	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: ack.Sequence}
+	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: seq}
 }
 
 // A released Legion role's session loses its record when it stops, while its interest row still
@@ -721,9 +741,12 @@ func TestARedeliveryGivesItsDeferralSlotBack(t *testing.T) {
 		run, held, acks, first := start(t, target)
 		harness := run.harness
 		// The session registers during the wait, so the redelivery finds its record in this
-		// listener's cache and is acknowledged unread (agentSubjectNeedsDelivery).
+		// listener's cache and is acknowledged unread (agentSubjectNeedsDelivery). The record names
+		// no consumer delivery: one whose consumer held the message would have it held for that
+		// consumer, a new slot taken (decideConsumerCopy), where this row reads the slot the wait
+		// took given back by an acknowledgement before any decode.
 		if err := harness.sessions.Put(target, session.SessionEntry{
-			SelfSubscribed: true, MachineID: "test-machine", Delivery: session.DeliveryConsumer, Epoch: "e",
+			SelfSubscribed: true, MachineID: "test-machine",
 		}); err != nil {
 			t.Fatalf("register %s during the wait: %v", target, err)
 		}
