@@ -2530,8 +2530,8 @@ export type LegionTurnOutcomeRequestBody = z.output<typeof LegionTurnOutcomeRequ
  * answers each report with and which decides nothing. `failed` is whether this report failed the
  * claim: a run of refused turns fails none (dispatch://INFRA-4508), and the one kind of report
  * that does is that of an `unprompted` turn the provider refused with a status that cannot clear
- * and that carries no `code: "cyber_policy"`, which holds the issue for its architect as such a
- * prompt's result does. This and `claim.TurnOutcomeResponse` are where that
+ * and that carries no `code: "cyber_policy"`, as such a prompt's result does; the workflow
+ * decides how to handle the failure. This and `claim.TurnOutcomeResponse` are where that
  * rule is stated; every other reader of `failed` points here. The producer acts on neither field —
  * its turn is over — and logs them, which is where an operator sees the count being made. */
 export const LegionTurnOutcomeResponse = z.object({

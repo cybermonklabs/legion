@@ -242,7 +242,6 @@ go_test(
     deadline = 900,  # keep
     embed = [":sandbox"],
     env_inherit = [
-        "LEGION_E2E_PG_DSN",
         "LEGION_TEST_OMP",
         "LEGION_TEST_UV",
     ],  # keep

@@ -20,6 +20,5 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":wakepace"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
 )
