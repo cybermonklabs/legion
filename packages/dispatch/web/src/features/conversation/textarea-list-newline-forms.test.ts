@@ -138,6 +138,44 @@ for (const [row, before, after] of [
   });
 }
 
+// A footnote definition that a chain item holds is a holder the chain's run goes on through, as a
+// quote is: an item of the definition's list stands right after the run. Where Dispatch's readers
+// would read the key's new item otherwise, the key writes the blank line before the chain line,
+// where they read the chain as items and the new item in the definition, as the box and the editor
+// do.
+for (const [row, before, after] of [
+  [
+    "at the end of the words",
+    "- a\n  - \n    [^1]: - b‸\n",
+    "- a\n\n  - \n    [^1]: - b\n        - ‸\n",
+  ],
+  [
+    "at the start of the words",
+    "- a\n  - \n    [^1]: - ‸b\n",
+    "- a\n\n  - \n    [^1]: - \n        - ‸b\n",
+  ],
+  [
+    "under a bare chain marker, before a later item",
+    "- a\n  -\n    [^1]: - b‸\n- c\n",
+    "- a\n\n  -\n    [^1]: - b\n        - ‸\n- c\n",
+  ],
+  [
+    "in the inner item of two chain markers",
+    "- a\n  - - \n      [^1]: - b‸\n",
+    "- a\n\n  - - \n      [^1]: - b\n          - ‸\n",
+  ],
+  [
+    "under a chain in a definition's own list",
+    "[^1]: - a\n        - \n          [^2]: - b‸\n",
+    "[^1]: - a\n\n        - \n          [^2]: - b\n              - ‸\n",
+  ],
+] as const) {
+  test(`the newline key in a definition that a chain item holds separates the chain: ${row}`, () => {
+    const from = marked(before);
+    expect(pressedNewline(from.text, from.caret)).toEqual(marked(after));
+  });
+}
+
 // The last empty item of a sublist, one that holds nothing, moves out one level. Where the line it
 // leaves, or the line right before it in its new holder, is a line of markers alone that
 // Dispatch's readers read as words or a heading's underline, the blank line goes before that line:

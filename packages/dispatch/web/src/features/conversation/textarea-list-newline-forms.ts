@@ -47,10 +47,10 @@ function blankBefore(text: string, tree: readonly Block[], line: number): Blank 
 }
 
 /** The topmost line of the run that `seed` stands in or right after: the walk goes up through
- *  empty holders and back through earlier empty siblings, down to an item with words. A holder
- *  whose words stand before the current line ends the run there, since that line is then directly
- *  under those words. A lift leaves the run in the text before the key, so the walk reads that
- *  text and its box reading. */
+ *  empty holders, quotes and footnote definitions, and back through earlier empty siblings, down to
+ *  an item with words. A holder whose words stand before the current line ends the run there, since
+ *  that line is then directly under those words. A lift leaves the run in the text before the key,
+ *  so the walk reads that text and its box reading. */
 function runTop(
   text: string,
   box: readonly ReadBlock[],
@@ -58,7 +58,7 @@ function runTop(
 ): number | undefined {
   let top: number | undefined;
   for (let block = seed; block !== undefined; ) {
-    if (block.kind === "blockquote") {
+    if (block.holds && block.kind !== "listItem") {
       block = block.holder;
       continue;
     }
