@@ -101,14 +101,24 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 // inboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
 // its own document ar (the joins of askReadFrom): an open ask, as its row and its node both say
 // (askOpenOf), on an open issue where it has one, of the project $1 names, or of any where $1 is
-// empty. listInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
-// its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
-// a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
-// resolved priority of null for want of a climb. The count reads take it as the filter of their one
-// statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists.
-var inboxListedAsks = askOpenOf("a") + `
+// empty, and, where seen is a seenProjectClause, of a project the caller reads. listInbox reads it
+// twice, as its own filter and as the filter of `subjects`, the issues its priority walk climbs
+// from, so the walk climbs from the issue of every ask the read can list: a change of which asks
+// the Inbox lists moves the walk with it, and no listed ask reads a resolved priority of null for
+// want of a climb. The count reads take it as the filter of their one statement
+// (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists. The
+// server's own read of who an ask reaches passes no seen: it answers for the write, not for a
+// caller (recipientsOfAsk).
+func inboxListedAsks(seen string) string {
+	listed := askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
+	if seen == "" {
+		return listed
+	}
+	return listed + `
+		  and ` + seen
+}
 
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
@@ -163,20 +173,27 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
+	projects, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	args = append(args, projects)
+	listed := inboxListedAsks(seenProjectClause(`coalesce(i.project_key, ar.project_key)`, "$"+strconv.Itoa(len(args))))
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with recursive subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
+			where `+listed+`
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
+		where `+listed+`
 		  and ($2 = ''
 		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
 		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))

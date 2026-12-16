@@ -115,20 +115,24 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 // each has read its own query into query, ref and unknownKinds (parseReferencesQuery, and
 // listReferencesV2's): the node, every edge of it the query names, and the excerpts of the
 // mentions a document wrote, as getReferences describes them, each as caller's recorded actor may
-// see it. A document, or a block of one, of a project caller does not read now (hiddenDocumentRefs)
-// is answered before anything of it is read, as a document no row holds is answered
-// (missingReferencedDocument). It writes a refusal itself and answers false, so each route writes
-// only what it answers.
+// see it. A document, an issue, an ask, a comment or a message, or a block of one, of a project
+// caller does not read now (hiddenRefs) is answered before anything of it is read, as one no row
+// holds is answered (missingReferencedDocument, missingReferencedItem). It writes a refusal itself
+// and answers false, so each route writes only what it answers.
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
-	hidden, err := s.hiddenDocumentRefs(r.Context(), caller, []text.Ref{ref})
+	hidden, err := s.hiddenRefs(r.Context(), caller, []text.Ref{ref})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
 	if hidden != nil {
-		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
+		missing := missingReferencedItem(query, ref)
+		if _, document := documentAddressOf(ref); document {
+			missing = missingReferencedDocument(query, ref)
+		}
+		s.writeHandlerError(w, r, missing)
 		return graphReferencesRead{}, false
 	}
 	who := caller.Recorded()

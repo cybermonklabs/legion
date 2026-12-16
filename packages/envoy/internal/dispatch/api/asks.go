@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -248,6 +249,10 @@ func (s *server) openAsk(
 	if input.AskedOf != nil {
 		canonical, err := s.allowedLogin(r.Context(), *input.AskedOf)
 		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		if err := s.refuseAskedOfWhoCannotSee(r.Context(), owner, canonical); err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
 		}
@@ -922,9 +927,11 @@ type openAsksResponse struct {
 // authored by one host session (?author_session=) across issues and unlinked project documents,
 // or every open ask on one project's issues and documents (?project=) regardless of author --
 // issue-owned via issues.project_key, document-owned via artifacts.project_key. Exactly one of the
-// two query parameters selects the scope. A human clarification leaves an ask open but makes the
-// author responsible for the next reply. An ask is open as the Inbox picks it: its row's state and
-// its node's (askOpenOf).
+// two query parameters selects the scope. An ask of a project the caller does not read now is in
+// neither scope (seenProjectClause), as the routes that name an ask answer one of such a project
+// as missing (withinSeenItem). A human clarification leaves an ask open but makes the author
+// responsible for the next reply. An ask is open as the Inbox picks it: its row's state and its
+// node's (askOpenOf).
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -960,6 +967,13 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	if atCut {
 		clock, args = `$4::timestamptz`, append(args, cut.Time())
 	}
+	projects, err := s.callerProjects(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	args = append(args, projects)
+	seen := seenProjectClause(`coalesce(i.project_key, ar.project_key)`, "$"+strconv.Itoa(len(args)))
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
@@ -967,16 +981,18 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
 	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
 	// open test reads the ask's node where its row names one (askOpenOf).
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
+	err = s.deps.Store.Pool.QueryRow(r.Context(), `
 		with recursive mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where
+			where (
 				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
 				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
+			)
+			and `+seen+`
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the

@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -103,10 +105,11 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 //
 // It answers for the acting reader (model.Actor.Recorded), as every read of the graph does: a
 // target the reader may not see is answered gone, as a target nothing addresses is
-// (refs.TargetNames), and a short id is resolved among the items the reader may see alone
-// (refs.ResolvePrefixes), so an item the reader may not see makes no short id ambiguous and names
-// none. A document, or a block of one, of a project the request's credential does not read now is
-// answered gone too, as a document no row holds is (hiddenDocumentRefs).
+// (refs.TargetNames), and a short id is resolved among the items the reader may see of the projects
+// the request's credential reads (refs.ResolvePrefixes), so such an item makes no short id
+// ambiguous and names none. A document, an issue, an ask, a comment or a message, or a block of
+// one, of a project the request's credential does not read now is answered gone too, as a target
+// no row holds is (hiddenRefs).
 //
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
@@ -150,8 +153,8 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under, and caller the request's credential as optionalActor resolves it, whose
-// projects decide which documents the read names (hiddenDocumentRefs): a document of a project it
-// does not read is looked up as nothing and answered gone, and never ambiguous. trees is the
+// projects decide which targets the read names (hiddenRefs): a target of a project it does not
+// read is looked up as nothing and answered gone, and never ambiguous. trees is the
 // request's own reader, nil for a caller that asked for no tree, which then reads no block's text at
 // all.
 //
@@ -173,11 +176,11 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		}
 		parsed[index] = ref
 	}
-	hidden, err := s.hiddenDocumentRefs(ctx, caller, parsed)
+	hidden, err := s.hiddenRefs(ctx, caller, parsed)
 	if err != nil {
 		return nil, err
 	}
-	ambiguous, err := s.wholeReferences(ctx, who, parsed)
+	ambiguous, err := s.wholeReferences(ctx, caller, who, parsed)
 	if err != nil {
 		return nil, err
 	}
@@ -266,10 +269,11 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 //
 // Every short id of the set is resolved in one batch (refs.ResolvePrefixes), which reads each
 // distinct id once, in one statement per kind of item and two for the blocks of a document, so
-// a set with no short id costs no statement. The batch reads for who, so an item who may not see
-// is no candidate for any prefix, as GET /api/v1/references reads one prefix for its reader
-// (wholeReference).
-func (s *server) wholeReferences(ctx context.Context, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
+// a set with no short id costs no statement. The batch reads for who, among the projects caller
+// reads now (access.Resolve, refs.ResolvePrefixes' projects), so an item who may not see or of a
+// project caller does not read is no candidate for any prefix, as GET /api/v1/references reads one
+// prefix for its reader (wholeReference).
+func (s *server) wholeReferences(ctx context.Context, caller, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
 	short := make([]refs.ShortID, len(references))
 	var asked []refs.ShortID
 	for index, ref := range references {
@@ -283,7 +287,11 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, nil, asked, s.deps.Origins)
+	projects, err := access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	if err != nil {
+		return nil, err
+	}
+	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, &projects, asked, s.deps.Origins)
 	if err != nil {
 		return nil, err
 	}

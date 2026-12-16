@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The issues, asks, comments and messages of a private project now answer only a caller who can
+  see the project, as its documents do. Every route whose path names an issue, an ask, a comment
+  or a message answers one of a project its caller cannot see exactly as it answers one that does
+  not exist, headers included. An id written short names no item of such a project, so it is
+  neither listed among the candidates of a 409 ID_AMBIGUOUS nor resolved to; the graph reads by an
+  address (`GET /api/v{1,2}/references`, `/reference-targets`, `/references/questions`) answer such
+  an item as a missing one; a definition by `ask_id` of such an ask is answered as an id no ask
+  has, with no model call; and the lists that name no owner (`GET /api/v2/asks`,
+  `GET /api/v1/asks/open`, the Inbox and its counts, the answers of a session and of a person)
+  leave those asks out and count none of them. A question addressed to a person who cannot see the
+  project is refused 400 ASSIGNEE_NOT_ALLOWED, since no list would ever show it to them.
+time: 2026-12-16T02:20:03Z
+custom:
+    Issue: INFRA-6168

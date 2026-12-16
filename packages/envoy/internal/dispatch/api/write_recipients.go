@@ -415,7 +415,7 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 		return nil
 	}
 	var person *string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
+	err := s.deps.Store.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks(""), "$1", "$2"), askID, "").Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

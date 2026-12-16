@@ -8324,6 +8324,12 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   A `/api/v1` read that answers a missing issue with an empty list answers such an issue with that empty list.
   A direct message and an item of an agent's conversation file belong to no project and are not held to this check.
 
+- `400 ASSIGNEE_NOT_ALLOWED`
+
+  A question (`asked_of`) names a person who does not read the project of the issue or the document it is opened on: nothing of the ask would reach them, since every ask list holds its rows to the reader's projects, so the question is refused and nothing is stored.
+  The message names the person and the project.
+  The lists that name no owner in their path — the open asks of a project or of an author session, the Inbox and its counts, and the answers of a session and of a person — leave out every ask of a project their caller cannot see, and count none of them.
+
 - `404 TARGET_NOT_FOUND`
 
   The quote requested by an anchor or document edit is absent, or the block id a block read (`GET /api/v1/artifacts/{id}/blocks/{block_id}`) names is not in the live document.

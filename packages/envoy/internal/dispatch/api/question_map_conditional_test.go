@@ -800,6 +800,9 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		if bobBefore.Document != bobAfter.Document || !slices.Equal(bobBefore.Questions, bobAfter.Questions) {
 			t.Fatalf("PutGroup changed tagless map: before=%+v after=%+v", bobBefore, bobAfter)
 		}
+		// The rows below read and write STAY1 as alice, who is not alice@example.com, its owner
+		// above, so STAY1 is public again for them.
+		seedExec(t, db, "restore STAY1's visibility", `update projects set visibility = 'public' where key = 'STAY1'`)
 
 		// 3d. Non-primary doc of issueStayA moved to issueStayB: unrelated docs & messages of both stay 304, moved doc answers 200.
 		movedDoc := qmNewDocument(t, handler, db, issueStayA.Key, "moved")

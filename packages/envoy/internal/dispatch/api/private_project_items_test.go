@@ -464,3 +464,56 @@ func TestAShortIDNamesOnlyItemsOfProjectsItsCallerReads(t *testing.T) {
 		}
 	})
 }
+
+// TestAGraphReadByAnItemsAddressAnswersAsAMissingItem: the graph reads that take an address in
+// their query - the references read at either version, by ?to= and by ?from=, the targets of a set
+// of references and the question map of a source - answer the unlisted person's read of the private
+// project's issue, ask, comment or message, or of a block of one, exactly as they answer a read of
+// one that does not exist, once the missing item is read as the private one in the body. The owner
+// reads each of them.
+func TestAGraphReadByAnItemsAddressAnswersAsAMissingItem(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateItemRig(t, testServerOptions{})
+	private, issue := rig.private, rig.private.issue
+	addresses := []struct{ name, hidden, missing, hiddenID, missingID string }{
+		{"the issue", "dispatch://" + issue, "dispatch://" + missingIssue, issue, missingIssue},
+		{"the ask", "dispatch://" + issue + "/ask/" + private.ask, "dispatch://" + issue + "/ask/" + missingAsk, private.ask, missingAsk},
+		{"the comment", "dispatch://" + issue + "/comment/" + private.comment, "dispatch://" + issue + "/comment/" + missingComment, private.comment, missingComment},
+		{"the message", "dispatch://" + issue + "/message/" + private.message, "dispatch://" + issue + "/message/" + missingMessage, private.message, missingMessage},
+		{"a block of the comment", "dispatch://" + issue + "/comment/" + private.comment + "#b-b1", "dispatch://" + issue + "/comment/" + missingComment + "#b-b1", private.comment, missingComment},
+	}
+	reads := []struct {
+		name string
+		path func(address string) string
+	}{
+		{"GET /api/v1/references?to=", func(address string) string { return "/api/v1/references?to=" + url.QueryEscape(address) }},
+		{"GET /api/v2/references?to=", func(address string) string { return "/api/v2/references?to=" + url.QueryEscape(address) }},
+		{"GET /api/v1/references?from=", func(address string) string { return "/api/v1/references?from=" + url.QueryEscape(address) }},
+		{"GET /api/v1/reference-targets", func(address string) string { return "/api/v1/reference-targets?ref=" + url.QueryEscape(address) }},
+	}
+	for _, address := range addresses {
+		for _, read := range reads {
+			hidden := dispatchRequest(t, rig.handler, http.MethodGet, read.path(address.hidden), nil, unlistedPerson)
+			missing := dispatchRequest(t, rig.handler, http.MethodGet, read.path(address.missing), nil, unlistedPerson)
+			if want := strings.ReplaceAll(missing.Body.String(), address.missingID, address.hiddenID); hidden.Code != missing.Code || hidden.Body.String() != want {
+				t.Errorf("%s of %s: the unlisted person is answered %d %s, and for a missing one %d %s, want one answer",
+					read.name, address.name, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
+			}
+			if owner := dispatchRequest(t, rig.handler, http.MethodGet, read.path(address.hidden), nil, brokerTestPerson); owner.Code == missing.Code &&
+				owner.Body.String() == strings.ReplaceAll(missing.Body.String(), address.missingID, address.hiddenID) {
+				t.Errorf("%s of %s: the owner is answered as for a missing one: %d %s", read.name, address.name, owner.Code, strings.TrimSpace(owner.Body.String()))
+			}
+		}
+	}
+	for kind, id := range map[string]string{"ask": private.ask, "comment": private.comment, "message": private.message} {
+		missingID := map[string]string{"ask": missingAsk, "comment": missingComment, "message": missingMessage}[kind]
+		questions := func(id, login string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/references/questions?kind="+kind+"&id="+id, nil, login)
+		}
+		hidden, missing := questions(id, unlistedPerson), questions(missingID, unlistedPerson)
+		if want := strings.ReplaceAll(missing.Body.String(), missingID, id); hidden.Code != missing.Code || hidden.Body.String() != want {
+			t.Errorf("the question map of the private %s: the unlisted person is answered %d %s, and for a missing one %d %s, want one answer",
+				kind, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
+		}
+	}
+}
