@@ -106,6 +106,9 @@ type fakeGitHub struct {
 	// GitHub's own answers do, so a client's rate counter counts the call (githubrate.Counter).
 	countable  bool
 	unmintable map[string]unmintableInstallation
+	// arrived is what runs when the next request to one path arrives, before it is answered
+	// (onRequest): a test's step taken while a read of GitHub is in flight.
+	arrived map[string]func()
 }
 
 type unmintableInstallation struct {
@@ -179,6 +182,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		stalls:          map[string]struct{}{},
 		answerCodes:     map[string]int{},
 		unmintable:      map[string]unmintableInstallation{},
+		arrived:         map[string]func(){},
 	}
 	f.mux.HandleFunc(installationRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -523,8 +527,13 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	status := f.answerCodes[r.URL.Path]
 	countable := f.countable
+	arrived := f.arrived[r.URL.Path]
+	delete(f.arrived, r.URL.Path)
 	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
+	if arrived != nil {
+		arrived()
+	}
 	if beforeAnswer != nil {
 		beforeAnswer(r)
 	}
@@ -749,6 +758,15 @@ func (f *fakeGitHub) atStall(stalled func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stalled = stalled
+}
+
+// onRequest runs step when the next request to path arrives, on the stand-in's own goroutine and
+// before the request is answered, and for no request after it: a test's step taken while the
+// caller waits on GitHub's answer, as a push GitHub delivers while a read of the head is in flight.
+func (f *fakeGitHub) onRequest(path string, step func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.arrived[path] = step
 }
 
 // atGraphQL makes the stand-in call queried as it is sent each GraphQL query, before it answers

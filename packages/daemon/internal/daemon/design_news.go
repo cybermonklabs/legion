@@ -451,14 +451,9 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //
 //   - a row whose every pair changed ask blocks alone or nothing at all, and that owes no
 //     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
-//   - otherwise an agent's news goes by a news-only start (record.SuperviseRequest.News), queued
-//     on the member's issue for the role of its running step. The start goes to the claim that
-//     works that step (record.PhaseHolder, record.WorkerClaim), named on the row if it is not the
-//     role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
-//     for that claim, if its worker has an untaken task (record.HoldsUntakenTask), or if a
-//     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, behind the
-//     entry its phases row names — owed its phase start, which carries the news — retired, failed,
-//     or suspended by the operator or the controller. The start that brings its agent back tells it;
+//   - otherwise an agent's news goes by a news-only start to the claim of its stored run
+//     (record.PhaseHolder, record.Run.Claim). A queued start, an untaken task, an owed entry,
+//     or a claim that cannot take news leaves the news for the start that brings it back;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
 //     owner walk over the architect claims the record holds: its own architect while that claim
 //     holds its role, else the nearest one above it whose claim does, else the tree root's), and
@@ -552,7 +547,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			starts = append(starts, owners[owner])
 		}
 		for _, start := range starts {
-			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Entry) {
+			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Role, start.Entry) {
 				continue
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role,
@@ -621,17 +616,10 @@ type startNews struct {
 // round after the news where the task ends with them (renderNews); a start that carries nothing
 // delivers its own text.
 //
-// A start of the reviewer or of a role of the deployment or of the issue's plan
-// (workflow.NamesTheRound) queued for news alone carries no task, so the workflow's queue named no
-// round on it. Where it carries news, its task is named here, in the same read: the daemon's
-// sentences of the round, read from the phase the issue stands in, that role's own row and the type
-// the plan in force gives that row's step (workflow.RoundTask), the reviewer's two or a review
-// step's one. Its task is then the news and those sentences after it, with nothing before the news,
-// and the delivery carries it as named, so the claim's send adds no second pair (supervise's
-// Delivery.message). A reviewer's record that holds no reviewed commit or no entry's task names
-// `none` for it, as the queue does; a role of the deployment or of the plan whose row holds no
-// commit, and no other agent's review step on the task read one, gets no sentence, and its task is
-// the news alone, as is the task of a step of a type other than review.
+// A news-only start names its round from its selected stored run (workflow.RoundTask), after the
+// news. The built-in reviewer gets the commit and entry sentences. A custom review-type step of
+// the deployment or plan gets its own previous reviewed commit, or another agent's review named
+// as such. RoundNamed keeps the claim's send from adding them again.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}
@@ -648,7 +636,7 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 			return nil
 		}
 		if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
-			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, payload.Role, carried.Task, nil); err != nil {
+			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, &payload); err != nil {
 				return err
 			}
 			roundNamed = true

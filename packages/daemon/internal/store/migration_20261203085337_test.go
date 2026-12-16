@@ -46,8 +46,10 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if _, err := store.Pool().Exec(ctx, releaseBeforesUpsert+`('LEGION-208', 'implementer', 'a', '', 0, '', 3, 't', 0)`); err == nil {
 		t.Fatal("a second row of the implementer was taken before the migration, want the key (issue, role) to refuse it: the fixture is not the old shape")
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the phase step key: %v", err)
+	// Only through this migration: a later one moves a role's row of no step onto its step (the
+	// step runs' stamp of the default task, 20261207052831), which this test does not read.
+	if applied := migrateThrough(t, store, phaseStepKeyVersion); applied != 1 {
+		t.Fatalf("migrate through the phase step key applied %d migrations, want this one", applied)
 	}
 
 	const key = `select string_agg(a.attname, ',' order by k.n) from pg_index i
@@ -100,9 +102,10 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 // The witness the way back of the release that records each step keeps (step_run_witness,
 // 20261117004117) reads one phases row of each role: the implementer's pass in a scalar subquery,
 // and each role's entry as one key of an object. The implementer's step and its retro have a row
-// each under the key by step, so that block fails on such an issue while the key stands, and a
-// rollback past both releases runs this migration's way back first, which keeps the row of each
-// role with the highest entry (docs/kubernetes.md); the witness then reads that row.
+// each under the key by step, so that block fails on such an issue while the key stands. This
+// test runs rollBackStore.wayBack: the phase step key's block, then the step records' block.
+// The first keeps the row of each role with the highest entry; the witness then reads it.
+// Other migrations, including the claim backstop and idle decline, remain applied.
 func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *testing.T) {
 	t.Parallel()
 	s := newRollBackStore(t)

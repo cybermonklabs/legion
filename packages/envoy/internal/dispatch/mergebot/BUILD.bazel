@@ -9,7 +9,6 @@ go_library(
         "departure_evidence.go",
         "group.go",
         "intervals.go",
-        "intervals_fast.go",  # keep
         "modes.go",
         "order.go",
         "outcome_cause.go",
@@ -73,6 +72,7 @@ go_test(
         "group_database_time_test.go",
         "group_test.go",
         "inactive_writes_test.go",
+        "intervals_test.go",
         "judgement_identity_test.go",
         "main_test.go",
         "mode_step_test.go",

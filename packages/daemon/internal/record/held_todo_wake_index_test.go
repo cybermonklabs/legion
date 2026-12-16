@@ -76,12 +76,11 @@ func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 }
 
 // TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment holds the held read off outbox_due under the
-// statistics that once chose it: statistics in which every value of next_at is a most common
-// value, so the planner believes no row stands at TodoHeldAt and outbox_due (next_at, id) answers
-// next_at = TodoHeldAt in id order for nothing. CI's analyze of the 50,003-row plan fixture sampled
-// such statistics now and then (run 49056648557), and the custom plan of the read at 47db6179 then
-// started from outbox_due's next_at equality. Production holds the same statistics whenever held
-// rows come after the last analyze, and then that plan reads every project's held rows.
+// statistics that choose it: statistics in which every value of next_at is a most common value, so
+// the planner believes no row stands at TodoHeldAt and outbox_due (next_at, id) answers next_at =
+// TodoHeldAt in id order for nothing. Production holds such statistics whenever held rows come
+// after the last analyze, and a plan that starts from outbox_due's next_at equality then reads
+// every project's held rows.
 //
 // Here they come after it, so the plan depends on no sample. The analyze reads all 24,000 rows (a
 // sample of 300 times the default statistics target, 100, is the whole table) and finds two due

@@ -237,7 +237,7 @@ type CIObservation struct {
 // to the App that owns the suite alone, to ask that App to run its checks: it is an instruction,
 // never a CI result, and the suite it carries is queued with no run. An App that never adds a run
 // leaves that suite queued for ever, and the CI store, which settles no head while a suite of its
-// record holds it (cistore's settlementReady), would hold the head for ever. This mapping is the
+// record holds it (cistore's SettlementReady), would hold the head for ever. This mapping is the
 // one place a webhook's CI observations are built (the webhook route's only source of them), so
 // the CI store takes a check suite only once it completes, as Dispatch's CI reconcile records
 // only completed suites.
@@ -404,6 +404,13 @@ func checkName(name string) string {
 	return truncateWithEllipsis(name, maxEnvelopeTextRunes) + " " + hex.EncodeToString(digest[:8])
 }
 
+// CheckNameKey is name as the CI store keys a check run of that name (checkName): the key a
+// reader of the store's record looks the run up by, so a name past maxEnvelopeTextRunes is found
+// under the cut text and digest the listener wrote it under, never under the whole name.
+func CheckNameKey(name string) string {
+	return checkName(name)
+}
+
 // StatusObservation is one commit status of a pull request's head for the CI state aggregator:
 // the newest status GitHub holds for one context, in a state the record keeps
 // (TerminalStatusState). A status is an entry of its own kind in the record, apart from any check
@@ -516,17 +523,16 @@ func GithubIsBotSender(body map[string]any) bool {
 	return strings.EqualFold(nestedString(body, "sender", "type"), "Bot")
 }
 
+// githubRepo returns the delivery's repository owner and name, preferring full_name because it
+// names the canonical repository and is also the payload's repo (githubPayload). The topic and
+// payload must agree or Dispatch's intake treats the message as a former-name copy (intakeKey).
+// If full_name does not split into two non-empty parts, owner.login and name supply the answer,
+// with "unknown" for each missing part.
 func githubRepo(body map[string]any) (string, string) {
-	owner := nestedString(body, "repository", "owner", "login")
-	repo := nestedString(body, "repository", "name")
+	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
 	if owner == "" || repo == "" {
-		owner2, name2, found := strings.Cut(nestedString(body, "repository", "full_name"), "/")
-		if found && owner == "" {
-			owner = owner2
-		}
-		if found && repo == "" {
-			repo = name2
-		}
+		owner = nestedString(body, "repository", "owner", "login")
+		repo = nestedString(body, "repository", "name")
 	}
 	if owner == "" {
 		owner = "unknown"
@@ -623,6 +629,7 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 // workflow_run:            workflow.<filename>.<action>
 // Its default-branch copy: default_branch.workflow.<filename>.<action>.<event> (GithubEnvelopes)
 // Actions job finished:   job.<run_id>.completed (a check_run on the default branch, of a run with no pull request)
+// Authority events:       repository, installation, installation_repositories, github_app_authorization
 // Returns empty string for events that should not be routed (e.g. push to refs that aren't heads or tags).
 func githubTopic(owner string, repo string, event string, body map[string]any) string {
 	if runID, _, ok := githubActionsJob(event, body); ok {
@@ -722,19 +729,24 @@ var githubEventParents = map[string]string{
 	"issue_comment":               "issue",
 }
 
-// githubEventKinds names the topic kind of each GitHub event the listener publishes.
+// githubEventKinds names the topic kind of each GitHub event the listener publishes. The four
+// authority events (github_authority_event.go) are published under their own event names.
 var githubEventKinds = map[string]string{
-	"pull_request":                "pr",
-	"issues":                      "issue",
-	"sub_issues":                  "sub_issue",
-	"push":                        "push",
-	"check_run":                   "ci",
-	"check_suite":                 "ci",
-	"workflow_run":                "workflow",
-	"issue_comment":               "comment",
-	"pull_request_review":         "review",
-	"pull_request_review_comment": "comment",
-	"merge_group":                 "merge_group",
+	"pull_request":                  "pr",
+	"issues":                        "issue",
+	"sub_issues":                    "sub_issue",
+	"push":                          "push",
+	"check_run":                     "ci",
+	"check_suite":                   "ci",
+	"workflow_run":                  "workflow",
+	"issue_comment":                 "comment",
+	"pull_request_review":           "review",
+	"pull_request_review_comment":   "comment",
+	"merge_group":                   "merge_group",
+	GitHubAuthorityKindRepository:   GitHubAuthorityKindRepository,
+	GitHubAuthorityKindInstallation: GitHubAuthorityKindInstallation,
+	GitHubAuthorityKindInstallationRepositories: GitHubAuthorityKindInstallationRepositories,
+	GitHubAuthorityKindAuthorization:            GitHubAuthorityKindAuthorization,
 }
 
 // githubJobKind is the kind a finished Actions job on the default branch, of a run with no pull
@@ -1068,6 +1080,8 @@ func githubSummary(event string, body map[string]any) string {
 			status += "/" + conclusion
 		}
 		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, status)
+	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
+		summary = githubAuthoritySummary(event, repository, action, body)
 	default:
 		summary = fmt.Sprintf("%s %s", event, action)
 	}
@@ -1076,7 +1090,8 @@ func githubSummary(event string, body map[string]any) string {
 
 // githubPayload encodes, as one JSON object, the fields a consumer reads of an event the listener
 // normalizes. Every event githubEventKinds names has a case here but check_suite, and a check run
-// has one only as a finished Actions job: a pull request's CI folds into the CI store instead.
+// has one only as a finished Actions job: a pull request's CI folds into the CI store instead. An
+// authority event has one only for the actions it is published for (githubAuthorityPayload).
 func githubPayload(event string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {
@@ -1314,6 +1329,10 @@ func githubPayload(event string, body map[string]any) string {
 			"completed_at": nestedString(body, "check_run", "completed_at"),
 			"head_sha":     nestedString(body, "check_run", "head_sha"),
 			"url":          nestedString(body, "check_run", "html_url"),
+		}
+	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
+		if data = githubAuthorityPayload(event, repo, body); data == nil {
+			return ""
 		}
 	default:
 		return ""
