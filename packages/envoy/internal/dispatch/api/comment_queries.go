@@ -341,8 +341,47 @@ type commentReadQuery struct {
 	DeliveryAttempt int    `query:"delivery_attempt"`
 }
 
+// projectOfCommentedDocument and projectOfAskedDocument resolve the comment or the ask the {id} of
+// a read by id names as the lists of its owner are held: a document's lists to the document's
+// project (withinSeenDocument), and an issue's lists to no project, so a row an issue owns resolves
+// to none.
+var (
+	projectOfCommentedDocument = projectOfOwningDocument("comments")
+	projectOfAskedDocument     = projectOfOwningDocument("asks")
+)
+
+// projectOfOwningDocument resolves a row of table by the {id} of the path to the project of the
+// document that owns it, read by artifactProject as a document's own routes read it. A row an issue
+// owns, and an id no row holds, resolve to no project, which leaves the handler to answer them.
+func projectOfOwningDocument(table string) projectResolver {
+	statement := `select artifact_id::text from public.` + table + ` where id = $1`
+	return func(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+		var document *string
+		err := q.QueryRow(ctx, statement, r.PathValue("id")).Scan(&document)
+		switch {
+		case unaddressed(err):
+			return "", false, nil
+		case err != nil:
+			return "", false, err
+		case document == nil:
+			return "", false, nil
+		}
+		return artifactProject(ctx, q, *document)
+	}
+}
+
+// writeNoRow writes what a read by id answers an id no row holds, so a row of a document the
+// caller does not read answers exactly as a missing one.
+func (s *server) writeNoRow(w http.ResponseWriter, r *http.Request) {
+	s.writeHandlerError(w, r, pgx.ErrNoRows)
+}
+
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+		return
+	}
+	r, seen := s.readsDocumentProjectOf(w, r, projectOfCommentedDocument, s.writeNoRow)
+	if !seen {
 		return
 	}
 	who, ok := s.actingReader(w, r)

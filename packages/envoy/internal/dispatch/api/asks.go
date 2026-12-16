@@ -1179,8 +1179,12 @@ type askRead struct {
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
 	who, ok := s.actingReader(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+		return
+	}
+	if r, ok = s.readsDocumentProjectOf(w, r, projectOfAskedDocument, s.writeNoRow); !ok {
 		return
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
