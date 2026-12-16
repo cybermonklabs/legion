@@ -33,7 +33,8 @@ and every event:
   by an owe effect in it, by `Core.EntrySuperseded` where the step owes the task's place and role again or holds
   its start (`await_agent`), each only where the event enters that task at that place (`MergeEntered`) and that
   role is the role of the input task's step there (`C5Frames.RoleNamed`); asks it to rejoin, only at an event
-  that runs the settle pass (`C5Frames.JoinedByEvent`; whom that pass rejoins, `SettlePassesAt` fixes); takes its
+  that runs the settle pass (`C5Frames.JoinedByEvent`; whom that pass rejoins, the settle statement fixes at a
+  `NewSettle t` and the report statement at a `NewReport t r`); takes its
   merge at a merging step of
   that role, or enters a merge place after the pull request merged into the issue base, each only where the
   event enters that task at that place; or where the event is a `head_failed` at that task's current head
@@ -3339,7 +3340,7 @@ theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
   · exact good_nil
   rename_i hg
   simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
-  obtain ⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, -⟩, -⟩, -⟩ := hg
+  obtain ⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, hrole⟩, hph⟩, hcl⟩ := hg
   have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
         Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
       (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
@@ -3359,7 +3360,9 @@ theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
       (fun o hmo => by simp only [Bool.and_eq_true, beq_iff_eq] at hmo; exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩)
       ?_ ?_ (keeps_forgetRunningAgent _ _)).good
     · intro _
-      exact Or.inr (Or.inr (Or.inr (Or.inl ⟨he, hid, hat, _, hmem, rfl, rfl, hrun⟩)))
+      exact Or.inr (Or.inr (Or.inr (Or.inl ⟨he, hid, hat, _, hmem, rfl, rfl, hrun,
+        by rw [hat, hst]; simpa using hok2, by rw [hat, hst]; exact hrole, by rw [hat, hst]; exact hph,
+        by rw [hat]; exact hcl⟩)))
     · have h := C5Frames.role_named (C5Frames.linked_getD (C5Frames.lines_refl s) ti) (s.tasks.getD ti default).«at»
       simp only [hat, hst] at h
       rw [hat]

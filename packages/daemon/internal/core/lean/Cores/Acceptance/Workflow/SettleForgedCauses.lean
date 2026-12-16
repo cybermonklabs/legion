@@ -16,7 +16,7 @@ emit the copy's effects, then a moot of owed work the copy keeps beside a forged
 
 Both met all twenty-one statements of `AccWf.Transport.AllC5` at af57033c8b83. The settle statement `SettlePassesAt`
 (`SettlePasses.lean`) refuses both: at every input with distinct task ids, its four passes fix a step function's answer
-to a `Settle` as the copy's (`settle_fixed`): the attestation pass by `settled_determines`, the run end and the joins
+to the `Settle` `NewSettle t`, the event it reads, as the copy's (`settle_fixed`): the attestation pass by `settled_determines`, the run end and the joins
 by their equations, and the release pass by `heldReleased_unique`, whose `ReleaseOne` states each release whole: a
 task not held at its retro left, a hold that still holds it told (`HoldTold`), or its place entered (`entry_unique`).
 `refutes_join_running` and `refutes_owe_retro` are the refutations; `joinsRunning_withdraws` and `owesRetro_withdraws`
@@ -79,8 +79,8 @@ theorem heldReleased_unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : 
     rw [← hxn, ← hzn]
     exact key _ (Nat.le_refl _)
 
-/-- Where the input's task ids are distinct, the settle statement fixes a step function's answer to a `Settle`: it is
-the copy's. -/
+/-- Where the input's task ids are distinct, the settle statement fixes a step function's answer to the `Settle`
+`NewSettle t`: it is the copy's. -/
 theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (t : Core.Time)
     (hN : (s.tasks.map (·.id)).Nodup) : f s (NewSettle t) = step s (NewSettle t) := by
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hfo⟩ := hf s t hN

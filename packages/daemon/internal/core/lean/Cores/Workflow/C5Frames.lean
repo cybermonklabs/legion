@@ -160,7 +160,7 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
 
 /-- A failed attestation can return an input to its last implementation: any task of the input there, where the plan
 attests. It reads no failed attestation, so it is exact only together with the report statement
-`ValidReportAdvancesRule` (`Proofs.lean`), which fixes which inputs a taken report returns. -/
+`ValidReportAdvancesRule` (`Proofs.lean`), which fixes which inputs a taken report returns at a `NewReport t r`. -/
 def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
 
@@ -169,14 +169,19 @@ def StartEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ w.task = task ∧ w.place = place
 
 /-- An `AwaitAgent` hands over the start `o` it was about to make, of `o`'s task at `o`'s place, where that
-task runs there (`doc.go`: "AwaitAgent at time t takes AgentStart where its Task runs at its Place"). -/
+task runs there at a step of its line whose role, phase and claim are `o`'s (`doc.go`: "AwaitAgent at time t takes
+AgentStart where its Task runs at its Place"; the copy's `awaitAgent` guard, `Step.lean`). Where a valid held start
+of that task, place and generation stands, `AwaitAgentHeldChangesNothing` fixes the answer as nothing. -/
 def AwaitEntry (s : State) (o : Owe) (task : String) (place : Int64) : Prop :=
-  task = o.task ∧ place = o.place ∧ ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning
+  task = o.task ∧ place = o.place ∧ ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧
+    (stepAt t place).2 = true ∧ (stepAt t place).1.role = o.role ∧ (stepAt t place).1.phase = o.phase ∧
+    claimOf s t place = o.claim
 
 /-- A `Settle` can release a task held for its children where it stands: at its retro or, on a line whose retro is
 beside the merge, at its merge (`doc.go`, "A Settle at time t"). The place is one where an input task of that id
 has its retro, or its merge on a line with no retro step. It reads no hold, so it is exact only together with the
-settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes which tasks a `Settle` releases. -/
+settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes which tasks a `Settle` releases at a
+`NewSettle t`. -/
 def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
@@ -219,8 +224,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
 that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
 join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
-at a `Settle` and the report statement `ValidReportAdvancesRule` at a taken report, which fix whom the pass
-rejoins. -/
+at a `NewSettle t` and the report statement `ValidReportAdvancesRule` at a taken `NewReport t r`, which fix whom
+the pass rejoins there. -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
   (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
