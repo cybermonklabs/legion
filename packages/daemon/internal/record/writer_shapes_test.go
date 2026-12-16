@@ -232,7 +232,7 @@ func TestPutPlanPutsEachTaskWhereTheDaemonsWritesLeaveIt(t *testing.T) {
 		return v, steps
 	}
 	task := func(id string) PlanTask {
-		return PlanTask{Issue: planIssue, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Build " + id + "."}
+		return PlanTask{Issue: planIssue, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Build " + id + ".", State: TaskWaiting}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		v, steps := plan(1)
@@ -263,7 +263,7 @@ func TestPutPlanPutsEachTaskWhereTheDaemonsWritesLeaveIt(t *testing.T) {
 			v, steps := plan(1)
 			b := task("b")
 			b.State, b.Place = TaskRunning, tc.place
-			err := recordtest.PutPlan(ctx, tx, records, v, []PlanTask{b}, steps)
+			err := recordtest.PutPlan(ctx, tx, records, v, []PlanTask{task("a"), b, task("c")}, steps)
 			if err == nil || !strings.Contains(err.Error(), "task b") || !strings.Contains(err.Error(), tc.why) {
 				t.Fatalf("PutPlan of %s = %v, want it refused naming task b and %s", tc.name, err, tc.why)
 			}
