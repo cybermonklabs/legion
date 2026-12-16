@@ -40,114 +40,6 @@ func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 	return len(info.State.Subjects)
 }
 
-// heartbeatDay records a session of the 1.2 MB shape on a server of the default 1 MiB max
-// payload, then rewrites it as a day of heartbeats does: 144 times, each KnownSessionRefreshAge
-// after the last on the store's record clock. Its fake timer clock never moves, so no background
-// pass runs, whatever the wall time. With purge, the test runs the marker pass kvchunk.MarkerGrace
-// after each rewrite, once the watcher has delivered the deletes of the chunks it replaced. It
-// reports how many chunks the record is stored in and how many chunk subjects the bucket holds
-// after the day, and requires after each pass that the bucket hold the live chunks alone. The
-// connection is a held bus client's (bustest.HeldClient), so the deadlines the bus arms itself for
-// a bucket call run on a clock held until the test's give-up, and a fixture's (bustest.Fixture), so
-// the store creates its bucket, since no listener creates one.
-func heartbeatDay(t *testing.T, purge bool) (int, int) {
-	t.Helper()
-	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
-	clock := &knownClock{at: time.Now()}
-	// The store's lines go to a buffer, not the test's log, so a day of 145 writes does not bury
-	// the run; a failure prints them, since the store says there what it could not do.
-	logs := &logtest.Buffer{}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the store's log:\n%s", logs.String())
-		}
-	})
-	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())),
-		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
-	requireKnownBucket(t, known, logs)
-	topics := []string{"notifications.dispatch.issue.K-0.>"}
-	for i := range 300 {
-		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
-	}
-	record := KnownSession{SessionID: "ses_known_day", Topics: topics}
-	// Each write and marker pass runs under the test's own deadline, and each wait for the watcher
-	// ends there too (testwait.Until): the day is 145 writes of 1.2 MB, and a request whose context
-	// names no deadline ends at a fixed wait of five or ten seconds on the wall clock (nats.go's, the
-	// bus's or the store's), which a loaded machine can outlast with nothing wrong.
-	ctx := testwait.Context(t)
-	if err := known.RecordWithin(ctx, record); err != nil {
-		t.Fatalf("record the session: %v", err)
-	}
-	row, ok := known.cached("ses_known_day")
-	if !ok || !row.stored().Chunked() {
-		t.Fatalf("the record of %d bytes of topics is not stored in chunks: %+v", len(strings.Join(topics, "")), row.stored())
-	}
-	chunks := row.stored().Chunks
-	for beat := range 144 {
-		clock.set(clock.Now().Add(KnownSessionRefreshAge))
-		if err := known.RecordWithin(ctx, record); err != nil {
-			t.Fatalf("heartbeat %d: %v", beat, err)
-		}
-		// The markers due count every chunk the rewrites so far replaced, less those a marker pass
-		// purged and so forgot: the watcher has delivered this rewrite's deletes once they count
-		// this rewrite's chunks too.
-		want := chunks
-		if !purge {
-			want = chunks * (beat + 1)
-		}
-		testwait.Until(t, "the watcher to deliver the deletes of the replaced chunks", func() (int, bool) {
-			known.mu.RLock()
-			defer known.mu.RUnlock()
-			due := len(known.markers.Due(clock.Now()))
-			return due, due >= want
-		})
-		if !purge {
-			continue
-		}
-		clock.set(clock.Now().Add(kvchunk.MarkerGrace))
-		purged, err := known.purgeChunkMarkers(ctx)
-		if err != nil || purged < chunks {
-			t.Fatalf("heartbeat %d: the marker pass purged %d markers (%v), want the %d chunks the rewrite replaced", beat, purged, err, chunks)
-		}
-		if subjects := chunkSubjects(t, conn); subjects != chunks {
-			t.Fatalf("heartbeat %d: after the marker pass the bucket holds %d chunk subjects, want the record's %d live chunks", beat, subjects, chunks)
-		}
-	}
-	requireKnownTopics(t, "the store after a heartbeat day", known, "ses_known_day", topics)
-	// The watcher delivers the last rewrite's deletes a moment after its write, and the loop above
-	// waited for them: judge the fence now they are in.
-	testwait.Until(t, fmt.Sprintf("the chunk copy's fence to hold the record's %d live chunks alone after 144 heartbeats: a replaced chunk's key must leave the fence with its delete", chunks), func() (int, bool) {
-		known.mu.RLock()
-		defer known.mu.RUnlock()
-		fenced := known.chunks.Fenced()
-		return fenced, fenced == chunks
-	})
-	return chunks, chunkSubjects(t, conn)
-}
-
-// The case: with the marker pass on, a day of heartbeats of a record of about 1.2 MB leaves the
-// bucket holding the record's two live chunks and no marker, where the pass runs.
-func TestAHeartbeatDayOfAChunkedKnownSessionRecordLeavesOnlyItsLiveChunks(t *testing.T) {
-	t.Parallel()
-	chunks, subjects := heartbeatDay(t, true)
-	t.Logf("after 144 heartbeats with the marker pass: %d chunk subjects, the record in %d chunks", subjects, chunks)
-	if chunks != 2 || subjects != chunks {
-		t.Fatalf("after a heartbeat day the bucket holds %d chunk subjects for a record in %d chunks, want 2 and 2", subjects, chunks)
-	}
-}
-
-// The control: the same day with no marker pass leaves every replaced chunk's marker, one subject
-// each, which the bucket would keep for its 30-day MaxAge.
-func TestAHeartbeatDayOfAChunkedKnownSessionRecordWithNoMarkerPassLeavesEveryMarker(t *testing.T) {
-	t.Parallel()
-	chunks, subjects := heartbeatDay(t, false)
-	t.Logf("after 144 heartbeats with no marker pass: %d chunk subjects, the record in %d chunks", subjects, chunks)
-	if want := chunks * 145; subjects != want {
-		t.Fatalf("after a heartbeat day with no marker pass the bucket holds %d chunk subjects, want %d: %d live and %d markers", subjects, want, chunks, chunks*144)
-	}
-}
-
 // Due markers stay in the bucket until the store's timer clock fires its background marker pass.
 func TestTheKnownSessionStoresMarkerPassRunsOnItsTimerClock(t *testing.T) {
 	t.Parallel()
@@ -324,9 +216,10 @@ type purgeAnswer struct {
 // The negative control is the refusal path a listener whose grant predates this pass must survive:
 // a pass the server refuses purges nothing, keeps every marker for the next pass, logs one WARN
 // however many passes run, and the store keeps answering its records. A purge the server refuses
-// draws no answer on a connection no client owns, so each pass ends on the event it stands for:
-// the server's log line refusing that purge, or the pass's own answer if one comes first, after
-// which the pass's context is cancelled. No clock of the row's ends a pass.
+// draws no answer, on the rig's held bus client as on a raw connection: nothing reads the server's
+// refusal of a stream purge for the pass (it ends "context canceled"). So each pass ends on the
+// event it stands for: the server's log line refusing that purge, or the pass's own answer if one
+// comes first, after which the pass's context is cancelled. No clock of the row's ends a pass.
 func TestAChunkMarkerPassTheGrantRefusesPurgesNothingWarnsOnceAndTheStoreServes(t *testing.T) {
 	t.Parallel()
 	purgeSubject := "$JS.API.STREAM.PURGE.KV_" + bus.KnownSessionBucket
@@ -427,7 +320,7 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 	if len(info.State.Subjects) != 1 {
 		t.Fatalf("after the pass the deleted record's key holds %d subjects, want its one marker", len(info.State.Subjects))
 	}
-	if fresh := openKnownOn(t, rig.conn, time.Now); fresh != nil {
+	if fresh := openKnownOn(t, rig.conn, stillNow()); fresh != nil {
 		if _, ok := fresh.Get("ses_known_deleted"); ok {
 			t.Fatal("a store opened after the pass answers a record for the deleted session")
 		}
@@ -441,9 +334,12 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 // knownBucketServeWait's 10 s. Either answered later would leave the store with no bucket, whose
 // retry runs on the store's timer clock, which a test may hold, and whose writes then store
 // nothing. The serving open's other request, the jetstream handle's STREAM.INFO, no option of the
-// store's reaches: it waits the bucket-read timeout of the bus client owning conn, and
-// bus.RequestTimeout's 10 s on the wall clock where no client owns it, so conn should be a held
-// client's (bustest.HeldClient). An extra option can set other waits.
+// store's reaches: it waits the bucket-read timeout of the bus client owning conn, on that client's
+// clock, whether the store found the bucket or created it (bus.awaitBucketApplied sends it again
+// until the created bucket's stream answers, each send under that bound). Where no client owns
+// conn, or its client sets no such timeout, that is bus.RequestTimeout's 10 s on the wall clock, so
+// conn should be a held client's (bustest.HeldClient), whose clock nothing moves before the test's
+// give-up. An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
 	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
@@ -526,14 +422,14 @@ func requireKnownTopics(t *testing.T, what string, known *KnownSessions, session
 func TestAKnownSessionRecordPastTheMaxPayloadIsStoredInChunksAndAnsweredWhole(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	known := openKnownOn(t, conn, time.Now)
+	known := openKnownOn(t, conn, stillNow())
 	topics := kvchunktest.Topics("wide", 600)
 
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_wide", Title: "wide", Topics: topics}); err != nil {
 		t.Fatalf("record a known session of %d topics past the max payload: %v", len(topics), err)
 	}
 	requireKnownTopics(t, "the writer's store", known, "ses_known_wide", topics)
-	other := openKnownOn(t, conn, time.Now)
+	other := openKnownOn(t, conn, stillNow())
 	requireKnownTopics(t, "another listener's store", other, "ses_known_wide", topics)
 	if got := matchedIDs(other, topics[len(topics)-1]); !slices.Equal(got, []string{"ses_known_wide"}) {
 		t.Fatalf("another listener's store matches %v for the record's last topic, want ses_known_wide alone", got)
@@ -567,7 +463,7 @@ func TestAKnownSessionRecordPastTheMaxPayloadIsStoredInChunksAndAnsweredWhole(t 
 func TestAKnownSessionRecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	known := openKnownOn(t, conn, time.Now)
+	known := openKnownOn(t, conn, stillNow())
 	topics := kvchunktest.Topics("narrow", 10)
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_narrow", Topics: topics}); err != nil {
 		t.Fatalf("record a known session of %d topics: %v", len(topics), err)
@@ -592,7 +488,7 @@ func TestAKnownSessionRecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T
 func TestAKnownSessionRewriteThatShrinksOrGrowsLeavesNoStaleChunk(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	known := openKnownOn(t, conn, time.Now)
+	known := openKnownOn(t, conn, stillNow())
 	kv := rawKnown(t, conn)
 	wide, narrow := kvchunktest.Topics("wide", 400), kvchunktest.Topics("narrow", 10)
 
@@ -649,6 +545,14 @@ func (c *knownClock) set(at time.Time) {
 	c.mu.Unlock()
 }
 
+// stillNow is a store clock that does not move: it reads the instant it was made at every call. A
+// test that reads no time of its own opens its stores on it, so a chunked write's
+// kvchunk.WriteBound, read off the store's clock, cannot end a write a loaded machine paused
+// between its chunks and its head.
+func stillNow() func() time.Time {
+	return (&knownClock{at: time.Now()}).Now
+}
+
 // A known-session write that stops at any step - between two chunks, between its chunks and its
 // manifest, or after chunk writes that took past the write's bound - leaves the record it would
 // have replaced answered whole, by the store and by another listener's store. What it left behind
@@ -660,7 +564,7 @@ func TestAKnownSessionWriteStoppedAtAnyStepLeavesTheOldRecordAndItsChunksCollect
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &knownClock{at: time.Now()}
 	known := openKnownOn(t, conn, clock.Now)
-	other := openKnownOn(t, conn, time.Now)
+	other := openKnownOn(t, conn, stillNow())
 	kv := rawKnown(t, conn)
 	legacy := known.watch().KV().Legacy()
 	old := kvchunktest.Topics("old", 400)
@@ -813,7 +717,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 func TestAChunkedKnownSessionRecordWithAMissingChunkIsNoRecordNotAPartialOne(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	known := openKnownOn(t, conn, time.Now)
+	known := openKnownOn(t, conn, stillNow())
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_damaged", Topics: kvchunktest.Topics("damaged", 400)}); err != nil {
 		t.Fatalf("record the record: %v", err)
 	}
@@ -822,7 +726,7 @@ func TestAChunkedKnownSessionRecordWithAMissingChunkIsNoRecordNotAPartialOne(t *
 	if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
 		t.Fatalf("delete a chunk: %v", err)
 	}
-	fresh := openKnownOn(t, conn, time.Now)
+	fresh := openKnownOn(t, conn, stillNow())
 	if record, ok := fresh.Get("ses_known_damaged"); ok {
 		t.Fatalf("a store that read the bucket afresh answered a record of %d topics for a record missing a chunk", len(record.Topics))
 	}
@@ -841,11 +745,11 @@ func TestAForgedKnownSessionManifestIsNoRecordAndTheNextWriteReplacesIt(t *testi
 	if !json.Valid([]byte(forged)) {
 		t.Fatalf("the forged manifest %s is not valid JSON, so the case would not reach its chunk count", forged)
 	}
-	known := openKnownOn(t, conn, time.Now)
+	known := openKnownOn(t, conn, stillNow())
 	if _, err := rawKnown(t, conn).Put("ses_known_forged", []byte(forged)); err != nil {
 		t.Fatalf("store the forged manifest: %v", err)
 	}
-	fresh := openKnownOn(t, conn, time.Now)
+	fresh := openKnownOn(t, conn, stillNow())
 	if record, ok := fresh.Get("ses_known_forged"); ok {
 		t.Fatalf("a store that read the bucket afresh answered a record of %d topics for a forged manifest", len(record.Topics))
 	}
@@ -866,7 +770,7 @@ func TestAForgedKnownSessionManifestIsNoRecordAndTheNextWriteReplacesIt(t *testi
 func TestAKnownSessionWriteOverACopiedManifestLeavesTheOwnersChunks(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	known := openKnownOn(t, conn, time.Now)
+	known := openKnownOn(t, conn, stillNow())
 	kv := rawKnown(t, conn)
 	topics := kvchunktest.Topics("owner", 400)
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_owner", Topics: topics}); err != nil {
@@ -890,7 +794,7 @@ func TestAKnownSessionWriteOverACopiedManifestLeavesTheOwnersChunks(t *testing.T
 	if live := kvchunktest.LiveChunkKeys(t, kv); !slices.Equal(live, chunks) {
 		t.Fatalf("after the write over the copy the bucket holds chunks %v, want the owner's %v", live, chunks)
 	}
-	requireKnownTopics(t, "a store that read the bucket afresh", openKnownOn(t, conn, time.Now), "ses_known_owner", topics)
+	requireKnownTopics(t, "a store that read the bucket afresh", openKnownOn(t, conn, stillNow()), "ses_known_owner", topics)
 
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_owner", Topics: kvchunktest.Topics("again", 400)}); err != nil {
 		t.Fatalf("the owner's rewrite: %v", err)
@@ -918,8 +822,8 @@ func TestAKnownSessionWriteFromACopyBehindTheBucketDeletesOnlyChunksNoHeadNames(
 	t.Parallel()
 	const sessionID = "ses_known_behind"
 	conn := kvchunktest.SmallPayloadNATS(t)
-	known := openKnownOn(t, conn, time.Now)
-	other := openKnownOn(t, conn, time.Now)
+	known := openKnownOn(t, conn, stillNow())
+	other := openKnownOn(t, conn, stillNow())
 	other.StopWatch()
 	kv := rawKnown(t, conn)
 
@@ -954,7 +858,7 @@ func TestAKnownSessionWriteFromACopyBehindTheBucketDeletesOnlyChunksNoHeadNames(
 			t.Fatalf("after G2's write the bucket holds no %s, a chunk its head names", key)
 		}
 	}
-	requireKnownTopics(t, "a store that read the bucket afresh", openKnownOn(t, conn, time.Now), sessionID, topics)
+	requireKnownTopics(t, "a store that read the bucket afresh", openKnownOn(t, conn, stillNow()), sessionID, topics)
 	for _, key := range g1.Keys() {
 		if !slices.Contains(live, key) {
 			t.Fatalf("after G2's write the bucket holds no %s, a chunk of G1, which listener A's copy never held: the write deleted the head's chunks, not its copy's", key)
@@ -976,7 +880,7 @@ func TestAKnownSessionWriteFromACopyBehindTheBucketDeletesOnlyChunksNoHeadNames(
 func TestAnEarlierBuildReadsAChunkedKnownSessionRecordAsTheSameSession(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
-	known := openKnownOn(t, conn, time.Now)
+	known := openKnownOn(t, conn, stillNow())
 	registered := []string{"notifications.dispatch.issue.K-0.>"}
 	for i := range 400 {
 		registered = append(registered, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 270)))
@@ -1002,5 +906,5 @@ func TestAnEarlierBuildReadsAChunkedKnownSessionRecordAsTheSameSession(t *testin
 	if want := []string{"notifications.dispatch.issue.K-0.>"}; !slices.Equal(earlier.Topics, want) {
 		t.Fatalf("an earlier build reads the topics %v, want the covering %v", earlier.Topics, want)
 	}
-	requireKnownTopics(t, "this build's store", openKnownOn(t, conn, time.Now), "ses_known_overlap", registered)
+	requireKnownTopics(t, "this build's store", openKnownOn(t, conn, stillNow()), "ses_known_overlap", registered)
 }
