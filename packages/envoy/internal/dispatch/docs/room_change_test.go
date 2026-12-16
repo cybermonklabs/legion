@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -231,6 +230,7 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	// Run inside the fork read, on the test's goroutine: it fails nothing itself, since that read
 	// holds the document's lock until the hook returns.
 	var once sync.Once
+	started := false
 	var parkErr error
 	deleted := make(chan error, 1)
 	installRoomHook(t, service, "OnForkPointPositionForTest", func(room string) {
@@ -238,17 +238,10 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 			return
 		}
 		once.Do(func() {
+			started = true
 			writer := make(chan uint64, 1)
 			go commitAsWaitingWriter(live, deletion, writer, deleted)
-			id := <-writer
-			ctx := testwait.Context(t)
-			for !parkedInDocumentWrite(id) {
-				if ctx.Err() != nil {
-					parkErr = errors.New("the browser's delete never parked in the document's write lock, so the fork read did not hold it")
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
+			parkErr = awaitParkedInDocumentWrite(t, <-writer, deleted)
 		})
 	})
 
@@ -268,6 +261,9 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 		With: "EDITED one of the specification body",
 	}}, alice, nil); err != nil {
 		t.Fatalf("the joined edit: %v", err)
+	}
+	if !started {
+		t.Fatal("the joined edit's fork read never called OnForkPointPositionForTest for the room, so the browser's delete never started")
 	}
 	if parkErr != nil {
 		t.Fatal(parkErr)

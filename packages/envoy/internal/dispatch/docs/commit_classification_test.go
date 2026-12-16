@@ -2699,6 +2699,26 @@ func parkedInDocumentWrite(id uint64) bool {
 	return false
 }
 
+// awaitParkedInDocumentWrite waits until the goroutine with this id waits for a document's write
+// lock (parkedInDocumentWrite), where done receives that goroutine's commit result
+// (commitAsWaitingWriter). It answers an error at once if the commit ends first - a commit that
+// takes no write lock, or one the caller's read does not hold off - and at the test's deadline
+// (testwait.Context) if neither happens. Its caller is a fork read's hook, which holds the
+// document's read lock, so it fails nothing itself and leaves the verdict to its test.
+func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) error {
+	ctx := testwait.Context(t)
+	for !parkedInDocumentWrite(id) {
+		if len(done) > 0 {
+			return errors.New("the writer's commit ended without waiting on the document's write lock, so the fork read did not hold it off")
+		}
+		if ctx.Err() != nil {
+			return errors.New("the writer's goroutine never parked in the document's write lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return nil
+}
+
 // TestAForkPairsItsStateWithItsCommitPosition holds that a write's fork is the room at the commit
 // position its read answers (forkPoint). A writer that commits to the room from inside the fork's
 // live-document read - started from the head's afterForkPointPosition hook, after the read took
@@ -2765,15 +2785,7 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 			started = true
 			writer := make(chan uint64, 1)
 			go commitAsWaitingWriter(live, update, writer, written)
-			id := <-writer
-			ctx := testwait.Context(t)
-			for !parkedInDocumentWrite(id) {
-				if ctx.Err() != nil {
-					parkErr = errors.New("the writer's goroutine never parked in the document's write lock")
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
+			parkErr = awaitParkedInDocumentWrite(t, <-writer, written)
 		}
 		armed.Store(&wait)
 		fork, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)
@@ -2781,7 +2793,9 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 			t.Fatal("forkPoint never called afterForkPointPosition for the room")
 		}
 		if parkErr != nil {
-			t.Error(parkErr)
+			// Past a park error the writer's commit is not where this test needs it, and the
+			// stream wait below would last until the test's deadline.
+			t.Fatal(parkErr)
 		}
 		if err != nil {
 			t.Fatalf("fork the room: %v", err)

@@ -17,13 +17,15 @@ with this job's Postgres service, its memory sampler, its cleanup detector and i
   8.97 GiB, and the sampler's own peak reading was 5,264,676 kB of the 8,388,608 kB limit.
 - **The 1,121 tests' own times sum to 3,831 s** over that 1,430 s, so about 2.7 running at once:
   more slots means more runners.
-- **The two longest tests are 491.6 s and 321.8 s**
-  (`TestAMarginWriteMatchesTheWholeDocumentWrite` and
-  `TestACaptureNeverReusesARenderingTheForkHasMovedPast`), so no split takes this lane below about
-  500 s until those two are shorter.
+- **The longest test is 491.6 s** (`TestAMarginWriteMatchesTheWholeDocumentWrite`), so no split
+  takes this lane below about 500 s until it is shorter. The run's second longest,
+  `TestACaptureNeverReusesARenderingTheForkHasMovedPast` at 321.8 s, swept a browser's delete over
+  640 sleep offsets; it now places the delete once and took 0.19-0.25 s on 4 CPUs (#9836).
 
-Three legs, from the measured times: each models 444 s, and the longest test's 491.6 s is the
-floor of the leg that holds it. A fourth leg would move nothing.
+Three legs, from the measured times: each modelled 444 s in that run, and the longest test's
+491.6 s is the floor of the leg that holds it. Without the capture test's 321.8 s, group 3
+models about 364 s (its parallel tests' sum over 4 falls by 80.5 s); a rebalance waits for a run on
+the legs' runner. A fourth leg would move nothing.
 
 The native groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
 Each admitted leg asks `.github/scripts/go_legs.py` for its group's test arguments.
