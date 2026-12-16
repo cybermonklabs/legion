@@ -195,6 +195,7 @@ type repairRow struct {
 	IsSidechain bool         `json:"isSidechain"`
 	CWD         string       `json:"cwd"`
 	GitBranch   string       `json:"gitBranch"`
+	Timestamp   string       `json:"timestamp"`
 	Legion      *repairLabel `json:"legion"`
 	Message     struct {
 		Role string `json:"role"`

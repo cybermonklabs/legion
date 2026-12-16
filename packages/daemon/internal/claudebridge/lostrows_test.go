@@ -55,14 +55,15 @@ func observedLines(t *testing.T) (echo, call, result, answer []byte) {
 	return echo, []byte(lines[2]), []byte(lines[3]), []byte(lines[4])
 }
 
-// journalLine is a record of the journal as its line holds it, for a record whose kind or field
+// rawRecord is a record of the journal as its line holds it, for a record whose kind or field
 // an older build of the journal does not know.
-type journalLine map[string]any
+type rawRecord map[string]any
 
 // observedSeed is the journal an earlier bridge left after Claude Code showed the Send's turn on
-// its stdout: the Send's handover and take, and an observed_row record of each row, each after
-// the row Claude Code showed before it, the echo after repairParent.
-func observedSeed(t *testing.T) []journalLine {
+// its stdout and a result ended it: the Send's handover and take, an observed_row record of each
+// row, each after the row Claude Code showed before it, the echo after repairParent, and the
+// record of the turn's result.
+func observedSeed(t *testing.T) []rawRecord {
 	t.Helper()
 	echo, call, result, answer := observedLines(t)
 	line, err := userLine(sendScript, nil, dispatchUUID)
@@ -70,10 +71,10 @@ func observedSeed(t *testing.T) []journalLine {
 		t.Fatal(err)
 	}
 	turn := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
-	observed := func(uuid, row, reason string, data []byte) journalLine {
-		return journalLine{"kind": observedRowKind, "handovers": turn, "row_uuid": uuid, "row": row, "line": data, "reason": reason, "launch": "earlier"}
+	observed := func(uuid, row, reason string, data []byte) rawRecord {
+		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": uuid, "row": row, "line": data, "reason": reason, "launch": "earlier"}
 	}
-	return []journalLine{
+	return []rawRecord{
 		{"kind": JournalCaptureStart, "capture_id": "capture", "claude_version": fakeClaudeVersion},
 		{"kind": JournalHandover, "id": "send", "uuid": dispatchUUID, "message": "dispatch-send", "line": line, "receipt_required": true, "capture_id": "capture"},
 		{"kind": JournalTake, "id": "send", "uuid": dispatchUUID, "evidence": JournalEvidenceEcho},
@@ -81,11 +82,12 @@ func observedSeed(t *testing.T) []journalLine {
 		observed(observedCall, dispatchUUID, "assistant", call),
 		observed(observedResult, observedCall, "tool_result", result),
 		observed(observedAnswer, observedResult, "assistant", answer),
+		{"kind": JournalSealed, "handovers": turn},
 	}
 }
 
 // seedJournalLines writes lines as the journal file of cfg's session, each with its seq and time.
-func seedJournalLines(t *testing.T, cfg Config, lines []journalLine) {
+func seedJournalLines(t *testing.T, cfg Config, lines []rawRecord) {
 	t.Helper()
 	path, err := cfg.JournalPath()
 	if err != nil {
@@ -97,7 +99,7 @@ func seedJournalLines(t *testing.T, cfg Config, lines []journalLine) {
 	at := time.Now().Add(-time.Minute).UTC()
 	var data []byte
 	for i, line := range lines {
-		record := journalLine{"seq": i + 1, "at": at.Add(time.Duration(i) * time.Millisecond)}
+		record := rawRecord{"seq": i + 1, "at": at.Add(time.Duration(i) * time.Millisecond)}
 		for k, v := range line {
 			record[k] = v
 		}
@@ -114,7 +116,7 @@ func seedJournalLines(t *testing.T, cfg Config, lines []journalLine) {
 
 // lostRig runs a resumed bridge from a journal file holding lines, prepare readying the
 // configuration directory before Run starts.
-func lostRig(t *testing.T, clock Clock, lines []journalLine, prepare func(config string)) *rig {
+func lostRig(t *testing.T, clock Clock, lines []rawRecord, prepare func(config string)) *rig {
 	t.Helper()
 	files := &journalFiles{}
 	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
@@ -254,7 +256,7 @@ func TestAStartWritesBackTheRowsALostWriteTookFromTheTranscript(t *testing.T) {
 			if row.after != "" {
 				want = append(want, observedLater+" "+observedAnswer+" -")
 			}
-			want = append(want, dispatchUUID+" "+repairParent+" -", observedCall+" "+dispatchUUID+" -", observedResult+" "+observedCall+" -", observedAnswer+" "+observedResult+" -")
+			want = append(want, startedOnTurn...)
 			if !slices.Equal(started, want) {
 				t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
 			}
@@ -306,7 +308,7 @@ func TestALostRowRepairACrashCutShortIsFinishedAtTheNextStartWritingEachRowOnce(
 	}
 	echoRow := written(dispatchUUID, repairParent, "echo", "observed", echo)
 	callRow := written(observedCall, dispatchUUID, "assistant", "observed", call)
-	owed := journalLine{"kind": repairOwedKind, "rows": []string{dispatchUUID, observedCall, observedResult, observedAnswer}}
+	owed := rawRecord{"kind": repairOwedKind, "rows": []string{dispatchUUID, observedCall, observedResult, observedAnswer}}
 	for _, row := range []struct {
 		name     string
 		restored string
@@ -385,6 +387,85 @@ func TestAStartWritesNoLostRowWhileTheClaudeCodeThatShowedItLives(t *testing.T) 
 	}
 }
 
+// sawInView waits for the bridge to show text through the shim, the frames the view takes.
+func sawInView(r *rig, text string) {
+	r.t.Helper()
+	for {
+		frame, err := json.Marshal(r.nextRaw())
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if strings.Contains(string(frame), text) {
+			return
+		}
+	}
+}
+
+// The cuts the next start repairs, each in a turn that holds a hand-over: a write that failed
+// while Claude Code lived, whose turn a result then ended, and a kill after a step reached the view
+// and before its row, which ended the turn before its result. In each the bridge recorded the rows
+// of the turn Claude Code showed on its stdout, and the transcript holds none of them. The next
+// start writes them back before Claude Code starts, and after the turn the kill cut the interrupt
+// row a stop leaves; the restart takes the Send on its row and hands nothing over again; and a start
+// after that writes nothing more, so the step comes back once.
+func TestAStartWritesBackTheStepAFailedWriteOrAKillCutFromTheTranscript(t *testing.T) {
+	for _, killed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a write that failed while Claude Code lived", true: "a kill after the step reached the view"}[killed], func(t *testing.T) {
+			restored := claudeRow(repairParent, "")
+			prepare := func(config string) { writeRestored(t, restoredTranscript(config), restored) }
+			r := restartRig(t, &journalFiles{}, nil, readAhead, nil, prepare, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, "replay observed-rows-turn.jsonl"))
+			sawInView(r, "done, in an answer that names no message id")
+			if got := r.journalOf(observedRowKind); len(got) != 4 {
+				t.Fatalf("the journal holds observed rows %+v as the answer reached the view, want four", got)
+			}
+			if !killed {
+				r.open()
+				r.takenOnceSynced(inbox, "send")
+				r.waitFor("the record of the turn's result", func() bool { return len(r.journalOf(JournalSealed)) > 0 })
+			}
+			second := r.restartedWith(prepare)
+			want := append([]string{repairParent + " - -"}, startedOnTurn...)
+			cut := interruptRowOf(observedAnswer)
+			if killed {
+				want = append(want, cut+" "+observedAnswer+" interrupt")
+			}
+			if got := startedOn(second); !slices.Equal(got, want) {
+				t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", got, want, second.log)
+			}
+			rows := lostRowsAt(t, rigTranscript(second))
+			repairedTurn(t, rows, 1, second.log.String())
+			if killed {
+				if got := rows[5]; got.UUID != cut || got.ParentUUID != observedAnswer || got.Legion == nil || got.Legion.Repair != "lost_row" || got.Legion.Row != "interrupt" ||
+					!jsonEqual(t, got.Message, json.RawMessage(interrupted)) {
+					t.Fatalf("the row after the cut turn is %+v, want Legion's interrupt row after the answer", got)
+				}
+			}
+			second.logged("the restart takes attempt " + dispatchUUID)
+			second.quiet()
+			if n := second.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the restart handed the Send over %d times; the bridge logged:\n%s", n, second.log)
+			}
+			repaired, err := os.ReadFile(rigTranscript(second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			third := second.restartedWith(func(config string) { writeRestored(t, restoredTranscript(config), string(repaired)) })
+			startedOn(third)
+			if data, err := os.ReadFile(rigTranscript(third)); err != nil || string(data) != string(repaired) || strings.Contains(third.log.String(), "lost rows into") {
+				t.Fatalf("a later start wrote again (%v):\n%s\nthe bridge logged:\n%s", err, data, third.log)
+			}
+		})
+	}
+}
+
+// interruptRowOf is the id of the interrupt row a repair writes after row: the name-based UUID of
+// that row's id.
+func interruptRowOf(row string) string {
+	return uuid.NewSHA1(uuid.MustParse("5f0c2b8e-3d61-4a9e-b7c4-1e8d9a2f6c30"), []byte(row)).String()
+}
+
 // Each line of a turn that holds a hand-over and shows a row of the conversation under a uuid of
 // Claude Code's, the call, its result and the answer, gets an observed_row record of its exact
 // bytes, each after the row Claude Code showed before it, and the Send's echo goes with the first
@@ -429,7 +510,7 @@ func TestTheObservedRowsAndTheirRepairStayThroughARewriteUntilTheirRowsAreSynced
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "journal.jsonl")
 	turn := []JournalAttempt{{ID: "send", UUID: "attempt-send"}}
-	write := func(lines []journalLine) {
+	write := func(lines []rawRecord) {
 		var data []byte
 		for i, line := range lines {
 			line["seq"], line["at"] = i+1, time.Now().UTC()
@@ -443,8 +524,8 @@ func TestTheObservedRowsAndTheirRepairStayThroughARewriteUntilTheirRowsAreSynced
 			t.Fatal(err)
 		}
 	}
-	observed := func(row string) journalLine {
-		return journalLine{"kind": observedRowKind, "handovers": turn, "row_uuid": row, "row": "before", "line": []byte(`{"type":"assistant"}`), "reason": "assistant"}
+	observed := func(row string) rawRecord {
+		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": row, "row": "before", "line": []byte(`{"type":"assistant"}`), "reason": "assistant"}
 	}
 	kinds := func(j *Journal) []string {
 		var got []string
@@ -455,15 +536,15 @@ func TestTheObservedRowsAndTheirRepairStayThroughARewriteUntilTheirRowsAreSynced
 	}
 	for _, row := range []struct {
 		name  string
-		lines []journalLine
+		lines []rawRecord
 		held  string
 		want  []string
 	}{
-		{name: "an observed row whose row no read found", lines: []journalLine{observed("row-1")}, want: []string{"observed_row:row-1"}},
-		{name: "an observed row whose row is synced", lines: []journalLine{observed("row-1")}, held: "row-1"},
-		{name: "an observed row an owed repair names", held: "row-1", lines: []journalLine{observed("row-1"), {"kind": repairOwedKind, "rows": []string{"row-1"}, "path": "/t"}},
+		{name: "an observed row whose row no read found", lines: []rawRecord{observed("row-1")}, want: []string{"observed_row:row-1"}},
+		{name: "an observed row whose row is synced", lines: []rawRecord{observed("row-1")}, held: "row-1"},
+		{name: "an observed row an owed repair names", held: "row-1", lines: []rawRecord{observed("row-1"), {"kind": repairOwedKind, "rows": []string{"row-1"}, "path": "/t"}},
 			want: []string{"observed_row:row-1", "repair_owed:row-1"}},
-		{name: "a repair done", held: "row-1", lines: []journalLine{observed("row-1"), {"kind": repairOwedKind, "rows": []string{"row-1"}, "path": "/t"},
+		{name: "a repair done", held: "row-1", lines: []rawRecord{observed("row-1"), {"kind": repairOwedKind, "rows": []string{"row-1"}, "path": "/t"},
 			{"kind": repairDoneKind, "rows": []string{"row-1"}, "path": "/t", "size": 10}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -510,3 +591,8 @@ func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T)
 		t.Fatalf("an observed row with what it names: %v", err)
 	}
 }
+
+// startedOnTurn is the rows of the Send's turn written back, as the fake records them at its
+// start: each row's uuid, its parent and the part its Legion label names.
+var startedOnTurn = []string{dispatchUUID + " " + repairParent + " echo", observedCall + " " + dispatchUUID + " assistant",
+	observedResult + " " + observedCall + " tool_result", observedAnswer + " " + observedResult + " assistant"}

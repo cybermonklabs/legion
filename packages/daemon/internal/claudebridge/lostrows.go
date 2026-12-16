@@ -14,11 +14,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// A local transcript write can fail while Claude Code lives, and a crash can lose rows Claude Code
-// wrote: the rows are gone from the transcript though Claude Code showed them on its stdout. The
-// bridge records each such row before it acts on it (JournalObservedRow, observeRow), and the next
-// start, before Claude Code starts, writes each row the restored transcript lacks back, in the
-// order Claude Code showed them, each labelled as Legion's (repairLostRows).
+// A local transcript write can fail while Claude Code lives, and a kill can end Claude Code after a
+// step reached the view and before its row: the rows are gone from the transcript though Claude
+// Code showed them on its stdout. The bridge records each such row of a turn that holds a hand-over
+// before it acts on it (JournalObservedRow, observeRow), and the next start, before Claude Code
+// starts, writes each row the restored transcript lacks back, in the order Claude Code showed them,
+// each labelled as Legion's (repairLostRows). A turn no result ended gets the interrupt row a stop
+// leaves after its last row, as the stopped-turn repair gives a turn a stop ended (cutTurns). A
+// turn with no hand-over, the agent's own, is not recorded and gets no repair.
 //
 // A row keeps the uuid its line carries, and its exact message. Its parent is the one Claude Code
 // gives a tool result, the answer that holds its call, where the journal or the transcript holds
@@ -192,14 +195,14 @@ func (s *rowScan) read(cfg Config, rows *transcriptRows) {
 }
 
 // lostRowTarget is a row a repair writes: the observed row it stands for, the uuid it gets, its
-// line, the parent a read of it must show, and the working directory and branch it carries, which
-// a row resting on it carries too.
+// line, the parent a read of it must show, and the working directory, branch and time it carries,
+// which an interrupt row resting on it carries too.
 type lostRowTarget struct {
-	observed       string
-	uuid           string
-	parent         string
-	line           []byte
-	cwd, gitBranch string
+	observed                  string
+	uuid                      string
+	parent                    string
+	line                      []byte
+	cwd, gitBranch, timestamp string
 }
 
 // repairLostRows writes, before Claude Code starts, each row an observed_row record of j names that
@@ -242,6 +245,7 @@ func (b *bridge) repairLostRows(j *Journal) {
 		lost.reportOrphans(b)
 		return
 	}
+	targets = append(targets, lost.cutTurns(b, observed, records, file)...)
 	path := files[file].path
 	var due []string
 	for _, t := range targets {
@@ -531,7 +535,7 @@ func (l *lostRows) line(b *bridge, o JournalRecord, row stdoutRow, parent, sourc
 	if err != nil {
 		return lostRowTarget{}, err
 	}
-	return lostRowTarget{observed: o.RowUUID, uuid: out.UUID, parent: parent, line: data, cwd: cwd, gitBranch: gitBranch}, nil
+	return lostRowTarget{observed: o.RowUUID, uuid: out.UUID, parent: parent, line: data, cwd: cwd, gitBranch: gitBranch, timestamp: out.Timestamp}, nil
 }
 
 // observedOf is the observed uuid a planned row's uuid stands for, "" where none does.
@@ -569,6 +573,70 @@ func (l *lostRows) reportOrphans(b *bridge) {
 	}
 }
 
+// cutTurns is the interrupt row a stop leaves, labelled as Legion's, after the last row of each
+// turn of observed that no sealed record of a result names (sealedByExit), where a repair writes
+// that row or wrote it, it lies in the repair's file, and no row rests on it: a kill cut such a
+// turn before its result, and a resume shows it stopped, as the stopped-turn repair shows a turn a
+// stop cut. A turn a result ended, a failed write lost rows of while Claude Code lived among them,
+// gets none.
+func (l *lostRows) cutTurns(b *bridge, observed, records []JournalRecord, file int) []lostRowTarget {
+	sealed := make(map[JournalAttempt]bool)
+	for _, r := range records {
+		if r.Kind == JournalSealed && r.Reason != sealedByExit {
+			for _, a := range r.Handovers {
+				sealed[a] = true
+			}
+		}
+	}
+	last := make(map[JournalAttempt]JournalRecord)
+	var turns []JournalAttempt
+	for _, o := range observed {
+		turn := o.Handovers[0]
+		if _, seen := last[turn]; !seen {
+			turns = append(turns, turn)
+		}
+		last[turn] = o
+	}
+	rests := make(map[string]bool)
+	for _, f := range l.files {
+		for _, r := range f.rows {
+			rests[r.parent()] = true
+		}
+	}
+	for _, t := range l.written {
+		rests[t.parent] = true
+	}
+	var cut []lostRowTarget
+	for _, turn := range turns {
+		o := last[turn]
+		end, endFile, ok := l.resolve(o.RowUUID)
+		planned, wrote := l.written[o.RowUUID]
+		present := l.rowOf[end]
+		switch {
+		case slices.ContainsFunc(o.Handovers, func(a JournalAttempt) bool { return sealed[a] }), !ok, endFile != file, rests[end]:
+			continue
+		case !wrote && (present.Legion == nil || present.Legion.Repair != labelLostRow):
+			continue
+		}
+		id := interruptRow(end)
+		if _, written := l.present[id]; written {
+			continue
+		}
+		if !wrote {
+			planned = lostRowTarget{cwd: present.CWD, gitBranch: present.GitBranch, timestamp: present.Timestamp}
+		}
+		message, _ := json.Marshal(map[string]any{"role": "user", "content": []map[string]string{{"type": "text", "text": interruptedText}}})
+		row := repairedRow{ParentUUID: end, UserType: "external", CWD: planned.cwd, SessionID: b.cfg.SessionID, GitBranch: planned.gitBranch,
+			Type: "user", Message: message, UUID: id, Timestamp: planned.timestamp, Legion: repairLabel{Repair: labelLostRow, Row: labelInterrupt}}
+		data, err := json.Marshal(row)
+		if err != nil {
+			continue
+		}
+		cut = append(cut, lostRowTarget{observed: id, uuid: id, parent: end, line: data, cwd: planned.cwd, gitBranch: planned.gitBranch, timestamp: planned.timestamp})
+	}
+	return cut
+}
+
 // labelled is the file's row of uuid that a repair wrote.
 func (f transcriptFileRows) labelled(uuid string) (repairRow, bool) {
 	for _, r := range f.rows {
@@ -579,15 +647,31 @@ func (f transcriptFileRows) labelled(uuid string) (repairRow, bool) {
 	return repairRow{}, false
 }
 
-// lastRow is the uuid of the last row of the session's main transcript as Claude Code started,
-// the row Claude Code showed before the first one it shows: of the files' tails, the longest one's.
-func (l launch) lastRow() string {
+// transcriptLastRow is the uuid of the last row of the session's main transcript as Claude Code
+// starts, the row Claude Code shows before the first one it shows: the last row with a uuid of the
+// longest main file, read back from its end, "" where none can be read.
+func (cfg Config) transcriptLastRow() string {
 	var row string
 	size := int64(-1)
-	for _, t := range l.tails {
-		if t.Row != "" && t.Size > size {
-			row, size = t.Row, t.Size
+	_ = cfg.eachTranscriptFile(openRegular, func(_, _ string, file *os.File) error {
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= size {
+			return nil
 		}
-	}
+		from := max(0, info.Size()-takenRowTail)
+		data := make([]byte, info.Size()-from)
+		if _, err := io.ReadFull(io.NewSectionReader(file, from, int64(len(data))), data); err != nil {
+			return nil
+		}
+		for len(data) > 0 {
+			end := bytes.LastIndexByte(bytes.TrimRight(data, "\n"), '\n')
+			if r, ok := parseRepairRow(data[end+1:]); ok && r.UUID != "" {
+				row, size = r.UUID, info.Size()
+				return nil
+			}
+			data = data[:end+1]
+		}
+		return nil
+	})
 	return row
 }

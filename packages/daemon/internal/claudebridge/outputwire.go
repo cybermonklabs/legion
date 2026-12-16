@@ -429,11 +429,11 @@ func (b *bridge) seal(in resultInputs, open string) {
 		}
 		return false
 	})
-	b.recordSealed(sealed)
+	b.recordSealed(sealed, "")
 }
 
 // drainOutput seals every turn at Claude Code's drained exit, after which no held line waits for
-// its record.
+// its record. The sealed record says so (sealedByExit): no result ended those turns.
 func (b *bridge) drainOutput() {
 	b.outputDrained = true
 	var sealed []JournalAttempt
@@ -441,12 +441,15 @@ func (b *bridge) drainOutput() {
 		sealed = append(sealed, f.attempt)
 	}
 	b.unsealed = nil
-	b.recordSealed(sealed)
+	b.recordSealed(sealed, sealedByExit)
 }
 
-func (b *bridge) recordSealed(sealed []JournalAttempt) {
+// sealedByExit is the Reason of a sealed record of turns Claude Code's exit sealed.
+const sealedByExit = "exit"
+
+func (b *bridge) recordSealed(sealed []JournalAttempt, reason string) {
 	if len(sealed) > 0 {
-		b.record(&journalOp{records: []JournalRecord{{Kind: JournalSealed, Handovers: sealed}}, durable: func() {}, unwritable: keepTrying})
+		b.record(&journalOp{records: []JournalRecord{{Kind: JournalSealed, Handovers: sealed, Reason: reason}}, durable: func() {}, unwritable: keepTrying})
 	}
 	b.afterSeal()
 }

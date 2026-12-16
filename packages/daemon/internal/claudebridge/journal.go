@@ -128,7 +128,8 @@ const (
 	// JournalOutput is output of a turn that holds hand-overs: Handovers, MessageID and
 	// ToolUseIDs, appended before the line is forwarded.
 	JournalOutput JournalKind = "output"
-	// JournalSealed is a sealed turn: Handovers.
+	// JournalSealed is a sealed turn: Handovers, and Reason "exit" where Claude Code's drained exit
+	// sealed it rather than a result.
 	JournalSealed JournalKind = "sealed"
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
 	JournalFailedWrite JournalKind = "failed_write"
