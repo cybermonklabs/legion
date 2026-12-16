@@ -464,8 +464,8 @@ func (b *bridge) repairStoppedTurns(j *Journal) {
 // its frame's row named, where that parent is still the file's last row, or finishes a repair a
 // crash cut short: the frame's row written and the interrupt row not, or both written and the
 // repair's record not. It writes nothing where a row of the frame's turn of Claude Code's own
-// survives, in any transcript file or a sidechain file written since the hand-over: then recovery
-// decides the frame by that row.
+// survives, in any transcript file or a sidechain file written since the hand-over and before the
+// first capture start after it: then recovery decides the frame by that row.
 func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRead, files []transcriptFileRows) {
 	skip := func(why string) {
 		b.log.Printf("the start writes no stopped turn of attempt %s: %s", turn.attempt.UUID, why)
@@ -487,8 +487,8 @@ func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRe
 		}
 	}
 	switch {
-	case read.sidechainSince(turn.handover.At):
-		skip("a sidechain file of the session holds a row written at or after its handover, which may be of its turn")
+	case read.sidechainBetween(turn.handover.At, j.captureStartAfter(turn.handover.Seq)):
+		skip("a sidechain file of the session holds a row written at or after its handover and before the next capture start, which may be of its turn")
 		return
 	case target == nil:
 		skip("no transcript file holds row " + turn.parent + ", which its row followed")
