@@ -26,6 +26,7 @@ import (
 // that could not be asked — leave the claim exactly as it stood; none of those four writes the
 // claim.
 func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		probe fake.ProbeResult
@@ -113,6 +114,7 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 // The negative control is the read's write taken out (ReadProcess's persist): the restored claim
 // is charged again, and the death after the restart leaves the count where it stood.
 func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestartIsCounted(t *testing.T) {
+	t.Parallel()
 	h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
 	deaths := h.claim().Budgets.Deaths
 	if !h.store.load(h.token).DeathCharged {
@@ -148,6 +150,7 @@ func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestar
 // would clear the record its death left and the charge with it. Neither moves, and the runtime
 // is asked nothing at all.
 func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchReplaces(t *testing.T) {
+	t.Parallel()
 	t.Run("a claim that records no process", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateSuspended)
@@ -232,6 +235,7 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 // letProcessGoFor): the task goes back unconfirmed under a new id, the process is let go, the
 // claim is suspended by whoever asked, and nothing is charged.
 func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
+	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
 	held := h.pending().ID
 
@@ -266,6 +270,7 @@ func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 // process is what tells the two apart, and the row is driven after it: that is the order the
 // route takes, reading the process before it posts the suspension.
 func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *testing.T) {
+	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
 	h.restart()
 
@@ -311,6 +316,7 @@ func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *tes
 // note; and the end left to the stop's let-go, which records it as a suspension, where the task
 // would be sent again saying a suspension ended a process that had died.
 func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote(t *testing.T) {
+	t.Parallel()
 	for _, window := range []struct {
 		name    string
 		restart bool
@@ -399,6 +405,7 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 // before the take-back's write, which leaves the session stopped behind a refused suspension, and
 // the cause not put back, which leaves the claim naming a death it did not take back.
 func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing.T) {
+	t.Parallel()
 	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {
 			h, stopped := sessionStops(t)
@@ -493,6 +500,7 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 // The read of the process is the whole of what separates this claim from the one above: both are
 // stored working with a process recorded, and this one's runs.
 func TestASuspendIsHeldOverALiveTurnWhereADeadProcessWouldLandIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
@@ -531,6 +539,7 @@ func TestASuspendIsHeldOverALiveTurnWhereADeadProcessWouldLandIt(t *testing.T) {
 // replaces that process (launchWaits, wakeNow). The read records the gone verdict in both — it
 // judges nothing else, so it drops no compaction and runs no launch — and the suspension waits.
 func TestASuspendIsHeldForACompactionOrAParkedLaunchOverADeadProcess(t *testing.T) {
+	t.Parallel()
 	t.Run("a session in a compaction", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)

@@ -574,6 +574,10 @@ const attemptCacheTTL = 5 * time.Minute
 // once the work of the one before it is done (clock.Ticker), so a test that moves a
 // clocktest.Fake to each tick it sees armed knows that tick's probe, and the rebuild and probe it
 // may have led to, have returned.
+// ctx is the context main's probe and rebuild read under, which the shutdown cancels. Once it
+// ends the monitor takes no further tick, and what a probe or a rebuild answers then is the
+// shutdown's doing, not the listener's health, so the monitor returns without logging it,
+// counting it or terminating.
 func runSelfHealthMonitor(
 	ctx context.Context,
 	clk clock.Clock,
@@ -602,8 +606,18 @@ func runSelfHealthMonitor(
 			return
 		case <-ticks.C():
 		}
+		// select chooses at random among ready cases, and Next hands a tick that fell due during a
+		// slow pass at once, so that tick can win over a shutdown that came during the pass.
+		if ctx.Err() != nil {
+			return
+		}
 		ticks.Took()
 		err := probe()
+		// Once its wait for the monitor runs out, the shutdown goes on to stop the caches'
+		// watchers and drain the connection under a probe still running.
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			failures++
 			disconnected := readsDisconnected()
@@ -634,13 +648,15 @@ func runSelfHealthMonitor(
 			}
 			terminalFailures++
 			if rebuild != nil {
-				if rebuildErr := rebuild(); rebuildErr != nil {
-					// The rebuild runs under ctx, so a shutdown that cancels ctx mid-rebuild cuts it
-					// with context.Canceled. That error is the shutdown, not a failed rebuild, and an
-					// ordered shutdown writes no ERROR, so the monitor stops here without logging it.
-					if ctx.Err() != nil {
-						return
-					}
+				rebuildErr := rebuild()
+				// The rebuild runs under ctx, so a shutdown that cancels ctx mid-rebuild cuts it:
+				// with context.Canceled, or with no error, since its durable check reads a read the
+				// cancel cut as success (durableProbe). Either is the shutdown, not the rebuild's
+				// outcome, and an ordered shutdown writes no ERROR, so the monitor stops here.
+				if ctx.Err() != nil {
+					return
+				}
+				if rebuildErr != nil {
 					logger.Error("self-health rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", rebuildErr.Error()))
 				} else {
 					logger.Info("self-health rebuild started", slog.Int("consecutive", terminalFailures))
@@ -650,7 +666,11 @@ func runSelfHealthMonitor(
 					// neither rebuilt nor a cause of a restart (checkSelfHealth), so such a read
 					// ends the count as a healthy one would, while failures keeps counting and
 					// `self-health recovered` waits for the lane.
-					if err = probe(); err != nil {
+					err = probe()
+					if ctx.Err() != nil {
+						return
+					}
+					if err != nil {
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
 						if readsDisconnected() {
 							// The connected branch above reset the count, so this probe starts it.

@@ -91,14 +91,15 @@ func ghWrapperDir(t *testing.T) string {
 // legionCommand is the one environment a `legion` command of these tests is given: this test
 // binary as `legion args…` in the working directory dir, with env and nothing of this process's
 // own but PATH, whose head is a pane's `gh` wrapper (ghWrapperDir) unless env names a PATH of its
-// own, and this binary's deadline (testDeadlineEnviron), which bounds what the run waits for. A test
-// that drives the run itself — one that signals it, or starts it under a shell of its own — takes
-// the command and runs it, so that base environment is built in one place.
+// own, and what a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what
+// the run waits for, and an exit with no sleep of the race detector's. A test that drives the run
+// itself — one that signals it, or starts it under a shell of its own — takes the command and runs
+// it, so that base environment is built in one place.
 func legionCommand(t *testing.T, dir string, env map[string]string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(legionCopy(t), args...)
 	cmd.Dir = dir
-	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, testDeadlineEnviron()...)
+	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, legionCopyEnviron()...)
 	for name, value := range env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
@@ -107,14 +108,15 @@ func legionCommand(t *testing.T, dir string, env map[string]string, args ...stri
 
 // testGhChildEnviron is what this package's test binary, run as `legion`, hands gh beside the
 // allowlist (ghChildTestEnviron): testMainEnv, so the `gh` wrapper gh's git runs as its credential
-// helper runs this binary as `legion` again, with this binary's deadline (testDeadlineEnviron);
-// every variable of environ the stand-in real gh of these tests reads (GH_STANDIN_*); and the
-// pairs testGhChildEnv names. None of these is one ghChildEnviron keeps, which is the point of
-// naming them here and nowhere in the binary. The stand-ins tell the guard's visibility read by
-// its argv, as the real gh would have to (ghStandInPrefix), so no Legion variable naming that read
-// is handed on.
+// helper runs this binary as `legion` again, with what a copy takes from this binary
+// (legionCopyEnviron), which also reaches each stand-in real gh that is a copy of it; every
+// variable of environ the stand-in real gh of these tests reads (GH_STANDIN_*); and the pairs
+// testGhChildEnv names. None of these is one ghChildEnviron keeps, which is the point of naming
+// them here and nowhere in the binary. The stand-ins tell the guard's visibility read by its argv,
+// as the real gh would have to (ghStandInPrefix), so no Legion variable naming that read is handed
+// on.
 func testGhChildEnviron(environ []string) []string {
-	out := append([]string{testMainEnv + "=1"}, testDeadlineEnviron()...)
+	out := append([]string{testMainEnv + "=1"}, legionCopyEnviron()...)
 	if roleState := os.Getenv(testRoleStateEnv); roleState != "" {
 		out = append(out, testRoleStateEnv+"="+roleState)
 	}

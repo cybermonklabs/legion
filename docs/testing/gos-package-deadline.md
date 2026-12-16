@@ -107,14 +107,14 @@ A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs u
 `.github/ci-notes/ci-job-targets.md#the-intermediate-job-layout`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
-CI runs its tests under the race detector, the plugin-pack and step-models parts apart: `daemon_test`, `daemon_group1_test` and `daemon_group2_test` set `race = "on"`, and the test job of their class runs each.
+CI runs its tests under the race detector, the plugin-pack and step-models parts apart: `daemon_test` and `daemon_group1_test` to `daemon_group5_test` set `race = "on"`, and the test job of their class runs each.
 `//packages/daemon:go_vet_e2e` still compiles it without the detector.
-Those three targets split the package's tests by name:
-`daemon_group1_test` and `daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every test no group names.
+Those six targets split the package's tests by name:
+each `daemon_group<N>_test` runs one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those five groups, so it runs the last group and every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.
 A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
 rule 1 of `.github/scripts/go_name_lists.py`, which the `targets` job runs, fails on a name the package does not declare.
-`.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced.
+`.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced, the six targets they now are among them.
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
 Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.

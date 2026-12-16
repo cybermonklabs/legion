@@ -678,6 +678,10 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 
 // productionRecoveryRig walks the existing owner-plan rig through a real merge and delivers its
 // production task. The extra unobserved check keeps verifying visible after a no-PR recovery.
+// Its daemon sweeps its outbox lanes every doneByChecksOutboxSweep, and then takes any tune
+// configure sets: the tests on it bring a look's wake, timeout or bound due by SQL, and the lane's
+// own timer still waits for the time the row was queued for, so the row runs at the next sweep,
+// which at the daemon's own outboxLease is up to 30 s of the wall clock per row.
 func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ownerStepsRig, *doneByChecksRig, *stepClaimant, time.Time, string) {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -689,6 +693,13 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 			r.cfg.LaunchFailureLimit = 1
 			for _, setup := range configure {
 				setup(r)
+			}
+			tune := r.tune
+			r.tune = func(o *overrides) {
+				o.outboxSweep = doneByChecksOutboxSweep
+				if tune != nil {
+					tune(o)
+				}
 			}
 		})
 	checks := &doneByChecksRig{stepRecordsRig: r.stepRecordsRig, standIn: github}

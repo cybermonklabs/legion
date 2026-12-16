@@ -425,6 +425,7 @@ func TestAStopOverADeadProcessKeepsAHeldStepSuspension(t *testing.T) {
 // resume and the hold lands at ready. The fault: the pause was copied onto the step hold, which
 // recorded a pause stop the resume could not close and dropped the step hold when the pause ended.
 func TestAPauseStopOverAHeldStepSuspensionIsTakenOverAndSurvivesTheResume(t *testing.T) {
+	t.Parallel()
 	c := queuedClaim()
 	c.SessionAgent = stepAgentA
 	h, flag, stops := pauseHarness(t, c)
