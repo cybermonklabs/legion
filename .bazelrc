@@ -1,10 +1,11 @@
 # Bazel's options for this repository, one file a concern under bazel/rc/, imported below in the
-# order Bazel reads their lines. An import names its file as `import %workspace%/bazel/rc/<name>`,
-# the one form CI reads. When CI supplies LEGION_TEST_RUNTIME_ID, it identifies service image and
-# runtime tool pins and the option lines of this file with each import replaced by its file's
-# option lines (.github/scripts/ci-leg.sh), not comments or blank lines; and a pull request that
-# changes an option line here or under bazel/rc/ runs every test
-# (.github/scripts/ci-targets/targets.py).
+# order Bazel reads their lines. An option line reaches a test only through the test's action (its
+# environment, arguments, inputs or configuration), which Bazel keys, so no hash of these files is
+# in every test's key; a test that reads one holds it as data. An option that changes how a test
+# runs but not its action (a sandbox or strategy option) goes in
+# .github/actions/setup-bazel/sandbox.bazelrc, whose option lines LEGION_TEST_SANDBOX keys. A pull
+# request that changes an option line here or in a file under bazel/rc/ runs every test
+# (.github/scripts/ci-targets/targets.py), so import only files under bazel/rc/.
 #
 # `bazel test <target>` runs a test as a developer runs it, and `bazel test --config=ci <target>`
 # as CI runs it. What a test needs beyond that is an attribute of its target: race = "on" for the

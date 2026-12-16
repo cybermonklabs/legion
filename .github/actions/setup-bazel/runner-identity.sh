@@ -5,10 +5,11 @@
 # for PyYAML and libpq, and the host's PostgreSQL under /usr/lib/postgresql and
 # /usr/share/postgresql with the locale data under /usr/lib/locale that its initdb lists; and
 # LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS, which hold the identities of no services at
-# first. The service step of .github/scripts/ci-leg.sh records running services' identities in a
-# frozen runtime rc file for its ordinary and daily test invocations. Browser shards declare their
-# own service identities before running. Connection addresses never identify a service, and these
-# keys grant no cache eligibility.
+# first. The service step of .github/scripts/ci-leg.sh records a container job's own container
+# (its image and options) in a frozen runtime rc file for its ordinary and daily test invocations;
+# the job's services key no test, since every test that reads one is external. Browser shards
+# declare their own service identities before running. Connection addresses never identify a
+# service, and these keys grant no cache eligibility.
 #
 # It builds //tools/bazelci/cmd/runtime-inputs once with Bazel's pinned Go SDK, after the caches
 # the action restores and starts, so a job needs no host Go, and appends what its `runner` command

@@ -298,8 +298,8 @@ def changed_files(base):
     return set(result.stdout.split())
 
 
-# The root rc file and the directory of the rc files it imports (`import %workspace%/bazel/rc/<name>`,
-# the one form .github/scripts/ci-leg.sh's runtime identity reads).
+# The root rc file and the directory of the rc files it imports
+# (`import %workspace%/bazel/rc/<name>.bazelrc`, as the root rc file's header asks).
 BAZELRC_PATHS = (".bazelrc", "bazel/rc")
 
 
