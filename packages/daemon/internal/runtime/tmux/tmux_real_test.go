@@ -1664,13 +1664,17 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 	})
 	// The server is forked here rather than by a launch, under an environment of its own: an
 	// earlier daemon's, which held a stale value, a name this one does not carry, a
-	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER.
+	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER. Its
+	// session's command is argv words, which tmux runs with no shell between: that environment
+	// names no SHELL, and tmux would take the passwd shell of the test's uid instead, which can be
+	// nobody's /usr/sbin/nologin, under which the session's one pane, and so the server, ends at
+	// once.
 	forked := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
 	}
 	session := rt.Socket()
-	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep 300")
+	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep", "300")
 	fork.Env = forked
 	if out, err := fork.CombinedOutput(); err != nil {
 		t.Fatalf("fork a server under an older environment: %v: %s", err, out)
