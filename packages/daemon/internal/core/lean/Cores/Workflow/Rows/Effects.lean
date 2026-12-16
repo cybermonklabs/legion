@@ -414,6 +414,24 @@ theorem owes_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : St
     | (simp_all; done)
 
 set_option maxHeartbeats 2000000 in
+/-- An entry at a step that is no merge opens one obligation: the step obligation of the task it owes. -/
+theorem opens_enterReady_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
+    opens (enterReady st t step claim mb c reason ended fromAgent failed) = opens st + 1 := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
+    count_tellEnded, count_forget, count_remember, count_rememberHeld, opens_mootOwed, opens_mootAgentTask,
+    opens_owe, count_mk, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  openKinds
+  repeat' split
+  all_goals first
+    | rfl
+    | omega
+    | (simp; omega)
+    | (simp_all; done)
+
+set_option maxHeartbeats 2000000 in
 /-- An entry writes no `await_agent`: it owes the start, or takes a merge already made, or tells the phase; it
 never holds the start in a wait. -/
 theorem awaits_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)

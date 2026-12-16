@@ -282,11 +282,15 @@ func TestLean_Faults_L15_other_events_kept(t *testing.T) {
 }
 
 var c5Answers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Answers",
-	"Workflow.await_agent_holds_start", "Workflow.delivered_closes", "Workflow.await_agent_holds_coverage",
+	"Workflow.await_agent_holds_start", "Workflow.await_agent_owes_free_start", "Workflow.delivered_closes",
+	"Workflow.await_agent_holds_coverage",
 	"Workflow.delivered_closes_coverage", "Workflow.stale_agent_available_is_quiet")
 
 func TestLean_await_agent_holds_start(t *testing.T) {
 	c5Answers.Check(t, "Workflow.await_agent_holds_start")
+}
+func TestLean_await_agent_owes_free_start(t *testing.T) {
+	c5Answers.Check(t, "Workflow.await_agent_owes_free_start")
 }
 func TestLean_delivered_closes(t *testing.T) { c5Answers.Check(t, "Workflow.delivered_closes") }
 func TestLean_await_agent_holds_coverage(t *testing.T) {

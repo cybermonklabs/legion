@@ -4388,6 +4388,11 @@
       "test": "TestLean_Faults_ResetAllocator_reset_allocator_reuses_an_effect_id"
     },
     {
+      "name": "Workflow.await_agent_owes_free_start",
+      "module": "Cores.Workflow.C5Answers",
+      "test": "TestLean_await_agent_owes_free_start"
+    },
+    {
       "name": "Workflow.await_agent_opens_at_most_one",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_await_agent_opens_at_most_one"
