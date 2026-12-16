@@ -716,9 +716,9 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 }
 
 // runState prints the daemon's state. It reaches the daemon as every operator command does
-// (operatorCall), presenting the operator's bearer every state read needs (connectStateReader).
-// With it the state also names who suspended each stranded claim, which the state body does not
-// carry (strandedSuspenders).
+// (operatorCall) and presents the operator's bearer every state read needs. With it the state also
+// names who suspended each stranded claim, which the state body does not carry
+// (strandedSuspenders).
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
@@ -735,9 +735,23 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if code, ok := c.check(); !ok {
 		return code
 	}
-	op, ok := c.connectStateReader()
+	op, ok := c.connect()
 	if !ok {
 		return 1
+	}
+	// Every state read presents a credential (the daemon's stateReader): the file
+	// --operator-token-file names, else the operator_token_file of the legion.yaml the command read
+	// the daemon's address from (operator.configuredTokenFile), by the rule the daemon reads that key
+	// with (config.ReadSecretPointer), so a pod's group-readable mounted Secret serves too. A command
+	// that read no legion.yaml, or one that names none, presents no bearer, and the daemon refuses
+	// the read saying what to present.
+	if op.bearer == "" && op.configuredTokenFile != "" {
+		bearer, err := config.ReadSecretPointer("operator_token_file", op.configuredTokenFile)
+		if err != nil {
+			printRefusal(c.stderr, c.name(), err)
+			return 1
+		}
+		op.bearer = bearer
 	}
 	// The address is printed through redact.URL: LEGION_DAEMON_URL can carry userinfo, and get's
 	// refusals name it the same way.

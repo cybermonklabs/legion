@@ -99,13 +99,12 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	who := actor.Recorded()
 	query, ref, unknownKinds, err := parseReferencesQuery(r, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, ok := s.readReferences(w, r, who, query, ref, unknownKinds, human)
+	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, human)
 	if !ok {
 		return
 	}
@@ -115,12 +114,24 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 // readReferences is the read of one node's edges both versions of the references route make once
 // each has read its own query into query, ref and unknownKinds (parseReferencesQuery, and
 // listReferencesV2's): the node, every edge of it the query names, and the excerpts of the
-// mentions a document wrote, as getReferences describes them, each as who may see it. It writes a
-// refusal itself and answers false, so each route writes only what it answers.
+// mentions a document wrote, as getReferences describes them, each as caller's recorded actor may
+// see it. A document, or a block of one, of a project caller does not read now (hiddenDocumentRefs)
+// is answered before anything of it is read, as a document no row holds is answered
+// (missingReferencedDocument). It writes a refusal itself and answers false, so each route writes
+// only what it answers.
 func (s *server) readReferences(
-	w http.ResponseWriter, r *http.Request, who model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
-	var err error
+	hidden, err := s.hiddenDocumentRefs(r.Context(), caller, []text.Ref{ref})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
+	if hidden != nil {
+		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
+		return graphReferencesRead{}, false
+	}
+	who := caller.Recorded()
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
 		if !ok {
@@ -245,6 +256,18 @@ func (s *server) readReferences(
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
+}
+
+// missingReferencedDocument is what readReferences answers ref, a reference to a document or to a
+// block of one, where no document stands at its address: the 404 of a document read by its
+// backlinks, which names the node's kind, and the 404 of a document read by its links and of a
+// block's document, which names the document (blockReferenceNode).
+func missingReferencedDocument(query refs.Query, ref text.Ref) error {
+	address, _ := documentAddressOf(ref)
+	if ref.Kind == "artifact" && query.Direction == "in" {
+		return errorf(apicode.NotFound, "no %s at %s", query.Kind, address)
+	}
+	return errorf(apicode.NotFound, "no document at %s", address)
 }
 
 // graphNodeText is the key readGraphFootnotes reads the queried node's own text under, in the one
@@ -606,7 +629,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
 		aad = s.questionMapAAD(trees, kind, canonicalID, who)
-		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
+		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), actor, aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)
 			return
@@ -621,7 +644,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, tagState, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
+	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
 	if !ok {
 		return
 	}
@@ -647,16 +670,21 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // no statement of its own. Only a reader who may see the document is refused: the refusal names
 // it and says who deleted it and when, so a reader who may not see it is answered as for any
 // document hidden from them, deleted or not (questionMapTag), as an id no row holds is answered,
-// with no question. It writes a refusal itself and answers false.
-func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
-	answer, _, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
+// with no question. A document of a project caller does not read now (callerReads) is answered as
+// one no row holds too: read by its id, a map with no question and no validator, and read through a
+// source of another kind, the 404 of a source on no document. caller is the request's credential as
+// optionalActor resolves it, whose recorded actor the map is read for. It writes a refusal itself
+// and answers false.
+func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
+	answer, _, ok := s.readQuestionMapWithTag(w, r, caller, kind, id, human)
 	return answer, ok
 }
 
 // readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals (questionMapTag):
 // nil for a read by an id prefix and for a map that carries no tag.
-func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
+func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
 	ctx := r.Context()
+	who := caller.Recorded()
 	isPrefix := mentions.IsIDPrefix(id)
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
@@ -674,6 +702,19 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
+	}
+	if mapMeta.ProjectKey != "" {
+		reads, err := s.callerReads(ctx, caller, mapMeta.ProjectKey)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		if !reads {
+			mapMeta = refs.QuestionMapMeta{}
+			if kind != "artifact" {
+				scope.Document = ""
+			}
+		}
 	}
 	if scope.Document == "" {
 		s.writeHandlerError(w, r, errorf(apicode.NotFound,
