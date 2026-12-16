@@ -405,6 +405,11 @@ export type EnvoyClientConfig = {
     | undefined;
 };
 
+/** The fixed middle of every line `withoutCredentialOncePerSession` writes, which a reader of a
+ *  log (a test among them) matches it by. */
+export const WITHOUT_CREDENTIAL_NOTICE =
+  "sent a request to the listener with no credential (said once per session)";
+
 /**
  * A `withoutCredential` (`EnvoyClientConfig`) that writes one line to `log` per session: at the
  * first request sent for that session with no credential, naming why. A call that names no
@@ -422,7 +427,7 @@ export function withoutCredentialOncePerSession(
     if (named.has(own)) return;
     named.add(own);
     const who = own === "" ? "a caller acting as no session" : `session ${own}`;
-    log(`${who} sent a request to the listener with no credential (said once per session): ${why}`);
+    log(`${who} ${WITHOUT_CREDENTIAL_NOTICE}: ${why}`);
   };
 }
 

@@ -74,7 +74,9 @@ export function parseEnvoyCredentialArgv(argv: readonly string[]): ParsedEnvoyCr
     if (value === undefined || value.trim() === "") {
       return { kind: "refused", problem: `${flag} needs a value` };
     }
-    values[field] = value.trim();
+    // The URL is kept as given: the caller hands curl these very bytes, so the check reads them
+    // and refuses whitespace rather than checking a trimmed copy.
+    values[field] = field === "url" ? value : value.trim();
   }
   if (values.method === undefined) return { kind: "refused", problem: "--method is required" };
   if (values.url === undefined) return { kind: "refused", problem: "--url is required" };

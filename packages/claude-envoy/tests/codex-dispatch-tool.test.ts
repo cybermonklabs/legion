@@ -247,7 +247,7 @@ const OTHER_THREAD = "thread-victim-9999"
 describe("Codex dispatch tool subcommand classification", () => {
   const scratch = temporaryDirectory("codex-dispatch-classify")
 
-  test("classifies every subcommand of bundled dispatch.js under process, sign-in, and host-file rules", async () => {
+  test("classifies every subcommand of bundled dispatch.js under process, sign-in, host-file and secret rules", async () => {
     const cliSubcommands = await readBundledDispatchSubcommands(scratch)
     const specSubcommands = [
       ...dispatchToolSpecs.map((spec) => commandName(spec.name)),
@@ -276,6 +276,12 @@ describe("Codex dispatch tool subcommand classification", () => {
         expect(dispatchToolRefusal([...argv, `${flag}=x`])).toContain(flag)
       }
     }
+
+    // The two predicates above read one table, so a command both read wrongly passes them: the
+    // command that prints a live credential is refused by name, in its own reason.
+    expect(
+      dispatchToolRefusal(["envoy-credential", "--method", "GET", "--url", "http://x.test/"]),
+    ).toContain("prints this machine's live Envoy credential")
   })
 
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {

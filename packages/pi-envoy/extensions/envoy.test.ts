@@ -84,7 +84,7 @@ import { startStallProxy } from "@legion/envoy-client/test/stall-proxy";
 import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
-import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
+import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
   MOVED_ACCEPTED_SEND_REPLY,
@@ -5741,8 +5741,12 @@ describe("envoy OMP extension", () => {
       "./envoy.ts?ask-nudge-selfcheck-fails"
     );
     const warnings: { readonly message: string; readonly context?: unknown }[] = [];
+    // The stand-in listener asks for no credential and the row names none, so the session's one
+    // credential-less line is left out: the row is about the self-check's.
     const stopSink = logger.registerLogSink((entry) => {
-      if (entry.level === "warn") warnings.push({ message: entry.message, context: entry.context });
+      if (entry.level === "warn" && !entry.message.includes(WITHOUT_CREDENTIAL_NOTICE)) {
+        warnings.push({ message: entry.message, context: entry.context });
+      }
     });
     try {
       const session = await bootAskNudge(envoyExtension, "ses_nudge_selfcheck_fails", () => ({}), {
@@ -6083,8 +6087,11 @@ describe("envoy OMP extension", () => {
       "./envoy.ts?ask-nudge-abort-quiet"
     );
     const warnings: { readonly message: string; readonly context?: unknown }[] = [];
+    // The session's one credential-less line is left out, as in the row above.
     const stopSink = logger.registerLogSink((entry) => {
-      if (entry.level === "warn") warnings.push({ message: entry.message, context: entry.context });
+      if (entry.level === "warn" && !entry.message.includes(WITHOUT_CREDENTIAL_NOTICE)) {
+        warnings.push({ message: entry.message, context: entry.context });
+      }
     });
     try {
       const started = Promise.withResolvers<void>();
@@ -8798,7 +8805,12 @@ describe("envoy OMP extension", () => {
         }
         expect(event.input.command).toBe(command);
         expect(notifications).toEqual([]);
-        expect(warn).not.toHaveBeenCalled();
+        // The session names no credential: its credential-less line aside, nothing warns.
+        expect(
+          warn.mock.calls.filter(
+            ([message]) => !String(message).includes(WITHOUT_CREDENTIAL_NOTICE)
+          )
+        ).toEqual([]);
         expect(error).not.toHaveBeenCalled();
         const stateRoot = process.env.DISPATCH_STATE_DIR ?? "";
         expect(existsSync(join(stateRoot, "askgate"))).toBe(false);
