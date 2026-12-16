@@ -463,7 +463,7 @@ func TestAVerificationChangeReadsTheChecksOfAnOpenChange(t *testing.T) {
 	}
 }
 
-// removalOfCarriedChecks stands LEGION-208 at the point where a version of its Verification document
+// removalOfCarriedChecks stands the root at the point where a version of its Verification document
 // removes the checks whose fails its open next change carries. The read after the merge fails
 // before_merge checks c-gone-1 and c-gone-2, has no result for c-gone-3 and passes c-kept, with
 // version 77, which a person approved, holding all four. The change starts carrying the two fails,
