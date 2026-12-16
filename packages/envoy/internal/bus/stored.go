@@ -566,7 +566,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	var beforePublish func() error
 	if gated {
-		beforePublish = func() error { return c.markerUnreadOn(conn) }
+		if err := c.markerUnreadOn(conn); err != nil {
+			return nil, err
+		}
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
