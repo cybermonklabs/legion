@@ -30,6 +30,7 @@ import {
   expectEndedOn,
   expectTagsWrittenAtBuild,
   expectWholeHolders,
+  holdExternalPicture,
   holdGets,
   holdMarkdownEngine,
   holdRegistry,
@@ -849,6 +850,62 @@ test("a body whose only content is a picture that fails to load ends on its fall
   const judged = expectElementEnd(opened, "the failed picture");
   expectEndedOn(judged, "fallback", "the failed picture");
   await expect(inboxPane(page).locator(`${turnOf(thread.root)} img`)).toHaveCount(0);
+});
+
+// SLOW(>=2s): a thread whose root opens with another website's picture, answered only once the root's words painted.
+test("a picture from another website at the top of a body, answered after the body's words painted, ends the open at or after its own paint in view, counted", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const url = "https://completion-picture.test/top.png";
+  const thread = await seedThread(
+    issue,
+    `![External picture](${url})\n\nWords below the external picture.`,
+    [{ body: "The session's reply under the external picture." }]
+  );
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await readAll(thread.root);
+  await awaitListed([thread.root, other.root]);
+  await readyPage(page);
+  const picture = await holdExternalPicture(page, url, 240, 160);
+  await openInbox(page);
+  const image = `${turnOf(thread.root)} img`;
+  const target = threadTarget(thread.root, {
+    kinds: { picture: image, root: turnOf(thread.root) },
+  });
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  await paintedAfterInsertion(page, `${turnOf(thread.root)} p`);
+  const loading = await inboxPane(page)
+    .locator(image)
+    .evaluate((element: HTMLImageElement) => {
+      const { height, width } = element.getBoundingClientRect();
+      return { complete: element.complete, height, width };
+    });
+  expect(
+    picture.seen(),
+    "cannot decide: the page asked for no picture before the body's words painted"
+  ).toBeGreaterThan(0);
+  expect(
+    loading.complete,
+    "cannot decide: the picture had loaded before the body's words painted"
+  ).toBe(false);
+  const released = await page.evaluate(() => performance.now());
+  picture.release();
+  const opened = await awaitMark(page, from, target);
+  const judged = expectElementEnd(opened, "the open of the external picture");
+  const why = `while it loads, the picture has no size of its own and lays out at ${loading.width} x ${loading.height} px; a box of no area reads as out of view (inboxOpenInView), so no pass holds for it (picture_loading), and the open ends at the words' paints before the picture shows`;
+  expect(
+    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
+    `the open ended after the driver answered the picture, not before: ${why}`
+  ).toBeGreaterThan(released);
+  expect(
+    shownOf(judged, "picture").length,
+    `the picture at the body's top is in view and demanded at the mark: ${why}`
+  ).toBe(1);
+  expectCounted(judged, "picture", "the open of the external picture");
+  expectCounted(judged, "root", "the open of the external picture");
 });
 
 // SLOW(>=2s): a thread whose root is deleted, opened once.

@@ -944,6 +944,25 @@ export async function holdGets(
   return { release: gate.resolve, seen: () => seen };
 }
 
+/** A gate on the picture another website serves at `url`: each request for it waits until
+ *  `release`, then is answered with a PNG of `width` by `height`. `seen` counts the requests the
+ *  gate holds or held. */
+export async function holdExternalPicture(
+  page: Page,
+  url: string,
+  width: number,
+  height: number
+): Promise<{ release: () => void; seen: () => number }> {
+  const gate = Promise.withResolvers<void>();
+  let seen = 0;
+  await page.route(url, async (route) => {
+    seen += 1;
+    await gate.promise;
+    return route.fulfill({ body: Buffer.from(solidPng(width, height)), contentType: "image/png" });
+  });
+  return { release: gate.resolve, seen: () => seen };
+}
+
 /** Holds the Markdown engine's serializer chunk (`markdown-engine.ts`'s `loadEngine`, which every
  *  page warms at boot) until `release`: every body the page draws until then is still parsing,
  *  and each paints from a task of its own once the engine lands, as on a cold page. */

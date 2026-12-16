@@ -32,21 +32,37 @@
  * `INBOX_OPEN_FORCED_ARM_DELAY=on` as well.
  * The picture sequences reopen a root whose picture, which the driver answers with one pixel,
  * stands above its opening words; the B sequences reopen one of two paragraphs, holder A and the
- * later holder B. Each of them presses the column before it moves anything (`letTheColumnGo`).
+ * later holder B. Each of them presses the middle of the column, off its scrollbar, before it
+ * moves anything (`letTheColumnGo`), and its record notes that press as the driver's, with its
+ * time from the reopen's press (`column-pressed`).
  * `visible-image-offscreen-text` stands the picture 600 x 1200 px at the pane's top, the root's
  * words below the fold: the loaded picture's paint in view ends the open, and the words out of
  * view are not waited for.
  * `visible-image-scroll-back` stands the picture so too, then scrolls the pane past its content
  * after the picture's first paint and before Chromium delivers it, and back 300 ms later: that
  * paint came in view, so it ends the open.
- * Each B sequence stands A above the pane and what follows B below it, so B is the one holder of
+ * Each B sequence stands A out of view and what follows B below it, so B is the one holder of
  * the result in view once the sequence brings it in.
  * `visible-b-after-scroll` puts B below the pane, where Chromium paints it out of view, and
  * scrolls it in 250 ms later with no input the page hears: Chromium makes no later entry for B,
- * so the open is a missing observation, which names no reader's scroll.
+ * so the open is a missing observation, and a scroll the page did not write is the reader's, so
+ * its record names that scroll and its time.
+ * `visible-b-after-resize` hides A and puts B 100 px below the pane, where Chromium paints it out
+ * of view, and 200 ms later the driver makes the window 300 px taller, which brings B into view
+ * with no scroll: a missing observation whose record names the reader's resize and its time, and
+ * no scroll. It writes no scroll, since a scroll the page did not write would be the reader's.
+ * `visible-b-after-anchoring` holds the reopened thread's reply unread, so the page keeps that
+ * reply where the open put it, and holds the open with a stand-in for content still to draw. Room
+ * put after the root's turn, which the page scrolls past to keep the reply, leaves B painted out
+ * of view above the pane. Once the press has let the column go, it inserts a block above the
+ * view, which the browser's scroll anchoring scrolls past, then removes that block and the room,
+ * which anchoring scrolls back past, bringing B into view, and takes the stand-in away: a missing
+ * observation whose record names no reader's scroll, since a scroll the browser makes because of
+ * the page is the page's. It writes no scroll, and records every write of the column's scroll by
+ * a script.
  * `visible-b-after-fade` puts B in the pane at opacity 0 and fades it in 250 ms later: Chromium
- * times no paint made at opacity 0, as the result watch's premise has it (`waitForDraw`), so the
- * open is a missing observation.
+ * times no paint made at opacity 0, and times B's first paint once the fade has made it visible,
+ * so the open ends at that paint.
  * `no-target-b-after-scroll` takes the identifier off B, removes the root's tagged holders 120 ms
  * later and scrolls B in at 250 ms: a body in view with no element that carries the open's
  * identifier makes the open a missing observation.
@@ -61,7 +77,11 @@ import { writeFileSync } from "node:fs";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import type { Page } from "@playwright/test";
 
-import { inboxOpenInView, inboxOpenPrefix } from "../web/src/lib/inbox-open-end";
+import {
+  INBOX_OPEN_LATER_ATTRIBUTE,
+  inboxOpenInView,
+  inboxOpenPrefix,
+} from "../web/src/lib/inbox-open-end";
 import { PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
 import {
@@ -74,7 +94,13 @@ import {
 } from "./api";
 import { LAYOUTS } from "./inbox-open-press-record";
 import { readerMarks, restoreReaderMarks } from "./inbox-open-press-seed";
-import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { tenAtATime } from "./scale-seed";
 import { expect, test } from "./test";
@@ -98,7 +124,9 @@ const SEQUENCES = {
   "visible-image-offscreen-text": "native",
   "visible-image-scroll-back": "native",
   "visible-b-after-scroll": "estimate",
-  "visible-b-after-fade": "estimate",
+  "visible-b-after-resize": "estimate",
+  "visible-b-after-anchoring": "estimate",
+  "visible-b-after-fade": "native",
   "no-target-b-after-scroll": "estimate",
 } as const;
 type Sequence = keyof typeof SEQUENCES;
@@ -106,7 +134,9 @@ type Sequence = keyof typeof SEQUENCES;
  *  the later of its root's two paragraphs (`rootBody`). */
 const MOVED: Partial<Record<Sequence, "b" | "picture">> = {
   "no-target-b-after-scroll": "b",
+  "visible-b-after-anchoring": "b",
   "visible-b-after-fade": "b",
+  "visible-b-after-resize": "b",
   "visible-b-after-scroll": "b",
   "visible-image-offscreen-text": "picture",
   "visible-image-scroll-back": "picture",
@@ -124,6 +154,10 @@ const QUIET_MS = 1_500;
 const MARK_GRACE_MS = 3_000;
 /** How long the driver keeps reading entries after a mark that was not an element's paint. */
 const AFTER_ESTIMATE_MS = 3_000;
+/** How long after the resize sequence has placed B the driver makes the window taller, and by how
+ *  much. */
+const RESIZE_AFTER_MS = 200;
+const RESIZE_PX = 300;
 
 /** One Element Timing entry as a passive observer saw it: whether Chromium painted it in view (a
  *  non-empty intersection), and whether its element is the picture or B a sequence moved. */
@@ -180,6 +214,10 @@ interface ForcedState {
   marker: string;
   /** The reopened thread's tagged elements already on the page when the reopen was armed. */
   staleTags: WeakSet<Element>;
+  /** Each write of the reading column's scroll by a script in the anchoring sequence: an
+   *  assignment of its offset, a scroll call on it, a `scrollIntoView` of an element in it, or a
+   *  focus that may scroll it. */
+  readonly columnWrites: { at: number; how: string }[];
   lastRequest: number;
   /** The picture or B, once a picture or B sequence has found it. */
   moving: Element | null;
@@ -208,11 +246,13 @@ declare global {
 function instrument({
   bMarker,
   inViewSource,
+  laterAttribute,
   moved,
   sequence,
 }: {
   bMarker: string;
   inViewSource: string;
+  laterAttribute: string;
   moved: "b" | "picture" | null;
   sequence: Sequence;
 }): void {
@@ -220,6 +260,7 @@ function instrument({
   const state: ForcedState = {
     armed: false,
     atMark: null,
+    columnWrites: [],
     entries: [],
     fired: false,
     inputs: [],
@@ -253,6 +294,40 @@ function instrument({
       },
       { capture: true }
     );
+  }
+  if (sequence === "visible-b-after-anchoring") {
+    // Wrapped before the page's own script runs, so the record tells a scroll of the column that
+    // a script wrote from one the browser made by itself.
+    const column = "[data-inbox-pane-scroller]";
+    const wrote = (how: string) => state.columnWrites.push({ at: performance.now(), how });
+    const offset = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    const setOffset = offset?.set;
+    if (offset !== undefined && setOffset !== undefined) {
+      Object.defineProperty(Element.prototype, "scrollTop", {
+        ...offset,
+        set(this: Element, value: number) {
+          if (this.matches(column)) wrote("scrollTop");
+          setOffset.call(this, value);
+        },
+      });
+    }
+    for (const name of ["scroll", "scrollBy", "scrollTo"] as const) {
+      const call = Element.prototype[name];
+      Element.prototype[name] = function (this: Element, ...args: unknown[]) {
+        if (this.matches(column)) wrote(name);
+        Reflect.apply(call, this, args);
+      };
+    }
+    const intoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, ...args: unknown[]) {
+      if (this.closest(column) !== null) wrote("scrollIntoView");
+      Reflect.apply(intoView, this, args);
+    };
+    const focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+      if (options?.preventScroll !== true && this.closest(column) !== null) wrote("focus");
+      focus.call(this, options);
+    };
   }
   new PerformanceObserver((list) => {
     if (list.getEntries().some((entry) => entry.name.includes("/api/"))) {
@@ -312,14 +387,29 @@ function instrument({
     },
   });
 
-  // The thread's opening hold keeps its first unread reply where the opening scroll put it while
-  // what stands above that reply draws (`holdTheOpeningTurn`, `ThreadBody.tsx`), so it would put
-  // back what a picture or B sequence moves. A press in the column lets it go, as the reader's
+  // The column keeps the reopened thread's first unread reply where the opening scroll put it
+  // while what stands above that reply draws (`keepTheirTurn`, `PaneDocument.tsx`), so it would
+  // put back what a picture or B sequence moves. A press in the column lets it go, as the reader's
   // does; the open's own record takes a press for the reader's scroll only on a scrollbar, and
-  // this one is on none.
+  // this one lands in the middle of the column.
   const letTheColumnGo = (scroller: HTMLElement) => {
-    scroller.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    scroller.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    const box = scroller.getBoundingClientRect();
+    const x = scroller.clientLeft + scroller.clientWidth / 2;
+    const y = scroller.clientTop + scroller.clientHeight / 2;
+    for (const type of ["pointerdown", "pointerup"]) {
+      scroller.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, clientX: box.left + x, clientY: box.top + y })
+      );
+    }
+    const press = state.inputs.at(-1);
+    note("column-pressed", {
+      by: "driver",
+      fromPressMs: press === undefined ? null : performance.now() - press.at,
+      onScrollbar:
+        x >= scroller.clientLeft + scroller.clientWidth ||
+        y >= scroller.clientTop + scroller.clientHeight,
+      trusted: false,
+    });
   };
   /** The holders a picture or B sequence moves in the reopened root's body: A, the paragraph that
    *  holds the root's opening words, and the picture or B; undefined until all are attached. */
@@ -404,6 +494,26 @@ function instrument({
     body.style.display = "flow-root";
     // What follows B stays below the pane wherever the pane stands at B.
     b.style.marginBottom = "1500px";
+    if (sequence === "visible-b-after-resize") {
+      // Hidden, A shows nothing, and the force writes no scroll: any scroll of the column the page
+      // did not write is the reader's.
+      a.style.visibility = "hidden";
+      const below = () =>
+        b.getBoundingClientRect().top -
+        (scroller.getBoundingClientRect().top + scroller.clientTop + scroller.clientHeight);
+      // B's top 100 px below the pane, inside the area Chromium paints around a scroller's view.
+      // Twice, since B's margin collapses with A's and moves B by its own size only past it.
+      for (let pass = 0; pass < 2; pass += 1) {
+        b.style.marginTop = `${Number.parseFloat(getComputedStyle(b).marginTop) + 100 - below()}px`;
+      }
+      addEventListener(
+        "resize",
+        () => note("b-shown", { height: scroller.clientHeight, places: places() }),
+        { once: true }
+      );
+      note("b-prepared", { height: scroller.clientHeight, places: places() });
+      return;
+    }
     if (fade) {
       // B starts transparent with no transition, so it paints nothing before it fades in.
       const style = document.createElement("style");
@@ -448,7 +558,91 @@ function instrument({
           b.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 200;
       }
       note("b-shown", { places: places(), scrollBefore });
+      if (!fade) return;
+      // A frame callback reads the opacity its frame paints with, so the first that reads more
+      // than 0 comes before any paint of B made with B visible.
+      const visible = () => {
+        const { opacity } = getComputedStyle(b);
+        if (opacity === "0") requestAnimationFrame(visible);
+        else note("b-visible", { opacity });
+      };
+      requestAnimationFrame(visible);
     }, 250);
+  };
+  const forceAnchoring = (
+    body: HTMLElement,
+    a: HTMLElement,
+    b: HTMLElement,
+    scroller: HTMLElement
+  ) => {
+    state.moving = b;
+    const places = placesOf(a, null, scroller);
+    state.places = places;
+    const block = (height: number) => {
+      const made = document.createElement("div");
+      made.style.height = `${height}px`;
+      return made;
+    };
+    const turn = b.closest<HTMLElement>("[data-inbox-thread-turn]");
+    if (turn === null) {
+      note("no-turn");
+      return;
+    }
+    // The room goes after the root's turn at the level where the reply follows it, so each box the
+    // room lies in shows, after the room, something the browser can anchor to.
+    let after: Element = turn;
+    while (
+      after.nextElementSibling === null &&
+      after.parentElement !== null &&
+      !after.parentElement.matches("[data-inbox-thread]")
+    ) {
+      after = after.parentElement;
+    }
+    const box = scroller.getBoundingClientRect();
+    const top = box.top + scroller.clientTop;
+    // Taken away later, the room brings B back to where it stands now; until then the page, which
+    // keeps the reply below it, leaves B 1000 px above the pane. Left out of the browser's choice
+    // of an anchor, the room makes the anchor what follows it in view.
+    const room = block(Math.max(0, b.getBoundingClientRect().bottom - top) + 1000);
+    room.style.overflowAnchor = "none";
+    // A stays far above the pane wherever B comes back to.
+    b.style.marginTop = "2000px";
+    after.after(room);
+    // While it is in view the open is not complete; fixed, it moves nothing, and the browser never
+    // takes it for an anchor.
+    const later = document.createElement("div");
+    later.setAttribute(laterAttribute, "");
+    later.style.cssText = `position:fixed;left:${box.left + scroller.clientLeft + 8}px;top:${top + 8}px;width:8px;height:8px;overflow-anchor:none;pointer-events:none`;
+    body.append(later);
+    // A frame callback runs before its frame's paint, and a task it posts runs after that paint.
+    const afterPaint = (step: () => void) => requestAnimationFrame(() => setTimeout(step, 0));
+    afterPaint(() => {
+      note("b-prepared", { places: places() });
+      letTheColumnGo(scroller);
+      afterPaint(() => {
+        const inserted = block(300);
+        const scrollBefore = scroller.scrollTop;
+        room.before(inserted);
+        note("inserted", {
+          height: inserted.offsetHeight,
+          overflowAnchor: getComputedStyle(scroller).overflowAnchor,
+          scrollBefore,
+        });
+        afterPaint(() => {
+          note("anchored", { places: places() });
+          const scrollBefore = scroller.scrollTop;
+          const height = inserted.offsetHeight + room.offsetHeight;
+          inserted.remove();
+          room.remove();
+          note("removed", { height, scrollBefore });
+          afterPaint(() => {
+            note("b-shown", { places: places() });
+            later.remove();
+            note("released");
+          });
+        });
+      });
+    });
   };
   const acts = sequence !== "none" && sequence !== "watcher-armed-late";
   // A mutation callback runs in a microtask of the task that changed the page, before the frame
@@ -485,9 +679,13 @@ function instrument({
         note("no-scroller");
         return;
       }
-      letTheColumnGo(scroller);
+      // The anchoring sequence lets the column go only once the page has kept the reply.
+      if (sequence !== "visible-b-after-anchoring") letTheColumnGo(scroller);
       if (holders.picture !== null) forcePicture(holders.a, holders.picture, scroller);
-      else if (holders.b !== null) forceLater(body, holders.a, holders.b, scroller);
+      else if (holders.b === null) return;
+      else if (sequence === "visible-b-after-anchoring") {
+        forceAnchoring(body, holders.a, holders.b, scroller);
+      } else forceLater(body, holders.a, holders.b, scroller);
       return;
     }
     if (sequence === "target-scrolled-out") {
@@ -704,7 +902,7 @@ function outcomeOf(mark: SeenMark | null): "native" | "estimate" | "overBound" |
 
 /** The paths a mark's missed-paint record names: the completion check its last pass stopped at,
  *  the check of each of the open's own entries, the hold its lower bound ends at and whether that
- *  hold kept its part of the view from being shown, and the reader's scroll. */
+ *  hold kept its part of the view from being shown, the reader's scroll and the reader's resize. */
 function pathsOf(mark: SeenMark | null): string[] {
   const missed = mark?.context.missed_paint;
   if (typeof missed !== "object" || missed === null) return [];
@@ -712,6 +910,7 @@ function pathsOf(mark: SeenMark | null): string[] {
     incomplete?: unknown;
     checks?: Record<string, unknown>;
     lower_bound?: { hold?: unknown; kept_view?: unknown };
+    reader_resize?: unknown;
     reader_scroll?: unknown;
   };
   return [
@@ -723,17 +922,22 @@ function pathsOf(mark: SeenMark | null): string[] {
           `lower-bound:${String(record.lower_bound.hold)} ${record.lower_bound.kept_view === true ? "kept view" : "delayed mark"}`,
         ]),
     ...(record.reader_scroll === undefined ? [] : ["reader-scroll"]),
+    ...(record.reader_resize === undefined ? [] : ["reader-resize"]),
   ];
 }
 
 /** What one reopen of a picture or B sequence shows beyond its outcome, each miss one problem: its
- *  force standing where the sequence says, by the force's notes and where the moved holders stood
- *  at the mark; Chromium's paints of the picture or of B; and what the missed-paint record names. */
+ *  press on the column and its force standing where the sequence says, by the force's notes and
+ *  where the moved holders stood at the mark; Chromium's paints of the picture or of B; the
+ *  column's scroll writes and the driver's inputs where the sequence must make none; and what the
+ *  missed-paint record names. */
 function forcedProblems(
   sequence: Sequence,
   seen: {
     readonly atMark: Places | null;
+    readonly columnWrites: readonly { readonly at: number }[];
     readonly entries: readonly SeenEntry[];
+    readonly inputs: readonly { readonly at: number; readonly key: string | null }[];
     readonly notes: readonly Note[];
   },
   mark: SeenMark | null
@@ -744,6 +948,9 @@ function forcedProblems(
   const noted = (event: string) => seen.notes.find((note) => note.event === event);
   const placed = (event: string) => noted(event)?.places as Places | undefined;
   const { atMark } = seen;
+  if (noted("column-pressed")?.onScrollbar !== false) {
+    problems.push("did not note its press in the column, off the scrollbar");
+  }
   if (moved === "picture") {
     const prepared = placed("picture-prepared");
     if (prepared?.picture?.shown !== true || prepared.a?.shown !== false) {
@@ -776,13 +983,47 @@ function forcedProblems(
   const prepared = placed("b-prepared");
   const shown = placed("b-shown");
   const paintsOfB = seen.entries.filter((entry) => entry.role === "b");
+  const press = seen.inputs.find((input) => input.key === "j")?.at;
+  const pressToMark = mark?.context.press_to_mark_ms;
+  const missed = mark?.context.missed_paint as
+    | { readonly [field: string]: { readonly at_ms?: unknown } | undefined }
+    | undefined;
+  /** Whether the missed-paint record names `field` at a time from the press no earlier than
+   *  `from` and no later than the mark. */
+  const timed = (field: "reader_resize" | "reader_scroll", from: number | undefined) => {
+    const at = missed?.[field]?.at_ms;
+    return (
+      typeof at === "number" &&
+      typeof pressToMark === "number" &&
+      press !== undefined &&
+      from !== undefined &&
+      at >= from - press - 1 &&
+      at <= pressToMark
+    );
+  };
   if (prepared?.a?.shown !== false || prepared.b?.shown !== false) {
-    problems.push("did not start with A above the pane and B out of view");
+    problems.push("did not start with A and B out of view");
   }
   if (atMark?.b?.shown !== true || atMark.a?.shown === true) {
     problems.push("did not have B, and not A, in view at the mark");
   }
-  if (paths.includes("reader-scroll")) problems.push("named a reader's scroll");
+  if (sequence === "visible-b-after-scroll") {
+    if (!timed("reader_scroll", noted("b-shown")?.at)) {
+      problems.push("did not name the reader's scroll at the time it brought B in");
+    }
+  } else if (paths.includes("reader-scroll")) {
+    problems.push("named a reader's scroll");
+  }
+  const preparedAt = noted("b-prepared")?.at;
+  if (sequence === "visible-b-after-resize") {
+    if (
+      !timed("reader_resize", preparedAt === undefined ? undefined : preparedAt + RESIZE_AFTER_MS)
+    ) {
+      problems.push("did not name the reader's resize at its time");
+    }
+  } else if (paths.includes("reader-resize")) {
+    problems.push("named a reader's resize");
+  }
   if (sequence === "visible-b-after-fade") {
     const faded = placed("b-faded");
     if (
@@ -793,13 +1034,73 @@ function forcedProblems(
     ) {
       problems.push("did not fade B in where it stood");
     }
-    if (paintsOfB.length > 0) problems.push("got a paint of B");
-    if (!paths.includes("incomplete:target_unpainted")) {
-      problems.push("did not stop at B in view with no valid entry");
+    const began = noted("b-shown")?.at ?? Number.POSITIVE_INFINITY;
+    const visible = noted("b-visible")?.at ?? Number.POSITIVE_INFINITY;
+    if (paintsOfB.some((entry) => entry.renderTime <= began)) {
+      problems.push("got a paint of B made before the fade began");
+    }
+    if (paintsOfB.some((entry) => entry.renderTime > began && entry.renderTime < visible)) {
+      problems.push("got a paint of B made while the fade still held B at opacity 0");
+    }
+    const duration = mark?.context.duration_ms;
+    const end = press === undefined || typeof duration !== "number" ? Number.NaN : press + duration;
+    if (
+      !paintsOfB.some(
+        (entry) =>
+          entry.inView && entry.renderTime >= visible && Math.abs(entry.renderTime - end) <= 1
+      )
+    ) {
+      problems.push("did not end at a paint of B made in view once the fade had made B visible");
     }
     return problems;
   }
-  if (shown?.b?.shown !== true || shown.scrollTop === noted("b-shown")?.scrollBefore) {
+  if (sequence === "visible-b-after-resize") {
+    if (
+      shown?.b?.shown !== true ||
+      shown.scrollTop !== prepared?.scrollTop ||
+      !(Number(noted("b-shown")?.height) > Number(noted("b-prepared")?.height))
+    ) {
+      problems.push("did not bring B into view by a taller pane, with no scroll");
+    }
+  } else if (sequence === "visible-b-after-anchoring") {
+    const pressed = noted("column-pressed");
+    const inserted = noted("inserted");
+    const removed = noted("removed");
+    const shownAt = noted("b-shown")?.at;
+    if (!(Number(prepared?.scrollTop) > 0)) {
+      problems.push("did not stand the column below its top, by the page's keeping of its reply");
+    }
+    if (inserted?.overflowAnchor === "none") {
+      problems.push("found the column's scroll anchoring off, so the browser made no scroll");
+    }
+    if (
+      !(
+        Math.abs(
+          Number(placed("anchored")?.scrollTop) -
+            Number(inserted?.scrollBefore) -
+            Number(inserted?.height)
+        ) <= 1
+      )
+    ) {
+      problems.push("did not see anchoring scroll the column down by the block put above the view");
+    }
+    if (
+      shown?.b?.shown !== true ||
+      !(Math.abs(Number(removed?.scrollBefore) - shown.scrollTop - Number(removed?.height)) <= 1)
+    ) {
+      problems.push("did not see anchoring scroll the column up by what left above the view, B in");
+    }
+    if (
+      pressed === undefined ||
+      shownAt === undefined ||
+      seen.columnWrites.some((write) => write.at >= pressed.at && write.at <= shownAt)
+    ) {
+      problems.push("saw a script write the column's scroll between the press on it and B in view");
+    }
+    if (seen.inputs.some((input) => input.key !== "j")) {
+      problems.push("got an input other than the driver's j");
+    }
+  } else if (shown?.b?.shown !== true || shown.scrollTop === noted("b-shown")?.scrollBefore) {
     problems.push("did not scroll B into view");
   }
   if (sequence === "no-target-b-after-scroll") {
@@ -827,6 +1128,30 @@ function forcedProblems(
     problems.push("did not name a paint made out of view");
   }
   return problems;
+}
+
+/** Makes the window `RESIZE_PX` taller `RESIZE_AFTER_MS` after the resize sequence has placed B,
+ *  as a reader's resize of the window does; nothing where it never placed B. */
+async function resizeAfterB(page: Page, notes: number): Promise<void> {
+  const placed = await page
+    .waitForFunction(
+      (from) => window.__inboxForced.notes.slice(from).some((note) => note.event === "b-prepared"),
+      notes,
+      { polling: 20, timeout: PRESS_LIMIT_MS }
+    )
+    .then(
+      () => true,
+      (error: unknown) => {
+        if (error instanceof Error && error.name === "TimeoutError") return false;
+        throw error;
+      }
+    );
+  if (!placed) return;
+  await page.waitForTimeout(RESIZE_AFTER_MS);
+  await page.setViewportSize({
+    height: LAYOUTS.intermediate.height + RESIZE_PX,
+    width: LAYOUTS.intermediate.width,
+  });
 }
 
 for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
@@ -864,10 +1189,12 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           await context.addInitScript(instrument, {
             bMarker: B_MARKER,
             inViewSource: inboxOpenInView.toString(),
+            laterAttribute: INBOX_OPEN_LATER_ATTRIBUTE,
             moved: MOVED[sequence] ?? null,
             sequence,
           });
           const page = await context.newPage();
+          if (sequence === "visible-b-after-anchoring") await holdReadMarks(page);
           await page.goto("/?assignee=everyone");
           await page.locator("[data-inbox-row]").first().waitFor({ timeout: 60_000 });
           await page.waitForFunction(() => window.DD_RUM !== undefined, undefined, {
@@ -918,6 +1245,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
               state.armed = true;
               return {
                 at: performance.now(),
+                columnWrites: state.columnWrites.length,
                 delayed: window.__INBOX_OPEN_ARM_DELAYED ?? 0,
                 entries: state.entries.length,
                 inputs: state.inputs.length,
@@ -934,6 +1262,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
             }
           );
           await page.keyboard.press("j");
+          if (sequence === "visible-b-after-resize") await resizeAfterB(page, start.notes);
           const mark = await markOf(page, start.marks, rowA);
           const outcome = outcomeOf(mark);
           if (outcome === "estimate" || outcome === "overBound") {
@@ -945,6 +1274,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           const seen = await page.evaluate((from) => {
             const state = window.__inboxForced;
             return {
+              columnWrites: state.columnWrites.slice(from.columnWrites),
               delayed: (window.__INBOX_OPEN_ARM_DELAYED ?? 0) - from.delayed,
               entries: state.entries.slice(from.entries),
               fired: state.fired,
@@ -960,6 +1290,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           records.push({
             a: rowA,
             b: rowB,
+            columnPress: seen.notes.find((note) => note.event === "column-pressed") ?? null,
             firstOpen,
             iteration,
             mark,
