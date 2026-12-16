@@ -4,8 +4,8 @@
 # Code tmux pane under the real `legion start` daemon: the frames are held because the bridge's
 # journal cannot be opened, and the Send waits at the listener behind them.
 # What the run asserts (held-in-flight-limit.ts read):
-#   1. at its first sight, within 30 s of the Send's wait, Dispatch's live view shows the Design's
-#      session line exactly for the reason shown, with N the bridge's count as Dispatch stores it
+#   1. at its first sight, within 30 s of the Send's wait, Dispatch's live view shows its session
+#      line (sessionHeldLine) exactly for the reason shown, with N the bridge's count as Dispatch stores it
 #      from the bridge's report (the agent's held_count; data-testid session-held);
 #   2. the same after the page is reloaded, and again after the bridge restart, before storage
 #      returns;

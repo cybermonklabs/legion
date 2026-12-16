@@ -19,16 +19,16 @@ HELD_LIMIT_PIN=2.1.310 HELD_LIMIT_PLUGIN=release HELD_LIMIT_RELEASE_TGZ=<sjawhar
 ## What it asserts
 
 `held-in-flight-limit.ts read` judges eight assertions from the evidence and writes each with the values it was judged on to `report.md` and `report.json`.
-The Design's text is the session line its held texts give for the reason shown, with N the bridge's count: for `record_unsaved`, "N messages held: the session's record cannot be saved" ("1 message held: …" for one).
+The expected text is the live view's session line for the reason shown (`sessionHeldLine` in `packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx`), with N the bridge's count: for `record_unsaved`, "N messages held: the session's record cannot be saved" ("1 message held: …" for one).
 The bridge's count is the session's `held_count` and `held_reason` that Dispatch stores from the bridge's report, which the live view's helper reads from Dispatch's agent list every second and logs as each changes.
 The page reads that list on its own poll, every 15 s, so a line read at a moment is held to the records Dispatch held in the 20 s before it.
 The frames in flight (`num_ack_pending`) are recorded and are not N: frames still in the plugin or the listener are not held by the bridge.
 
 | assertion | judged on |
 | :--- | :--- |
-| the Design's held line with the bridge's count at its first sight, within 30 s of the wait start | the wait starts when Dispatch stores the Send; the live view logs the text of `data-testid="session-held"` each time it changes; the line in force at the wait start, or else the first that shows after it, shows within 30 s (0 s where it already showed) and is the Design's text of a positive count and reason the bridge reported; every text logged in those 30 s is recorded |
-| the Design's held line with the bridge's count after a reload | the first line the reloaded page shows, within 30 s, is the same |
-| the Design's held line with the bridge's count after the bridge restart, before storage returns | the line the page shows at the `before-restore` screenshot is the same |
+| the session's held line with the bridge's count at its first sight, within 30 s of the wait start | the wait starts when Dispatch stores the Send; the live view logs the text of `data-testid="session-held"` each time it changes; the line in force at the wait start, or else the first that shows after it, shows within 30 s (0 s where it already showed) and is the expected text of a positive count and reason the bridge reported; every text logged in those 30 s is recorded |
+| the session's held line with the bridge's count after a reload | the first line the reloaded page shows, within 30 s, is the same |
+| the session's held line with the bridge's count after the bridge restart, before storage returns | the line the page shows at the `before-restore` screenshot is the same |
 | the Send's card shows no Retry and no Delivered while held | at the `held`, `reloaded` and `before-restore` screenshots, the page shows the Send's row (`AgentThread.tsx`'s user row: `agent-message-user`, `agent-message-other` or `agent-send-held`, holding the Send's token), with no control in it named Retry and no "Delivered" in its text; the row's text, its `agent-delivery-notice` lines and its controls are recorded at each |
 | the line clears within 30 s once storage returns | the page shows no line within 30 s of the journal file's restore, and the line does not show again; every line and every count the bridge reported after the restore are recorded |
 | the Send arrives once, after the frames | one transcript user row (or `queued_command` attachment) holds the Send's token, one model request carries it in its newest user text, no request's context holds it twice, every frame reached the transcript, and the Send's row and first request come after every frame's |

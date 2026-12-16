@@ -832,9 +832,10 @@ async function readReport(args: string[]) {
     : undefined;
   const waitStart = typeof send?.acceptedAt === "number" ? send.acceptedAt : undefined;
   const results: { name: string; verdict: "PASS" | "FAIL" | "NOT RUN"; observed: unknown }[] = [];
-  // The Design's session line for a held count and reason (the held texts' table, rows
-  // "Session <reason>"); the count is the bridge's, as Dispatch stores it from the bridge's report.
-  const designLine = (n: number, reason: string): string | null => {
+  // The live view's session line for a held count and reason (`sessionHeldLine` in
+  // packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx); the count is the
+  // bridge's, as Dispatch stores it from the bridge's report.
+  const sessionLine = (n: number, reason: string): string | null => {
     const messages = `${n} ${n === 1 ? "message" : "messages"} held`;
     switch (reason) {
       case "record_unsaved":
@@ -856,7 +857,7 @@ async function readReport(args: string[]) {
     reason: string | null;
   }[];
   // The page reads the agent list on its own poll (every 15 s), so the line it shows at a moment
-  // is the Design's line of a record Dispatch stored up to one poll before; the records in force
+  // is the session line of a record Dispatch stored up to one poll before; the records in force
   // in the 20 s before the reading are the ones it may show.
   const pageLag = 20_000;
   const recordsBefore = (moment: number) => {
@@ -866,7 +867,7 @@ async function readReport(args: string[]) {
       ...storedHeld.filter((item) => item.at > moment - pageLag && item.at <= moment),
     ];
   };
-  // judgeLine: the line read at moment is the Design's line of the bridge's count and reason
+  // judgeLine: the line read at moment is the session line of the bridge's count and reason
   // Dispatch stored then, with a positive count.
   const judgeLine = (text: string | null, moment: number) => {
     const records = recordsBefore(moment);
@@ -875,15 +876,15 @@ async function readReport(args: string[]) {
         typeof item.count === "number" &&
         item.count > 0 &&
         item.reason !== null &&
-        designLine(item.count, item.reason) === text
+        sessionLine(item.count, item.reason) === text
     );
     return {
       ok: text !== null && matched !== undefined,
       bridgeCount: records.at(-1)?.count ?? null,
       bridgeReason: records.at(-1)?.reason ?? null,
-      designText:
+      expectedText:
         records.at(-1)?.count && records.at(-1)?.reason
-          ? designLine(Number(records.at(-1)?.count), String(records.at(-1)?.reason))
+          ? sessionLine(Number(records.at(-1)?.count), String(records.at(-1)?.reason))
           : null,
       recordsInTheLast20s: records.map((item) => ({
         at: new Date(item.at).toISOString(),
@@ -907,10 +908,10 @@ async function readReport(args: string[]) {
   }[];
   const shot = (name: string) => shots.find((item) => item.name === name);
 
-  // (1) at its first sight, within 30 s of the wait start, the Design's line with the bridge's count.
+  // (1) at its first sight, within 30 s of the wait start, the session line with the bridge's count.
   if (waitStart === undefined) {
     results.push({
-      name: "the Design's held line with the bridge's count at its first sight, within 30 s of the wait start",
+      name: "the session's held line with the bridge's count at its first sight, within 30 s of the wait start",
       verdict: "NOT RUN",
       observed: "the Send was not stored",
     });
@@ -920,7 +921,7 @@ async function readReport(args: string[]) {
     const elapsed = first ? Math.max(0, first.at - waitStart) : undefined;
     const judged = first ? judgeLine(first.text, Math.max(first.at, waitStart)) : undefined;
     results.push({
-      name: "the Design's held line with the bridge's count at its first sight, within 30 s of the wait start",
+      name: "the session's held line with the bridge's count at its first sight, within 30 s of the wait start",
       verdict: elapsed !== undefined && elapsed <= 30_000 && judged?.ok ? "PASS" : "FAIL",
       observed: {
         seconds: elapsed === undefined ? null : seconds(elapsed),
@@ -948,7 +949,7 @@ async function readReport(args: string[]) {
   const reloaded = live.find((event) => event.kind === "reloaded") as { at: number } | undefined;
   if (!reloaded) {
     results.push({
-      name: "the Design's held line with the bridge's count after a reload",
+      name: "the session's held line with the bridge's count after a reload",
       verdict: "NOT RUN",
       observed: "no reload",
     });
@@ -956,7 +957,7 @@ async function readReport(args: string[]) {
     const shown = lines.find((line) => line.at >= reloaded.at && line.text);
     const judged = shown ? judgeLine(shown.text, shown.at) : undefined;
     results.push({
-      name: "the Design's held line with the bridge's count after a reload",
+      name: "the session's held line with the bridge's count after a reload",
       verdict: shown && shown.at - reloaded.at <= 30_000 && judged?.ok ? "PASS" : "FAIL",
       observed: {
         text: shown?.text ?? null,
@@ -971,7 +972,7 @@ async function readReport(args: string[]) {
   const beforeRestore = shot("before-restore");
   const beforeJudged = beforeRestore ? judgeLine(beforeRestore.text, beforeRestore.at) : undefined;
   results.push({
-    name: "the Design's held line with the bridge's count after the bridge restart, before storage returns",
+    name: "the session's held line with the bridge's count after the bridge restart, before storage returns",
     verdict: !beforeRestore ? "NOT RUN" : beforeJudged?.ok ? "PASS" : "FAIL",
     observed: beforeRestore
       ? { text: beforeRestore.text, ...beforeJudged, at: new Date(beforeRestore.at).toISOString() }
