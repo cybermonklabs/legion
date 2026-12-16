@@ -191,7 +191,10 @@ func TestAQuestionMapConditionalReadCostsNoStatementOfItsOwn(t *testing.T) {
 // The promise is read first inside a transaction the request holds, where the pool refuses the
 // resolve a second connection (store.ErrNestedAcquire), as a resolve that failed for any other
 // reason - the statement refused, the connection lost - leaves it: the cell then holds that error
-// beside the empty viewer, which sees nothing.
+// beside the empty viewer, which sees nothing. A failure to look the caller up never reaches the
+// promise: the gate refuses it first, 401 or 503 as every login check does
+// (TestTheGateRefusesACallerWhoseLookupFails walks this row too), so what is left for the
+// promise is the server's own failure, which is the server's error.
 //
 // Every read of the map behind it answers that error as the server's error, whichever reader of
 // the promise the request reaches first: the sight its validator binds (questionMapSightAAD), for

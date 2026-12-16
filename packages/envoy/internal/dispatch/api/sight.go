@@ -663,9 +663,9 @@ var viewerOnFirstRead = map[string]bool{
 // (sightClassRefusals). A route a test builds by hand states no class, and is returned as it is.
 // Every class but sightOwn and sightDeployment reads the caller's viewer (requestViewer), and a
 // caller whose viewer it could not read is refused with that failure: no class passes such a
-// request on. A row whose gate carries the promise of that viewer instead (promiseViewer) reads it
-// at its first reader, which writes that failure (viewerCell), so no read of it answers as a viewer
-// that sees nothing.
+// request on. A row whose gate carries the promise of that viewer instead (promiseViewer) refuses
+// a caller whose lookup fails here all the same, and its first reader writes a failed resolve of
+// the viewer (viewerCell), so no read of it answers as a viewer that sees nothing.
 //
 // It runs inside the prefix layer, which has rewritten an id written short into the whole id of a
 // row the caller sees (resolveIDPrefixes), so the row it reads is the row the handler reads. On a
@@ -684,12 +684,22 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		return next
 	case sightFiltered:
 		if viewerOnFirstRead[name] {
-			// The promise alone: such a row's handler judges every row it answers itself, and
-			// this gate refuses nothing, so a request it answers without reading what its caller
-			// sees - the 304 of a validator the request sent - resolves no viewer and reads no
-			// row. A resolve that fails is answered by the first reader of the viewer, which is
-			// the handler or the answer hold, each of which writes it (viewerCell).
+			// The promise of the viewer alone: such a row's handler judges every row it answers
+			// itself, so a request it answers without reading what its caller sees - the 304 of a
+			// validator the request sent - resolves no viewer and reads no row. A resolve that
+			// fails is answered by the first reader of the viewer, which is the handler or the
+			// answer hold, each of which writes it (viewerCell). The caller is looked up here, as
+			// every other arm looks it up, and a lookup that fails is refused before the handler:
+			// the lookup is the caller a layer outside already decided (resolvedCallerKey), or is
+			// decided here for the handler's own lookup to read, so it adds no statement to a 304.
 			return func(w http.ResponseWriter, r *http.Request) {
+				if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+					r = s.withResolvedCaller(r)
+				}
+				if _, _, err := s.optionalActor(r); err != nil {
+					s.writeAuthenticationError(w, r, err)
+					return
+				}
 				next(w, s.promiseViewer(r))
 			}
 		}
