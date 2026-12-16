@@ -1,3 +1,7 @@
+// worker.Dockerfile's codegraph-text-check stage runs this file. It sets TMPDIR to a scratch
+// directory and its EXIT trap removes that directory; the test makes its own scratch directory
+// inside TMPDIR and does not remove it. A hand run sets TMPDIR to a scratch directory of its own
+// and removes it afterwards: a run leaves about 1,100 files there.
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
