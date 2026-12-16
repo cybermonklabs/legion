@@ -534,19 +534,22 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 
 	// The first row's path, with the stream's acknowledgement of the report the redelivery stores
 	// coming late (lateAcknowledgement). The handler waits for it, so the redelivery is acknowledged
-	// and the stream holds one report, however late the acknowledgement.
+	// and the stream holds one report, however late the acknowledgement. The server's replies are
+	// frozen at the report (freezeRepliesAtWakeReport), so the redelivery's read of the session's
+	// consumer before it is answered.
 	t.Run("a session with no record reports one wake though the stream acknowledges it late", func(t *testing.T) {
 		t.Parallel()
+		const target = "ses_interest_no_record_late"
 		harness, client, proxy, acks := lateAcknowledgementRig(t)
 		cfg := harness.config
 		cfg.unplaceableRetryWindow = capWait
 		cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
-		run := startUnplaceableDelivery(t, harness, cfg, "ses_interest_no_record_late")
+		run := startUnplaceableDelivery(t, harness, cfg, target)
 		first := acks.answer(t, run.consumer, run.seq, 1)
 		if !first.waited(capWait) {
 			t.Fatalf("the handler sent %s to the first delivery, want a NAK asking the server to wait the agent wait, %s", first, capWait)
 		}
-		proxy.FreezeServerReplies()
+		freezeRepliesAtWakeReport(t, proxy, target)
 		acks.redeliverNow(t, first)
 		lateAcknowledgement(t, client, proxy)
 		if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {

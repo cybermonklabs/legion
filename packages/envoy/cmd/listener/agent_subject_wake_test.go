@@ -974,8 +974,11 @@ func sessionReadDenied() string {
 // lateAcknowledgementRig is a delivery harness on a NATS server of the test's own whose handler
 // stores what it publishes (cfg.client) through a second client of the listener's user, one that
 // reaches the server through a proxy, so the test can hold the stream's acknowledgement of a wake
-// report the handler stores (lateAcknowledgement) while the handler's reads, its answers and the
-// test's own reads go over the harness's connection. The second client's bus bound runs on a
+// report the handler stores (lateAcknowledgement) while the handler's reads of its caches, its
+// answers and the test's own reads go over the harness's connection. The handler's read of a
+// session's consumer (consumerTookCopy) goes through cfg.client, so through the proxy, before its
+// report: a row freezes the server's replies at the report (freezeRepliesAtWakeReport), never
+// before it. The second client's bus bound runs on a
 // clock nothing moves, so the hold measures the handler's own bound on the report's one attempt
 // (wakeReportAttempt) and nothing else. Both clients' JetStream requests wait to the shared
 // give-up (answeredRequests), and each one's own timers, its start's hang guard
@@ -1007,9 +1010,32 @@ func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client,
 	return harness, client, proxy, watchAcks(t, uri)
 }
 
+// freezeRepliesAtWakeReport has the proxy hold every reply of the server from the handler's wake
+// report of sessionID on: it holds the report's publish on the shared wake subject back until the
+// handler has sent it (testnats.Proxy.Withhold), then freezes the server's replies
+// (testnats.Proxy.FreezeServerReplies) and lets the publish go. So every request the handler makes
+// through the proxy before its report - the read of the session's consumer that decides whether
+// the message was taken (consumerTookCopy) among them - is answered, and the report's
+// acknowledgement is the first reply the freeze holds, which lateAcknowledgement lets through late.
+// A freeze made before the delivery instead holds that read's answer, which no bound on the rig's
+// held clocks ends, and the handler never reaches its report.
+func freezeRepliesAtWakeReport(t *testing.T, proxy *testnats.Proxy, sessionID string) {
+	t.Helper()
+	report := proxy.Withhold(bus.LegionWakeTopic, sessionID)
+	t.Cleanup(report.Release)
+	go func() {
+		select {
+		case <-report.Held():
+			proxy.FreezeServerReplies()
+		case <-t.Context().Done():
+		}
+		report.Release()
+	}()
+}
+
 // lateAcknowledgement is the stream's acknowledgement of a wake report coming late, as it does on
-// a loaded machine: once the proxy holds the server's replies (testnats.Proxy.FreezeServerReplies)
-// and the handler has published its report, it waits until the stream holds the report, then holds
+// a loaded machine: once the proxy holds the server's replies (freezeRepliesAtWakeReport) and the
+// handler has published its report, it waits until the stream holds the report, then holds
 // the acknowledgement for half as long again as the report's one attempt (wakeReportAttempt), the
 // latency of a stand-in that answers late on purpose (testwait.Pause), and then lets the replies
 // through. A row whose handler bounds that attempt on the wall clock ends it before the
@@ -1470,12 +1496,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		harness, client, proxy, acks := lateAcknowledgementRig(t)
 		sessionID := "ses_l1_k_" + id.New()
-		run, _ := startAloneDelivery(t, harness, sessionID, func(_ *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
-			if meta.NumDelivered == 2 {
-				proxy.FreezeServerReplies()
-			}
-			return true
-		}, nil)
+		freezeRepliesAtWakeReport(t, proxy, sessionID)
+		run, _ := startAloneDelivery(t, harness, sessionID, func(*natsgo.Msg, *natsgo.MsgMetadata) bool { return true }, nil)
 		if first := acks.answer(t, run.consumer, run.seq, 1); !first.waited(aloneWindow) {
 			t.Fatalf("the handler sent %s, want a NAK asking the server to wait the agent wait, %s", first, aloneWindow)
 		}
