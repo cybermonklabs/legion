@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { GitHubSnippetRead } from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
@@ -8,12 +9,14 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { DisplayTree } from "../../api/types";
+import type { Agent, DisplayTree } from "../../api/types";
 import { inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { answeredAsk, thread } from "../inbox/ask-card-fixture";
+import { AgentName } from "./AgentName";
 import { resetCodeHighlighting } from "./code-highlighting";
 import { invalidateGitHubSnippets } from "./github-snippets";
 import { MarkdownBody } from "./MarkdownBody";
@@ -27,6 +30,7 @@ import {
   type PaintWatch,
   pageTasks,
   paintedHolders,
+  recordMutations,
   timedInboxOpens,
   watchPaint,
 } from "./painted-holders-fixture";
@@ -104,6 +108,12 @@ const PREFIX = inboxOpenPrefix("1", "thread-1");
 const REF = "dispatch://CORE-1/ask/ask-1";
 const LINK = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
 
+/** The words of a table row wider than the column an Inbox body is drawn in. */
+const WIDE_ROW = "A row of words much wider than the column the body is drawn in";
+
+/** A code block's line, which an Inbox body wraps rather than scrolls. */
+const CODE_LINE = "const wide = 'a line wider than its block';";
+
 /** One of each kind of text holder the painter builds. */
 const HOLDERS = [
   "# A heading holding [a link](https://example.com/a)",
@@ -111,9 +121,19 @@ const HOLDERS = [
   "- [x] Done task\n- [ ] Open task",
   "Words with **strong** ones.",
   "| Left | Right |\n|:-----|------:|\n| a | b |\n|  | c |",
-  "```js\nconst wide = 'a line wider than its block';\n```",
+  `| Wide |\n|------|\n| ${WIDE_ROW} |`,
+  `\`\`\`js\n${CODE_LINE}\n\`\`\``,
   "- Loose item\n\n  Its second paragraph\n\n- Another",
 ].join("\n\n");
+
+/** The table of `body` drawing `WIDE_ROW`: an Inbox body's sideways scroller. */
+function wideTable(body: HTMLElement): HTMLTableElement {
+  const table = [...body.querySelectorAll("table")].find((found) =>
+    found.textContent?.includes(WIDE_ROW)
+  );
+  if (table === undefined) throw new Error("The wide table is not drawn.");
+  return table;
+}
 
 /** More nodes than one task attaches, so a body holding it is built and attached in slices. */
 const LONG_LIST = "- x\n".repeat(300);
@@ -177,6 +197,49 @@ for (const { name, preserve, sliced } of PATHS) {
   });
 }
 
+for (const { name, preserve, sliced } of PATHS) {
+  test(`a result selected again in ${name} builds every text holder again tagged anew, keeps a wide table's sideways offset and draws its code block whole`, async () => {
+    const markdown = sliced ? `${HOLDERS}\n\n${LONG_LIST}` : HOLDERS;
+    const tree = displayTree(markdown);
+    const want = await plainPaint(markdown, tree);
+    const draw = (generation: string) => (
+      <Selected generation={generation}>
+        <MarkdownBody
+          markdown={markdown}
+          preservePaintedNodes={preserve}
+          taskComments={WHOLE_TEXT}
+          tree={tree}
+        />
+      </Selected>
+    );
+    let watch: PaintWatch | undefined;
+    const tasks = pageTasks(() => watch?.taskEnded());
+    const view = render(draw("1"));
+    try {
+      const body = bodyOf(view.container);
+      tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+      const table = wideTable(body);
+      table.scrollLeft = 40;
+      const code = body.querySelector("pre");
+      watch = watchPaint(body);
+      watch.taskEnded();
+      view.rerender(draw("2"));
+      expect(body).toHaveAttribute("data-markdown-pending");
+      tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+      expectTaggedAtBuild(body, watch, inboxOpenPrefix("2", "thread-1"));
+      expect(Array.from(body.childNodes, canonical).join("")).toBe(want);
+      const swapped = wideTable(body);
+      expect([swapped === table, swapped.scrollLeft]).toEqual([false, 40]);
+      const drawn = body.querySelector("pre");
+      expect([drawn === code, drawn?.textContent]).toEqual([false, CODE_LINE]);
+    } finally {
+      watch?.stop();
+      tasks.restore();
+      view.unmount();
+    }
+  });
+}
+
 test("the painter tags every text holder of a body the parse worker formats as it builds it", async () => {
   const worker = installFakeParseWorker();
   const view = render(
@@ -227,7 +290,7 @@ test("a body's literal fallback goes into a tagged element of its own, which a r
         body.querySelector("[data-markdown-source]")?.getAttribute("elementtiming")
       ).toStartWith(inboxOpenPrefix("2", "thread-1"))
     );
-    expect(body.querySelector("[data-markdown-source]")).not.toBe(source);
+    expect(body.querySelector("[data-markdown-source]") === source).toBe(false);
     expect(body.textContent).toBe("Literal **source**");
   } finally {
     view.unmount();
@@ -245,7 +308,7 @@ test("an inline body in an Inbox scope tags nothing: the part around it times it
     await waitFor(() => expect(inline.textContent).toBe("Inline words"));
     expect(inline.querySelector("strong")?.textContent).toBe("words");
     expect(inline).not.toHaveAttribute("data-inbox-open-body");
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+    expect(view.container.querySelectorAll("[elementtiming]").length).toBe(0);
   } finally {
     view.unmount();
   }
@@ -260,8 +323,8 @@ test("a no-markup host keeps its literal text and tags nothing", () => {
     </Selected>
   );
   try {
-    expect(view.container.querySelector("[data-inbox-open-body]")).toBeNull();
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+    expect(view.container.querySelectorAll("[data-inbox-open-body]").length).toBe(0);
+    expect(view.container.querySelectorAll("[elementtiming]").length).toBe(0);
     expect(view.container.textContent).toBe("**literal**");
   } finally {
     view.unmount();
@@ -499,57 +562,89 @@ test("the holders the open demands no entry of are tagged too: a loose item, an 
   }
 });
 
-/** A byline beside a body: its shown name is a box its owner builds again, keyed by what it
- *  shows, when the name settles. */
-function Bylined({ children, settled }: { children: ReactNode; settled: boolean }): ReactNode {
-  return (
-    <>
-      <span data-byline="" key={settled ? "named" : "naming"}>
-        {settled ? "Ada Lovelace" : "session-1"}
-      </span>
-      {children}
-    </>
-  );
-}
+/** The session a byline names: the agent registry answers its title once its states are read. */
+const PLANNER_SESSION: Agent = {
+  capabilities: ["steer", "btw"],
+  dir: "/work",
+  host: "box",
+  last_activity: "2026-10-12T00:00:00Z",
+  last_seen: Date.now(),
+  machine_id: "box",
+  open_asks: 0,
+  roles: [],
+  session_id: "planner",
+  state: "live",
+  title: "Planner",
+};
 
 for (const preserve of [false, true]) {
-  test(`a byline settling while a long ${preserve ? "preserving" : "replacing"} body still attaches draws none of the body again, and all its words land`, async () => {
+  test(`a byline the registry names while a long ${preserve ? "preserving" : "replacing"} body still attaches draws none of the body again, and all its words land`, async () => {
+    // Both of the registry's reads, the sessions and their states, are held until the row
+    // settles them, so nothing of the registry changes before the body's first batch is in.
+    const named = Promise.withResolvers<void>();
+    const agents = spyOn(api, "listAgents").mockImplementation(async () => {
+      await named.promise;
+      return [PLANNER_SESSION];
+    });
+    const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+      await named.promise;
+      return statesOf([PLANNER_SESSION])(sessions, roles);
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const main = document.createElement("main");
+    main.id = "main-content";
+    document.body.append(main);
+    const opens = timedInboxOpens(main);
     const markdown = `First paragraph.\n\n${"- x\n".repeat(600)}\nLast paragraph.`;
-    const tree = displayTree(markdown);
-    const draw = (settled: boolean) => (
-      <Selected>
-        <Bylined settled={settled}>
-          <MarkdownBody
-            markdown={markdown}
-            preservePaintedNodes={preserve}
-            taskComments={WHOLE_TEXT}
-            tree={tree}
-          />
-        </Bylined>
-      </Selected>
-    );
+    const tree = displayTreeOnce(markdown);
     const tasks = pageTasks(() => {});
-    const view = render(draw(false));
+    // Each paint the body completes: a preserving paint drawn again keeps every node it can, so
+    // a second paint shows here rather than in the page.
+    let paints = 0;
+    let view: RenderResult | undefined;
     try {
-      const body = bodyOf(view.container);
+      opens.open(PREFIX);
+      view = render(
+        <QueryClientProvider client={client}>
+          <Selected>
+            <AgentName actor={{ id: "planner", kind: "session" }} inline />
+            <MarkdownBody
+              markdown={markdown}
+              onRendered={() => {
+                paints += 1;
+              }}
+              preservePaintedNodes={preserve}
+              taskComments={WHOLE_TEXT}
+              tree={tree}
+            />
+          </Selected>
+        </QueryClientProvider>,
+        { container: main }
+      );
+      const body = bodyOf(main);
+      const byline = () => main.querySelector("[data-agent-name]")?.textContent ?? "";
       const items = () => body.querySelectorAll("li").length;
       tasks.until(() => items() > 0);
-      tasks.step();
-      expect(body).toHaveAttribute("data-markdown-pending");
       expect(items()).toBeLessThan(600);
-      const changes = new MutationObserver(() => {});
-      changes.observe(body, {
+      expect(body).toHaveAttribute("data-markdown-pending");
+      expect(byline()).toBe("session:planner…");
+      const changes = recordMutations(body, {
         attributeOldValue: true,
         attributes: true,
         characterData: true,
         childList: true,
         subtree: true,
       });
-      view.rerender(draw(true));
-      expect(view.container.querySelector("[data-byline]")?.textContent).toBe("Ada Lovelace");
+      await act(async () => named.resolve());
+      tasks.until(() => byline() === "Planner");
+      expect(items()).toBeLessThan(600);
+      expect(body).toHaveAttribute("data-markdown-pending");
       tasks.until(() => !body.hasAttribute("data-markdown-pending"));
-      const records = changes.takeRecords();
-      changes.disconnect();
+      const records = changes.take();
+      changes.stop();
       expect(
         records
           .filter(
@@ -562,9 +657,14 @@ for (const preserve of [false, true]) {
       ).toEqual([]);
       expect(items()).toBe(600);
       expect(body.textContent).toBe(`First paragraph.${"x".repeat(600)}Last paragraph.`);
+      expect(paints).toBe(1);
     } finally {
-      view.unmount();
+      view?.unmount();
       tasks.restore();
+      opens.restore();
+      main.remove();
+      states.mockRestore();
+      agents.mockRestore();
     }
   });
 }
@@ -584,9 +684,8 @@ test("a live edit of one body draws nothing again in another, which keeps a focu
     const link = body.querySelector<HTMLAnchorElement>("h1 a");
     expect(link?.closest("h1")?.getAttribute("elementtiming")).toStartWith(PREFIX);
     act(() => link?.focus());
-    expect(document.activeElement).toBe(link);
-    const changes = new MutationObserver(() => {});
-    changes.observe(body, {
+    expect(document.activeElement === link).toBe(true);
+    const changes = recordMutations(body, {
       attributes: true,
       characterData: true,
       childList: true,
@@ -594,9 +693,9 @@ test("a live edit of one body draws nothing again in another, which keeps a focu
     });
     view.rerender(draw("After the edit."));
     await waitFor(() => expect(other.textContent).toBe("After the edit."));
-    expect(changes.takeRecords().map((record) => record.type)).toEqual([]);
-    changes.disconnect();
-    expect(document.activeElement).toBe(link);
+    expect(changes.take().map((record) => record.type)).toEqual([]);
+    changes.stop();
+    expect(document.activeElement === link).toBe(true);
   } finally {
     view.unmount();
   }
@@ -651,7 +750,7 @@ test("a picture is tagged with its body's identifier by its owner, and one that 
       if (found === null) throw new Error("The fallback box is not drawn yet.");
       return found;
     });
-    expect(body.querySelector("img")).toBeNull();
+    expect(body.querySelectorAll("img").length).toBe(0);
     expect(box.getAttribute("elementtiming")).toBe(identifier as string);
     expect(box.textContent?.trim()).not.toBe("");
     expect(box.closest("a")).not.toBeNull();
@@ -752,14 +851,18 @@ async function paintAgainstOpen(
   const markdown = path.sliced ? `${ADD_ONS}\n\n${"- x\n".repeat(900)}` : ADD_ONS;
   const tree = displayTreeOnce(markdown);
   const log: string[] = [];
-  const changes = new MutationObserver(() => {});
-  changes.observe(main, { attributes: true, characterData: true, childList: true, subtree: true });
+  const changes = recordMutations(main, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
   let watch: PaintWatch | undefined;
   // A task that writes nothing is left out: how many off-page slices a build takes depends on
   // the machine's clock, not on the page.
   const ended = (): void => {
     watch?.taskEnded();
-    const records = changes.takeRecords();
+    const records = changes.take();
     if (records.length === 0) return;
     log.push(...records.map((record) => sameAcrossRoots(recorded(main, record))), "-- task end");
   };
@@ -821,7 +924,7 @@ async function paintAgainstOpen(
     return log;
   } finally {
     watch?.stop();
-    changes.disconnect();
+    changes.stop();
     tasks.restore();
     view?.unmount();
     opens?.restore();

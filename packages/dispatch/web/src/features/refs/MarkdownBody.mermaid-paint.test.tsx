@@ -70,7 +70,7 @@ test("a body holding only a Mermaid diagram has its source tagged until the diag
     expect(figure.querySelector("details")?.open).toBe(false);
     // What the reader sees of the body is the diagram and its disclosure's summary.
     expect(shownTags(body)).toEqual([['SUMMARY "Mermaid source"', identifier as string]]);
-    expect(figure.querySelector("details > pre")).toBe(source);
+    expect(figure.querySelector("details > pre") === source).toBe(true);
     expect(source?.getAttribute("elementtiming")).toBe(identifier as string);
   } finally {
     view.unmount();

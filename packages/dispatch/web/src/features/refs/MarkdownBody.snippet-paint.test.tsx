@@ -71,7 +71,9 @@ for (const { holder, markdown, name } of [
         "commit",
         "PRE",
       ]);
-      expect(parts.filter((part) => part.getAttribute("elementtiming") !== identifier)).toEqual([]);
+      expect(parts.map((part) => part.getAttribute("elementtiming"))).toEqual(
+        parts.map(() => identifier)
+      );
       expect(watch.retagged()).toEqual([]);
       watch.stop();
     } finally {
@@ -94,8 +96,8 @@ test("a snippet withdrawn puts back the paragraph it replaced, tagged as it was 
     const identifier = paragraph?.getAttribute("elementtiming");
     await drawnFigure(view.container);
     act(() => invalidateGitHubSnippets());
-    expect(body.querySelector("figure[data-github-snippet]")).toBeNull();
-    expect(body.querySelector("p")).toBe(paragraph);
+    expect(body.querySelectorAll("figure[data-github-snippet]").length).toBe(0);
+    expect(body.querySelector("p") === paragraph).toBe(true);
     expect(paragraph?.getAttribute("elementtiming")).toBe(identifier as string);
   } finally {
     view.unmount();
@@ -123,9 +125,9 @@ test("a preserving repaint keeps a drawn snippet's figure while its answer stand
     const figure = await drawnFigure(view.container);
     view.rerender(draw());
     await act(async () => {});
-    expect(body.querySelector("figure[data-github-snippet]")).toBe(figure);
+    expect(body.querySelector("figure[data-github-snippet]") === figure).toBe(true);
     act(() => invalidateGitHubSnippets());
-    expect(body.querySelector("figure[data-github-snippet]")).toBeNull();
+    expect(body.querySelectorAll("figure[data-github-snippet]").length).toBe(0);
     expect(body.querySelector("p")?.textContent).toBe("notes.txt");
   } finally {
     view.unmount();

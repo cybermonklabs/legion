@@ -480,6 +480,10 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
         const before = prior?.parentNode === parent ? prior : null;
         const size = nodeCount(next, ATTACH_BATCH + 1);
         if (size > ATTACH_BATCH && next instanceof Element && opensForAttach(next)) {
+          // The old container's own offset, read before its children leave it, which clamps it
+          // to 0, and given to the new one once its children are in and it can scroll.
+          const offset =
+            prior instanceof Element && prior.matches(PAINTED_SCROLLERS) ? prior.scrollLeft : 0;
           const children = [...next.childNodes];
           next.replaceChildren();
           parent.insertBefore(next, before);
@@ -490,6 +494,7 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
             prior?.nodeName === next.nodeName ? [...prior.childNodes] : [],
             children
           );
+          if (offset !== 0) next.scrollLeft = offset;
         } else {
           if (size > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
             batch.left = ATTACH_BATCH;
@@ -498,8 +503,8 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
           parent.insertBefore(next, before);
           undo.push(() => next.remove());
           batch.left -= size;
+          if (prior !== undefined) keepSidewaysOffsets(prior, next);
         }
-        if (prior !== undefined) keepSidewaysOffsets(prior, next);
       }
       if (prior !== undefined) {
         const from = prior.parentNode;
@@ -951,8 +956,11 @@ export function useRenderedMarkdown(
 
     /** Mounts `prepared`'s portals into its anchors, which are not yet on the page, beside the
      *  element's own: in the paint effect React renders them before the browser paints, and from
-     *  any later task `flushSync` renders them in that task, before a block holding one goes in. */
+     *  any later task `flushSync` renders them in that task, before a block holding one goes in.
+     *  A paint that holds no portal sets no state. */
     function stage(prepared: PreparedPaint): void {
+      const { asks, pictures, references } = prepared;
+      if (asks.length === 0 && pictures.length === 0 && references.length === 0) return;
       const portals = { ...prepared, timing: inboxOpenTiming };
       if (inCommit.current) setStaged(portals);
       else flushSync(() => setStaged(portals));

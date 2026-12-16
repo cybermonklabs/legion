@@ -27,6 +27,7 @@ import {
   type PageTasks,
   pageTasks,
   paintedHolders,
+  recordMutations,
   timedInboxOpens,
   watchPaint,
 } from "./painted-holders-fixture";
@@ -418,8 +419,8 @@ test("an Inbox body keeps the decision card's portal hosts and recorded options 
     ).toBe("Which one?");
     view.rerender(draw(`${ASK_BLOCK}\nAfter the card.`));
     await waitFor(() => expect(view.container.textContent).toContain("After the card."));
-    expect(view.container.querySelector("[data-dispatch-ask-header]")).toBe(header);
-    expect(view.container.querySelector("[data-dispatch-ask-footer]")).toBe(footer);
+    expect(view.container.querySelector("[data-dispatch-ask-header]") === header).toBe(true);
+    expect(view.container.querySelector("[data-dispatch-ask-footer]") === footer).toBe(true);
     expect(footer?.textContent).toContain("first");
     expect(footer?.textContent).toContain("second");
   } finally {
@@ -456,13 +457,23 @@ function notes(): GitHubSnippetRead {
   };
 }
 
-test("after an open in its scope, a same-text preserving paint keeps its code, diagram and snippet nodes with their attributes, scroll and selection, and tags none of them again", async () => {
+/** The words of a table row wider than the column an Inbox body is drawn in. */
+const WIDE_ROW = "A row of words much wider than the column the body is drawn in";
+
+/** A wide table, which an Inbox body scrolls sideways where it wraps a code block's lines. */
+const WIDE_TABLE = `| Wide |\n|------|\n| ${WIDE_ROW} |`;
+
+/** A code block's line, which an Inbox body wraps rather than scrolls. */
+const CODE_LINE = "const wide = 'a line wider than its block';";
+
+test("after an open in its scope, a same-text preserving paint keeps its code, diagram, snippet and wide table nodes with their attributes, the table's sideways scroll and a selection, and tags none of them again", async () => {
   withAddOnWorker();
   const route = spyOn(api, "getGitHubSnippet").mockResolvedValue(notes());
   const markdown = [
-    "```js\nconst wide = 'a line wider than its block';\n```",
+    `\`\`\`js\n${CODE_LINE}\n\`\`\``,
     "```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n```",
     `[notes.txt](${LINK})`,
+    WIDE_TABLE,
     "Words to select.",
   ].join("\n\n");
   const main = document.createElement("main");
@@ -491,44 +502,48 @@ test("after an open in its scope, a same-text preserving paint keeps its code, d
       const code = body.querySelector<HTMLElement>("pre[data-language='js']");
       const diagram = body.querySelector<HTMLElement>("figure.dispatch-mermaid");
       const snippet = body.querySelector<HTMLElement>("figure[data-github-snippet]");
+      const table = body.querySelector<HTMLElement>("table");
       if (
         code?.querySelector(".proof-code-token") == null ||
         diagram === null ||
-        snippet === null
+        snippet === null ||
+        table === null
       ) {
         throw new Error("The add-ons have not drawn yet.");
       }
-      return [code, diagram, snippet];
+      return [code, diagram, snippet, table];
     });
     expect(body).not.toHaveAttribute("data-markdown-pending");
     const attributes = drawn.map((element) =>
       Array.from(element.attributes, ({ name, value }) => `${name}=${value}`)
     );
-    drawn[0].scrollLeft = 30;
+    drawn[3].scrollLeft = 30;
     const words = [...body.querySelectorAll("p")].find(
       (paragraph) => paragraph.textContent === "Words to select."
     )?.firstChild as Text;
     const selection = document.getSelection() as Selection;
     selection.setBaseAndExtent(words, 2, words, 8);
-    const retagged = new MutationObserver(() => {});
-    retagged.observe(body, { attributeFilter: ["elementtiming"], attributes: true, subtree: true });
+    const retagged = recordMutations(body, {
+      attributeFilter: ["elementtiming"],
+      attributes: true,
+      subtree: true,
+    });
     view.rerender(draw());
     await act(async () => {});
     await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
-    expect(drawn.map((element) => body.contains(element))).toEqual([true, true, true]);
+    expect(drawn.map((element) => body.contains(element))).toEqual([true, true, true, true]);
     expect(
       drawn.map((element) =>
         Array.from(element.attributes, ({ name, value }) => `${name}=${value}`)
       )
     ).toEqual(attributes);
-    expect(drawn[0].scrollLeft).toBe(30);
-    expect([selection.anchorNode, selection.anchorOffset, selection.focusOffset]).toEqual([
-      words,
-      2,
-      8,
-    ]);
-    expect(retagged.takeRecords().map((record) => described(record.target))).toEqual([]);
-    retagged.disconnect();
+    expect(drawn[0].textContent).toBe(CODE_LINE);
+    expect(drawn[3].scrollLeft).toBe(30);
+    expect([selection.anchorNode === words, selection.anchorOffset, selection.focusOffset]).toEqual(
+      [true, 2, 8]
+    );
+    expect(retagged.take().map((record) => described(record.target))).toEqual([]);
+    retagged.stop();
   } finally {
     unmount?.();
     opens.restore();
@@ -550,7 +565,8 @@ const REF = "dispatch://CORE-1/ask/ask-1";
 /** A body of each kind of portal and drawing a reselection carries over, and more nodes than one
  *  task attaches. */
 const RESELECTED = [
-  "```js\nconst wide = 'a line wider than its block';\n```",
+  `\`\`\`js\n${CODE_LINE}\n\`\`\``,
+  WIDE_TABLE,
   `See ${REF} here.`,
   "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)",
   ASK_BLOCK,
@@ -564,7 +580,7 @@ function referenceLinks(root: Element): HTMLAnchorElement[] {
   );
 }
 
-test("a result selected again builds its body again off the page and swaps it in from the top a batch a task, keeping each old block's drawing until its batch, the code's sideways offset, a live reference and a picture", async () => {
+test("a result selected again builds its body again off the page and swaps it in from the top a batch a task, keeping each old block's drawing until its batch, a wide table's sideways offset, a live reference and a picture", async () => {
   withAddOnWorker();
   const leave = onDispatchPage();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -596,23 +612,22 @@ test("a result selected again builds its body again off the page and swaps it in
       expect(body.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain("first");
     });
     const before = [...body.children];
-    const code = body.querySelector("pre") as HTMLElement;
-    code.scrollLeft = 40;
+    const table = body.querySelector("table") as HTMLElement;
+    table.scrollLeft = 40;
     const picture = body.querySelector("[data-dispatch-picture] img") as HTMLImageElement;
     Object.defineProperty(picture, "complete", { configurable: true, value: true });
     Object.defineProperty(picture, "naturalWidth", { configurable: true, value: 640 });
 
     // Another result is selected: nothing of this one is drawn again.
-    const changes = new MutationObserver(() => {});
-    changes.observe(body, {
+    const changes = recordMutations(body, {
       attributes: true,
       characterData: true,
       childList: true,
       subtree: true,
     });
     view.rerender(draw("2", false));
-    expect(changes.takeRecords().map((record) => record.type)).toEqual([]);
-    changes.disconnect();
+    expect(changes.take().map((record) => record.type)).toEqual([]);
+    changes.stop();
 
     const faults: string[] = [];
     let ran = 0;
@@ -674,7 +689,9 @@ test("a result selected again builds its body again off the page and swaps it in
         .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
         .map(described)
     ).toEqual([]);
-    expect((body.querySelector("pre") as HTMLElement).scrollLeft).toBe(40);
+    const swapped = body.querySelector("table") as HTMLElement;
+    expect([swapped === table, swapped.scrollLeft]).toEqual([false, 40]);
+    expect(body.querySelector("pre")?.textContent).toBe(CODE_LINE);
     const image = body.querySelector("[data-dispatch-picture] img") as HTMLImageElement;
     expect([image === picture, image.getAttribute("src")]).toEqual([
       false,
@@ -686,7 +703,7 @@ test("a result selected again builds its body again off the page and swaps it in
     read.mockResolvedValue(thread(answeredAsk({ author: { id: "carol", kind: "user" } })));
     await act(() => client.invalidateQueries());
     await waitFor(() => expect(referenceLinks(body)[0]?.textContent).toContain("carol"));
-    expect(referenceLinks(body)[0]).toBe(link);
+    expect(referenceLinks(body)[0] === link).toBe(true);
   } finally {
     tasks?.restore();
     view.unmount();
@@ -717,15 +734,14 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
     const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
     await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
     view.rerender(draw("2", false));
-    const added = new MutationObserver(() => {});
-    added.observe(body, { childList: true, subtree: true });
+    const added = recordMutations(body, { childList: true, subtree: true });
     const watch = watchPaint(body);
     /** For each task of the swap, each subtree it put on the page, by its size. */
     const batches: number[][] = [];
     const check = (): void => {
       watch.taskEnded();
       const nodes = added
-        .takeRecords()
+        .take()
         .flatMap((record) => [...record.addedNodes])
         .filter((node) => body.contains(node));
       // A shell put in and filled in the same task counts once, with what it holds.
@@ -740,7 +756,7 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
     tasks.until(() => !body.hasAttribute("data-markdown-pending"));
     tasks.restore();
     tasks = undefined;
-    added.disconnect();
+    added.stop();
     watch.stop();
     // The paragraph of more than a batch's nodes showed all its words from its first task.
     expect(watch.partial()).toEqual([]);
@@ -762,5 +778,64 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
   } finally {
     tasks?.restore();
     view.unmount();
+  }
+});
+
+/**
+ * Gives every table a sideways scroll a browser clamps to 0 once the table holds no cell, as it
+ * does when the table has nothing left to scroll; happy-dom keeps whatever it is given. Answers
+ * the restore.
+ */
+function clampTableScroll(): () => void {
+  const offsets = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLTableElement.prototype, "scrollLeft", {
+    configurable: true,
+    get(this: HTMLTableElement): number {
+      if (this.querySelector("td, th") === null) offsets.set(this, 0);
+      return offsets.get(this) ?? 0;
+    },
+    set(this: HTMLTableElement, offset: number) {
+      offsets.set(this, this.querySelector("td, th") === null ? 0 : offset);
+    },
+  });
+  return () => {
+    Reflect.deleteProperty(HTMLTableElement.prototype, "scrollLeft");
+  };
+}
+
+test("a reselection's swap keeps the sideways offset of a table of more than a batch's nodes", async () => {
+  const restoreScroll = clampTableScroll();
+  const rows = Array.from({ length: 150 }, (_, row) => `| ${row} | a wide cell |`).join("\n");
+  const markdown = `| Number | Words |\n|---|---|\n${rows}`;
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const table = body.querySelector("table") as HTMLTableElement;
+    table.scrollLeft = 40;
+    expect(table.scrollLeft).toBe(40);
+    view.rerender(draw("2", false));
+    tasks = pageTasks(() => {});
+    view.rerender(draw("3", true));
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    const swapped = body.querySelector("table") as HTMLTableElement;
+    expect(swapped === table).toBe(false);
+    expect(body.querySelector("td")?.getAttribute("elementtiming")).toStartWith(
+      inboxOpenPrefix("3", "thread-1")
+    );
+    expect(swapped.scrollLeft).toBe(40);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+    restoreScroll();
   }
 });

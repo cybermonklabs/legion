@@ -77,7 +77,7 @@ test("a version-less picture holds its body pending until its metadata read sett
     expect(image.getAttribute("elementtiming")).toBe(
       view.container.querySelector("p")?.getAttribute("elementtiming") ?? ""
     );
-    expect(view.container.querySelector("[data-markdown-pending]")).toBeNull();
+    expect(view.container.querySelectorAll("[data-markdown-pending]").length).toBe(0);
     expect(summary).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();

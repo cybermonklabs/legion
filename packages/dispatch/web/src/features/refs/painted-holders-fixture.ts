@@ -58,7 +58,7 @@ export class AddOnWorker {
     void addOnAnswers.colours.then(() =>
       this.send({
         id,
-        tokens: [{ from: 0, style: "--code-light:#123456;--code-dark:#abcdef", to: text.length }],
+        tokens: [{ from: 0, style: "--code-light:inherit;--code-dark:inherit", to: text.length }],
       })
     );
   }
@@ -162,10 +162,28 @@ export interface PaintWatch {
   readonly stop: () => void;
 }
 
+/** The mutations under a node, from now on (`recordMutations`). */
+export interface MutationRecorder {
+  /** Every record since the last `take`: those the observer has handed its callback, as it does
+   *  at any microtask, and those it still holds. */
+  readonly take: () => MutationRecord[];
+  readonly stop: () => void;
+}
+
+/** Records the mutations `options` names under `root` (`MutationRecorder`). */
+export function recordMutations(root: Node, options: MutationObserverInit): MutationRecorder {
+  const delivered: MutationRecord[] = [];
+  const observer = new MutationObserver((records) => delivered.push(...records));
+  observer.observe(root, options);
+  return {
+    stop: () => observer.disconnect(),
+    take: () => [...delivered.splice(0), ...observer.takeRecords()],
+  };
+}
+
 /** Watches `root` from now on (`PaintWatch`). */
 export function watchPaint(root: HTMLElement): PaintWatch {
-  const observer = new MutationObserver(() => {});
-  observer.observe(root, {
+  const observer = recordMutations(root, {
     attributeFilter: ["elementtiming"],
     attributeOldValue: true,
     attributes: true,
@@ -175,7 +193,7 @@ export function watchPaint(root: HTMLElement): PaintWatch {
   const retagged: string[] = [];
   const words = new Map<Element, string[]>();
   const taskEnded = (): void => {
-    for (const record of observer.takeRecords()) {
+    for (const record of observer.take()) {
       if (record.type !== "attributes" || !root.contains(record.target)) continue;
       const now = (record.target as Element).getAttribute("elementtiming");
       retagged.push(`${described(record.target)}: ${record.oldValue} -> ${now}`);
@@ -195,7 +213,7 @@ export function watchPaint(root: HTMLElement): PaintWatch {
           : [`${holder.nodeName}: ${seen.map((text) => text.length).join(" -> ")} characters`]
       ),
     retagged: () => retagged,
-    stop: () => observer.disconnect(),
+    stop: () => observer.stop(),
     taskEnded,
   };
 }
