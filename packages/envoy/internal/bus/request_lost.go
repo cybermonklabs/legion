@@ -621,7 +621,8 @@ func closeAnswer(err error) bool {
 // answer within ConnLockWait; a close answer with none of these is a stale handle's, of a
 // connection the client has since replaced, and stays nats.go's.
 func (w connWatch) closedUnder(err error) bool {
-	if w.conn == nil || !closeAnswer(err) {
+	// Mutant skip-normalization: a down-start watch names no close answer the loss.
+	if w.conn == nil || w.downStart || !closeAnswer(err) {
 		return false
 	}
 	if !lifeCurrent(w.life) || closedNow(w.epoch) || closedNow(w.quit) {
