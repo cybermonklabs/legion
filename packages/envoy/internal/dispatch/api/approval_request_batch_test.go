@@ -130,8 +130,9 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // the eight after them read the coverage the answer reports, before the request's transaction
 // opens (approvalCoverage); the thirteen after those are the transaction itself, and all but two
 // of those are reads: this route's writes are queued and sent as one batch before the commit,
-// which is what holds its transaction id to its database work (INFRA-636). The last two store the
-// display trees of the texts it wrote, after the commit. In the order it sends them:
+// which is what holds its transaction id to its database work (INFRA-636). The last two, 24 and
+// 25, in either order, store the display trees of the texts it wrote, after the commit. In the
+// order it sends them:
 //
 //  1. the project of the document the path names, and whether that project is private
 //     (readsDocumentProjectOf, through artifactProject);
@@ -190,19 +191,10 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //  23. commit;
 //  24. the display trees of the texts the ask.opened event carries - its question and both option
 //     labels - stored in one statement by the publish path (storeEventDisplayTrees);
-//  25. the display tree of the question the request wrote, stored by the route itself, which the
-//     table already holds from the statement before it (`on conflict do nothing`): the route
-//     stores what it wrote whether or not the event it published carried the same text.
-//
-// The ceiling was twenty-three until the document check of 1 and 2 stood in front of every route
-// whose path names a document. Those two are sent on every run. What made the count move from run
-// to run on one tree was the count itself: 24 and 25 run on the server's background work
-// (storeTreesDetached), on a context of the request's that the count marks, and either may start
-// after the handler has returned. Counted as the handler returned, thirty runs counted 23
-// nineteen times, 24 twice and 25 nine times, so the test passed only on the runs whose stores
-// were late. The count is taken once that work has ended (served.detached.Wait), as the ask
-// reads' is (TestEachAskReadLooksItsCallerUpOnceARequest), and thirty runs out of thirty count
-// twenty-five, under -race too.
+//  25. the display tree of the question the request wrote, stored by the route itself. Of 24 and
+//     25, the one that runs second finds the question's tree in the table already (`on conflict
+//     do nothing`) and still sends its statement: the route stores what it wrote whether or not
+//     the event it published carried the same text.
 //
 // What it does not send is the document the question's `#id`s would resolve against, which no
 // read of the ask row this transaction has only queued can answer (refs.PendingAskDocument).
