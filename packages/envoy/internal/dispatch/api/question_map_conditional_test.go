@@ -785,8 +785,11 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "other project access & visibility")
 
 		// 3c. PutGroup removing reader from the one group a private project lists -> stays 304.
+		// STAY1 goes to alice, the caller of 3d and 3e: 3d uploads a document onto STAY1's issue,
+		// and the sight gate holds a write to the issue its path names to what its caller sees
+		// (sightPath), which a private project gives its owner and the people its list names.
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
-		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
+		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY1'`)
 		ctx := context.Background()
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})

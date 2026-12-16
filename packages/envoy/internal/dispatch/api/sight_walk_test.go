@@ -418,12 +418,14 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     and E3 hold those rows to what their caller sees. The restricted member is refused there,
 //     and that refusal is checked;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
-//     sightDeployment row answers nothing of HIDDEN, and every other row but those
-//     sightBlindExempt names must read HIDDEN in at least one call: its answer holds
-//     something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty), which a count
-//     does; a call that names no row of either project, the same call at both, reads HIDDEN when
-//     the control's answer differs from sightOutsider's. A row that does none of these is blind
-//     and fails, since a walk that read nothing of HIDDEN there could not have seen a leak of it.
+//     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
+//     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
+//     answer holds something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty),
+//     which a count does; a call that names no row of either project, the same call at both, reads
+//     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
+//     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
+//     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
+//     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
@@ -539,7 +541,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			}
 		}
 		_, exempt := sightBlindExempt[name]
-		if !seen && !exempt && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly, sightUntilPrivate}, route.Sight) {
+		if !seen && !exempt && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly}, route.Sight) {
 			blind++
 			t.Errorf("%s (%s) is blind: no answer to %s at HIDDEN's values holds anything of HIDDEN or differs from its answer at EMPTY's",
 				name, route.Sight, sightControl)
