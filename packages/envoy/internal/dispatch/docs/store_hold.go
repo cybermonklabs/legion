@@ -191,6 +191,10 @@ func (h *storeHold) stopWriting() {
 	h.dropQueueLocked()
 	h.parser.reset()
 	started := h.started
+	// A write under way to a page that has stopped reading would otherwise end only at its own
+	// deadline, minutes away: the writer is waited for below, and the connection is closed only
+	// after that (socketEndConn.Close).
+	_ = h.conn.SetWriteDeadline(time.Now())
 	h.mu.Unlock()
 	close(h.stop)
 	if h.release != nil {
@@ -291,11 +295,24 @@ func (h *storeHold) send(frame heldFrame) bool {
 		// The span ygo arms on each write of its own, from this write's start.
 		deadline = time.Now().Add(h.writeTimeout())
 	}
-	if err := h.conn.SetWriteDeadline(deadline); err != nil {
+	// The deadline is armed under the outbox's mutex, where stopWriting marks the connection
+	// closed and moves the deadline to now: a write armed before that ends at once, and none is
+	// armed after it.
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return false
+	}
+	err := h.conn.SetWriteDeadline(deadline)
+	h.mu.Unlock()
+	if err != nil {
 		h.fail(err, "arm the deadline on a document frame")
 		return false
 	}
 	if _, err := h.conn.Write(frame.bytes); err != nil {
+		if h.isClosed() {
+			return false
+		}
 		h.fail(err, "write a document frame")
 		return false
 	}
@@ -308,6 +325,11 @@ func (h *storeHold) send(frame heldFrame) bool {
 	return true
 }
 
+func (h *storeHold) isClosed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
+}
 func (h *storeHold) writeTimeout() time.Duration {
 	if h.service == nil {
 		return peerWriteTimeout
