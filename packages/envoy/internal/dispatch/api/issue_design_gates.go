@@ -240,9 +240,9 @@ type designGatePublication struct {
 // what was published and nothing older survives beside it. It records the publication too, with
 // its writer, and answers the stored publication's time and open. Both versions' writes of the
 // set call it, PUT /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}, whose body
-// carries no open. It runs two statements, the delete and one that upserts the named gates and
-// the publication and reads the publication back, so the transaction holds its id for the
-// delete, that statement and the commit alone (TestXidWindowRouteTable).
+// carries no open. It runs two statements, the delete and one insert of the publication that also
+// upserts the named gates and returns the stored publication, so the transaction holds its id for
+// the delete, that statement and the commit alone (TestXidWindowRouteTable).
 func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issueDesignGate, publication designGatePublication) (*time.Time, *bool, error) {
 	steps := make([]string, len(gates))
 	documents := make([]string, len(gates))
@@ -271,40 +271,34 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 	// carries no answer replaces the one an earlier publish gave rather than leaving it standing
 	// beside a document it may not have been given for.
 	if len(gates) > 0 {
-		upsert = `gates as (
+		upsert = `with gates as (
 			insert into design_gates (issue, step, artifact_id, holds)
 			select $1::text, published.step, published.artifact_id, published.holds
 			from unnest($2::text[], $3::text[], $4::boolean[]) as published(step, artifact_id, holds)
 			on conflict (issue, step) do update set artifact_id = excluded.artifact_id, holds = excluded.holds
-		), `
+		)
+		`
 		args = append(args, steps, documents, holds)
 	}
 	at := func(offset int) string { return fmt.Sprintf("$%d", len(args)+offset) }
 	// The merge bot admits a head by the stored open (mergebotstore.DesignGate), and the verdict is
 	// the daemon's gate's, so only the daemon's own broker token (provesIssueDaemon) writes it.
 	// Anyone else's publication records one that carried no open where the issue has none, and
-	// leaves a stored one, the daemon's closed verdict included, as it was: its insert writes no
-	// row then, so the statement reads the stored one, which its snapshot holds.
+	// leaves a stored one, the daemon's closed verdict included, as it was: its conflict sets the
+	// row to itself, which changes no column and returns the stored publication. The statement is
+	// an insert, so its result shows the write, as the gates' upsert inside it writes.
 	var statement string
 	if publication.daemon {
-		statement = `with ` + upsert + `publication as (
-			insert into design_gate_publications(issue,published_at,open,open_present,published_by)
-			values($1,clock_timestamp(),` + at(1) + `::boolean,` + at(2) + `::boolean,` + at(3) + `)
-			on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by
-			returning published_at, open
-		)
-		select published_at, open from publication`
+		statement = upsert + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
+		values($1,clock_timestamp(),` + at(1) + `::boolean,` + at(2) + `::boolean,` + at(3) + `)
+		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by
+		returning published_at, open`
 		args = append(args, publication.open, publication.carried, by)
 	} else {
-		statement = `with ` + upsert + `publication as (
-			insert into design_gate_publications(issue,published_at,open,open_present,published_by)
-			values($1,clock_timestamp(),null,false,` + at(1) + `)
-			on conflict(issue) do nothing
-			returning published_at, open
-		)
-		select published_at, open from publication
-		union all
-		select published_at, open from design_gate_publications where issue = $1 and not exists (select from publication)`
+		statement = upsert + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
+		values($1,clock_timestamp(),null,false,` + at(1) + `)
+		on conflict(issue) do update set issue=design_gate_publications.issue
+		returning published_at, open`
 		args = append(args, by)
 	}
 	var publishedAt time.Time
