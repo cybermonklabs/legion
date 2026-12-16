@@ -81,7 +81,7 @@ theorem defect_facts :
 theorem defect_stays_refuted : ¬ ValidReportAdvances defectStays := by
   intro h
   obtain ⟨hv, hf, ha, hd, hidx, hlen, hnl, -⟩ := defect_facts
-  have hc := h defecting 200 defectTester
+  have hc := h.at defecting 200 defectTester
   unfold ValidReportAdvancesAt at hc
   rw [show defectStays defecting (NewReport 200 defectTester) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc
@@ -109,7 +109,7 @@ theorem return_facts :
 theorem returns_here_refuted : ¬ ValidReportAdvances returnsHere := by
   intro h
   obtain ⟨hv, hf, ha, hd, hidx, hlen, hcnt, -⟩ := return_facts
-  have hc := h (at_ 3) 200 (tester VerdictFail)
+  have hc := h.at (at_ 3) 200 (tester VerdictFail)
   unfold ValidReportAdvancesAt at hc
   rw [show returnsHere (at_ 3) (NewReport 200 (tester VerdictFail)) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc
@@ -142,7 +142,7 @@ theorem self_facts :
 theorem uncounted_refuted : ¬ ValidReportAdvances selfReturnUncounted := by
   intro h
   obtain ⟨hv, hf, ha, hd, -, hidx, hlen, hcnt, -⟩ := self_facts
-  have hc := h auditing 200 (auditor VerdictFail)
+  have hc := h.at auditing 200 (auditor VerdictFail)
   unfold ValidReportAdvancesAt at hc
   rw [show selfReturnUncounted auditing (NewReport 200 (auditor VerdictFail)) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc

@@ -208,7 +208,7 @@ theorem refutes : ¬ ValidReportAdvances step := by
   have hcase : StaleEntryBehind reentered lateTester ∧
       owes reentered.owed lateTester.claim (Case.entry reentered lateTester) = false := by
     decide
-  have h5 := ((h reentered 200 lateTester).2.2.2.2.2.2.2.2.1 hcase.1).2 hcase.2
+  have h5 := ((h.at reentered 200 lateTester).2.2.2.2.2.2.2.2.1 hcase.1).2 hcase.2
   have howed := congrArg State.owed h5.1
   exact absurd howed (by decide +kernel)
 

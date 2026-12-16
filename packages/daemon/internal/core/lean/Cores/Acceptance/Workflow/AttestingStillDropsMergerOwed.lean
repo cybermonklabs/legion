@@ -125,7 +125,7 @@ theorem stays_refuted :
 
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h s1 200 stillB
+  have hc := h.at s1 200 stillB
   unfold ValidReportAdvancesAt at hc
   rw [planted] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c28, -⟩ := hc
