@@ -151,6 +151,8 @@ test("a cross-build run adds every writer on a, and page A alone on the previous
     "old-page-new-server",
     "all-on-a",
   ]);
+  // both-local's two rooms need the pages on two processes.
+  expect(topologiesOf(pageCase, 2, true, "both-local")).not.toContain("all-on-a");
   expect(topologyOf(pageCase, 2, "all-on-a")).toMatchObject({
     pages: { A: "a", B: "a" },
     writers: { A: "a", B: "a" },
@@ -585,7 +587,7 @@ test("at the merge base no row of a case the structural driver runs is only reco
     .flatMap((entry) =>
       ([1, 2] as const).flatMap((processes) =>
         ordersOf(entry, processes).flatMap((order) =>
-          topologiesOf(entry, processes, processes === 2).flatMap((topology) => {
+          topologiesOf(entry, processes, processes === 2, order).flatMap((topology) => {
             const expected = rowExpectation({
               case: entry,
               crossBuild: processes === 2,

@@ -1069,7 +1069,7 @@ In witness mode, the two-process file also runs each structural case and each or
 | `@replacer-b` | Replacing page b, other page a | Replacing page b, other page a; API a |
 | `@api-b` | Pages a | API b, pages a; only cases with an API structural edit or delete |
 | `@old-page-new-server` | Replacing page b, typist a | Replacing page a, typist b; API a |
-| `@all-on-a` | Pages a | Pages a, API a; b serves only its room; cross-build only |
+| `@all-on-a` | Pages a | Pages a, API a; b serves only its room; cross-build only, in every order but `both-local`, whose two rooms need the pages on two processes |
 | `@a-on-b` | Page A b, page B a | Page A b, page B a, API a; cross-build only, for the API's move of a whole list beside page A's typing |
 
 The last placement splits `pagePinCookie` from `apiPinCookie`, including in producer trials.
@@ -1159,7 +1159,7 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 558 rows on one process, 907 on two of one build, and 1,219 across builds: the latter adds 154 rollback rows and 158 rows of `@all-on-a` and `@a-on-b`.
+The preservation witness inventory is 558 rows on one process, 907 on two of one build, and 1,189 across builds: the latter adds 154 rollback rows and 128 rows of `@all-on-a` and `@a-on-b`.
 Two-process variants add 262 rows to the 643 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines fourteen reporter rows in witness mode, described below.

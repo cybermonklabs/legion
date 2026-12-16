@@ -70,7 +70,7 @@ for (const control of witnessMode ? witnessControls : twoProcessCiControls) {
 
 for (const { case: witnessCase, order } of caseRuns) {
   const variants = witnessMode
-    ? topologiesOf(witnessCase, 2, crossBuildRun)
+    ? topologiesOf(witnessCase, 2, crossBuildRun, order)
     : (["default"] as const);
   for (const variant of variants) {
     // SLOW(>=2s): pinned writers, proven append order, storage lock, schema re-check and reloads.

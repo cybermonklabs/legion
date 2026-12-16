@@ -136,11 +136,13 @@ export function typistOf(witnessCase: WitnessCase): "A" | "B" | undefined {
  *  case that names where its text stands (`placement`, a case of the structural edits or one of
  *  their variants), `replacer-b` and `old-page-new-server` where a page makes the structural edit
  *  and `api-b` where the API writes; and where b serves the previous release (`crossBuild`),
- *  `all-on-a`, and `a-on-b` where page A types beside another writer's structural edit. */
+ *  `all-on-a`, except in `order` both-local, whose two rooms need the pages on two processes, and
+ *  `a-on-b` where page A types beside another writer's structural edit. */
 export function topologiesOf(
   witnessCase: WitnessCase,
   processes: 1 | 2,
-  crossBuild = false
+  crossBuild = false,
+  order?: OrderId
 ): TopologyName[] {
   if (processes === 1 || witnessCase.placement === undefined) return ["default"];
   const replacer = replacingPageOf(witnessCase);
@@ -152,7 +154,7 @@ export function topologiesOf(
       ? (["replacer-b", "old-page-new-server"] as const)
       : []),
     ...(api ? (["api-b"] as const) : []),
-    ...(crossBuild ? (["all-on-a"] as const) : []),
+    ...(crossBuild && order !== "both-local" ? (["all-on-a"] as const) : []),
     ...(crossBuild && typistA ? (["a-on-b"] as const) : []),
   ];
 }
