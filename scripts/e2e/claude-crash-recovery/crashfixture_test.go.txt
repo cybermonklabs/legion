@@ -1,0 +1,329 @@
+//go:build linux
+
+package claudebridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// crashFixture is the bridge side of scripts/e2e/claude-crash-recovery/fixture.py. It wires two of
+// Config's test seams to a control socket the fixture drives: journalFile, which fails or holds the
+// journal's syncs and keeps a copy of each image a sync committed, and pipeRead, which holds the
+// bridge's reader of Claude Code's stdout before its syscall and copies the unread pipe. It logs
+// each seam's act to seams.jsonl in its directory, and decides nothing of recovery itself.
+type crashFixture struct {
+	dir            string
+	mu             sync.Mutex
+	log            *os.File
+	raw            syscall.RawConn
+	armed, entered bool
+	release        chan struct{}
+	fault          string
+}
+
+func (c *crashFixture) event(kind string, fields map[string]any) {
+	fields["event"], fields["at_ns"] = kind, time.Now().UnixNano()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := json.NewEncoder(c.log).Encode(fields); err != nil {
+		panic(err)
+	}
+	if err := c.log.Sync(); err != nil {
+		panic(err)
+	}
+}
+
+// control serves one request of the fixture: arm_pipe holds the reader before its next syscall for
+// good; fail_evidence and hold_evidence set the journal fault; probe_pipe answers how many bytes
+// wait in Claude Code's stdout pipe, and snapshot_pipe also copies them with tee(2), which leaves
+// them in the pipe, once the armed reader waits.
+func (c *crashFixture) control(conn net.Conn) {
+	defer conn.Close()
+	var req struct {
+		Op string `json:"op"`
+	}
+	if err := json.NewDecoder(conn).Decode(&req); err != nil {
+		return
+	}
+	answer := map[string]any{"ok": true}
+	switch req.Op {
+	case "arm_pipe":
+		c.mu.Lock()
+		if c.armed {
+			answer["error"] = "pipe already armed"
+		} else {
+			c.armed, c.entered, c.release = true, false, make(chan struct{})
+		}
+		c.mu.Unlock()
+	case "fail_evidence", "hold_evidence":
+		c.mu.Lock()
+		c.fault = req.Op
+		c.mu.Unlock()
+	case "probe_pipe", "snapshot_pipe":
+		c.mu.Lock()
+		raw, entered := c.raw, c.entered
+		c.mu.Unlock()
+		if raw == nil {
+			answer["error"] = "native pipe not open"
+			break
+		}
+		if req.Op == "snapshot_pipe" && !entered {
+			answer["error"] = "reader not held before its syscall"
+			break
+		}
+		var inner error
+		err := raw.Control(func(fd uintptr) {
+			var n int
+			n, inner = unix.IoctlGetInt(int(fd), unix.TIOCINQ)
+			answer["queued"] = n
+			if inner != nil || req.Op != "snapshot_pipe" || n == 0 {
+				return
+			}
+			var pipes [2]int
+			if inner = unix.Pipe2(pipes[:], unix.O_CLOEXEC|unix.O_NONBLOCK); inner != nil {
+				return
+			}
+			defer unix.Close(pipes[0])
+			defer unix.Close(pipes[1])
+			var copied int64
+			copied, inner = unix.Tee(int(fd), pipes[1], n, unix.SPLICE_F_NONBLOCK)
+			if inner != nil {
+				return
+			}
+			data := make([]byte, int(copied))
+			for at := 0; at < len(data); {
+				var got int
+				got, inner = unix.Read(pipes[0], data[at:])
+				if inner != nil {
+					return
+				}
+				if got == 0 {
+					inner = io.ErrUnexpectedEOF
+					return
+				}
+				at += got
+			}
+			answer["data"] = base64.StdEncoding.EncodeToString(data)
+			answer["queued_after"], inner = unix.IoctlGetInt(int(fd), unix.TIOCINQ)
+		})
+		if err == nil {
+			err = inner
+		}
+		if err != nil {
+			answer["error"] = err.Error()
+		}
+	default:
+		answer["error"] = "unknown control operation"
+	}
+	if _, ok := answer["error"]; ok {
+		answer["ok"] = false
+	}
+	c.event("control", map[string]any{"op": req.Op, "answer": answer})
+	_ = json.NewEncoder(conn).Encode(answer)
+}
+
+// crashPipe holds the bridge's reader of Claude Code's stdout before the syscall that would take
+// bytes from the pipe, so what Claude Code wrote stays in the kernel's pipe, unread, until the kill.
+type crashPipe struct {
+	syscall.RawConn
+	owner *crashFixture
+}
+
+func (p *crashPipe) Read(f func(uintptr) bool) error {
+	return p.RawConn.Read(func(fd uintptr) bool {
+		c := p.owner
+		c.mu.Lock()
+		armed, release := c.armed, c.release
+		if armed {
+			c.entered = true
+		}
+		c.mu.Unlock()
+		if armed {
+			c.event("pipe_before_syscall", map[string]any{"fd": fd})
+			<-release
+		}
+		return f(fd)
+	})
+}
+
+// crashFile sees each journal sync. The journal writes a new file only through its rewrite, whose
+// first sync carries every kept record again, so only later syncs are appends that a fault targets.
+type crashFile struct {
+	*os.File
+	owner   *crashFixture
+	synced  int64
+	rewrite bool
+}
+
+// crashEvidence is a record of what Claude Code did with a frame that the bridge writes from its
+// stdout: a take, output, a failed write's mark, or an observed row a later start repairs a lost
+// transcript row from. The journal fault hits these alone, so the capture's own records of the
+// model's answers still become durable, as recovery reads them, while every record of the turn's
+// rows is lost.
+func crashEvidence(kind JournalKind) bool {
+	switch kind {
+	case JournalOutput, JournalFailedWrite, JournalTake, JournalObservedRow:
+		return true
+	}
+	return false
+}
+
+// Sync fails or holds an append that carries evidence while the fault says so, and otherwise syncs
+// and copies the file whole to durable-<dev>-<ino>.jsonl: the image a restore after a power loss or
+// a kill under fault keeps.
+func (f *crashFile) Sync() error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	data := make([]byte, info.Size())
+	if len(data) > 0 {
+		if _, err = f.ReadAt(data, 0); err != nil {
+			return err
+		}
+	}
+	var added []JournalRecord
+	hasEvidence := false
+	for _, line := range bytes.Split(data[min(f.synced, int64(len(data))):], []byte("\n")) {
+		var record JournalRecord
+		if json.Unmarshal(line, &record) == nil {
+			added = append(added, record)
+			hasEvidence = hasEvidence || crashEvidence(record.Kind)
+		}
+	}
+	c := f.owner
+	c.mu.Lock()
+	fault := c.fault
+	c.mu.Unlock()
+	phase := "append"
+	if f.rewrite {
+		phase, hasEvidence = "rewrite", false
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	fields := map[string]any{
+		"name":  f.Name(),
+		"phase": phase,
+		"dev":   stat.Dev,
+		"ino":   stat.Ino,
+		"bytes": len(data),
+		"added": added,
+	}
+	if hasEvidence && fault == "fail_evidence" {
+		c.event("sync_failed", fields)
+		return errors.New("the crash fixture fails this sync")
+	}
+	if hasEvidence && fault == "hold_evidence" {
+		path := filepath.Join(c.dir, "uncommitted.jsonl")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return err
+		}
+		c.event("sync_held", fields)
+		select {}
+	}
+	if err := f.File.Sync(); err != nil {
+		return err
+	}
+	image := filepath.Join(c.dir, fmt.Sprintf("durable-%d-%d.jsonl", stat.Dev, stat.Ino))
+	if err := crashWriteImage(image, data); err != nil {
+		return err
+	}
+	f.synced, f.rewrite = info.Size(), false
+	fields["image"] = image
+	c.event("sync_committed", fields)
+	return nil
+}
+
+func crashWriteImage(path string, data []byte) error {
+	file, err := os.OpenFile(path+".new", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(path+".new", path)
+}
+
+// TestCrashFixtureBridge runs the bridge as `legion claude-bridge` does, over the claude command
+// line CF_ARGV names, with the seams above; the fixture starts this test binary as its bridge and
+// kills it with SIGKILL. Run by hand, it skips.
+func TestCrashFixtureBridge(t *testing.T) {
+	if os.Getenv("CF_ROLE") != "bridge" {
+		t.Skip("runs only as the crash fixture's bridge process")
+	}
+	dir := os.Getenv("CF_DIR")
+	var argv []string
+	if err := json.Unmarshal([]byte(os.Getenv("CF_ARGV")), &argv); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Configure(argv, os.Environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.OpenFile(filepath.Join(dir, "seams.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	c := &crashFixture{dir: dir, log: log}
+	listener, err := net.Listen("unix", filepath.Join(dir, "control.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go c.control(conn)
+		}
+	}()
+	cfg.journalFile = func(name string, flag int, perm os.FileMode) (journalFile, error) {
+		file, err := os.OpenFile(name, flag, perm)
+		if err != nil {
+			return nil, err
+		}
+		info, err := file.Stat()
+		if err != nil {
+			file.Close()
+			return nil, err
+		}
+		return &crashFile{File: file, owner: c, synced: info.Size(), rewrite: flag&os.O_EXCL != 0}, nil
+	}
+	cfg.pipeRead = func(raw syscall.RawConn) syscall.RawConn {
+		c.mu.Lock()
+		c.raw = raw
+		c.mu.Unlock()
+		return &crashPipe{RawConn: raw, owner: c}
+	}
+	cfg.Stdin, cfg.Stdout, cfg.Log = os.Stdin, os.Stdout, os.Stderr
+	code, err := Run(context.Background(), cfg)
+	c.event("bridge_returned", map[string]any{"code": code, "error": fmt.Sprint(err)})
+	if err != nil || code != 0 {
+		t.Fatalf("Run returned code=%d error=%v", code, err)
+	}
+}
