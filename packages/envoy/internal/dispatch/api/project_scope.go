@@ -174,6 +174,8 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfMessage, true
 	case projectPathResult:
 		return s.projectOfCheckResult, true
+	case projectPathMarkedDocument:
+		return s.projectOfMarkedDocument, true
 	}
 	return nil, false
 }
@@ -269,6 +271,15 @@ func artifactProject(ctx context.Context, q queryer, id string) (string, bool, e
 		left join projects p on p.key = a.project_key
 		where a.id = $1
 	`, id))
+}
+
+// projectOfMarkedDocument reads the project of the document a mark's path names
+// (artifactProject), and resolves a mark of any other kind to no project.
+func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	if r.PathValue("kind") != "document" {
+		return "", false, nil
+	}
+	return artifactProject(ctx, q, r.PathValue("id"))
 }
 
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask

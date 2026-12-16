@@ -197,7 +197,7 @@ The revocation bound for resolving a read-only broker token is documented at `ci
 
 The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket re-checks only the browser credential it was admitted with (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
+The document socket re-checks only the browser credential it was admitted with (`api.signInStillReadsRoom`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.
@@ -8311,9 +8311,10 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
 - `404 ARTIFACT_NOT_FOUND`, `404 ISSUE_NOT_FOUND`, `404 PROJECT_NOT_FOUND`
 
-  A route whose path names a document (by its id, by its issue's or its project's slug, or as one of an issue's or a project's documents) answers a document of a project its caller cannot see as it answers a document, an issue or a project that does not exist, before it decodes the request's body or runs its handler (`withinSeenDocument`, `internal/dispatch/api/document_project.go`); on a route that reads a block by an id written short, before the prefix layer looks the block up (`seenDocumentBeforeBlockPrefixes`).
+  A route whose path names a document (by its id, by its issue's or its project's slug, as one of an issue's or a project's documents, or as the target of a `document` mark at `/api/v2/me/marks/document/{id}`) answers a document of a project its caller cannot see as it answers a document, an issue or a project that does not exist, before it decodes the request's body or runs its handler (`withinSeenDocument`, `internal/dispatch/api/document_project.go`); on a route that reads a block by an id written short, before the prefix layer looks the block up (`seenDocumentBeforeBlockPrefixes`).
+  A read whose query or body names a document answers it the same way (`hiddenDocumentRefs`, `documentsHiddenFrom`): `GET /references`, `GET /reference-targets` (a member answered `gone`), `GET /block-links`, `GET /api/v1/references/questions` and `GET /api/v2/asks?source=` for a document's address, a block of it, its id or a source on it, a `document` item of `PATCH /api/v2/me/marks`, and a Define of a document (`POST /definitions` with `document`).
   Who can see a project is `access.Resolve`'s one rule: the project's owner and the people its access list names, every full member for a public project, and for an agent credential what its person sees and its list covers, so a personal token, whose list names no project, sees no private project.
-  The document socket (`GET /ws/doc/{room}`) answers such a room `404` as it answers a room no document has.
+  The document socket (`GET /ws/doc/{room}`) answers such a room `404` as it answers a room no document has, and closes an open socket at its next heartbeat once its person can no longer see the project (taken off the access list, or the project made private), with no close frame, as it closes one whose sign-in ended.
   A file of an agent's conversation belongs to no project and is not held to this check.
 
 - `404 TARGET_NOT_FOUND`

@@ -1,13 +1,16 @@
 kind: Fixed
 body: |-
   The documents of a private project now answer only a caller who can see the project. Every
-  route whose path names a document (by its id, by its issue's or its project's slug, or as one of
-  an issue's or a project's documents) and the document socket (`GET /ws/doc/{room}`) apply the
-  project check that a comment thread's followers already applied: a person who is not the
-  project's owner and is not on its access list, and an agent credential whose list does not name
-  the project, is answered as for a document, an issue or a project that does not exist, before the
-  request's body is decoded or its handler runs. A personal token names no project, so it no longer
-  reads a private project's documents; it reads a public project's documents as before.
+  route whose path names a document (by its id, by its issue's or its project's slug, as one of an
+  issue's or a project's documents, or as the target of a document mark), the reads that name a
+  document in their query or body (the references, reference targets, block links and question map
+  reads, `GET /api/v2/asks?source=`, `PATCH /api/v2/me/marks` and a Define of a document), and the
+  document socket (`GET /ws/doc/{room}`) apply the project check that a comment thread's followers
+  already applied: a person who is not the project's owner and is not on its access list, and an
+  agent credential whose list does not name the project, is answered as for a document, an issue
+  or a project that does not exist. An open document socket closes at its next heartbeat once its
+  person can no longer see the project. A personal token names no project, so it no longer reads a
+  private project's documents; it reads a public project's documents as before.
 time: 2026-12-15T23:34:01Z
 custom:
     Issue: INFRA-6168
