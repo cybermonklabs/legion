@@ -224,9 +224,11 @@ type start struct {
 // the start its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else
 // the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
 // the check that the run it opened holds the entry owed (raised), unless the engine found the step's
-// agent busy and held the start for the core's wait (Engine.HandedOff). An await_agent start owes
-// nothing: the engine's start finds the step's agent busy and keeps the start whole on the task's
-// row for the start after the wait (KeepWaitedStart), opening no run.
+// agent busy and held the start for the core's wait (Engine.HandedOff), or refused the start of a
+// step whose role or model the deployment no longer defines, which opens no run and leaves the
+// obligation open. An await_agent start owes nothing: the engine's start finds the step's agent busy
+// and keeps the start whole on the task's row for the start after the wait (KeepWaitedStart),
+// opening no run.
 func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	issue, err := c.issue(ctx, tx, s.subject)
 	if err != nil {
@@ -236,17 +238,18 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 		return c.takeMerge(ctx, tx, issue, s)
 	}
 	o, identity := s.owe.Owe, s.identity
+	started := true
 	switch {
 	case s.enters:
-		err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation)
+		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation)
 	case s.release:
 		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation)
 	case s.waited:
 		err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
 	default:
-		err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation)
+		started, err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation)
 	}
-	if err != nil || s.owe.Kind == workflow.EffectAwaitAgent || c.flow.HandedOff(ctx, issue.Key, o.Task) {
+	if err != nil || !started || s.owe.Kind == workflow.EffectAwaitAgent || c.flow.HandedOff(ctx, issue.Key, o.Task) {
 		return err
 	}
 	return c.raised(ctx, tx, s.on, o)
@@ -282,7 +285,8 @@ func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s st
 		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
 	}
-	return c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0)
+	_, err := c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0)
+	return err
 }
 
 // keepAgentWait writes f, the await_agent of a busy start the engine handed the core
@@ -740,7 +744,8 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 		if err != nil {
 			return err
 		}
-		return c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", record.ObligationRef{}, 0)
+		_, err = c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", record.ObligationRef{}, 0)
+		return err
 	}
 	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), recordState(m.state)); err != nil {
 		return err

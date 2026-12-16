@@ -7822,6 +7822,24 @@ func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, is
 	return err
 }
 
+// RecordRefusedStart records why the engine queued no start of an owed step (the workflow's
+// refuseLostStart: the deployment no longer defines its role or model), against that step's owed
+// effect at the obligation's generation, as the start error StartFailure reads and the obligation's
+// end clears. It answers whether it wrote the row: a refusal already recorded for that owed start
+// writes nothing, so its caller tells the controller once.
+func (s *Postgres) RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error) {
+	if project == "" || issue == "" || generation == 0 || generation > maxInt64 || owedEffect <= 0 {
+		return false, fmt.Errorf("record a refused start: incomplete obligation identity")
+	}
+	tag, err := tx.Exec(ctx, `insert into core_start_errors(project,issue,generation,owed_effect,last_error)
+		values ($1,$2,$3,$4,$5) on conflict (project,issue,generation,owed_effect) do nothing`,
+		project, issue, int64(generation), owedEffect, storetext.FarSideError(redact.TokenRunsShown(why, "[redacted]")))
+	if err != nil {
+		return false, fmt.Errorf("record the refused start of %s effect %d: %w", issue, owedEffect, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // RecordLiveStartFailure records a real start failure only while both the claim's persisted start
 // and the composed table still name the exact episode. The project lock precedes the claim and
 // projection locks, matching the composed runner's ordering.
