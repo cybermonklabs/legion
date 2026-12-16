@@ -297,6 +297,18 @@ func TestLean_Faults_DoneInputsWait_refutes_rule(t *testing.T) {
 	faultsDoneInputsWait.Check(t, "Workflow.Faults.DoneInputsWait.refutes_rule")
 }
 
+var witnessesMergedForwardReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergedForwardReview",
+	"Workflow.Witnesses.MergedForwardReview.custom_review_role_gets_review_text",
+	"Workflow.Witnesses.MergedForwardReview.custom_role_gets_generic_text")
+
+func TestLean_Witnesses_MergedForwardReview_custom_review_role_gets_review_text(t *testing.T) {
+	witnessesMergedForwardReview.Check(t, "Workflow.Witnesses.MergedForwardReview.custom_review_role_gets_review_text")
+}
+
+func TestLean_Witnesses_MergedForwardReview_custom_role_gets_generic_text(t *testing.T) {
+	witnessesMergedForwardReview.Check(t, "Workflow.Witnesses.MergedForwardReview.custom_role_gets_generic_text")
+}
+
 var r3WorkflowFaultsLateReviewAnyTask = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LateReviewAnyTask",
 	"Workflow.Faults.LateReviewAnyTask.control",
 	"Workflow.Faults.LateReviewAnyTask.refutes",
