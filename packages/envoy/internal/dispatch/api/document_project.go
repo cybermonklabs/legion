@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// documentOf is the one document a route's path names: by its id (projectPathArtifact), or as the
-// target of a mark (projectPathMarkedDocument).
-func documentOf(route apiRoute) projectPath {
+// documentRowOf is the one document a route's path names: by its id (projectPathArtifact), or as
+// the target of a mark (projectPathMarkedDocument).
+func documentRowOf(route apiRoute) projectPath {
 	switch {
 	case route.IDs != nil && route.IDs.Kind == "artifact", holdsSegments(route.Pattern, "/artifacts/{id}"):
 		return projectPathArtifact
@@ -34,7 +34,7 @@ func holdsSegments(pattern, part string) bool {
 }
 
 // withinSeenDocument holds a route the sight gate admits every full member to while no statement
-// holds its rows (sightUntilPrivate) and whose path names one document (documentOf) - a person's
+// holds its rows (sightUntilPrivate) and whose path names one document (documentRowOf) - a person's
 // read state of a document and a mark of one - to the readers of that document's project. It
 // answers any other caller as the route answers an id no document has (the route's
 // idRoute.NotFound, else ARTIFACT_NOT_FOUND), and does not run the handler. Every other route whose
@@ -42,7 +42,7 @@ func holdsSegments(pattern, part string) bool {
 // rule and answers a hidden document and a missing one alike; the census of every route that names
 // a document (documentCheckFaults) holds the table to that.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	of := documentOf(route)
+	of := documentRowOf(route)
 	if route.Sight != sightUntilPrivate || of == projectPathNone {
 		return handler
 	}

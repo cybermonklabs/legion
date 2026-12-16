@@ -134,10 +134,10 @@ func (rig *privateDocumentRig) place(t *testing.T, project string) documentPlace
 }
 
 // documentPathOf is the row a route whose path names documents is held to: the one document it
-// names (documentOf), else the issue or the project whose documents it names, else none. The sight
+// names (documentRowOf), else the issue or the project whose documents it names, else none. The sight
 // gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
 func documentPathOf(route apiRoute) projectPath {
-	switch of := documentOf(route); {
+	switch of := documentRowOf(route); {
 	case of == projectPathArtifact:
 		return of
 	case holdsSegments(route.Pattern, "/issues/{key}/artifacts"):
