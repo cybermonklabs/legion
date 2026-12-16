@@ -4,7 +4,6 @@ go_library(
     name = "mergewindow",
     srcs = [
         "approvalcheck.go",
-        "check_write_budget.go",
         "checkrun.go",
         "evaluator.go",
         "evaluator_state.go",
@@ -40,13 +39,11 @@ go_test(
     name = "mergewindow_test",
     srcs = [
         "approval_source_test.go",
-        "bot_boot_judgement_test.go",
         "budget_repair_test.go",
         "carry_test.go",
         "cold_passes_test.go",
         "conflict_test.go",
         "display_repair_test.go",
-        "evaluation_hook_test.go",
         "evaluator_neverread_giveway_test.go",
         "evaluator_plan_test.go",
         "evaluator_regressions_test.go",

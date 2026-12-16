@@ -339,13 +339,9 @@ validate_selection() {
   fi
   unset REGISTRY_BASE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
-  # A merge group checks each commit of its merged range, and so does a dispatch of main and the
-  # merge bot's group route (a staging or a merge group's final tree, which merge members as a
-  # group does).
+  # A merge group checks each commit of its merged range, and so does a dispatch of main.
   if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
-     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; } ||
-     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$(field route)" = group ] &&
-       [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* || ${GITHUB_REF:-} == refs/heads/gh-readonly-queue/main/* ]]; }; then
+     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; }; then
     export REGISTRY_MODE=merged-range
   fi
   if [ -n "${LEGION_BASE_SHA:-}" ]; then

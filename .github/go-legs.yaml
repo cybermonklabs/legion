@@ -120,9 +120,7 @@ packages/envoy:
       - internal/ciphertoken/ciphertokentest
       - internal/holdrecord/holdrecordtest
       - internal/cipher/api/unreadablekeysettest
-    # Dispatch's commands and the lighter half of its packages. cmd/dispatch's merge bot runtime
-    # proof runs the dispatch command under Bun, which this leg alone installs
-    # (.github/ci-notes/ci-job-envoy-go.md#why-leg-3-installs-bun-and-the-workspace).
+    # Dispatch's commands and the lighter half of its packages.
     3:
       - internal/dispatch/legion                # 28 s (run 46168591394, its tests beside each other on the module's clock)
       - cmd/dispatch                            # 316 s
@@ -239,9 +237,6 @@ packages/envoy:
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
-      - internal/dispatch/mergebot
-      - internal/dispatch/mergebot/mergebotgithub
-      - internal/dispatch/mergebot/mergebotstore
       - internal/nettimeout
       - legiontasks
       - cievidence

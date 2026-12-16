@@ -154,7 +154,6 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -3069,18 +3068,6 @@ export class DispatchClient {
   /** Each program's current deploy, including its source and the GitHub attempt when known. */
   async deploys(repo: string): Promise<DeploysResponse> {
     return this.#json("GET", ["api", "v1", "deploys"], undefined, { repo });
-  }
-
-  /** `GET /api/v2/merge-bot/shadow`: the merge bot's print-only day of `repo` (`owner/name`) on
-   *  `day` (YYYY-MM-DD, UTC), beside GitHub's merge-group runs of it. The route is served at
-   *  /api/v2 alone. */
-  async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
-    return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
-  }
-
-  /** Stagings begun on one UTC day, including unsent pushes and issue departures. */
-  async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
-    return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
   }
 
   /**

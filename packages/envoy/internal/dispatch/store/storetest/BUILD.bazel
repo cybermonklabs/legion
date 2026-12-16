@@ -36,7 +36,6 @@ go_library(
         "clones.go",
         "document_storage.go",
         "holds.go",
-        "judgements.go",
         "large_arguments.go",
         "leases.go",
         "linked.go",

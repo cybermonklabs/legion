@@ -409,8 +409,6 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy:__pkg__",
-        # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
-        "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
 
@@ -765,7 +763,6 @@ filegroup(
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
-        "//packages/envoy/cmd/merge-bot-check:all_files",
         "//packages/envoy/cmd/merge-window:all_files",
         "//packages/envoy/cmd/merge-window-replay:all_files",
         "//packages/envoy/cmd/natsprobe:all_files",
@@ -961,9 +958,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
         "//packages/envoy/internal/dispatch/memorybudget:all_files",
-        "//packages/envoy/internal/dispatch/mergebot:all_files",
-        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
-        "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",

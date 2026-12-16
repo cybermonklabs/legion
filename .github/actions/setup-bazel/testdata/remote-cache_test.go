@@ -419,7 +419,6 @@ func TestDecideAdmitsEveryRunOfThisRepository(t *testing.T) {
 		{"schedule", "refs/heads/main"},
 		{"workflow_dispatch", "refs/heads/main"},
 		{"workflow_dispatch", "refs/heads/force-march/gM8"},
-		{"workflow_dispatch", "refs/heads/automation/merge-bot/x"},
 		{"workflow_dispatch", "refs/heads/scratch/probe"},
 		{"workflow_dispatch", "refs/heads/legion/INFRA-0000"},
 	} {

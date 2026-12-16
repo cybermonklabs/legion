@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -96,8 +95,6 @@ var checkKinds = map[string]checkClass{
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
-	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
-	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
 	"merge_group_cancel_events.merge_group_cancel_events_action_check":         words("cancel.Actions", goWords(&cancel.Actions), false),
 	"message_deliveries.message_deliveries_accepted_as_check":                  words("api.MessageDeliveryAcceptances", goWords(&api.MessageDeliveryAcceptances), true),
@@ -155,7 +152,6 @@ var checkKinds = map[string]checkClass{
 	"github_read_attempts.github_read_attempts_cause_fits": testedBy("githubreads.Cause", causeLengthRows),
 	"handoffs.handoffs_phase_check":                        testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
 	"issues.issues_priority_check":                         testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
-	"merge_bot_run_causes.merge_bot_run_causes_check":      testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
 	"message_deliveries.message_deliveries_command_outcome_check": {
 		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, as used by api.answerMessageDelivery",
 		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",
@@ -277,6 +273,9 @@ var checkKinds = map[string]checkClass{
 	"meaning_vectors_fill.meaning_vectors_fill_backup_ref_check":                      canonicalText,
 	"meaning_vectors_fill.meaning_vectors_fill_check":                                 rowInvariant,
 	"meaning_vectors_fill.meaning_vectors_fill_singleton_check":                       singleton,
+	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                                unusedMergeBotTable,
+	"merge_bot_run_causes.merge_bot_run_causes_check":                                 unusedMergeBotTable,
+	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                         unusedMergeBotTable,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check":                         rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check1":                        rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check2":                        rowInvariant,
@@ -385,6 +384,9 @@ var (
 	numericInvariant = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
 	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
 	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
+	// unusedMergeBotTable is a check of a merge bot table: Dispatch has no merge bot, and no build
+	// reads or writes the table, which the migrations keep until a release drops it.
+	unusedMergeBotTable = onlySQL("a merge bot table, which no Go code reads or writes")
 )
 
 func onlySQL(reason string) checkClass {
@@ -417,14 +419,6 @@ func stringsOf[S ~string](values []S) []string {
 
 func visibilityWords() []string {
 	return append([]string{""}, stringsOf(githubauthority.Visibilities)...)
-}
-
-func mergeBotOutcomeKinds() []string {
-	return []string{mergebot.OutcomeLanded, mergebot.OutcomeLeftOwnFailure, mergebot.OutcomeLeftOther}
-}
-
-func mergeBotRunCauseVerdicts() []string {
-	return []string{string(mergebot.CauseLands), string(mergebot.CauseLeaves), string(mergebot.CauseSplits), string(mergebot.CauseRunsAgain), "unknown"}
 }
 
 func ciRunNumberRows(column string) func() []storetest.CheckRow {

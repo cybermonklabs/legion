@@ -74,15 +74,6 @@ filegroup(
     ],
 )
 
-filegroup(
-    name = "action_setup_bun",
-    srcs = [
-        ":ci_tools",
-        "//:.bun-version",
-        "//.github/actions/setup-bun:all_files",
-    ],
-)
-
 # .github/scripts/pg-connection-ceiling.sh (runs `go run ./internal/dispatch/store/cmd/connections`
 # in packages/envoy, so it reads the command's Go sources and the workspace/module files).
 filegroup(
@@ -108,10 +99,7 @@ filegroup(
 # envoy-go: .github/workflows/ci-job-envoy-go.yaml. Its Postgres jobs' step "Time round trips to
 # the idle service and start the round-trip probe" runs .github/scripts/postgres-roundtrips.sh,
 # which builds packages/envoy's internal/testpg/roundtrips with the host go under the root Go
-# workspace, and reads each service's address with postgres-service-address.sh. Its leg 3 installs
-# the pinned Bun and the workspace's packages (//:bun_install_inputs), which cmd/dispatch's merge
-# bot runtime proof runs the dispatch command with; this target holds them, so a change to the
-# lock, a manifest or the Bun version runs the job.
+# workspace, and reads each service's address with postgres-service-address.sh.
 go_srcs(
     name = "envoy_go_roundtrips_go_srcs",
     deps = ["//packages/envoy/internal/testpg/roundtrips"],
@@ -126,7 +114,6 @@ job_steps_test(
         ":action_install_model_tools",
         ":action_pull_test_images",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":envoy_go_roundtrips_go_srcs",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go.yaml",
@@ -136,7 +123,6 @@ job_steps_test(
         "//.github/scripts:go_legs.py",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
-        "//:bun_install_inputs",
         "//:go_work",
         "//:native_go_legs",
         "//packages/envoy:go.mod",

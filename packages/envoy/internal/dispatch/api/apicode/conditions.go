@@ -799,9 +799,6 @@ var (
 	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
 	// /api/v2/reference-reads with no read.
 	ReferenceReadsUnnamed = Condition{"reference reads naming no read"}
-	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
-	// /api/v2/merge-bot/groups and /shadow.
-	MergeBotDayInvalid = Condition{"merge bot day invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -857,11 +854,6 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
-	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
-	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
-	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
-	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
-	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
 	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
 	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
 	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.

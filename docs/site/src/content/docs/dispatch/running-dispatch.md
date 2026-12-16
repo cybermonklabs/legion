@@ -723,11 +723,11 @@ before. It holds:
   and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
   counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
   merge window's reconcile and its evaluator), `merge_group_cancel` (the cancel worker),
-  `merge_bot` (the merge bot's reads), `webhook_intake` (the delivery intakes), `results`
-  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
-  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
-  names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
-  installation's token; today it calls with the App's own credential alone.
+  `webhook_intake` (the delivery intakes), `results` (the results read, whichever route reads it),
+  `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
+  itself) and `other` (a call no part of Dispatch names, which none makes). `webhook_redelivery`
+  appears only if the sweep calls GitHub with an installation's token; today it calls with the
+  App's own credential alone.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names

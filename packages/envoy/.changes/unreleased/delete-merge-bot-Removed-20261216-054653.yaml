@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch's dormant merge bot is removed, with `merge-bot-check`. `DISPATCH_MERGE_BOT_MODES`, `DISPATCH_MERGE_BOT_GROUP_SIZES`, `DISPATCH_MERGE_BOT_CI` and `DISPATCH_MERGE_BOT_RETRY_RECORD` are no longer read: a boot that sets one logs that Dispatch has no merge bot and starts. `DISPATCH_TEST_MERGE_BOT_FAST` is gone. `GET /api/v2/merge-bot/groups`, `/shadow`, `/staging` and `/tree-checks` are gone; an older `dispatch` that calls one is told the action is not offered. The merge window's conflict worker no longer serves the staging routes. The `gcp:Dispatch` inputs `mergeBotModes`, `mergeBotGroupSizes` and `mergeBotCI` are gone: remove them from a stack's program with the update that moves `envoyImage` to this release. The merge window no longer allocates bot judgements, records merge queue reads for the bot, records a server process's mergeability cutoff, or reads GitHub's MERGEABLE answer back; it still refuses a pull request GitHub answers CONFLICTING. The merge bot's tables and columns stay in the database, unread and unwritten, until a later release drops them.
+time: 2026-12-16T05:46:53.502064332Z
+custom:
+    Issue: delete-merge-bot

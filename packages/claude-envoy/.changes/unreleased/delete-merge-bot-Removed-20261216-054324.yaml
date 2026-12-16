@@ -1,0 +1,5 @@
+kind: Removed
+body: The `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` commands are removed with the dormant merge bot, and Codex's Dispatch tool does not run them.
+time: 2026-12-16T05:43:24.695521501Z
+custom:
+    Issue: delete-merge-bot

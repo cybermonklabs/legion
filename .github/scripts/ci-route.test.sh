@@ -9,17 +9,17 @@
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
-# refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
-# every case, and every job of ci.yaml is in ci-ok's needs or exempt by name, with why. The same
+# refusal of a merge group's re-run attempt is evaluated over every case, and every job of ci.yaml
+# is in ci-ok's needs or exempt by name, with why. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
 # (its `legs` output, read by strategy.matrix alone), and the jobs each route starts with every test
 # job at its most legs (ci-targets/targets.py's JOBS) are held to recorded numbers, so a change that
 # starts more jobs is seen. A leg whose part is empty (ci-leg.sh restores' empty=true) runs only
-# the leg's own steps, and leg 1 of test-arm64 the graph checks' setup and the checks too. The merge
-# bot's dispatch, on its two refs, takes the group route, posts private-names (dispatch) on its
-# first attempt, carries its intent in the run's title, and is never cancelled.
+# the leg's own steps, and leg 1 of test-arm64 the graph checks' setup and the checks too. A
+# dispatch of a refs/heads/automation/merge-bot/ or a refs/heads/gh-readonly-queue/main/ ref that
+# names no job is refused, as every other dispatch off main that names neither a job nor a release.
 # Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
 # pr-title, independently of the text check's draft eligibility and verdict.
 set -euo pipefail
@@ -40,7 +40,7 @@ import yaml
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
 from workflow_expressions import (Evaluator, evaluated_env, expression_of, interpolate, resolved_matrix,  # noqa: E402
-                                  runs, truthy)
+                                  runs)
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -64,21 +64,13 @@ def targets_module():
 
 # Each test job's most legs, read from targets.py, the one place they are written.
 MOST = {job: most for job, (_, most) in targets_module().JOBS.items()}
-MERGE_BOT_PREFIXES = ("refs/heads/automation/merge-bot/", "refs/heads/gh-readonly-queue/main/")
-INTENT = "0193b6c4-1111-7000-8000-000000000001"
 RUN_ID = "46000000001"
 GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
-# ALL's clauses for the train and for the merge bot's dispatch, as each job of ci.yaml writes them,
-# and private-names' arm for the bot's first attempt, which the broken copies take out.
+# ALL's clause for the train, as each job of ci.yaml writes it, which the broken copies take out.
 TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
                 "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
-BOT_CLAUSE = ("((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
-              "inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || "
-              "startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))")
-PRIVATE_NAMES_BOT = ("(github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && "
-                     "(inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
-                     "inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || "
-                     "startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))")
+# The private-names job's condition, which the broken copies widen or narrow.
+PRIVATE_NAMES_IF = "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'"
 
 
 def legs_needs(counts):
@@ -120,11 +112,6 @@ class Case:
         self.name, self.event, self.ref, self.actor = name, event, ref, actor
         self.inputs, self.draft, self.attempt = inputs or {}, draft, attempt
         self.route, self.job, self.refusal = route, job, refusal
-
-    @property
-    def bot(self):
-        """The merge bot's dispatch that ci-route.sh admits: its group route on one of its refs."""
-        return self.event == "workflow_dispatch" and self.route == "group" and self.ref.startswith(MERGE_BOT_PREFIXES)
 
     def context(self, document):
         # The event fields alone: a job `if:` that reads any other context is unresolved.
@@ -249,44 +236,14 @@ CASES = [
     Case("train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/t", actor="sjawhar",
          refusal="which is not refs/heads/main"),
     Case("an event ci.yaml does not run on", "push", "refs/heads/main", refusal="not on push"),
-    # The merge bot's dispatch (#9216): merge-bot-staging true, migration-base and the intent, a
-    # UUID, on its staging ref and on a merge group's ref, naming no job.
-    *[Case(f"merge bot staging on {where}", "workflow_dispatch", ref, actor="merge-bot[bot]",
-           inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT},
-           route="group")
-      for where, ref in (("its staging ref", f"refs/heads/automation/merge-bot/{INTENT}/1"),
-                         ("a merge group's ref", f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}"))],
-    # #9216's contract: the intent only beside merge-bot-staging true, and a UUID; a staging only
-    # with migration-base, the main commit it was built on.
-    Case("merge bot intent without staging", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]", inputs={"migration-base": "3" * 40, "merge-bot-intent": INTENT},
-         refusal="merge-bot-intent needs merge-bot-staging true"),
-    Case("merge bot intent that is no UUID", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]",
-         inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": "not-a-uuid"},
-         refusal="merge-bot-intent 'not-a-uuid' is not a UUID"),
-    Case("merge bot staging without migration-base", "workflow_dispatch",
-         f"refs/heads/automation/merge-bot/{INTENT}/1", actor="merge-bot[bot]",
-         inputs={"merge-bot-staging": True, "merge-bot-intent": INTENT},
-         refusal="merge-bot-staging needs migration-base"),
-    Case("merge bot staging re-run", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]", attempt="2",
-         inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT}, route="group"),
-    Case("merge bot staging on another ref", "workflow_dispatch", "refs/heads/feature",
-         inputs={"merge-bot-staging": True, "merge-bot-intent": INTENT},
-         refusal="merge-bot-staging is the merge bot's, which dispatches only refs under"),
-    Case("merge bot intent on main", "workflow_dispatch", "refs/heads/main", inputs={"merge-bot-intent": INTENT},
-         refusal="merge-bot-intent is the merge bot's, which dispatches only refs under"),
-    Case("merge bot staging on the train's ref", "workflow_dispatch", "refs/heads/force-march/train-1",
-         actor="sjawhar", inputs={"merge-bot-staging": True},
-         refusal="merge-bot-staging is the merge bot's, which dispatches only refs under"),
-    Case("merge bot staging beside a job", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         inputs={"merge-bot-staging": True, "job": "test-arm64"},
-         refusal="merge-bot-staging is the merge bot's group route, which starts every job; dispatch it without job 'test-arm64'"),
-    Case("merge bot staging beside two-builds-previous", "workflow_dispatch",
+    # A dispatch of an automation/merge-bot/ ref or of a merge group's queue branch that names no
+    # job is no route: it is refused as any other branch's, so no work job starts.
+    Case("dispatch of an automation/merge-bot ref naming nothing", "workflow_dispatch",
+         "refs/heads/automation/merge-bot/0193b6c4-1111-7000-8000-000000000001/1", actor="merge-bot[bot]",
+         refusal="which is not refs/heads/main, must name a job (one of"),
+    Case("dispatch of a merge group's ref naming nothing", "workflow_dispatch",
          f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}",
-         inputs={"merge-bot-staging": True, "two-builds-previous": "legion-envoy-v1.2.2"},
-         refusal="merge-bot-staging is the merge bot's group route; dispatch it without two-builds-previous"),
+         refusal="which is not refs/heads/main, must name a job (one of"),
 ]
 
 
@@ -317,10 +274,8 @@ def mismatches(document, case):
     # report; its text check has its own step condition.
     if case.event != "workflow_dispatch":
         want.add("pr-title")
-    # private-names keeps its own condition too: a merge group's first attempt, the scheduled run
-    # and the merge bot's dispatch's first attempt.
-    if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule" or \
-            (case.bot and case.attempt == "1"):
+    # private-names keeps its own condition too: a merge group's first attempt and the scheduled run.
+    if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule":
         want.add("private-names")
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
@@ -456,30 +411,21 @@ class Routes(unittest.TestCase):
              [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}",
                "|| inputs.job == 'test-x86_64' }}")], "release at a tag"),
             ("ci-ok without the train",
-             [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {BOT_CLAUSE}) }}")], "train by sjawhar"),
-            ("ci-ok without the merge bot's dispatch",
-             [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {TRAIN_CLAUSE}) }}")],
-             "merge bot staging on its staging ref"),
-            ("test-browser without the merge bot's dispatch",
-             [(f"|| {BOT_CLAUSE} || inputs.job == 'test-browser' }}", "|| inputs.job == 'test-browser' }}")],
-             "merge bot staging on a merge group's ref"),
+             [(f"|| {TRAIN_CLAUSE}) }}", ") }}")], "train by sjawhar"),
+            ("test-browser without the train",
+             [(f"|| {TRAIN_CLAUSE} || inputs.job == 'test-browser' }}", "|| inputs.job == 'test-browser' }}")],
+             "train by sjawhar"),
             ("private-names on every merge-group attempt",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' || github.event_name == 'schedule'")], "merge group re-run"),
+             [(PRIVATE_NAMES_IF, "    if: github.event_name == 'merge_group' || github.event_name == 'schedule'")],
+             "merge group re-run"),
             ("private-names off the scheduled run",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
-            ("private-names off the merge bot's dispatch",
-             [(f" || {PRIVATE_NAMES_BOT}\n", "\n")], "merge bot staging on its staging ref"),
-            ("private-names on the merge bot's re-run",
-             [(f" || {PRIVATE_NAMES_BOT}\n",
-               f" || {PRIVATE_NAMES_BOT.replace(' && github.run_attempt == ' + repr('1'), '', 1)}\n")],
-             "merge bot staging re-run"),
-            ("the route step drops the merge bot's intent",
-             [("          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}\n", "")], "merge bot intent that is no UUID"),
-            ("the route step drops migration-base",
-             [("          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n",
-               "          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}\n")], "merge bot staging on its staging ref"),
+             [(PRIVATE_NAMES_IF, "    if: github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
+            ("private-names on a dispatch's first attempt",
+             [(PRIVATE_NAMES_IF, f"{PRIVATE_NAMES_IF} || (github.event_name == 'workflow_dispatch' && "
+                                 "github.run_attempt == '1')")], "train by sjawhar"),
+            ("the route step drops the job",
+             [("          CI_JOB: ${{ inputs.job }}\n          TWO_BUILDS_PREVIOUS", "          TWO_BUILDS_PREVIOUS")],
+             "named test-arm64 on a branch"),
             ("a test job that reads a job's output",
              [("|| inputs.job == 'test-arm64' }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '' }}")],
              "pull request"),
@@ -896,8 +842,6 @@ class Shape(unittest.TestCase):
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
-        "merge bot staging on its staging ref": 45, "merge bot staging on a merge group's ref": 45,
-        "merge bot staging re-run": 44,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):
@@ -959,11 +903,9 @@ class Shape(unittest.TestCase):
         self.assertEqual(docs["jobs"]["envoy-go-race-docs-legs"]["strategy"]["matrix"], {"leg": [1, 2]})
 
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
-        # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
-        # verdict requires the public scan (rule 13); every other run's verdict reads none of it.
         document = load(CI_TEXT)
         self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names"})
-        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names"})
+        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})
@@ -973,6 +915,8 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
+        "private-names": "its own check run is the required check private-names, so the verdict waits for "
+                         "nothing of it (ci_workflow_rules.py's rule 13)",
     }
 
     def verdict_faults(self, document):
@@ -1062,75 +1006,14 @@ class EmptyLegs(unittest.TestCase):
         self.assertEqual([step.get("uses") for step in ran if not leg_own(step)], ["./.github/actions/install-pulumi"])
 
 
-class MergeBotDispatch(unittest.TestCase):
-    def test_the_run_title_carries_the_intent_alone(self):
-        document = load(CI_TEXT)
-        for case in CASES:
-            with self.subTest(case=case.name):
-                title = interpolate(document["run-name"], Evaluator(case.context(document)))
-                intent = case.inputs.get("merge-bot-intent")
-                self.assertEqual(title, f"merge-bot check {intent}" if intent else "")
-
-    def concurrency(self, document, case):
-        evaluator = Evaluator(case.context(document))
-        return (interpolate(document["concurrency"]["group"], evaluator),
-                truthy(interpolate(document["concurrency"]["cancel-in-progress"], evaluator)))
-
-    def test_the_merge_bots_dispatch_is_never_cancelled(self):
-        # A run of its own group, never cancelled: the bot binds the lowest run carrying its intent,
-        # and a later copy on the same ref must not cancel it.
-        document = load(CI_TEXT)
-        for case in CASES:
-            if case.refusal:
-                continue
-            with self.subTest(case=case.name):
-                group, cancel = self.concurrency(document, case)
-                if case.bot:
-                    self.assertEqual((group, cancel), (f"ci-merge-bot-{RUN_ID}", False))
-                else:
-                    self.assertNotIn("merge-bot", group)
-        # The controls: without its group, or with the cancel the branch dispatches have, a later
-        # dispatch of the same ref would cancel the bot's run.
-        case = next(case for case in CASES if case.name == "merge bot staging on its staging ref")
-        self.assertEqual(self.concurrency(mutate(
-            ("(inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || ", "")),
-            case), (f"ci-{case.ref}", False))
-        self.assertEqual(self.concurrency(mutate(
-            (" && !inputs.merge-bot-staging && !inputs.merge-bot-intent", "")), case), (f"ci-merge-bot-{RUN_ID}", True))
-
-
 class Verdict(unittest.TestCase):
-    def verdict(self, results, document=None, event="pull_request", staging=""):
+    def verdict(self, results, document=None):
         step = next(step for step in (document or load(CI_TEXT))["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Judge every job of this run")
         needs = {name: {"result": result, "outputs": {}} for name, result in results.items()}
         return subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]],
-                              env={**os.environ, "NEEDS": json.dumps(needs), "GITHUB_EVENT_NAME": event,
-                                   "MERGE_BOT_STAGING": staging},
+                              env={**os.environ, "NEEDS": json.dumps(needs)},
                               capture_output=True, text=True)
-
-    def test_a_staging_dispatch_requires_private_names_and_no_other_run_reads_it(self):
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"private-names": "success"}
-        self.assertEqual(self.verdict(every, event="workflow_dispatch", staging="true").returncode, 0)
-        for result in ("failure", "skipped", "cancelled"):
-            with self.subTest(result=result):
-                ran = self.verdict({**every, "private-names": result}, event="workflow_dispatch", staging="true")
-                self.assertEqual(ran.returncode, 1)
-                self.assertIn(f"private-names ended {result}; a merge-bot staging dispatch requires its public scan",
-                              ran.stdout)
-                # Off the staging dispatch the verdict reads none of it, whatever it ended.
-                for event, staging in (("merge_group", ""), ("pull_request", ""), ("workflow_dispatch", "false"),
-                                       ("schedule", "")):
-                    self.assertEqual(self.verdict({**every, "private-names": result}, event=event,
-                                                  staging=staging).returncode, 0, (event, staging))
-        # The control: a copy whose step drops the staging rule passes a staging run whose scan failed.
-        broken = load(CI_TEXT)
-        step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
-                    if step.get("name") == "Judge every job of this run")
-        self.assertIn('[ "$staging" = false ] ||', step["run"])
-        step["run"] = step["run"].replace('[ "$staging" = false ] ||', "true ||")
-        self.assertEqual(self.verdict({**every, "private-names": "failure"}, broken, event="workflow_dispatch",
-                                      staging="true").returncode, 0)
 
     def test_every_job_passed_or_skipped_by_its_own_condition(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
@@ -1167,7 +1050,7 @@ class Verdict(unittest.TestCase):
 
     def test_ci_ok_refuses_a_merge_groups_re_run_attempt(self):
         # A failed-only re-run keeps the jobs attempt 1 passed, so ci-ok itself fails any attempt but
-        # the first of a merge group, the queue's or the merge bot's, before it judges anything.
+        # the first of a merge group, before it judges anything.
         document = load(CI_TEXT)
         steps = document["jobs"]["ci-ok"]["steps"]
         step = next(step for step in steps if step.get("name") == "Refuse a re-run attempt of a merge-group run")
@@ -1176,20 +1059,20 @@ class Verdict(unittest.TestCase):
             if case.refusal:
                 continue
             with self.subTest(case=case.name):
-                want = case.attempt != "1" and (case.event == "merge_group" or case.bot)
+                want = case.attempt != "1" and case.event == "merge_group"
                 self.assertEqual(runs(step, Evaluator(case.context(document)), case.name), want)
         ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env={**os.environ, "RUN_ATTEMPT": "2"},
                              capture_output=True, text=True)
         self.assertEqual(ran.returncode, 1)
         self.assertIn("::error::ci-ok is failure on attempt 2 of this merge-group run", ran.stdout)
-        # The control: the condition without the bot's dispatch lets the bot's re-run pass.
-        bot = next(case for case in CASES if case.name == "merge bot staging re-run")
-        broken = mutate(("(github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && "
-                         "(inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1'",
-                         "github.event_name == 'merge_group' && github.run_attempt != '1'"))
+        # The control: a condition without the event term refuses the train's re-run too.
+        train = next(case for case in CASES if case.name == "train re-run by sjawhar-agent[bot]")
+        self.assertFalse(runs(step, Evaluator(train.context(document)), train.name))
+        broken = load(CI_TEXT)
         step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Refuse a re-run attempt of a merge-group run")
-        self.assertFalse(runs(step, Evaluator(bot.context(broken)), bot.name))
+        step["if"] = "${{ github.run_attempt != '1' }}"
+        self.assertTrue(runs(step, Evaluator(train.context(broken)), train.name))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

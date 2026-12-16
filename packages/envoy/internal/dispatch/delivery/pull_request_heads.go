@@ -408,7 +408,7 @@ type headWritten struct {
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
+	if _, err := tx.Exec(ctx, lockHeadLinkRead, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
@@ -489,7 +489,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 }
 
 // storedHeadSpelling is the repository the write of repo's pull request number lands on, inside
-// the write's transaction and under its lock (refs.PullRequestHeadLock, which is keyed by the
+// the write's transaction and under its lock (lockHeadLinkRead, which is keyed by the
 // repository in lower case): the first row stored for the pull request under repo in any letter
 // case, so a write never makes a second row that differs from a stored one in case alone, and else
 // repo. The write then lands on the pull request's stored facts, and its own rules decide which
@@ -860,13 +860,19 @@ const insertHeadForAttribution = `
 		event_at, checked_at, attribution_rule)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
 
+// The head write and the park use the same transaction advisory lock even when no head or
+// owed row exists. Hash the lowercased repository and number in a namespace reserved for this
+// lock, as lockDeployProgram does for deploys. Read in a statement after taking it.
+const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
+
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
+// (lockHeadLinkRead), held to tx's end: a writer outside this package that must not write
 // while the pull request's head moves takes it before it reads the row, and a head write waits for
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, repo, number); err != nil {
+	if _, err := tx.Exec(ctx, lockHeadLinkRead, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
 	}
 	return nil
@@ -998,10 +1004,10 @@ func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *even
 
 // rekeyAndDropHead deletes the row (dropped, number) in tx, once its lifetime bounds and its former
 // heads have moved onto the surviving row (survivingRepo, number), the exact key the write landed
-// on (check_states_rekey_former_heads), under the surviving row's lock (refs.PullRequestHeadLock),
+// on (check_states_rekey_former_heads), under the surviving row's lock (lockHeadLinkRead),
 // which every write of that row takes before it reads the bounds a former head is kept by.
 func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, dropped, survivingRepo string, number int) error {
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, survivingRepo, number); err != nil {
+	if _, err := tx.Exec(ctx, lockHeadLinkRead, survivingRepo, number); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `select check_states_rekey_former_heads($1, $2, $3)`, dropped, survivingRepo, number); err != nil {

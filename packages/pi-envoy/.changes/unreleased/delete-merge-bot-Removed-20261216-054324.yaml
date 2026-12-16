@@ -1,0 +1,5 @@
+kind: Removed
+body: The `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` commands are removed with the dormant merge bot.
+time: 2026-12-16T05:43:24.693995072Z
+custom:
+    Issue: delete-merge-bot

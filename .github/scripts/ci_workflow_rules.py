@@ -258,27 +258,22 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
     check (workflow_paths.py), which another workflow posts on a pull request's head, the router
     ci.yaml holds the job that posts it on a group: a job of the check's id, named by
     merge_group_check_name's expression, with `if: MERGE_GROUP_CHECK_JOB_IF` (a group's first
-    attempt, the scheduled run and the first attempt of the merge bot's dispatch), needing no job,
-    and reading no secret, through the secrets
+    attempt and the scheduled run), needing no job, and reading no secret, through the secrets
     context or a `secrets:` key, since a merge group runs a pull request's own copy of this file.
-    VERDICT_JOB does not need it, its own check run being the required check, except in a ci.yaml
-    whose dispatch declares merge-bot-staging: the merge bot reads ci-ok alone, so on its staging
-    dispatch the verdict must need the check's job and fail unless it succeeded (ci.yaml's verdict
-    step judges it there and nowhere else). A ci.yaml without ROUTER_JOB is held to none of this."""
+    VERDICT_JOB does not need it, its own check run being the required check. A ci.yaml without
+    ROUTER_JOB is held to none of this."""
     jobs = document.get("jobs") or {}
     if not isinstance(jobs, dict) or ROUTER_JOB not in jobs:
         return
     verdict = jobs.get(VERDICT_JOB) if isinstance(jobs.get(VERDICT_JOB), dict) else {}
     needed = verdict.get("needs") or []
     needed = {str(needed)} if isinstance(needed, str) else {str(need) for need in needed}
-    dispatch = (events(document) or {}).get("workflow_dispatch")
-    staging_aware = "merge-bot-staging" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
     for check in MERGE_GROUP_CHECKS:
         job = jobs.get(check)
         if not isinstance(job, dict):
             problems.append(error(WORKFLOW, f"this file has no {check} job: no pull_request_target run comes on a "
                                             f"merge group, so a group gets the check {check}, which main's ruleset "
-                                            f"and the merge bot read, only from a job of this file of that id"))
+                                            f"reads, only from a job of this file of that id"))
             continue
         name = str(job.get("name", check))
         if name != merge_group_check_name(check):
@@ -291,8 +286,8 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
         if condition != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {condition}`: give it "
                                             f"`if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name holds, so it "
-                                            f"runs on a merge group's first attempt, on a scheduled run and on the "
-                                            f"first attempt of the merge bot's dispatch, and nowhere else"))
+                                            f"runs on a merge group's first attempt and on a scheduled run, and "
+                                            f"nowhere else"))
         if job.get("needs"):
             problems.append(error(WORKFLOW, f"job {check} needs {job.get('needs')}: it needs no job, so no failure "
                                             f"or skip elsewhere in the run withholds the check {check} from a group"))
@@ -301,11 +296,7 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
                                             f"copy of this file, which could print it; the job runs the public "
                                             f"rules alone, and the deployment's list stays with "
                                             f"{MERGE_GROUP_CHECKS[check]}"))
-        if staging_aware and check not in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: the merge bot reads "
-                                            f"{VERDICT_JOB} alone, so on its staging dispatch the verdict must need "
-                                            f"{check} and fail unless it succeeded"))
-        if not staging_aware and check in needed:
+        if check in needed:
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {check}, whose own check run is the required "
                                             f"check {check}: the verdict waits for nothing of it"))
 

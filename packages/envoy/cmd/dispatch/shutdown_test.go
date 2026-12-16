@@ -2283,10 +2283,10 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 }
 
 // dispatchTestClient sends the package's shared requests to the Dispatch processes its tests start
-// (dispatchProcess's health waits and trySend, the merge bot proof's own requests) on a transport of
-// its own. httptest.Server.Close closes http.DefaultTransport's idle connections, and the package's
-// parallel tests close their servers beside these requests, which an answer with no body would meet
-// as "CloseIdleConnections called"
+// (dispatchProcess's health waits and trySend) on a transport of its own. httptest.Server.Close
+// closes http.DefaultTransport's idle connections, and the package's parallel tests close their
+// servers beside these requests, which an answer with no body would meet as "CloseIdleConnections
+// called"
 // (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). Its transport is a
 // clone of the default, made before TestMain runs.
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}

@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -79,7 +78,6 @@ type FetchedRun struct {
 	Status              string
 	Repository          string
 	ReferencedWorkflows []ReferencedWorkflow
-	DisplayTitle        string
 }
 
 // ReferencedWorkflow is one reusable workflow a run called, as GitHub's referenced_workflows names
@@ -97,24 +95,19 @@ type ReferencedWorkflow struct {
 // CheckRunID is the id of the job's check run, read from the check_run_url GitHub gives each job
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
-// job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
-// where GitHub sent none.
+// job ran at.
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
-	Status      string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	Conclusion  *string
 	Steps       []FetchedStep
 }
 
-// FetchedStep is one step of a FetchedJob: its name, GitHub's status of it (empty where GitHub
-// sent none) and its conclusion (nil before it completes).
 type FetchedStep struct {
 	Name       string
-	Status     string
 	Conclusion *string
 }
 
@@ -152,7 +145,6 @@ type workflowRunItem struct {
 	HeadSHA             string               `json:"head_sha"`
 	HTMLURL             string               `json:"html_url"`
 	Status              string               `json:"status"`
-	DisplayTitle        string               `json:"display_title"`
 	Conclusion          *string              `json:"conclusion"`
 	RunStartedAt        *time.Time           `json:"run_started_at"`
 	CreatedAt           time.Time            `json:"created_at"`
@@ -196,7 +188,6 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		Event:               nonEmpty(item.Event),
 		Path:                item.Path,
 		Status:              item.Status,
-		DisplayTitle:        item.DisplayTitle,
 		Repository:          item.Repository.fullName(),
 		ReferencedWorkflows: item.ReferencedWorkflows,
 	}
@@ -259,57 +250,13 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 				}
 			}
 			page++
-			return fetchWorkflowRunsPage(ctx, waits, client, owner, repo, workflowPath, "", since, until, page)
+			return fetchWorkflowRunsPage(ctx, waits, client, owner, repo, workflowPath, since, until, page)
 		}
 	}
 	return walkWindowed(since, until, scope, maxRuns, newFetcher, visit)
 }
 
-// ListWorkflowEventRuns answers every run of the workflow at workflowPath in owner/repo that event
-// started (GitHub's event filter: merge_group, push, ...) and that was created in [since, until],
-// both ends included, oldest window first and in GitHub's order within a window. It walks the
-// range as ListWorkflowRuns does (walkWindowed, windows of at most githubResultCap runs), and it
-// refuses a window whose pages end before the runs GitHub named for it, so a reader that judges a
-// day by its runs reads every one of them or none. A range that ends before the request is made
-// is a closed listing: a run created later is outside it, so no page moves under the walk. Its
-// pages wait between their tries on the real clock (readGitHubPage): the merge bot's shadow read,
-// its one caller, passes none.
-func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
-	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
-	// named is the total GitHub gave on the first page of the window being paged. walkWindowed
-	// pages a window whole and visits it before it asks for the next window's first page, so at
-	// each visit it is the visited window's own.
-	named := 0
-	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
-		page := 0
-		return func() ([]FetchedRun, int, error) {
-			page++
-			runs, total, err := fetchWorkflowRunsPage(ctx, clock.Real(), client, owner, repo, workflowPath, event, since, until, page)
-			if page == 1 {
-				named = total
-			}
-			return runs, total, err
-		}
-	}
-	var runs []FetchedRun
-	err := walkWindowed(since, until, scope, githubResultCap, newFetcher, func(windowUntil time.Time, window []FetchedRun) error {
-		if len(window) < named {
-			return fmt.Errorf("%s: GitHub's listing of the window ending %s ended at %d of the %d runs it named",
-				scope, formatWindowBound(windowUntil), len(window), named)
-		}
-		runs = append(runs, window...)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return runs, nil
-}
-
-// fetchWorkflowRunsPage reads one page of the workflow's runs created in [since, until], of the
-// runs event started where event is not empty and of every event where it is, waiting between its
-// tries on waits.
-func fetchWorkflowRunsPage(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time, page int) ([]FetchedRun, int, error) {
+func fetchWorkflowRunsPage(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, page int) ([]FetchedRun, int, error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return nil, 0, fmt.Errorf("page %d: mint installation token: %w", page, err)
@@ -317,9 +264,6 @@ func fetchWorkflowRunsPage(ctx context.Context, waits pageClock, client *githuba
 	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
 	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/%s/runs?created=%s&per_page=%d&page=%d",
 		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(workflowPath), url.QueryEscape(created), workflowRunsPageSize, page)
-	if event != "" {
-		path += "&event=" + url.QueryEscape(event)
-	}
 	body, status, header, err := readGitHubPage(ctx, waits, client, token, path)
 	if err != nil {
 		return nil, 0, fmt.Errorf("page %d (%s): %w", page, pageAttemptsNote(), err)
@@ -396,7 +340,6 @@ type jobItem struct {
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
-	Status      string     `json:"status"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -405,7 +348,6 @@ type jobItem struct {
 
 type stepItem struct {
 	Name       string  `json:"name"`
-	Status     string  `json:"status"`
 	Conclusion *string `json:"conclusion"`
 }
 
@@ -492,10 +434,10 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 	for i, j := range payload.Jobs {
 		steps := make([]FetchedStep, len(j.Steps))
 		for n, step := range j.Steps {
-			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
+			steps[n] = FetchedStep{Name: step.Name, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}

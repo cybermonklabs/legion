@@ -286,15 +286,15 @@ const tablesIfPresent = [
   // schema check counts it; where the schema lacks it, there is no queue to empty.
   // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
+  // No foreign key reaches these tables from the roots above, and an older server schema has none
+  // of them, so each is optional here.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
-  // Staging state is optional for older schemas; list dependent rows before stagings.
+  // List dependent staging rows before merge_bot_stagings.
   "merge_bot_staging_prefixes",
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
@@ -304,6 +304,7 @@ const tablesIfPresent = [
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
+  "server_process_mergeable_barriers",
 ];
 
 // `tables`, `rowLocked` and `kept` also cover older server builds. A version in
@@ -428,8 +429,6 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
-  server_process_mergeable_barriers:
-    "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:

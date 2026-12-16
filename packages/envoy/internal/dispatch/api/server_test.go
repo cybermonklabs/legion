@@ -164,10 +164,7 @@ type testServerOptions struct {
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
-	// noMergeBot leaves Deps.MergeBot nil: the Dispatch that holds no merge bot records, which
-	// both merge-bot reads answer 404 FEATURE_OFF. False keeps the Store NewDeps builds.
-	noMergeBot     bool
-	conflictWorker *conflicts.Client
+	conflictWorker       *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -684,9 +681,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
-	if options.noMergeBot {
-		deps.MergeBot = nil
-	}
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)

@@ -3,8 +3,8 @@
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
 #     install and setup steps skip on, and empty=false otherwise; the leg numbers the manifest
 #     gives accepted and one it does not hold refused by name;
-#   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
-#     its two refs is the merged range, and every other run's the head;
+#   - the registry range: a merge group's and a dispatch of main's is the merged range, and every
+#     other run's the head, whatever route its manifest names;
 #   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
 #     no record fails, so a validated empty part is told apart from missing selection evidence;
 #   - a missing, malformed or incomplete manifest, a manifest of another run or another head, or
@@ -590,31 +590,19 @@ event=workflow_dispatch ref=refs/heads/feature
 leg ordinary test-arm64 1
 check "a branch dispatch checks its head" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
-# The merge bot's dispatch takes the group route (the manifest's route) on its two refs: a group's
-# merged range, as a merge group's. A named job on such a ref checks its head.
+# A dispatch of any other branch checks its head whatever route its manifest names: the train's
+# group route, and a group route on a merge group's queue branch.
 route_to() {
   jq --arg route "$1" '.route = $route' "$temp/ci-targets/selection.json" > "$temp/routed.json"
   mv "$temp/routed.json" "$temp/ci-targets/selection.json"
 }
 route_to group
-for ref in refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1 \
-  "refs/heads/gh-readonly-queue/main/pr-7-$head_sha"; do
+for ref in refs/heads/force-march/train-1 "refs/heads/gh-readonly-queue/main/pr-7-$head_sha"; do
   rm -f "$temp/bazel.log"
   leg ordinary test-arm64 1
-  check "the merge bot's group route on $ref checks the merged range" \
-    "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  check "the group route on $ref checks its head" \
+    "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
 done
-route_to named
-rm -f "$temp/bazel.log"
-leg ordinary test-arm64 1
-check "a named job on the bot's ref checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
-route_to group
-ref=refs/heads/force-march/train-1
-rm -f "$temp/bazel.log"
-leg ordinary test-arm64 1
-check "the group route on the train's ref checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
 route_to pull_request
 actions=false
 printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"

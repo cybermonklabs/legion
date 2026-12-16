@@ -58,7 +58,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -134,11 +133,8 @@ type WindowReconcile struct {
 	// approvalCheck is the deployment's approval check (WithApprovalCheck), Name "" for none, and
 	// selection what the list and the direct read ask of each pull request: windowPullSelection,
 	// and GitHub's runs of that check where one is configured (windowApprovalCheckSelection).
-	approvalCheck       mergewindow.ApprovalCheck
-	selection           string
-	mergeableReadSince  time.Time
-	mergeableLiveWindow time.Duration
-	mergeableMore       bool
+	approvalCheck mergewindow.ApprovalCheck
+	selection     string
 }
 
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
@@ -147,7 +143,7 @@ type WindowReconcile struct {
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real(), share: WindowGraphQLTimePerMinute,
-		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow}
+		selection: windowPullSelection}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -202,7 +198,6 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 // windowPassCost is what a pass spent, and what it could not read, for its log line.
 type windowPassCost struct {
 	queries, checksUnread, queueEntriesUnread int
-	missingPullAliases                        int
 	points                                    int64
 	// openPages counts answered pages of GitHub's list of open pull requests.
 	openPages int
@@ -262,8 +257,6 @@ const (
 //     refresh did not run is not lost, and neither is a wake no process heard. A refresh that
 //     fails is not tried again on its own. An approval it did not read has its reviews unread
 //     until a complete pass reads it; another read waits for the next wake or pass.
-//   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
-//     later, even without a wake. A complete pass due sooner takes precedence.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
@@ -289,12 +282,6 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 		}
 		return due
 	}
-	next := func() time.Time {
-		if r.mergeableMore {
-			return retry()
-		}
-		return due
-	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:    wake,
 		MinGap:  windowWakeGap,
@@ -313,7 +300,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 					if passFailed {
 						return retry()
 					}
-					return next()
+					return due
 				}
 				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
@@ -324,16 +311,15 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 				owed = time.Time{}
 			}
 			if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, time.Time{}, 0, refresh) {
-				return next()
+				return due
 			}
 			return retry()
 		},
 	})
 }
 
-// Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
-// candidates, oldest dedicated read time first (readStaleMergeability). It then reads what events
-// and issue links left due between complete passes, in this order:
+// Refresh reads, for each repository of the reconcile, what an event left due between complete
+// passes, and nothing else, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -381,9 +367,6 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	var errs []error
 	var cost windowPassCost
 	var stopped []string
-	if err := r.readStaleMergeability(ctx, &cost); err != nil {
-		errs = append(errs, err)
-	}
 	for i, full := range r.repos {
 		repo, err := settingRepo(full)
 		if err != nil {
@@ -435,7 +418,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
-			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases, "requests", requests)
+			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "requests", requests)
 	}
 	return errors.Join(errs...)
 }
@@ -564,10 +547,8 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...stri
 	return err
 }
 
-// Pass first reads at most windowMergeableReads stale mergeability candidates, oldest dedicated
-// read time first (readStaleMergeability), then reads every repository once, within windowPassTimeout
-// on the reconcile's clock. A failed read of one repository, a rate limit's included, ends that
-// repository's read alone, and the pass
+// Pass reads every repository once, within windowPassTimeout on the reconcile's clock. A failed
+// read of one repository, a rate limit's included, ends that repository's read alone, and the pass
 // goes on to the next: GitHub budgets each installation of the App apart, its GraphQL points as
 // well as its REST calls (githubapp.GraphQLInstallationScope), so a limit met on one repository's
 // installation says nothing of another installation's, and the reads of a repository whose
@@ -584,9 +565,6 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	start := r.clock.Now()
 	var cost windowPassCost
 	var errs []error
-	if err := r.readStaleMergeability(ctx, &cost); err != nil {
-		errs = append(errs, err)
-	}
 	for _, full := range r.repos {
 		if err := r.repository(ctx, full, &cost); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
@@ -598,7 +576,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
-		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
+		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
 }
@@ -1429,10 +1407,11 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 // row does not settle it (headRow): it writes nothing in pull_request_heads, and says nothing of
 // a merge.
 //
-// The read's mergeable answer goes in the same fenced write. CONFLICTING records its head and
-// base branch. MERGEABLE records its own pair and clears that conflict. UNKNOWN or no answer
-// clears the affirmative MERGEABLE pair, but retains a known conflict while GitHub computes the
-// next answer. ReadWindow applies either pair only at the same head and base branch.
+// The read's mergeable answer goes in the same fenced write: CONFLICTING records the head and the
+// base branch it was answered at (conflicting_head, conflicting_base_ref), MERGEABLE clears them,
+// and UNKNOWN, or no answer, leaves them as they are, so GitHub's last answer for a head and base
+// stands while GitHub computes the next one. The window reads the pair only at the head row's
+// head and base (readWindowPullRequests), so an answer at one head or base never holds another.
 //
 // Where an approval check is configured, the read of it at the head this read answered goes in
 // the same fenced write too: checkRun and checkAnswered are p's answer of it
@@ -1552,25 +1531,24 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			queue_request = case when $13 then nextval('merge_window_queue_requests') else queue_request end,
 			cross_repository = coalesce($10, cross_repository),
 			closed_head = case when $14 then null else $3 end,
-			approval_check_head = case when $15 then $3 else approval_check_head end,
-			approval_check_name = case when $15 then $16 else approval_check_name end,
-			approval_check_run_id = case when $15 then $17::bigint else approval_check_run_id end,
-			approval_check_app_id = case when $15 then $18::bigint else approval_check_app_id end,
-			approval_check_conclusion = case when $15 then $19::text else approval_check_conclusion end,
-			approval_check_completed_at = case when $15 then $20::timestamptz else approval_check_completed_at end,
-			approval_check_answered = case when $15 then greatest(approval_check_answered, (
+			conflicting_head = case $15::text when 'CONFLICTING' then $3 when 'MERGEABLE' then null else conflicting_head end,
+			conflicting_base_ref = case $15::text when 'CONFLICTING' then $7 when 'MERGEABLE' then null else conflicting_base_ref end,
+			approval_check_head = case when $16 then $3 else approval_check_head end,
+			approval_check_name = case when $16 then $17 else approval_check_name end,
+			approval_check_run_id = case when $16 then $18::bigint else approval_check_run_id end,
+			approval_check_app_id = case when $16 then $19::bigint else approval_check_app_id end,
+			approval_check_conclusion = case when $16 then $20::text else approval_check_conclusion end,
+			approval_check_completed_at = case when $16 then $21::timestamptz else approval_check_completed_at end,
+			approval_check_answered = case when $16 then greatest(approval_check_answered, (
 				select max((run->>'id')::bigint) from pull_request_window_checks c
 				cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
-				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $22 and run->>'name' = $16))
+				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $23 and run->>'name' = $17))
 				else approval_check_answered end,
-			approval_check_asked_at = case when $21 and approval_check_asked_at < $22 then null else approval_check_asked_at end,
+			approval_check_asked_at = case when $22 and approval_check_asked_at < $23 then null else approval_check_asked_at end,
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,
-		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
+		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable,
 		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started); err != nil {
-		return false, err
-	}
-	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
 		return false, err
 	}
 	// A refresh may have checked for queue work before it saw the new base.
@@ -1594,7 +1572,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // left, since this pass moves the window's own facts (writePull) and no read of GitHub moves that
 // row; and one whose close or merge no event carried would stay a layer that a chain stacked on
 // its branch steps onto, though it can land nothing. The first two apart leave the pull request's
-// state unread (ApprovalReadiness) and every pull request it would hold Not judged; the third
+// state unread (approvalReadiness) and every pull request it would hold Not judged; the third
 // lands the chain above it through it, where a chain that reaches no open pull request is broken.
 // No later pass mends any of them: an open row a read has reached is none the delivery
 // reconcile reads again (ListStalePullRequestHeads).
@@ -1698,6 +1676,11 @@ const parkableLinkReads = `
 		and not exists (select from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
+const lockParkableLinkReads = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct ` + headLinkReadLockKey + ` as key
+		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+
 // The park takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
 // that committed first. If the park commits first, the head writer can see the parked entry.
@@ -1718,7 +1701,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 		return err
 	}
 	if len(numbers) > 0 {
-		if _, err := tx.Exec(ctx, refs.PullRequestHeadsLock, repo.full, numbers); err != nil {
+		if _, err := tx.Exec(ctx, lockParkableLinkReads, repo.full, numbers); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `

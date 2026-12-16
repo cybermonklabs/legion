@@ -60,9 +60,8 @@ type PullStack struct {
 }
 
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
-// its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
-// latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
-// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one).
+// its head branch is a fork's, Stack its GitHub stack (nil for none), and Approvals its reviewers'
+// latest opinions, one per reviewer.
 type Pull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
@@ -70,7 +69,6 @@ type Pull struct {
 	Cross, Queued                 bool
 	Stack                         *PullStack
 	Approvals                     []Review
-	Mergeable                     string
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -1207,7 +1205,7 @@ func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
 
 // node is p as the reconcile's selection reads a pull request: with the writers' reviews alone
 // where the read asks GitHub for them (writersOnly), and with every reviewer's otherwise.
-func (g *GitHub) node(p Pull, query string) map[string]any {
+func (p Pull) node(query string) map[string]any {
 	project := func(list []Review, writersOnly bool) []any {
 		reviews := []any{}
 		for i, a := range list {
@@ -1240,9 +1238,6 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
 		"isCrossRepository": p.Cross, "isDraft": false, "isInMergeQueue": p.Queued, "stack": stack,
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
-	if p.Mergeable != "" {
-		node["mergeable"] = p.Mergeable
-	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
@@ -1312,7 +1307,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		end := min(start+100, len(pulls))
 		nodes := make([]any, end-start)
 		for i, p := range pulls[start:end] {
-			nodes[i] = g.node(p, body.Query)
+			nodes[i] = p.node(body.Query)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
 			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
@@ -1320,7 +1315,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		var nodes []any
 		for _, p := range g.sorted() {
 			if p.approved() && !g.staleSearch {
-				nodes = append(nodes, g.node(p, body.Query))
+				nodes = append(nodes, p.node(body.Query))
 			}
 		}
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
@@ -1334,7 +1329,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			}
 			alias := fmt.Sprintf("p%d", i)
 			if p, found := g.pulls[int(n)]; found {
-				repository[alias] = g.node(p, body.Query)
+				repository[alias] = p.node(body.Query)
 				continue
 			}
 			repository[alias] = nil

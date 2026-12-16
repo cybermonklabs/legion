@@ -109,7 +109,7 @@ const (
 const ciRunCompleted = "completed"
 
 // resultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
-// that already has a narrower kind, such as the merge bot, keeps that kind.
+// that already has a narrower kind keeps that kind.
 const resultsCaller = "results"
 
 // ciRun is one GitHub check run, with the fields a derived result is made of.

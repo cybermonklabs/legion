@@ -1,0 +1,5 @@
+kind: Removed
+body: The `dispatch_merge_bot_shadow` and `dispatch_merge_bot_staging` tool contracts and their generated Go tool entries are removed with the dormant merge bot, and so are the `/api/v2/merge-bot/*` route schemas and their `MergeBot*V2` types.
+time: 2026-12-16T05:43:24.693898075Z
+custom:
+    Issue: delete-merge-bot

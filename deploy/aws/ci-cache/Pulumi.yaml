@@ -338,7 +338,7 @@ resources:
   # A read-only role. No workflow reads its secret, LEGION_CACHE_READER_ROLE, so no job assumes it;
   # it stays, with that secret, until a later change removes both. Its trust admits the same CI
   # workflows as the writer's, without cache-upload.yaml, on this repository's pull requests, merge
-  # groups, main, scratch/ branches and the merge bot's automation/merge-bot/ staging branches.
+  # groups, main and scratch/ branches.
   reader:
     type: aws:iam:Role
     properties:
@@ -363,7 +363,6 @@ resources:
                     - ${subjectPrefix}:ref:refs/heads/gh-readonly-queue/main/*
                     - ${subjectPrefix}:ref:refs/heads/main
                     - ${subjectPrefix}:ref:refs/heads/scratch/*
-                    - ${subjectPrefix}:ref:refs/heads/automation/merge-bot/*
                   "token.actions.githubusercontent.com:job_workflow_ref":
                     - cybermonklabs/legion/.github/workflows/ci.yaml@*
                     - cybermonklabs/legion/.github/workflows/docs-site.yaml@*

@@ -564,8 +564,8 @@ where go list shows that leaving them out loses no file; the read is one more go
 fold kept them in the first set, so its second set dropped them and compiled identity/boot with a
 different init (its github, google and kubernetes files) and every importer of boot, dispatch/api
 among them, again. The two sets differ only in onepasswordlive and gcplive: the merge bot's
-merge_bot_runtime_fast tag, the third difference, went with #9692, which gives the merge bot its
-test intervals at run time.
+merge_bot_runtime_fast tag, the third difference, went with #9692, which gave the merge bot,
+since deleted, its test intervals at run time.
 
 The vet now runs as //packages/envoy:go_vet_darwin in a test-x86_64 leg. Until it had a family of
 its own (#what-the-go-envoy-darwin-vet-fill-builds), it ran over the Go build cache the leg

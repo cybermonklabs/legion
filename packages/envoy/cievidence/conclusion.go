@@ -75,16 +75,6 @@ func (c Conclusion) Class() ConclusionClass {
 	return ClassFail
 }
 
-// IsExactFailure reports the failure kind required by execution evidence.
-// Other members of ClassFail, including timeouts and unknown conclusions, do
-// not prove that the work ran and failed.
-func (c Conclusion) IsExactFailure() bool { return c == ConclusionFailure }
-
-// IsExactTimeout identifies the timeout kind separately from other failures.
-// Recovery uses this distinction to retain its own-timeout evidence rather
-// than treating it as an outside cancellation.
-func (c Conclusion) IsExactTimeout() bool { return c == ConclusionTimedOut }
-
 // Ended says whether c is the conclusion of a check that has ended: a conclusion the table holds
 // whose class is not ClassNotCompleted. It reads the table's own keys rather than Class, which
 // reads a conclusion the table does not hold as a fail: that keeps an unknown conclusion from

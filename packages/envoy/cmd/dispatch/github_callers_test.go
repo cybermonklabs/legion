@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -30,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -108,12 +105,6 @@ import (
 //     (readToken, through ReadToken), stands for its reads, its write token's mint (writeToken,
 //     through WriteToken) and its force-cancels, all on the pass's context (Worker.work,
 //     pass.startHold).
-//   - merge_bot: delivery/merge_bot_reads.go and mergebot/mergebotgithub's reads.go,
-//     completed_attempts.go and removal_event.go, from the merge bot's reads
-//     (mergebotgithub.Reads, as newMergeBot builds them), each of which tags its own context
-//     merge_bot; and api/gate_results.go and api/results_ci.go, the merge bot's results read
-//     (api.GateReader.ResultsAt), on the context mergebot.Bot tags merge_bot before it calls
-//     Results. The merge_bot_results row drives that read.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -491,18 +482,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 			worker := &mergecancel.Worker{DB: database.Pool, GitHub: client, Entries: cancelBoot.MergeGroupCancels}
 			worker.Pass(t.Context())
-		}},
-		{"merge_bot", "the merge bot's pull request and removal-event reads (mergebotgithub.Reads)", mergebot.GitHubCaller, func(t *testing.T) {
-			reads := mergebotgithub.New(appCtx.GitHub())
-			_, _ = reads.PullRequest(t.Context(), "acme/widgets", 1)
-			_, _, _ = reads.RemovalEvent(t.Context(), "acme/widgets", 1, fmt.Sprintf("%040d", 1))
-		}},
-		{"merge_bot_results", "the merge bot's results read (api.GateReader.ResultsAt)", mergebot.GitHubCaller, func(t *testing.T) {
-			reader := api.NewGateReader(appCtx.APIDeps(), nil)
-			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
-			if _, err := reader.ResultsAt(ctx, issue.Key, fmt.Sprintf("%040d", 3), "acme/results", "", 3); err != nil {
-				t.Fatalf("read the merge bot's results: %v", err)
-			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -2095,7 +2095,6 @@ docs/rollbacks/20261207034849_workspace_no_reader.md	no
 docs/testing/a-product-bound-a-test-does-not-measure.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-holds-a-todo-wake-until-admission-judges-it.md	no
 docs/site/generators/dispatch-limits.ts	no
-docs/site/src/content/docs/dispatch/merge-bot.md	no
 docs/testing/a-request-after-a-delete-on-a-cluster.md	no
 docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md	no
 docs/testing/shared-actions-proof-reader.md	no
