@@ -150,7 +150,8 @@ differ, it shows which top-level member differs. It is empty when a member's nam
 body is not a JSON object. Each successful
 CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
-Body-derived string fields in these two lines are cut to their first 256 bytes before quoting.
+Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
+`member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
 number of successful stores, including zero when all observations were ignored. A failed delivery

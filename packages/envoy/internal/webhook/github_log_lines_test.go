@@ -774,8 +774,9 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 				if err != nil || len(decoded) != sha256.Size || strings.ToLower(digest) != digest || len(tuple) != 5 {
 					t.Fatalf("invalid digest or tuple: %q %q", digest, tuple)
 				}
-				if len(members) == 0 || members["installation"] != "" {
-					t.Fatalf("member digests %q name no member, or name installation", members)
+				want := slices.DeleteFunc(slices.Sorted(maps.Keys(body)), func(name string) bool { return name == "installation" })
+				if got := slices.Sorted(maps.Keys(members)); len(got) == 0 || !slices.Equal(got, want) {
+					t.Fatalf("member digests name %q, want every top-level member but installation %q", got, want)
 				}
 				return digest, tuple, members
 			}
