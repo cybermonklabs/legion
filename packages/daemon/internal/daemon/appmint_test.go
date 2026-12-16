@@ -330,13 +330,14 @@ func githubAppsOf(t *testing.T, block string) config.GitHubApps {
 	return cfg.GitHubApps
 }
 
-// A file that turns github_apps.one_app_for_both_roles on and leaves the review role out boots on
-// that one App: the boot reads the App's installations once, its boot line says that one App works
-// both roles of the project, and the review role's lease is that App's installation token holding
-// the review role's set. Today's file, two Apps, boots as it always did: each App's installations
-// read once, the boot line saying two Apps, and the review role's lease the review App's.
-func TestABootOnOneAppForBothRolesMintsTheReviewSetUnderThatApp(t *testing.T) {
-	t.Parallel()
+// bootAndMintTheReviewSet is TestOpenWorkflowTakesOneAppForBothRolesUnderTheTestSetting's whole
+// boot. A file that turns github_apps.one_app_for_both_roles on and leaves the review role out
+// boots on that one App: the boot reads the App's installations once, its boot line says that one
+// App works both roles of the project, and the review role's lease is that App's installation
+// token holding the review role's set. Today's file, two Apps, boots as it always did: each App's
+// installations read once, the boot line saying two Apps, and the review role's lease the review
+// App's.
+func bootAndMintTheReviewSet(t *testing.T) {
 	for name, tc := range map[string]struct {
 		block       string
 		oneApp      bool

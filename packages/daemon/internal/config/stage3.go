@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -190,11 +191,11 @@ type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
 	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a project's switch to one App:
-	// the review role works as the implement App, each role still minting its own permission set.
-	// The loader takes it only where the review role names the implement App's app_id or is left
-	// out, which gives it the implement App. The boot then reads that App's login and
-	// installations once for both roles (daemon's appLoginsAtBoot and proveAppKeys). False, the
-	// default, changes nothing.
+	// Review is Implement, whole. The loader takes it only where the file leaves review out or
+	// names the implement App's app_id, credential and installations there. Each role still asks
+	// for its own permission set, which a key's mint is given; a token_command's release holds what
+	// the command's profile holds. The boot reads the App's login and installations once for both
+	// roles (daemon's appLoginsAtBoot and proveAppKeys). False, the default, changes nothing.
 	OneAppForBothRoles bool
 }
 
@@ -595,19 +596,24 @@ func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if err != nil {
 		return nil, err
 	}
-	apps := &GitHubApps{Implement: implement, Review: review}
 	if !switched {
-		return apps, nil
+		return &GitHubApps{Implement: implement, Review: review}, nil
 	}
-	// The setting says one App runs both roles, so two ids are a file that says two things, which
-	// the boot would only find out after reading the App's login from GitHub. The loader refuses
-	// it instead, so `legion config check` refuses it too.
+	// The setting says one App runs both roles, so a review block that names another App, or the
+	// one App by another credential or other installations, is a file that says two things: the
+	// daemon would read and mint the one App by two credentials whose reach can differ. The loader
+	// refuses it, so `legion config check` refuses it too.
 	if reviewID, implementID := strings.TrimSpace(review.AppID), strings.TrimSpace(implement.AppID); reviewID != implementID {
 		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names App %s and %s.implement App %s: the setting runs one App in both roles",
 			key, key, reviewID, key, implementID)
 	}
-	apps.OneAppForBothRoles = true
-	return apps, nil
+	if review.PrivateKey != implement.PrivateKey || review.PrivateKeyCommand != implement.PrivateKeyCommand ||
+		review.PrivateKeySecret != implement.PrivateKeySecret || review.TokenCommand != implement.TokenCommand ||
+		!maps.Equal(review.Installations, implement.Installations) {
+		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names a credential or installations %s.implement does not: the setting runs one App in both roles by the implement App's credential, so leave %s.review out",
+			key, key, key, key)
+	}
+	return &GitHubApps{Implement: implement, Review: implement, OneAppForBothRoles: true}, nil
 }
 
 func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
@@ -700,27 +706,21 @@ func readPositiveInteger(value *yaml.Node, key string, max int) (*int, error) {
 // private_key_command runs with the daemon environment; private_key_secret deliberately drops only
 // SECRETSD_SESSION_TOKEN_FILE so a key grant remains attached to the daemon's launcher terminal.
 // An App on token_command has no key to resolve: the token manager runs its command per lease.
-// Under one_app_for_both_roles a review role that names the implement App's own key source takes
-// the key resolved for it, so a command that waits on a person's grant runs once.
+// Under one_app_for_both_roles the review role is the implement App (readGitHubApps), so its key
+// is resolved once, and a command that waits on a person's grant runs once.
 func ResolveGitHubApps(apps GitHubApps) (GitHubApps, error) {
 	implement, err := resolveGitHubApp(apps.Implement, "github_apps.implement")
 	if err != nil {
 		return GitHubApps{}, err
 	}
 	review := implement
-	if !apps.OneAppForBothRoles || !sameKeySource(apps.Review, apps.Implement) {
+	if !apps.OneAppForBothRoles {
 		if review, err = resolveGitHubApp(apps.Review, "github_apps.review"); err != nil {
 			return GitHubApps{}, err
 		}
 	}
 	apps.Implement, apps.Review = implement, review
 	return apps, nil
-}
-
-// sameKeySource is whether a and b name one App by one credential source.
-func sameKeySource(a, b GitHubApp) bool {
-	return strings.TrimSpace(a.AppID) == strings.TrimSpace(b.AppID) && a.PrivateKey == b.PrivateKey &&
-		a.PrivateKeyCommand == b.PrivateKeyCommand && a.PrivateKeySecret == b.PrivateKeySecret && a.TokenCommand == b.TokenCommand
 }
 
 func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {

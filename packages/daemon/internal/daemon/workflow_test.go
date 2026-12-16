@@ -185,62 +185,50 @@ func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testi
 
 // github_apps.one_app_for_both_roles runs one App in both roles, so the boot reads that App's login
 // alone, as the implement App's, and the engine tells the reviewer's reviews by it: the review
-// role names that App too, and a read of it as the review App would read the one App again. The
-// boot goes on to the key proof, the next step (openWorkflow), where the test stops it
-// (errKeyProofStops), so the row tells a boot past the logins read by that error. An App that names
-// no login is refused, since an empty login is no one's. No row with the setting says the workflow
-// needs two different Apps.
-func TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting(t *testing.T) {
+// role names that App too, and a read of it as the review App would read the one App again. With
+// the setting off the boot reads two Apps' logins and refuses one login for both, as it always
+// has. A row past the logins read ends at the key proof, the next step (openWorkflow), where the
+// test stops it (errKeyProofStops), and by then the boot has said in one line which Apps the
+// project's roles work as: the project, the setting, each role's App id and the reviewer's login.
+// An App that names no login is refused, since an empty login is no one's. The whole boot of each
+// file shape, through the key proof and a mint of the review role's lease, is
+// bootAndMintTheReviewSet's.
+func TestOpenWorkflowTakesOneAppForBothRolesUnderTheTestSetting(t *testing.T) {
 	t.Parallel()
+	twoApps := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "2"}}
+	oneApp := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "1"}, OneAppForBothRoles: true}
 	for name, tc := range map[string]struct {
+		apps   config.GitHubApps
 		tokens loginTokens
-		// refusal is the logins read's words; "" is a boot past the logins read.
-		refusal string
+		// refusal is the logins read's words; "" is a boot past the logins read, whose boot line
+		// holds line.
+		refusal, line string
 	}{
-		"the one App's login":        {tokens: loginTokens{appauth.Implement: "legion-bot[bot]"}},
-		"an App that names no login": {tokens: loginTokens{}, refusal: `the implement App names no bot login: github_apps.one_app_for_both_roles runs it in both roles`},
+		"the setting off, two Apps": {apps: twoApps, tokens: loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"},
+			line: `msg="legion daemon: github apps" project=demo one_app_for_both_roles=false implement_app_id=1 review_app_id=2 review_login=legion-reviewer[bot]`},
+		"the setting off, one login for both roles": {apps: twoApps, tokens: loginTokens{appauth.Implement: "legion-bot[bot]", appauth.Review: "legion-bot[bot]"},
+			refusal: "the workflow needs two different Apps"},
+		"the setting on, the one App's login": {apps: oneApp, tokens: loginTokens{appauth.Implement: "legion-bot[bot]"},
+			line: `msg="legion daemon: github apps" project=demo one_app_for_both_roles=true implement_app_id=1 review_app_id=1 review_login=legion-bot[bot]`},
+		"the setting on, an App that names no login": {apps: oneApp, tokens: loginTokens{},
+			refusal: `the implement App names no bot login: github_apps.one_app_for_both_roles runs it in both roles`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := openWorkflowOnLogins(t, config.GitHubApps{OneAppForBothRoles: true}, tc.tokens)
+			var logged strings.Builder
+			err := openWorkflowLoggedOnLogins(t, tc.apps, tc.tokens, slog.New(slog.NewTextHandler(&logged, nil)))
 			switch {
 			case tc.refusal == "" && !errors.Is(err, errKeyProofStops):
 				t.Fatalf("openWorkflow = %v, want the boot past the logins read, ended at the key proof: %v", err, errKeyProofStops)
+			case tc.refusal == "" && !strings.Contains(logged.String(), tc.line):
+				t.Errorf("the boot logged\n%s\nwant a line holding %s", logged.String(), tc.line)
 			case tc.refusal != "" && (err == nil || errors.Is(err, errKeyProofStops) || !strings.Contains(err.Error(), tc.refusal)):
 				t.Fatalf("openWorkflow = %v, want the logins read's refusal %q", err, tc.refusal)
-			case strings.Contains(err.Error(), "the workflow needs two different Apps"):
+			case tc.apps.OneAppForBothRoles && strings.Contains(err.Error(), "the workflow needs two different Apps"):
 				t.Fatalf("openWorkflow = %v, which says the workflow needs two different Apps under the setting that runs one", err)
 			}
 		})
 	}
-}
-
-// Once the logins are read, the boot says which Apps the project's roles work as in one line, which
-// a reader of the daemons' logs ties to the project: the project, whether one App works both roles,
-// each role's App id and the login the engine tells the reviewer's reviews by.
-func TestTheBootSaysWhichAppsTheProjectsRolesWorkAs(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		apps   config.GitHubApps
-		tokens loginTokens
-		want   string
-	}{
-		"two Apps": {apps: config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "2"}},
-			tokens: loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"},
-			want:   `msg="legion daemon: github apps" project=demo one_app_for_both_roles=false implement_app_id=1 review_app_id=2 review_login=legion-reviewer[bot]`},
-		"one App for both roles": {apps: config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "1"}, OneAppForBothRoles: true},
-			tokens: loginTokens{appauth.Implement: "legion-bot[bot]"},
-			want:   `msg="legion daemon: github apps" project=demo one_app_for_both_roles=true implement_app_id=1 review_app_id=1 review_login=legion-bot[bot]`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var logged strings.Builder
-			if err := openWorkflowLoggedOnLogins(t, tc.apps, tc.tokens, slog.New(slog.NewTextHandler(&logged, nil))); !errors.Is(err, errKeyProofStops) {
-				t.Fatalf("openWorkflow = %v, want the boot past the logins read, ended at the key proof", err)
-			}
-			if !strings.Contains(logged.String(), tc.want) {
-				t.Errorf("the boot logged\n%s\nwant a line holding %s", logged.String(), tc.want)
-			}
-		})
-	}
+	t.Run("a whole boot of each file and a mint of the review role's lease", bootAndMintTheReviewSet)
 }
 
 // The boot reads the review App's bot login, the login the engine reads every push and review

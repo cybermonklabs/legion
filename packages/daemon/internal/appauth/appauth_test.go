@@ -2492,55 +2492,60 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 }
 
 // A fresh installation list supersedes leases of an older installation on the same account,
-// for both roles of a shared App and both permission scopes. An unchanged account keeps its lease.
+// for both roles of a shared App and both permission scopes, with github_apps.one_app_for_both_roles
+// off and on. An unchanged account keeps its lease.
 func TestListInstallationsDropsLeasesOfAReplacedInstallation(t *testing.T) {
-	now := time.Now()
-	_, key := testAppKey(t)
-	github := &keyModeGitHub{owners: []string{"acme", "globex"}, slug: "example-app"}
-	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
-	}
-	server := github.serve(t)
-	app := config.GitHubApp{AppID: "12345", PrivateKey: key}
-	tokens := New(config.GitHubApps{Implement: app, Review: app}, Options{BaseURL: server.URL, HTTPClient: server.Client()})
-	defer tokens.Close()
-	ctx := context.Background()
-	read := func(role AppRole, owner string, narrow bool) Lease {
-		t.Helper()
-		mint := tokens.Token
-		if narrow {
-			mint = tokens.ReadToken
-		}
-		lease, err := mint(ctx, role, owner)
-		if err != nil {
-			t.Fatalf("mint %s's token on %s: %v", role, owner, err)
-		}
-		return lease
-	}
-	for _, role := range Roles {
-		for _, narrow := range []bool{false, true} {
-			if lease := read(role, "acme", narrow); lease.Installation != "101" {
-				t.Fatalf("the original lease names installation %q, want 101", lease.Installation)
+	for _, oneApp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("one_app_for_both_roles %t", oneApp), func(t *testing.T) {
+			now := time.Now()
+			_, key := testAppKey(t)
+			github := &keyModeGitHub{owners: []string{"acme", "globex"}, slug: "example-app"}
+			github.answer = func(exchange int, body accessTokensBody) (int, string) {
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
 			}
-		}
-	}
-	unchanged := read(Implement, "globex", true)
-	github.mu.Lock()
-	github.owners = []string{"newlabs", "globex", "acme"}
-	github.mu.Unlock()
-	listed, err := tokens.ListInstallations(ctx, Implement)
-	if err != nil || len(listed.Installations) != 3 {
-		t.Fatalf("the fresh installation list = %+v, %v, want three installations", listed, err)
-	}
-	for _, role := range Roles {
-		for _, narrow := range []bool{false, true} {
-			if lease := read(role, "acme", narrow); lease.Installation != "103" {
-				t.Errorf("the %s lease after reinstall names installation %q, want 103", role, lease.Installation)
+			server := github.serve(t)
+			app := config.GitHubApp{AppID: "12345", PrivateKey: key}
+			tokens := New(config.GitHubApps{Implement: app, Review: app, OneAppForBothRoles: oneApp}, Options{BaseURL: server.URL, HTTPClient: server.Client()})
+			defer tokens.Close()
+			ctx := context.Background()
+			read := func(role AppRole, owner string, narrow bool) Lease {
+				t.Helper()
+				mint := tokens.Token
+				if narrow {
+					mint = tokens.ReadToken
+				}
+				lease, err := mint(ctx, role, owner)
+				if err != nil {
+					t.Fatalf("mint %s's token on %s: %v", role, owner, err)
+				}
+				return lease
 			}
-		}
-	}
-	if lease := read(Implement, "globex", true); lease.Token != unchanged.Token {
-		t.Error("the list discarded the unchanged account's lease")
+			for _, role := range Roles {
+				for _, narrow := range []bool{false, true} {
+					if lease := read(role, "acme", narrow); lease.Installation != "101" {
+						t.Fatalf("the original lease names installation %q, want 101", lease.Installation)
+					}
+				}
+			}
+			unchanged := read(Implement, "globex", true)
+			github.mu.Lock()
+			github.owners = []string{"newlabs", "globex", "acme"}
+			github.mu.Unlock()
+			listed, err := tokens.ListInstallations(ctx, Implement)
+			if err != nil || len(listed.Installations) != 3 {
+				t.Fatalf("the fresh installation list = %+v, %v, want three installations", listed, err)
+			}
+			for _, role := range Roles {
+				for _, narrow := range []bool{false, true} {
+					if lease := read(role, "acme", narrow); lease.Installation != "103" {
+						t.Errorf("the %s lease after reinstall names installation %q, want 103", role, lease.Installation)
+					}
+				}
+			}
+			if lease := read(Implement, "globex", true); lease.Token != unchanged.Token {
+				t.Error("the list discarded the unchanged account's lease")
+			}
+		})
 	}
 }
 

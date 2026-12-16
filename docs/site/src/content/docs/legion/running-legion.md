@@ -1010,13 +1010,15 @@ What each part is for:
   release names each installation. The daemon refuses one App for both roles at boot, since the
   workflow tells the reviewer's reviews by the review App's login, unless
   `one_app_for_both_roles: true`, a project's switch to one App. Under it every role works as the
-  implement App, each role's token still holding its own role's permissions: `review` may be left
-  out, a `review` naming another `app_id` is refused, the boot reads that App's login and
-  installations once for both roles, and a review decides a round only from an account GitHub
-  gives the type `User`. GitHub refuses an App's approval of a pull request the App opened, so
-  switch a project only once every repository it merges into requires no approving review. The
-  boot logs one line, `legion daemon: github apps`, naming the project, `one_app_for_both_roles`,
-  each role's App id and the reviewer's login.
+  implement App: `review` may be left out, and a `review` that differs from `implement` in its
+  `app_id`, credential or `installations` is refused. Each role still asks for its own role's
+  permissions; an App with a key mints them, and an App on `token_command` gets what its command's
+  profile holds. The boot reads that App's login and installations once for both roles, and a
+  review from another account decides a round only where GitHub gives that account the type
+  `User`. GitHub refuses an App's approval of a pull request the App opened, so switch a project
+  only once every repository it merges into requires no approving review. The boot logs one line,
+  `legion daemon: github apps`, naming the project, `one_app_for_both_roles`, each role's App id
+  and the reviewer's login.
 - **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
   No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
   A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.
