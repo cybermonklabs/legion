@@ -17,14 +17,23 @@ export async function captureCommand(
   cmd: string[],
   options: CaptureOptions
 ): Promise<CommandResult> {
-  const child = Bun.spawn({
-    cmd,
-    cwd: options.cwd,
-    env: options.env,
-    stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const spawn = () =>
+    Bun.spawn({
+      cmd,
+      cwd: options.cwd,
+      env: options.env,
+      stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn();
+  } catch (error) {
+    // A command that is not installed is a read that failed, never a crash of the caller.
+    const why = error instanceof Error ? error.message : String(error);
+    return { code: 127, stdout: "", stderr: `${cmd[0]} could not start: ${why}`, timedOut: false };
+  }
   const stdoutReader = child.stdout.getReader();
   const stderrReader = child.stderr.getReader();
   const stdout: Uint8Array[] = [];

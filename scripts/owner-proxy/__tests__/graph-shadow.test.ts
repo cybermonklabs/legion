@@ -2,13 +2,16 @@ import { beforeEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { main as audit } from "../../owner-proxy-audit/graph-items.ts";
 import type { MetricsGet } from "../graph/cost.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import { type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import type { JudgeRun } from "../graph/judge.ts";
+import { readRecordEntries, recordName, recordSlug } from "../graph/record-doc.ts";
 import { main, RUNNER_CTX_SESSION, type ShadowDeps } from "../graph/shadow.ts";
 import { Unreadable } from "../graph/source.ts";
+import { DispatchDocuments } from "./fixtures/dispatch-documents.ts";
 
 const scratch = temporaryDirectories("graph-shadow");
 let state: string;
@@ -56,6 +59,8 @@ interface Harness {
   sessions: string[];
   judged: string[];
   output: string[];
+  /** The records project's documents, which the runner appends its entries to. */
+  docs: DispatchDocuments;
 }
 
 function harness(
@@ -73,6 +78,7 @@ function harness(
   const sessions: string[] = [];
   const judged: string[] = [];
   const output: string[] = [];
+  const docs = new DispatchDocuments();
   const owner = over.owner ?? [openItem("questions/a.md", "2026-11-01")];
   const waiting = over.waiting ?? [
     openItem("questions/a.md", "2026-11-01"),
@@ -106,7 +112,10 @@ function harness(
           command: "resolve",
           data: {
             results: [
-              { text: "[2026-11-01T00:00:00+00:00] Grace Hopper\nPlease decide.", error: null },
+              {
+                text: "[2026-11-01T00:00:00+00:00] Grace Hopper [top-level]\nPlease decide.",
+                error: null,
+              },
             ],
           },
         })
@@ -121,6 +130,8 @@ function harness(
     ctx: () => run,
     dispatchGet: async (path) => {
       calls.push(`GET ${path}`);
+      const document = docs.answer(path);
+      if (document !== undefined) return document;
       if (path === "/api/v1/settings/project-default-assignees")
         return { status: 200, body: [{ project: "REC", assignee: "ada@example.org" }] };
       if (path === "/api/v1/projects")
@@ -134,6 +145,8 @@ function harness(
       if (path.startsWith("/api/v1/asks/open")) return { status: 200, body: { asks: [] } };
       return { status: 404, body: {} };
     },
+    dispatchArtifact: docs.artifact,
+    dispatchDocEdit: docs.docEdit,
     dispatchRead: async (key) => {
       calls.push(`dispatch read ${key}`);
       return {
@@ -184,7 +197,7 @@ function harness(
     })(),
     out: (line) => output.push(line),
   };
-  return { deps, calls, sessions, judged, output };
+  return { deps, calls, sessions, judged, output, docs };
 }
 
 test("every ctx call of the runner carries the runner's own ctx session, so a graph commit by it is named", async () => {
@@ -288,7 +301,7 @@ test("a shadow wake judges at most two items, oldest first, and logs the verdict
   expect(existsSync(join(state, "packets", finals[0]?.id as string, "record.md"))).toBe(true);
 });
 
-test("the wake reads and writes nothing but reads: every call is a ctx read, a GET, a Dispatch read or search, or a GitHub GET", async () => {
+test("the wake writes only its entries to the day's record document: every other call is a read", async () => {
   const h = harness({
     answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(ASK) })] },
   });
@@ -298,6 +311,206 @@ test("the wake reads and writes nothing but reads: every call is a ctx read, a G
       /^(ctx --json (open|record show|resolve) |GET \/api\/v1\/|dispatch (read|search) |gh repos\/)/
     );
   }
+  expect(h.docs.calls.length).toBeGreaterThan(0);
+  for (const call of h.docs.calls) {
+    expect(call).toMatch(
+      new RegExp(
+        `^dispatch (artifact --project REC --name ${RECORD_NAME.replaceAll(".", "\\.")}|doc-edit --project REC --artifact ${RECORD} insert after block:)`
+      )
+    );
+  }
+});
+
+const RECORD = recordSlug("2026-12-10");
+const RECORD_NAME = recordName("2026-12-10");
+const HEADING_ONLY = "# Owner proxy record 2026-12-10\n\n## graph_items\n";
+const REFUSED = { ok: false, text: "EDIT_QUEUE_FULL: too many writes wait for this document" };
+
+function recorded(h: Harness): GraphEntry[] {
+  return readRecordEntries(h.docs.markdown("REC", RECORD) ?? "").entries;
+}
+
+test("the runner appends one entry per judgement under its own section", async () => {
+  const theirs =
+    "## code_owner_reviews\n\n**code_owner_reviews** `acme/app#4` · approve (shadow) · The change touches only tests.\n";
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  h.docs.put("REC", RECORD_NAME, `${HEADING_ONLY}\n${theirs}`);
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  expect(entries().map((e) => e.state)).toEqual(["in_progress", "final"]);
+  expect(recorded(h)).toEqual(entries());
+  // Each entry is its own document version, and the other writer's section is as it was.
+  expect(h.docs.version("REC", RECORD)).toBe(3);
+  const markdown = h.docs.markdown("REC", RECORD) ?? "";
+  expect(markdown.slice(markdown.indexOf("## code_owner_reviews"))).toBe(theirs);
+  expect(markdown.indexOf("**graph_items**")).toBeLessThan(
+    markdown.indexOf("## code_owner_reviews")
+  );
+});
+
+test("an entry its day document lacks, after three failed sends or a racing create, is appended by the next wake", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [openItem(B, "2026-11-02")],
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  const edit = h.deps.dispatchDocEdit;
+  let refused = 0;
+  h.deps.dispatchDocEdit = async (request) => {
+    if (!request.markdown.includes(`\`${B}\` · close`)) return edit(request);
+    refused += 1;
+    return REFUSED;
+  };
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  expect(refused).toBe(3);
+  const logged = entries();
+  const closedB = logged.find((e) => e.item === B && e.state === "final") as GraphEntry;
+  expect(h.output.join("\n")).toContain(
+    `graph_items: entry ${closedB.id} (final) is not yet in ${RECORD_NAME} of project REC: 3 sends were refused, the last: ${REFUSED.text}`
+  );
+  expect(recorded(h)).toEqual(logged.filter((e) => e !== closedB));
+
+  // A second create of the day's document, racing this writer's, dropped every entry in it.
+  h.docs.put("REC", RECORD_NAME, HEADING_ONLY);
+  h.deps.dispatchDocEdit = edit;
+  h.output.length = 0;
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  expect(h.judged.sort()).toEqual([A, B]);
+  expect(recorded(h)).toEqual(entries());
+  expect(h.output).toContain(`graph_items record 2026-12-10: added 4 entries it lacked`);
+});
+
+test("the report counts the entries of its day and later that the day documents lack", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  const edit = h.deps.dispatchDocEdit;
+  h.deps.dispatchDocEdit = async () => REFUSED;
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  const line = async (argv: string[]) => {
+    h.output.length = 0;
+    expect(await main(["report", "--state", state, ...argv], h.deps)).toBe(0);
+    return h.output.find((l) => l.startsWith("graph_items entries not yet in the record:"));
+  };
+  expect(await line(["--config", "c.yaml"])).toBe("graph_items entries not yet in the record: 2");
+  // Entries of the days before the report's day are not its count.
+  expect(await line(["--config", "c.yaml", "--day", "2026-12-11"])).toBe(
+    "graph_items entries not yet in the record: 0"
+  );
+  expect(await line([])).toBe(
+    "graph_items entries not yet in the record: UNKNOWN (no --config, so the records project is not known)"
+  );
+  const get = h.deps.dispatchGet;
+  h.deps.dispatchGet = async (path) =>
+    path.includes("/artifacts/")
+      ? { status: 500, body: { error: "OVERLOADED: the server had no room for the request" } }
+      : get(path);
+  expect(await line(["--config", "c.yaml"])).toBe(
+    `graph_items entries not yet in the record: UNKNOWN (${RECORD_NAME} of project REC cannot be read: /api/v1/projects/REC/artifacts/${RECORD} answered 500: OVERLOADED: the server had no room for the request)`
+  );
+  h.deps.dispatchGet = get;
+  h.deps.dispatchDocEdit = edit;
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(await line(["--config", "c.yaml"])).toBe("graph_items entries not yet in the record: 0");
+});
+
+const C12_SINCE = "2026-12-10T11:00:00.000Z";
+const C12_UNTIL = "2026-12-10T13:00:00.000Z";
+
+/** check-shadow over the harness's day documents and judge runs, beside a log and commits of no write. */
+async function checkShadow(h: Harness): Promise<{ code: number; output: string }> {
+  const snapshot = join(scratch(), "snapshot.json");
+  writeFileSync(
+    snapshot,
+    JSON.stringify({
+      at: C12_SINCE,
+      items: { [A]: sha256Hex(recordText(A)), [B]: sha256Hex(recordText(B)) },
+    })
+  );
+  const event = {
+    id: 1,
+    type: "comment.created",
+    issue_key: "ACME-3",
+    actor: { kind: "user", id: "ada@example.org" },
+    payload: { body: "Thanks." },
+    created_at: "2026-12-10T11:30:00.000000Z",
+  };
+  const commit = {
+    sha: "1".repeat(40),
+    commit: {
+      message: "record put questions/c.md\n\nSession: ctx-ingest.thread.1\n",
+      committer: { date: "2026-12-10T11:45:00Z" },
+    },
+  };
+  const output: string[] = [];
+  const code = await audit(
+    [
+      "check-shadow",
+      "--snapshot",
+      snapshot,
+      "--records-project",
+      "REC",
+      "--state",
+      state,
+      "--since",
+      C12_SINCE,
+      "--until",
+      C12_UNTIL,
+      "--repository",
+      "acme/graph",
+    ],
+    {
+      ctx: () => {
+        throw new Error("check-shadow reads no graph");
+      },
+      dispatchGet: async (path) => {
+        const document = h.docs.answer(path);
+        if (document !== undefined) return document;
+        const url = new URL(path, "https://dispatch.example");
+        if (url.pathname !== "/api/v1/events/log") return { status: 404, body: {} };
+        const after = Number(url.searchParams.get("after"));
+        return { status: 200, body: [event].filter((e) => e.id > after) };
+      },
+      gh: async (path) => {
+        const url = new URL(path, "https://api.github.example/");
+        return { status: 200, body: url.searchParams.get("page") === "1" ? [commit] : [] };
+      },
+      git: async () => {
+        throw new Error("check-shadow reads the repository from GitHub here");
+      },
+      now: () => new Date(C12_UNTIL),
+      out: (line) => output.push(line),
+    }
+  );
+  return { code, output: output.join("\n") };
+}
+
+test("check-shadow fails a snapshot path whose final entry is in entries.jsonl but not in the day document", async () => {
+  const h = harness({
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  const edit = h.deps.dispatchDocEdit;
+  h.deps.dispatchDocEdit = async (request) =>
+    request.markdown.includes(`\`${B}\` · close`) ? REFUSED : edit(request);
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(entries().some((e) => e.item === B && e.state === "final")).toBe(true);
+  const missing = await checkShadow(h);
+  expect(missing.output).toContain(`FAIL: ${B} has no shadow verdict by ${C12_UNTIL}`);
+  expect(missing.output).not.toContain(`FAIL: ${A}`);
+  expect(missing.code).toBe(1);
+
+  // The next wake puts the entry in the day document, and the check passes.
+  h.deps.dispatchDocEdit = edit;
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  const found = await checkShadow(h);
+  expect(found.output).toContain("check-shadow: PASS");
+  expect(found.output).toContain(`${B}: listed 2026-12-10T12:00:00.000Z, verdict close at`);
+  expect(found.code).toBe(0);
 });
 
 test("an ask verdict's question carries the marker line, and the ask is the records project's", async () => {
@@ -541,10 +754,14 @@ test("the report lists the latest wake, the verdicts and what the kind would ask
   expect(report).toContain("Do you renew the contract?");
 });
 
-test("an ask with no question is refused, never an ask of the marker line alone", async () => {
+test.each([
+  ["no question", ""],
+  ["a question that is only the marker line", `Owner proxy graph item: ${A}`],
+  ["the marker line with blank lines", `\n\nOwner proxy graph item: ${A}\n`],
+])("an ask with %s is refused, never an ask of the marker line alone", async (_name, question) => {
   const h = harness({
     answers: {
-      [A]: [() => ({ text: fenced({ ...ASK, act: { ...ASK.act, question: "" } }) })],
+      [A]: [() => ({ text: fenced({ ...ASK, act: { ...ASK.act, question } }) })],
       [B]: [() => ({ text: fenced(CLOSE) })],
     },
   });

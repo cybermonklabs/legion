@@ -92,31 +92,61 @@ export function issueText(text: string): string {
     : joined;
 }
 
-async function threadText(pointer: string, run: RunCtx): Promise<string> {
+interface ThreadRead {
+  text: string;
+  /** Why the read failed, or null. */
+  failure: string | null;
+  /** Older messages ctx left out under `--newest`. */
+  omitted: number;
+}
+
+async function threadText(pointer: string, run: RunCtx): Promise<ThreadRead> {
   const r = await run(
     ["--json", "resolve", "--thread", "--newest", String(THREAD_MESSAGES), pointer],
     {
       timeoutMs: CTX_READ_TIMEOUT_MS,
     }
   );
+  const failed = (why: string): ThreadRead => ({
+    text: `# ${pointer}\n\nerror: ${why}\n`,
+    failure: why,
+    omitted: 0,
+  });
   const data = !r.timedOut && r.code === 0 ? envelopeData(r.stdout, "resolve") : null;
   if (data === null) {
-    return `# ${pointer}\n\nerror: ctx resolve ${r.timedOut ? "ran past its limit" : `exited ${r.code}${ctxErrorText(r.stdout, r.stderr)}`}\n`;
+    return failed(
+      `ctx resolve ${r.timedOut ? "ran past its limit" : `exited ${r.code}${ctxErrorText(r.stdout, r.stderr)}`}`
+    );
   }
-  if (!Array.isArray(data.results) || data.results.length === 0)
-    return `# ${pointer}\n\nerror: ctx resolve printed no results\n`;
+  if (!Array.isArray(data.results) || data.results.length === 0) {
+    return failed("ctx resolve printed no results");
+  }
+  let failure: string | null = null;
+  let omitted = 0;
   const parts = data.results.map((result) => {
     const error = field(result, "error");
     const text = field(result, "text");
+    const left = field(result, "omitted_messages");
+    if (typeof left === "number") omitted += left;
     if (error !== null && error !== undefined) {
+      failure ??= typeof error === "string" ? error : JSON.stringify(error);
       return `error: ${typeof error === "string" ? error : JSON.stringify(error)}`;
     }
-    return typeof text === "string" ? text : "error: ctx resolve gave a result with no text";
+    if (typeof text !== "string") {
+      failure ??= "ctx resolve gave a result with no text";
+      return "error: ctx resolve gave a result with no text";
+    }
+    return text;
   });
   const whole = `# ${pointer}\n\n${parts.join("\n\n")}`;
-  return whole.length > THREAD_BYTES
-    ? `[cut: the thread ran to ${whole.length} characters; the newest ${THREAD_BYTES} are here]\n\n${whole.slice(-THREAD_BYTES)}`
-    : whole;
+  return {
+    text:
+      whole.length > THREAD_BYTES
+        ? `[cut: the thread ran to ${whole.length} characters; the newest ${THREAD_BYTES} are here]\n\n${whole.slice(-THREAD_BYTES)}`
+        : whole,
+    failure,
+    omitted,
+  };
 }
 
 /** What a packet holds of one GitHub issue or pull request. */
@@ -225,10 +255,17 @@ export async function buildPacket(
   );
 
   for (const [i, pointer] of pointers.entries()) {
-    const text = await threadText(pointer, deps.run);
-    if (text.startsWith("[cut:"))
-      cut.push(`thread-${i + 1}.md: only its newest ${THREAD_BYTES} characters`);
-    await writeFile(join(dir, `thread-${i + 1}.md`), text);
+    const name = `thread-${i + 1}.md`;
+    const read = await threadText(pointer, deps.run);
+    if (read.failure !== null) skipped.push(`${name} (${pointer}): ${read.failure}`);
+    if (read.omitted > 0) {
+      cut.push(
+        `${name}: only the newest ${THREAD_MESSAGES} messages; ${read.omitted} older left out`
+      );
+    }
+    if (read.text.startsWith("[cut:"))
+      cut.push(`${name}: only its newest ${THREAD_BYTES} characters`);
+    await writeFile(join(dir, name), read.text);
   }
 
   const keys = cap(
@@ -326,6 +363,11 @@ export async function buildPacket(
     );
   }
 
+  if (repos.size > MAX_ARCHITECTURES) {
+    cut.push(
+      `architecture files: ${repos.size} repositories named, the first ${MAX_ARCHITECTURES} read`
+    );
+  }
   for (const repo of [...repos].slice(0, MAX_ARCHITECTURES)) {
     const read = await deps.gh(`repos/${repo}/contents/ARCHITECTURE.md`);
     if (read.status === 404) continue;

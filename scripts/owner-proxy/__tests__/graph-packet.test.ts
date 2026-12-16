@@ -267,6 +267,8 @@ test("a GitHub answer that is not a JSON object is skipped, and a thread with no
       : d.run(args, options);
   const packet = await buildPacket(work(), { ...d, run }, root);
   expect(packet.skipped).toEqual([
+    "thread-1.md (github:acme/app#4): ctx resolve printed no results",
+    "thread-2.md (slack:C1/1700000000.000100): ctx resolve printed no results",
     "github acme/app#4: answered no JSON object",
     "ARCHITECTURE.md of acme/app: answered 200",
   ]);
@@ -469,15 +471,30 @@ test("a thread cut to its newest part is named in the packet's status, and the p
           JSON.stringify({
             version: 1,
             command: "resolve",
-            data: { results: [{ text: long, error: null }] },
+            data: { results: [{ text: long, error: null, omitted_messages: 12 }] },
           })
         )
       : base.run(args, options);
   const packet = await buildPacket(work({ entry_id: "cut-1" }), deps({ run }), root);
   expect(packet.cut).toContain("thread-1.md: only its newest 60000 characters");
+  expect(packet.cut).toContain("thread-1.md: only the newest 40 messages; 12 older left out");
   const status = JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"));
   expect(status.cut).toEqual(packet.cut);
   const text = await packetText(packet.dir);
   for (const name of readdirSync(packet.dir)) expect(text).toContain(`### ${name}`);
   expect(text.indexOf("### work-item.json")).toBeLessThan(text.indexOf("### record.md"));
+});
+
+test("a thread ctx could not resolve is named in skipped, not only in its file", async () => {
+  const base = deps();
+  const run: RunCtx = async (args, options) =>
+    args[1] === "resolve"
+      ? { code: 1, stdout: "", stderr: "source unreachable", timedOut: false }
+      : base.run(args, options);
+  const packet = await buildPacket(work({ entry_id: "fail-1" }), deps({ run }), root);
+  expect(packet.skipped.some((s) => s.startsWith("thread-1.md ("))).toBe(true);
+  expect(packet.skipped.find((s) => s.startsWith("thread-1.md ("))).toContain("source unreachable");
+  // Control: a thread that resolves is not skipped.
+  const fine = await buildPacket(work({ entry_id: "fine-1" }), deps(), root);
+  expect(fine.skipped.some((s) => s.startsWith("thread-"))).toBe(false);
 });

@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 // The graph_items kind in shadow: `bun graph-shadow.ts wake` reads the owner's graph, judges at
 // most two items with a judge that has no tools and reads only its packet, and appends what it
-// would do to its log; `report` prints the log, with the day's ctx agent cost per item the owner
-// acted on; `check-judge` prints the judge's effective settings, offered tools and advisor,
+// would do to its log and to the day's record document of the records project; `report` prints
+// the log, with the day's ctx agent cost per item the owner acted on and the entries the record
+// still lacks; `check-judge` prints the judge's effective settings, offered tools and advisor,
 // through the omp it is given. It reads Dispatch, GitHub, Cloud Monitoring and the graph with the
-// caller's own commands and credentials, and writes only under --state.
+// caller's own commands and credentials, and writes only under --state and to its own section of
+// the day's record document.
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -29,7 +31,10 @@ const xdgState = process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"
 const xdgConfig = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
 const state = flag(argv, "--state") ?? join(xdgState, "legion", "owner-proxy", "graph-items");
 if (flag(argv, "--state") === undefined) argv.push("--state", state);
-if ((argv[0] === "wake" || argv[0] === "report") && flag(argv, "--config") === undefined) {
+if (
+  ["wake", "report", "check-judge"].includes(argv[0] ?? "") &&
+  flag(argv, "--config") === undefined
+) {
   argv.push("--config", join(xdgConfig, "legion", "owner-proxy.yaml"));
 }
 const modelFlag = flag(argv, "--model");
@@ -113,6 +118,36 @@ const code = await main(argv, {
       ["dispatch", "search", "--query", query, ...(project === null ? [] : ["--project", project])],
       CTX_READ_TIMEOUT_MS
     ),
+  dispatchArtifact: (project, name, content) =>
+    captureText(
+      ["dispatch", "artifact", "--project", project, "--name", name, "--content", content],
+      CTX_READ_TIMEOUT_MS
+    ),
+  dispatchDocEdit: async ({ project, slug, after, markdown, token }) => {
+    // An entry can be longer than one command-line argument may be, so its insert goes on stdin.
+    const r = await captureCommand(
+      [
+        "dispatch",
+        "doc-edit",
+        "--project",
+        project,
+        "--artifact",
+        slug,
+        "--ops-json-file",
+        "-",
+        "--precondition-json",
+        JSON.stringify({ document: token }),
+      ],
+      {
+        timeoutMs: CTX_READ_TIMEOUT_MS,
+        stdin: JSON.stringify([{ op: "insert", after, markdown }]),
+      }
+    );
+    if (r.timedOut) {
+      return { ok: false, text: `dispatch doc-edit ran past ${CTX_READ_TIMEOUT_MS / 1000} s` };
+    }
+    return { ok: r.code === 0, text: r.code === 0 ? r.stdout : (r.stderr || r.stdout).trim() };
+  },
   gh: async (path) => {
     const r = await captureCommand(["gh", "api", "--include", path], {
       timeoutMs: CTX_READ_TIMEOUT_MS,

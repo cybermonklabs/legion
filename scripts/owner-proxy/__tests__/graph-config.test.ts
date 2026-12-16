@@ -103,6 +103,24 @@ test.each([
     "projects.ACME.kinds.graph_items: graph_items takes its mode from kinds.graph_items only",
   ],
   [{ records: "ACME", kinds: { graph_items: "off" } }, "records must be dispatch://<KEY>"],
+  [
+    {
+      owner: { github: "ada" },
+      kinds: { graph_items: "shadow" },
+      graph: GRAPH,
+      due: { graph_item: "24h" },
+    },
+    "owner.email is required when kinds.graph_items is shadow",
+  ],
+  [
+    {
+      owner: { email: "ada@example.org" },
+      kinds: { graph_items: "decide" },
+      graph: GRAPH,
+      due: { graph_item: "24h" },
+    },
+    "owner.github is required when kinds.graph_items is decide",
+  ],
 ])("refuses %j", (extra, message) => {
   expect(() => graphConfigOf(base(extra), parseDuration)).toThrow(new GraphConfigError(message));
 });

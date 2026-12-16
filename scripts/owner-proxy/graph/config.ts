@@ -86,6 +86,13 @@ export function graphConfigOf(
   };
   if (mode === "off") return config;
 
+  // The kind matches asks to the owner by email and review requests by login.
+  if (config.ownerEmail.trim() === "") {
+    throw new GraphConfigError(`owner.email is required when kinds.graph_items is ${mode}`);
+  }
+  if (config.ownerGithub.trim() === "") {
+    throw new GraphConfigError(`owner.github is required when kinds.graph_items is ${mode}`);
+  }
   const graph = raw.graph;
   const person = stringField(graph, "person").trim();
   if (person === "") {

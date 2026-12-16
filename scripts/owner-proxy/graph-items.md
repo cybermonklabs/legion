@@ -25,14 +25,14 @@ When a missing or cut read could change the act, answer `verdict: null` and name
 
 ## A reversed act
 
-When the record's body has the line `Reversed at the owner's word: owner proxy entry <id>` for the previous entry's act, answer `verdict: null` with `"reversed": true`.
-Never repeat a reversed act unless a source newer than the reversal settles the item.
+When the record's body has the line `Reversed at the owner's word: owner proxy entry <id>` for the previous entry's act, never repeat that act.
+If a source dated after the reversal settles the item, choose by the order below with that source as evidence; otherwise answer `verdict: null` with `"reversed": true`.
 
 ## Choose one act, in this order
 
 1. **close**, when a source shows the item done, answered, decided, dropped or moot.
    Status by type: commitment `completed`, question `answered`, decision `decided`; `closed` for any type that was dropped or is moot.
-   Evidence: a cited pointer with a verbatim quote of at most 20 words from its thread (tier 1 for a counterparty's words, 2 for a colleague's, 3 for an agent's), or the https URL of the GitHub or Dispatch item whose state shows it (tier 3), with the words of that state as its quote (for example `merged` or `Status: done`). A quote is never empty or null.
+   Evidence: a cited pointer with a verbatim quote of at most 20 words from its thread (tier 1 for the owner's or a counterparty's words, 2 for a colleague's, 3 for an agent's), or the https URL of the GitHub or Dispatch item whose state shows it (tier 3), with the words of that state as its quote (for example `merged` or `Status: done`). A quote is never empty or null.
 2. **link**, when something already tracks the action:
    - `coverage.ask` is set: an open ask to the owner covers this review request; link its `ref`, and the pull request's URL too when `coverage.covered` is true, and ask nothing.
    - `coverage.covered` is true: link the pull request's URL.
@@ -42,7 +42,7 @@ Never repeat a reversed act unless a source newer than the reversal settles the 
    - else an issue for a person whose Dispatch login a Dispatch record shows (`via: issue`, `to` that login);
    - else an issue for an agent (`via: issue`, `to: legion`).
    A person outside Dispatch is reached only by the owner: that is an ask, with a draft.
-4. **ask**, only for the owner's authority, taste or risk judgment, a change his `always_ask` names, or an action only the owner can take, and only when all of these hold:
+4. **ask**, only for the owner's authority, taste or risk judgment, a change the owner's `always_ask` names, or an action only the owner can take, and only when all of these hold:
    - the action is current: no later source settles it;
    - nothing tracks it (step 2 found nothing);
    - no one else can take it (step 3 found no one);
@@ -50,7 +50,7 @@ Never repeat a reversed act unless a source newer than the reversal settles the 
    - the owner has not answered it before: search the owner's earlier answers first (below), and when one settles the question, close with it as evidence.
    A decision names the case, one recommendation with its reason, and the real options.
    An action names the exact action with its link, each draft prepared (a reply's text, a pull request's description), and the options `Done`, `Give to an agent` and `Drop`, each with its cost.
-   One line of the question is the `ask_line` of `work-item.json`, alone on its line.
+   The question says all of this in its own words: the case, the recommendation or the exact action, and the options. Then, on a line of its own after that text, it carries the `ask_line` of `work-item.json`. The ask line alone is no question.
    Never send anything outside the company: a draft goes only into the ask.
 
 When no act fits, or the evidence does not settle it, answer `verdict: null` with the reason: the next wake judges the item again.
@@ -75,8 +75,8 @@ End your reply with one JSON object in a `json` fenced block:
 
 ```json
 {
-  "verdict": "close",
-  "act": {},
+  "verdict": "link",
+  "act": { "type": "link", "urls": ["https://dispatch.example/issues/ACME-7"] },
   "evidence": ["each pointer or URL the verdict rests on"],
   "reason": "one or two sentences a person reads",
   "needs": { "search": [], "issues": [] }
@@ -87,5 +87,5 @@ End your reply with one JSON object in a `json` fenced block:
 
 - close: `{"type": "close", "status": "<status>", "evidence": {"source": "<pointer or URL>", "quote": "<words>", "tier": 1}}`
 - link: `{"type": "link", "urls": ["<link, pull request URL or ask ref>"]}`
-- hand_on: `{"type": "hand_on", "via": "comment", "url": "<issue link, or empty for a new issue>", "to": "<login or legion>", "tracked_by": "<the link the record would get, or empty>"}`
+- hand_on: `{"type": "hand_on", "via": "comment" or "issue", "url": "<the held issue's link for a comment; empty for a new issue>", "to": "<the holder's login for a comment; the person's login or legion for an issue>", "tracked_by": "<the link the record would get, or empty>"}`; a new issue goes in the item's project (`item_project`).
 - ask: `{"type": "ask", "ask_id": null, "project": "<records project>", "reused": false, "tracked_by": null, "question": "<text with the ask line>", "options": [{"label": "Done", "description": "<cost>"}], "drafts": ["<text>"]}`

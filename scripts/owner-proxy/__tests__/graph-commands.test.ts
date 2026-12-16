@@ -48,3 +48,9 @@ test("a hanging read command times out even while a descendant holds its pipes o
   expect(result).toMatchObject({ code: null, timedOut: true, stdout: "partial output\n" });
   expect(Date.now() - started).toBeLessThan(1_000);
 });
+
+test("a command that is not installed is a failed read, never a crash", async () => {
+  const result = await captureCommand([join(dir, "no-such-command")], { timeoutMs: 5_000 });
+  expect(result).toMatchObject({ code: 127, timedOut: false });
+  expect(result.stderr).toContain("could not start");
+});

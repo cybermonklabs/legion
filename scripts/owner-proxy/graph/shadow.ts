@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { graphAskLine } from "./ask-marker.ts";
+import { shadowAskAct } from "./ask-marker.ts";
 import {
   type GraphConfig,
   GraphConfigError,
@@ -35,6 +35,13 @@ import {
   packetText,
 } from "./packet.ts";
 import {
+  appendRecordEntry,
+  missingFromRecord,
+  type RecordDeps,
+  recordDay,
+  recordName,
+} from "./record-doc.ts";
+import {
   type DispatchGet,
   type GraphPrevious,
   getOk,
@@ -46,9 +53,9 @@ import {
 /**
  * The graph_items kind in shadow, as a program of its own: each wake reads the graph, lists the
  * items to judge, judges each with a judge that has no tools and reads only the packet in its
- * message, and appends what it would do to its own log. It makes no ask, comment, issue or graph
- * write: its dependencies hold no writer, and an answer whose stream shows a tool, an offered tool
- * or an advisor is not used.
+ * message, and appends what it would do to its own log and to its own section of the day's record
+ * document of the records project. It makes no ask, comment, issue or graph write: its only writer
+ * is that append, and an answer whose stream shows a tool, an offered tool or an advisor is not used.
  */
 export interface ShadowDeps {
   readConfig: (path: string) => Promise<Record<string, unknown>>;
@@ -57,6 +64,10 @@ export interface ShadowDeps {
   dispatchRead: DispatchRead;
   /** `dispatch search`, in one project when `project` is set. */
   dispatchSearch: (query: string, project: string | null) => Promise<{ ok: boolean; text: string }>;
+  /** Makes the day's record document when the records project holds none. */
+  dispatchArtifact: RecordDeps["dispatchArtifact"];
+  /** Inserts one entry into the day's record document. */
+  dispatchDocEdit: RecordDeps["dispatchDocEdit"];
   gh: GhGet;
   /** Cloud Monitoring's time series, which the report's cost line reads. */
   metrics: MetricsGet;
@@ -215,11 +226,6 @@ function reviewModeOf(raw: Record<string, unknown>, project: string | null): Mod
   return mode;
 }
 
-function withMarker(question: string, item: string): string {
-  const line = graphAskLine(item);
-  return question.split(/\r?\n/).includes(line) ? question : `${question.trimEnd()}\n\n${line}`;
-}
-
 function promptOf(reference: string, packet: string, round: 1 | 2, now: Date): string {
   const roundLine =
     round === 1
@@ -261,7 +267,48 @@ function searchesOf(value: unknown): Search[] | null {
   return searches;
 }
 
+/** Appends an entry to its day's record document; one it cannot add waits for the next wake. */
+async function recordEntry(deps: ShadowDeps, project: string, entry: GraphEntry): Promise<boolean> {
+  const appended = await appendRecordEntry(deps, project, entry);
+  if (!appended.ok) {
+    deps.out(
+      `graph_items: entry ${entry.id} (${entry.state}) is not yet in ${recordName(recordDay(entry.at))} of project ${project}: ${appended.reason}`
+    );
+  }
+  return appended.ok;
+}
+
+/**
+ * Adds to the record documents of the last two UTC days each entry of the log that they lack: one
+ * whose sends failed, or that another writer's racing create dropped.
+ */
+async function reconcileRecord(
+  deps: ShadowDeps,
+  project: string,
+  entries: readonly GraphEntry[]
+): Promise<void> {
+  const now = deps.now().getTime();
+  for (const day of [now - DAY_MS, now].map((ms) => recordDay(new Date(ms).toISOString()))) {
+    const ofDay = entries.filter((e) => recordDay(e.at) === day);
+    if (ofDay.length === 0) continue;
+    let missing: GraphEntry[];
+    try {
+      missing = await missingFromRecord(deps.dispatchGet, project, ofDay);
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error;
+      deps.out(`graph_items record ${day}: ${error.message}`);
+      continue;
+    }
+    let added = 0;
+    for (const entry of missing) if (await recordEntry(deps, project, entry)) added += 1;
+    if (added > 0) deps.out(`graph_items record ${day}: added ${added} entries it lacked`);
+  }
+}
+
 class Wake {
+  /** The runner's appends go one at a time, so its own two judges never race for a version. */
+  private recorded: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly deps: ShadowDeps,
     private readonly state: string,
@@ -276,6 +323,11 @@ class Wake {
       `${JSON.stringify(parseGraphEntry(entry))}\n`
     );
     this.deps.out(renderGraphEntry(entry).split("\n")[0] as string);
+    const recorded = this.recorded.then(() =>
+      recordEntry(this.deps, this.config.recordsProject, entry)
+    );
+    this.recorded = recorded.catch(() => undefined);
+    await recorded;
   }
 
   private entry(work: GraphWorkItem, over: Partial<GraphEntry>): GraphEntry {
@@ -426,22 +478,10 @@ class Wake {
       }
       if (verdict === null)
         return retry(stringField(answer, "reason") || "the judge chose no act", session);
-      let act = answer.act;
-      if (verdict === "ask") {
-        const question = field(act, "question");
-        act = {
-          ...(asObject(act) ?? {}),
-          ask_id: null,
-          project: this.config.recordsProject,
-          reused: false,
-          tracked_by: null,
-          // The marker alone is no question: an empty one stays empty for the entry to refuse.
-          question:
-            typeof question === "string" && question.trim() !== ""
-              ? withMarker(question, work.item)
-              : question,
-        };
-      }
+      const act =
+        verdict === "ask"
+          ? shadowAskAct(answer.act, work.item, this.config.recordsProject)
+          : answer.act;
       let entry: GraphEntry;
       try {
         entry = parseGraphEntry({
@@ -524,6 +564,7 @@ async function judgeWake(
   const { orgs, teams } = settings;
   const entries = await readStateEntries(state);
   const at = deps.now().toISOString();
+  await reconcileRecord(deps, config.recordsProject, entries);
   const unreadable = async (reason: string): Promise<number> => {
     const record: WakeRecord = { at, source: "graph_items", ok: false, reason };
     await appendFile(join(state, "wakes.jsonl"), `${JSON.stringify(record)}\n`);
@@ -662,7 +703,8 @@ function pathsOpenOn(wakes: readonly WakeRecord[], day: string): string[] {
 
 /**
  * The cost line of `day`: the day's ctx agent cost over the records whose history shows an
- * outcome that day, the records read from the state's wakes rather than a daily record.
+ * outcome that day, the records read from the state's wakes rather than a daily record. An outcome
+ * with no date that day goes with them, so the line says when its count is a floor.
  */
 async function costOf(
   configPath: string | undefined,
@@ -690,9 +732,41 @@ async function costOf(
       day,
       until,
       githubHistory(config.repository, deps.gh),
-      async (path, versions) => (await outcomeEvents(path, versions, who, facts)).events
+      (path, versions) => outcomeEvents(path, versions, who, facts)
     );
   });
+}
+
+const RECORD_LINE = "graph_items entries not yet in the record:";
+
+/**
+ * How many entries of the log made on `day` or later their day's record document lacks. The next
+ * wake adds those of the last two UTC days; one older than that is the audit's failure.
+ */
+async function recordLine(
+  configPath: string | undefined,
+  day: string,
+  entries: readonly GraphEntry[],
+  deps: ShadowDeps
+): Promise<string> {
+  if (configPath === undefined) {
+    return `${RECORD_LINE} UNKNOWN (no --config, so the records project is not known)`;
+  }
+  let project: string;
+  try {
+    project = graphConfigOf(await deps.readConfig(configPath), parseDuration).recordsProject;
+  } catch (error) {
+    const refused = error instanceof GraphConfigError ? "the config is refused: " : "";
+    return `${RECORD_LINE} UNKNOWN (${refused}${error instanceof Error ? error.message : String(error)})`;
+  }
+  if (project === "") return `${RECORD_LINE} UNKNOWN (the config names no records project)`;
+  try {
+    const since = entries.filter((e) => recordDay(e.at) >= day);
+    return `${RECORD_LINE} ${(await missingFromRecord(deps.dispatchGet, project, since)).length}`;
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error;
+    return `${RECORD_LINE} UNKNOWN (${error.message})`;
+  }
 }
 
 async function report(
@@ -744,7 +818,13 @@ async function report(
     cost += spent;
     // A run that failed before any model call offered nothing and answered nothing: it is a
     // failed run, not a judge whose tools are unknown.
-    if (failure !== null && declared === null && called.length === 0 && advised === 0) {
+    if (
+      failure !== null &&
+      declared === null &&
+      called.length === 0 &&
+      advised === 0 &&
+      answered.length === 0
+    ) {
       failedEarly += 1;
       continue;
     }
@@ -756,6 +836,7 @@ async function report(
     for (const model of answered) models.add(model);
   }
   const costText = await costOf(configPath, day, wakes, deps);
+  const recordText = await recordLine(configPath, day, entries, deps);
 
   const finals = [...latest.values()].filter((e) => e.state === "final");
   const retries = [...latest.values()].filter((e) => e.state === "retry");
@@ -777,6 +858,7 @@ async function report(
     `Judge runs ${runs}: tool calls ${tools.length}, tools offered ${offered.length}, advisor events ${advisor}; failed before a model call ${failedEarly}`,
     `Judge cost: $${cost.toFixed(2)} over ${runs} judge runs${costFloor(unpriced, advisor)}`,
     costText,
+    recordText,
     `Judge models: ${[...models].sort().join(", ") || "none"}`,
     isolated
       ? "Writes: none. In shadow the kind makes no ask, comment, issue or graph write, and no judge had a tool."
