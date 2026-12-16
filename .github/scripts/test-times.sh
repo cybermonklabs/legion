@@ -32,28 +32,34 @@ notice() { echo "::notice::test times: $*" >&2; }
 # summary <run> <dir>: run <run>'s summary into <dir>/test-times.json. Returns 1, saying why on
 # stderr, where it kept no selection or not every leg's test times, or one cannot be read.
 summary() {
-  local run=$1 dir=$2 download legs kept
+  local run=$1 dir=$2 download legs kept status=1
   download=$(mktemp -d)
-  if ! gh run download "$run" -R "$repo" -n ci-targets -p 'test-times-*' -D "$download" > /dev/null 2>&1; then
-    echo "run $run kept no selection" >&2
-    return 1
-  fi
-  if ! legs=$(jq -er '.legs | [.[] | length] | add | numbers' "$download/ci-targets/selection.json" 2> /dev/null) ||
-    [ ! -f "$download/ci-targets/test-times-read.json" ]; then
-    echo "run $run kept no selection with the times it read" >&2
-    return 1
-  fi
-  kept=$(find "$download" -mindepth 1 -maxdepth 1 -type d -name 'test-times-test-*' | wc -l)
-  if [ "$kept" -ne "$legs" ]; then
-    echo "run $run kept $kept of its $legs legs' test times" >&2
-    return 1
-  fi
-  if ! jq -s 'if all(.[]; (.targets | type) == "object") then {targets: (map(.targets) | add)} else error("no targets") end' \
-    "$download/ci-targets/test-times-read.json" "$download"/test-times-test-*/test-times.json \
-    > "$dir/test-times.json" 2> /dev/null; then
-    echo "run $run kept test times that are no table" >&2
-    return 1
-  fi
+  while :; do
+    if ! gh run download "$run" -R "$repo" -n ci-targets -p 'test-times-*' -D "$download" > /dev/null 2>&1; then
+      echo "run $run kept no selection" >&2
+      break
+    fi
+    if ! legs=$(jq -er '.legs | [.[] | length] | add | numbers' "$download/ci-targets/selection.json" 2> /dev/null) ||
+      [ ! -f "$download/ci-targets/test-times-read.json" ]; then
+      echo "run $run kept no selection with the times it read" >&2
+      break
+    fi
+    kept=$(find "$download" -mindepth 1 -maxdepth 1 -type d -name 'test-times-test-*' | wc -l)
+    if [ "$kept" -ne "$legs" ]; then
+      echo "run $run kept $kept of its $legs legs' test times" >&2
+      break
+    fi
+    if ! jq -s 'if all(.[]; (.targets | type) == "object") then {targets: (map(.targets) | add)} else error("no targets") end' \
+      "$download/ci-targets/test-times-read.json" "$download"/test-times-test-*/test-times.json \
+      > "$dir/test-times.json" 2> /dev/null; then
+      echo "run $run kept test times that are no table" >&2
+      break
+    fi
+    status=0
+    break
+  done
+  rm -rf "$download"
+  return "$status"
 }
 
 fetch() {
@@ -61,11 +67,12 @@ fetch() {
   repo=${GITHUB_REPOSITORY:?}
   mkdir -p "$dir"
   why=$(mktemp)
-  # The newest completed merge groups' and scheduled runs' of main, newest first: a merge group's
-  # run is of GitHub's queue alone, and a scheduled run of the default branch alone.
+  # The newest completed merge groups' and scheduled runs' of main, newest first: GitHub starts a
+  # merge_group run of its own queue alone, and a scheduled run of the default branch alone, so
+  # neither event can be a fork's.
   if ! runs=$(for event in merge_group schedule; do
     gh api "repos/$repo/actions/workflows/ci.yaml/runs?event=$event&status=completed&per_page=$CANDIDATES" \
-      --jq ".workflow_runs[] | select(.head_repository.full_name == \"$repo\") | .id" || exit 1
+      --jq '.workflow_runs[].id' || exit 1
   done | sort -rn); then
     notice "the runs of ci.yaml could not be listed; each selected test runs at its estimate"
     return 0
@@ -82,21 +89,28 @@ fetch() {
 }
 
 leg() {
-  local verdict=$1 out=$2
+  local verdict=$1 out=$2 empty=${3:-} why=
   mkdir -p "$out"
-  if [ ! -f "$verdict" ] ||
-    ! jq '{targets: ([.targets[] | select(.outcome == "PASS" and .executed_seconds > 0)
-      | {key: .label, value: {uncached_seconds: ((.executed_seconds * 10 | round) / 10)}}] | from_entries)}' \
-      "$verdict" > "$out/test-times.json" 2> /dev/null; then
-    echo '{"targets": {}}' > "$out/test-times.json"
+  if [ ! -f "$verdict" ]; then
+    why="there is no verdict at $verdict"
+  elif ! jq '{targets: ([.targets[] | select(.outcome == "PASS" and .executed_seconds > 0)
+    | {key: .label, value: {uncached_seconds: ((.executed_seconds * 10 | round) / 10)}}] | from_entries)}' \
+    "$verdict" > "$out/test-times.json" 2> /dev/null; then
+    why="the verdict at $verdict is no judgment this reads"
   fi
+  [ -z "$why" ] && return 0
+  echo '{"targets": {}}' > "$out/test-times.json"
+  # A validated empty part has no verdict and owes no times; any other leg that keeps none has
+  # lost its measurements, and the run's summary would freeze the rows it read.
+  [ "$empty" = --empty-part ] ||
+    echo "::warning::test times: $why, so this leg keeps none of the times its tests ran" >&2
 }
 
 case "${1:-}:$#" in
   fetch:2) fetch "$2" ;;
-  leg:3) leg "$2" "$3" ;;
+  leg:3 | leg:4) leg "$2" "$3" "${4:-}" ;;
   *)
-    echo "usage: test-times.sh fetch <dir> | leg <verdict.json> <out-dir>" >&2
+    echo "usage: test-times.sh fetch <dir> | leg <verdict.json> <out-dir> [--empty-part]" >&2
     exit 2
     ;;
 esac

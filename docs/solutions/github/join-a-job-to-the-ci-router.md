@@ -70,18 +70,14 @@ CI by being a Bazel test target, and by nothing else.
    passed tests ran; the first such run that executes a new test gives it its row. No pull request
    writes timing data.
 
-## Listing the tests a pull request leaves out for their time
+## Listing the tests above the ten-minute bar
 
-The tests the newest test times measure above 600 s uncached, less those tagged
-`merge-group-excluded`, which stay on the pull request whatever their time
-([slow tests and placements](../../../.github/ci-notes/ci-job-targets.md#slow-tests-and-placements)):
+No route leaves a test out for its time ([placements](../../../.github/ci-notes/ci-job-targets.md#placements)),
+so a test above the bar is one to shard or split:
 
     dir=$(mktemp -d)
     GITHUB_REPOSITORY=cybermonklabs/legion GH_TOKEN=$(gh auth token) .github/scripts/test-times.sh fetch "$dir"
-    bazel query 'attr(tags, "\bmerge-group-excluded\b", tests(//...))' > "$dir/excluded.txt"
-    jq -r --rawfile excluded "$dir/excluded.txt" '($excluded | split("\n")) as $x
-      | .targets | to_entries[] | select(.value.uncached_seconds > 600) | .key
-      | select(. as $label | $x | index($label) | not)' "$dir/test-times.json"
+    jq -r '.targets | to_entries[] | select(.value.uncached_seconds > 600) | "\(.key) \(.value.uncached_seconds) s"' "$dir/test-times.json"
 
 ## What a test does not need
 

@@ -903,6 +903,15 @@ judge() {
   done <<< "$reasons"
 }
 
+# keep_times: the leg's test times, which the next selection reads with the other legs' (the
+# artifact test-times-<job>-<leg>; .github/scripts/test-times.sh). A validated empty part keeps an
+# empty summary, so a merge group's run stays complete.
+keep_times() {
+  local part_empty=()
+  [ -f "$legdir/empty-part" ] && part_empty=(--empty-part)
+  bash "$script_dir/test-times.sh" leg "$legdir/ordinary/verdict.json" "$RUNNER_TEMP/test-times-leg" "${part_empty[@]}"
+}
+
 cmd_verdict() {
   if [ "${#labels[@]}" -eq 0 ]; then
     local recorded=
@@ -911,10 +920,12 @@ cmd_verdict() {
     fi
     [ "$recorded" = "$manifest_sha" ] ||
       fail "an empty part with no record of its validation: $legdir/empty-part holds \"$recorded\", not selection.json's SHA-256 $manifest_sha"
+    keep_times
     echo "ci-leg: $job leg $leg: PASS, a validated empty part (selection.json $manifest_sha)"
     return 0
   fi
   judge ordinary "$part"
+  keep_times
   if [ -d "$legdir/daily" ] || { [ "${GITHUB_EVENT_NAME:-}" = schedule ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; }; then
     if [ -f "$legdir/daily/empty" ]; then
       echo "ci-leg: $job leg $leg: no daily comparison owed ($legdir/daily/empty)"

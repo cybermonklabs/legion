@@ -7,8 +7,8 @@
 # the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
 # .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
 # native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
-# exactly one class population; pull_request leaves out the tests the test times measure above
-# 600 s and merge-group-placement, which every other route keeps; merge-group, train and manual
+# exactly one class population; pull_request leaves out merge-group-placement alone, whatever the
+# test times measure, and every other route keeps it; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
 # fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
@@ -176,8 +176,9 @@ SHA = "2222222222222222222222222222222222222222"
 # Test times that measure the two long tests at 900 s, and nothing else: every route runs them.
 LONG_TIMES = {"targets": {"//a:slow_test": {"uncached_seconds": 900}, "//x:x86_slow_test": {"uncached_seconds": 900}},
               "limits": {}}
-# targets.py's PAIR_MINUTES: each family's fixed leg limit on the scheduled run of main.
+# targets.py's PAIR_MINUTES and ORDINARY_MINUTES: each family's fixed leg limit.
 PAIR = {"test-arm64": 180, "test-x86_64": 145, "test-browser": 160}
+ORDINARY = {"test-arm64": 60, "test-x86_64": 60, "test-browser": 90}
 
 
 def git(*args, cwd):
@@ -914,57 +915,53 @@ class Legs(unittest.TestCase):
                         # No e2e data in its graph: the contracts bundle's fact stays false.
                         self.assertFalse(entry["playwright"])
 
-    def expected_minutes(self, leg, setup=15, deadline_seconds=0):
-        """The limit targets.py gives a leg off the scheduled run of main: its setup, twice its
-        estimated work and 15 minutes for its builds, or its longest deadline plus setup where that
-        is longer."""
-        work = setup + math.ceil(2 * leg["predicted_test_seconds"] / 60) + 15
-        return max(work, math.ceil(deadline_seconds / 60) + setup if deadline_seconds else 0)
+    def expected_minutes(self, job, pair=False, deadline_seconds=0):
+        """The limit targets.py gives a leg: its family's constant, or its longest declared
+        deadline plus the setup where that is longer. No measurement enters it."""
+        return max(PAIR[job] if pair else ORDINARY[job],
+                   math.ceil(deadline_seconds / 60) + 15 if deadline_seconds else 0)
 
     def test_time_limits(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)
-        # Off the scheduled run each leg's comes from its own estimated work, far under 360.
         timeouts = graph.timeouts()
         self.assertEqual(set(timeouts), {f"{job}-{n}" for job, numbers in graph.leg_numbers().items() for n in numbers})
         for job, legs in graph.selection()["legs"].items():
             for n, leg in legs.items():
                 deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
-                self.assertEqual(timeouts[f"{job}-{n}"], self.expected_minutes(leg, deadline_seconds=deadline), f"{job}-{n}")
+                self.assertEqual(timeouts[f"{job}-{n}"], self.expected_minutes(job, deadline_seconds=deadline), f"{job}-{n}")
                 self.assertLess(timeouts[f"{job}-{n}"], 360, f"{job}-{n}")
-        # Limits in the test times change none: no run's times set a limit.
-        table = Partition().table(**{"//a:api_test": {"uncached_seconds": 700}})
-        limited = Graph(table=table)
-        self.assertEqual(limited.select("full", event="pull_request").returncode, 0, limited.stderr)
-        for job, legs in limited.selection()["legs"].items():
-            for n, leg in legs.items():
-                deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
-                self.assertEqual(limited.timeouts()[f"{job}-{n}"], self.expected_minutes(leg, deadline_seconds=deadline),
-                                 f"{job}-{n}")
+        # A measurement changes no limit: the same legs under a 700 s row and under a 3,600 s one.
+        for seconds in (700, 3600):
+            table = Partition().table(**{"//a:api_test": {"uncached_seconds": seconds}})
+            measured = Graph(table=table)
+            self.assertEqual(measured.select("full", event="pull_request").returncode, 0, measured.stderr)
+            for job, legs in measured.selection()["legs"].items():
+                for n, leg in legs.items():
+                    deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
+                    self.assertEqual(measured.timeouts()[f"{job}-{n}"],
+                                     self.expected_minutes(job, deadline_seconds=deadline), f"{job}-{n} at {seconds} s")
         # The scheduled run of main takes each family's fixed pair limit, or a longer deadline's.
-        pair = Graph(table=table)
+        pair = Graph(table=Partition().table(**{"//a:api_test": {"uncached_seconds": 700}}))
         self.assertEqual(pair.select("full", event="schedule", ref="refs/heads/main").returncode, 0, pair.stderr)
         for job, legs in pair.selection()["legs"].items():
             for n, leg in legs.items():
                 deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
-                self.assertEqual(pair.timeouts()[f"{job}-{n}"], max(PAIR[job], math.ceil(deadline / 60) + 15), f"{job}-{n}")
+                self.assertEqual(pair.timeouts()[f"{job}-{n}"],
+                                 self.expected_minutes(job, pair=True, deadline_seconds=deadline), f"{job}-{n}")
 
     def test_a_stalled_leg_is_cut_at_its_limit(self):
-        # A leg of 600 s of estimated work, its class's setup of 15 minutes: 15 + 20 + 15 = 50
-        # minutes, the timeout-minutes its job reads (ci_route_test), after which GitHub cancels it
-        # and ci-ok fails the run. A leg that hangs is cut at 50 minutes, not after 360.
+        # Its family's constant is the timeout-minutes its job reads (ci_route_test), after which
+        # GitHub cancels the leg and ci-ok fails the run. A leg that hangs is cut there, not after
+        # 360 minutes, whatever its tests measure and whether or not any times were read.
         table = Partition().table(**{label: {"uncached_seconds": 600 if label == "//x:x86_test" else 1}
                                      for label in X86 + IMAGE})
-        graph = Graph(table=table)
-        self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)
-        legs = graph.selection()["legs"]["test-x86_64"]
-        n, leg = next((n, leg) for n, leg in legs.items() if "//x:x86_test" in leg["labels"])
-        self.assertGreaterEqual(leg["predicted_test_seconds"], 600)
-        limit = graph.timeouts()[f"test-x86_64-{n}"]
-        self.assertEqual(limit, self.expected_minutes(leg))
-        self.assertLessEqual(limit, 15 + math.ceil(2 * leg["predicted_test_seconds"] / 60) + 15)
-        # A leg still running at that limit is over it: its run of 60 minutes would be cut.
-        self.assertLess(limit, 60)
+        for name, graph in (("measured", Graph(table=table)), ("no times", Graph())):
+            with self.subTest(name=name):
+                self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)
+                legs = graph.selection()["legs"]["test-x86_64"]
+                n, _ = next((n, leg) for n, leg in legs.items() if "//x:x86_test" in leg["labels"])
+                self.assertEqual(graph.timeouts()[f"test-x86_64-{n}"], ORDINARY["test-x86_64"])
 
     def test_manifest(self):
         graph = Graph()
@@ -1277,6 +1274,28 @@ class TestTimes(unittest.TestCase):
                 self.assertIn("each selected test runs at its estimate", graph.stderr)
                 self.assertNotIn("::error::", graph.stderr)
                 self.assertIsNone(graph.selection()["times_run"])
+
+    def test_a_row_that_is_no_measurement_is_dropped_and_refuses_nothing(self):
+        # A merge group runs its own pull request's scripts, so a row's shape is not this run's to
+        # trust: every shape below reached `measured()` before and crashed the whole selection.
+        rows = ('"//a:arm_test": 5, "//a:arm2_test": "x", "//a:api_test": [1], "//b:wrapped_test": true, '
+                '"//a:slow_test": NaN, "//.github/scripts:disk_watch_test": 1e308, '
+                '"//x:x86_test": {"uncached_seconds": "x"}, "//x:x86_slow_test": {"uncached_seconds": -1}, '
+                '"//x:smoke_name_test": {"uncached_seconds": Infinity}, "//a:kept_test": {"uncached_seconds": 12.5}')
+        graph = Graph()
+        (graph.times / "test-times.json").write_text("{\"targets\": {" + rows + "}}")
+        (graph.times / "run").write_text("49999999999\n")
+        selected = self.pr_selected(graph)
+        self.assertNotIn("::error::", graph.stderr)
+        # Every test still runs, and the run is packed by the one row that is a measurement.
+        for label in ("//a:arm_test", "//a:arm2_test", "//a:api_test", "//b:wrapped_test", "//a:slow_test",
+                      "//.github/scripts:disk_watch_test", "//x:x86_test", "//x:x86_slow_test", "//x:smoke_name_test"):
+            self.assertIn(label, selected, label)
+        self.assertIn("9 row(s) of", graph.stderr)
+        self.assertIn("hold no measurement this reads and are dropped", graph.stderr)
+        self.assertEqual(graph.selection()["times_run"], "49999999999")
+        self.assertEqual(json.loads((graph.out / "test-times-read.json").read_text()),
+                         {"targets": {"//a:kept_test": {"uncached_seconds": 12.5}}})
 
     def test_the_manifest_records_the_run_of_the_test_times_and_keeps_the_rows_read(self):
         graph = Graph(table=LONG_TIMES)

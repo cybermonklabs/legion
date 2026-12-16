@@ -683,13 +683,11 @@ jobs:
         if: always()
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
       # why: .github/ci-notes/ci-job-targets.md#test-times
-      - &times
-        name: Keep the times this leg's tests ran
-        if: always() && (github.event_name == 'merge_group' || github.event_name == 'schedule')
-        run: .github/scripts/test-times.sh leg "$RUNNER_TEMP/leg/ordinary/verdict.json" "$RUNNER_TEMP/test-times-leg"
       - &times-upload
         name: Upload the times this leg's tests ran
         if: always() && (github.event_name == 'merge_group' || github.event_name == 'schedule')
+        continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: test-times-${{ github.job }}-${{ matrix.leg }}
@@ -923,7 +921,6 @@ jobs:
       - *daily
       - *upload
       - *verdict
-      - *times
       - *times-upload
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
@@ -968,7 +965,6 @@ jobs:
       - *daily
       - *upload
       - *verdict
-      - *times
       - *times-upload
 
   # The five native envoy-go legs, kept native until their port lands. Its display name keeps the

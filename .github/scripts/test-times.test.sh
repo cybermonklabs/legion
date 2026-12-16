@@ -8,7 +8,7 @@
 # selection read (test-times-read.json) overlaid by the legs', and its run id; a run with no test
 # times, a missing leg, no test-times-read.json (a run from before it) or a summary that is no
 # table is passed over, and where none serves it writes nothing, names why in a notice and exits
-# 0. A fork's run is never read.
+# 0.
 #
 # Run from anywhere: bash .github/scripts/test-times.test.sh
 set -euo pipefail
@@ -68,18 +68,15 @@ selected() {
   printf '%s\n' "$3" > "$FIX/artifacts/$1/ci-targets/test-times-read.json"
 }
 
-# fixture <name>: merge group runs 300 (complete, two legs) and 200 (complete), a fork's merge
-# group run 400 with test times, and scheduled runs 350 (one of its two legs kept none) and 100.
+# fixture <name>: merge group runs 300 (complete, two legs) and 200 (complete), and scheduled runs
+# 350 (one of its two legs kept none) and 100. GitHub starts a merge_group run of its own queue
+# alone and a scheduled run of the default branch alone, so no run of either event is a fork's.
 fixture() {
   FIX="$work/fix.$1"
   rm -rf "$FIX"
   mkdir -p "$FIX/artifacts"
-  own='"head_repository": {"full_name": "owner/repo"}'
-  printf '{"workflow_runs": [{"id": 400, "head_repository": {"full_name": "fork/repo"}}, {"id": 300, %s}, {"id": 200, %s}]}\n' \
-    "$own" "$own" > "$FIX/runs-merge_group.json"
-  printf '{"workflow_runs": [{"id": 350, %s}, {"id": 100, %s}]}\n' "$own" "$own" > "$FIX/runs-schedule.json"
-  selected 400 1 '{"targets": {"//fork:test": {"uncached_seconds": 1}}}'
-  keep 400 test-times-test-arm64-1 '{"targets": {}}'
+  printf '{"workflow_runs": [{"id": 300}, {"id": 200}]}\n' > "$FIX/runs-merge_group.json"
+  printf '{"workflow_runs": [{"id": 350}, {"id": 100}]}\n' > "$FIX/runs-schedule.json"
   selected 350 2 '{"targets": {}}'
   keep 350 test-times-test-arm64-1 '{"targets": {"//new:test": {"uncached_seconds": 9}}}'
   selected 300 2 '{"targets": {"//old:test": {"uncached_seconds": 40}, "//kept:test": {"uncached_seconds": 7}}}'
@@ -105,21 +102,26 @@ check "exits 0" "$(is "$status" 0)"
 check "keeps //a:ran at 12.3 s alone" "$(is "$(jq -c . "$FIX/out/test-times.json")" '{"targets":{"//a:ran":{"uncached_seconds":12.3}}}')"
 times leg "$FIX/none.json" "$FIX/empty"
 check "no verdict keeps no rows" "$(is "$(jq -c . "$FIX/empty/test-times.json")" '{"targets":{}}')"
+check "and warns, since a leg that kept none lost its measurements" \
+  "$(contains "$out" "::warning::test times: there is no verdict at $FIX/none.json, so this leg keeps none of the times its tests ran")"
+times leg "$FIX/none.json" "$FIX/empty-part" --empty-part
+check "a validated empty part keeps no rows and owes no warning" \
+  "$(is "$(jq -c . "$FIX/empty-part/test-times.json"):$out" '{"targets":{}}:')"
 printf '{"outcome": "FAIL", "targ' > "$FIX/cut.json"
 times leg "$FIX/cut.json" "$FIX/cut"
 check "a verdict that is no JSON exits 0" "$(is "$status" 0)"
 check "and keeps no rows" "$(is "$(jq -c . "$FIX/cut/test-times.json")" '{"targets":{}}')"
+check "and warns" "$(contains "$out" "the verdict at $FIX/cut.json is no judgment this reads")"
 
 echo "case: fetch reads the newest complete run of this repository's main, by its id"
 fixture fetch
 times fetch "$work/got"
 check "exits 0" "$(is "$status" 0)"
-check "reads merge group run 300, not the fork's 400 nor scheduled run 350, which lacks a leg" \
+check "reads merge group run 300, not scheduled run 350, which lacks a leg" \
   "$(is "$(cat "$work/got/run")" 300)"
 check "overlays the previous rows with the legs'" \
   "$(is "$(jq -c '.targets' "$work/got/test-times.json")" \
     '{"//old:test":{"uncached_seconds":30},"//kept:test":{"uncached_seconds":7},"//web:test":{"uncached_seconds":300}}')"
-check "never downloads the fork's run" "$(is "$(grep -c 'download 400' "$FIX/calls" || true)" 0)"
 check "names nothing" "$(is "$out" "")"
 
 echo "case: fetch passes over a run with a summary that is no table"

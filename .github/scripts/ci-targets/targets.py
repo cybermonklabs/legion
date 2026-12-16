@@ -82,10 +82,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      DISPATCH_BUILD_CACHE in env_inherit; daily, its tests tagged daily-compare. The leg's
      preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
      the labels, so a target gets a preparation by declaring it.
-  6. Each leg's time limit, in minutes: on the scheduled run of main, which runs the daily pair, its
-     family's PAIR_MINUTES; else SETUP_MINUTES plus LEG_WORK_FACTOR times its estimated test work
-     plus LEG_BUILD_MINUTES; where the leg holds a test whose own deadline (its tag
-     deadline:<seconds>) plus SETUP_MINUTES is longer, that. No test times change a limit.
+  6. Each leg's time limit, in minutes: its family's constant, PAIR_MINUTES on the scheduled run of
+     main and ORDINARY_MINUTES on every other run, raised where the leg holds a test whose own
+     deadline (its tag deadline:<seconds>) plus SETUP_MINUTES is longer. No measurement enters a
+     limit, so no run's times ratchet the next run's.
      GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
@@ -160,15 +160,14 @@ BUN_CHECKOUT_INSTALL = "bun_checkout//:install"
 MAX_MINUTES = 360
 # A family's setup: checkout, restores, installs and setup-bazel.
 SETUP_MINUTES = 15
-# Each family's leg limit on the scheduled run of main, whose legs also run the daily fresh pair:
-# the pair limits .github/ci/test-times.json held when it was deleted. Fixed: no run's times change
-# them.
+# Each family's leg limit, in minutes: how long a leg of it may run before GitHub cuts it. Fixed,
+# never derived from a run's measurements, so no run's times ratchet the next run's limit.
+# PAIR is the scheduled run of main, whose legs also run the daily fresh pair: the pair limits
+# .github/ci/test-times.json held when it was deleted. ORDINARY is every other run: well above the
+# longest ordinary leg seen (test-arm64 16 minutes, test-browser 41 on 2026-12-16's groups) and far
+# under MAX_MINUTES, so a leg that stalls is cut within the hour rather than after six.
 PAIR_MINUTES = {"test-arm64": 180, "test-x86_64": 145, "test-browser": 160}
-# A leg's limit off the scheduled run: its setup, twice its estimated test work (its tests'
-# uncached seconds summed as if they ran one at a time) and 15 minutes for its builds and evidence,
-# so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
-LEG_WORK_FACTOR = 2
-LEG_BUILD_MINUTES = 15
+ORDINARY_MINUTES = {"test-arm64": 60, "test-x86_64": 60, "test-browser": 90}
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
 DATA_DEPTH = 4
 
@@ -345,7 +344,9 @@ def browser_identity(label, tags):
 def read_times(directory):
     """The test times in directory, as .github/scripts/test-times.sh fetch wrote it: test-times.json
     and run, the run whose artifact it is. (None, None) where there is no table, or it cannot be
-    read, after a notice: each test is then estimated, and nothing refuses."""
+    read, after a notice: each test is then estimated, and nothing refuses. A row that is not an
+    object whose uncached_seconds is a finite number at or above zero is dropped with a notice: a
+    merge group runs its own pull request's scripts, so a row's shape is not this run's to trust."""
     if not directory:
         return None, None
     path = Path(directory) / "test-times.json"
@@ -362,13 +363,20 @@ def read_times(directory):
     if not isinstance(table, dict) or not isinstance(table.get("targets"), dict):
         print(f"::notice::{path} holds no targets object; each selected test runs at its estimate", file=sys.stderr)
         return None, None
+    rows = {label: row for label, row in table["targets"].items()
+            if isinstance(row, dict) and is_seconds(row.get("uncached_seconds"))}
+    dropped = sorted(set(table["targets"]) - set(rows))
+    if dropped:
+        print(f"::notice::{len(dropped)} row(s) of {path} hold no measurement this reads and are dropped; their "
+              f"tests run at their estimate: {', '.join(dropped[:10])}{'…' if len(dropped) > 10 else ''}",
+              file=sys.stderr)
+    table["targets"] = rows
     return table, run
 
 
 def measured(table, label):
     """The label's uncached seconds in the test times, or None where they hold none."""
-    seconds = ((table or {}).get("targets", {}).get(label) or {}).get("uncached_seconds")
-    return seconds if is_seconds(seconds) else None
+    return (table or {}).get("targets", {}).get(label, {}).get("uncached_seconds")
 
 
 def nearest_rank_p90(values):
@@ -467,12 +475,11 @@ def data_reach(labels, rules):
         reach[label] = seen
     return reach
 
-
-def leg_minutes(limit, predicted_seconds):
-    """A leg's limit before its tests' own deadlines: the pair limit, else its estimated work's."""
-    if limit is not None:
-        return limit
-    return SETUP_MINUTES + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
+def leg_minutes(job, pair, deadlines):
+    """A leg's limit: its family's constant, raised to a test's own declared deadline plus the
+    setup where that is longer. No measurement enters it."""
+    return max([PAIR_MINUTES[job] if pair else ORDINARY_MINUTES[job]]
+               + [math.ceil(seconds / 60) + SETUP_MINUTES for seconds in deadlines if seconds])
 
 
 def select(args):
@@ -560,7 +567,6 @@ def select(args):
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts = {}, {}
     for job, (_, most) in JOBS.items():
-        limit = PAIR_MINUTES[job] if pair else None
         times = estimates(chosen[job], table, job, tests)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -588,8 +594,7 @@ def select(args):
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
-            minutes = max([leg_minutes(limit, predicted[number - 1])]
-                          + [math.ceil(seconds / 60) + SETUP_MINUTES for seconds in deadlines if seconds])
+            minutes = leg_minutes(job, pair, deadlines)
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
@@ -623,7 +628,9 @@ def select(args):
 
 
 def is_seconds(value):
-    return not isinstance(value, bool) and isinstance(value, (int, float))
+    """A measurement this reads: a finite number of seconds at or above zero, never a boolean."""
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and math.isfinite(value) and value >= 0)
 
 
 def main(argv):

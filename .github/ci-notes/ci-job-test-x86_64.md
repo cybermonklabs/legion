@@ -67,5 +67,5 @@ No browser target reads the image.
 
 The worker image target keeps `merge-group-placement`; the real-cluster sandbox rigs that need a head-built image also retain their group and daily placement.
 It is not a pull-request image build.
-Other image targets use their graph inputs, their own tags and their measured times rather than inheriting the worker image's placement.
+Other image targets use their graph inputs and their own tags rather than inheriting the worker image's placement.
 CI builds and probes without publishing; the release workflows own publication and attestation.
