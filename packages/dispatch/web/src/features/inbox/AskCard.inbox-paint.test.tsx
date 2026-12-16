@@ -6,6 +6,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Comment } from "../../api/types";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { WRAPPING_NAME_CLASS } from "../refs/byline-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
@@ -155,7 +156,7 @@ test("an inline full answered result gives its question, record and unread reply
     ).filter(
       (element) =>
         element.tagName === "SPAN" &&
-        !element.matches(".block, .inline-block") &&
+        !element.matches(`.block, .inline-block, .${WRAPPING_NAME_CLASS}`) &&
         !element.parentElement?.matches(".flex, .inline-flex, .grid, .inline-grid")
     );
     expect(
