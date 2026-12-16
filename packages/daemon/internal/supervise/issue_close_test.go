@@ -18,6 +18,7 @@ package supervise
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -99,40 +100,32 @@ func TestAnIssueCloseWhoseReleaseFailsKeepsTheClaimForTheRetry(t *testing.T) {
 	}
 }
 
-// A claim a tree close already retired keeps its session for a re-admission to resume, and the
-// issue's close reaching it has nothing left to do: it asks the runtime nothing and writes
-// nothing, since the session it would once have dropped is the session a reopen resumes. A second
-// close finds the same.
-func TestAnIssueCloseOfARetiredClaimKeepsItsSessionAndWritesNothing(t *testing.T) {
+// A claim a tree close already ended keeps its session for a re-admission to resume, and the
+// issue's close reaching it again changes nothing anyone sees (AgentsDeleteFinish's ruling of
+// 2026-12-16 on the repeat close): the runtime's release of a claim it has let go is its own no-op,
+// and the stored row is the row it was, field for field, session kept. A second close finds the
+// same. The control is the first close, from idle, which changes the stored row, so the comparison
+// can fail.
+func TestASecondCloseOfAnEndedClaimChangesNothingAnyoneSees(t *testing.T) {
 	h := closingHarness(t)
 	h.reach(StateIdle)
+	idle := h.store.load(testToken)
 	h.must(RequestTreeClose{Claim: testToken})
 	h.wantState(StateQueued)
-	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
-		t.Fatalf("claim %+v after the tree close, want its session kept", c)
+	ended := h.store.load(testToken)
+	if reflect.DeepEqual(ended, idle) {
+		t.Fatalf("control: the tree close left the stored row as it was, %+v: the comparison below could not fail", ended)
 	}
-	calls := len(h.rt.Calls())
-	puts := len(h.store.history())
-
-	h.must(RequestIssueClose{Claim: testToken})
-
-	h.wantState(StateQueued)
-	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
-		t.Errorf("claim %+v after the issue close, want its session kept whole", c)
-	}
-	if stored := h.store.load(testToken); stored.Session != session || stored.SessionFile != sessionFile {
-		t.Errorf("stored %+v, want the session kept whole", stored)
-	}
-	if got := h.rt.Calls()[calls:]; len(got) > 0 {
-		t.Errorf("asked the runtime %v, want nothing of a retired claim", got)
-	}
-	if got := len(h.store.history()) - puts; got != 0 {
-		t.Errorf("wrote the claim %d times, want nothing to write", got)
+	if ended.Session != session || ended.SessionFile != sessionFile {
+		t.Fatalf("stored %+v after the tree close, want its session kept", ended)
 	}
 
-	h.must(RequestIssueClose{Claim: testToken})
-	if got := len(h.store.history()) - puts; got != 0 {
-		t.Errorf("a second close of the claim wrote it %d times, want nothing to write", got)
+	for _, close := range []string{"the issue close", "a second issue close"} {
+		h.must(RequestIssueClose{Claim: testToken})
+		h.wantState(StateQueued)
+		if stored := h.store.load(testToken); !reflect.DeepEqual(stored, ended) {
+			t.Fatalf("stored %+v after %s of the ended claim, want the row it was, %+v", stored, close, ended)
+		}
 	}
 }
 

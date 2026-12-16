@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -568,15 +569,13 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 			}
 		})
 	}
-	for _, state := range []ClaimState{StateQueued, StateQueued} {
-		t.Run(string(state), func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(state)
-			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-			wantReleasedWithNoLocator(t, h, testToken)
-			h.wantState(StateQueued)
-		})
-	}
+	t.Run(string(StateQueued), func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateQueued)
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		wantReleasedWithNoLocator(t, h, testToken)
+		h.wantState(StateQueued)
+	})
 	t.Run("failed", func(t *testing.T) {
 		h := newHarness(t)
 		h.specs.err = errBoom
@@ -588,12 +587,18 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 		wantReleasedWithNoLocator(t, h, testToken)
 		h.wantState(StateQueued)
 	})
-	t.Run("retired", func(t *testing.T) {
+	// A second stop of a claim the first one ended releases again, the runtime's own no-op over a
+	// claim it has let go, and leaves the stored row as it was (the repeat close's rule).
+	t.Run("stopped twice", func(t *testing.T) {
 		h := newHarness(t)
 		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		first := h.store.load(testToken)
 		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-		h.wantCalls("Release", 1)
+		h.wantCalls("Release", 2)
 		h.wantState(StateQueued)
+		if second := h.store.load(testToken); !reflect.DeepEqual(second, first) {
+			t.Fatalf("stored %+v after the second stop, want the row the first left, %+v", second, first)
+		}
 	})
 }
 

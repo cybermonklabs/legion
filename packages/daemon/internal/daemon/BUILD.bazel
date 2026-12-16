@@ -829,6 +829,7 @@ go_test(
         "release_waits_owner_test.go",
         "rename_pass_test.go",
         "reparent_seed_test.go",
+        "repeat_close_test.go",
         "replacement_notice_kept_test.go",
         "repositories_fake_test.go",
         "repositories_test.go",
