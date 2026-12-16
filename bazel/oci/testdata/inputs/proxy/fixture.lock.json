@@ -1,0 +1,19 @@
+{
+  "responses": [
+    {
+      "content_type": "application/x-tar",
+      "file": "",
+      "path": "/a-2.tar",
+      "sha256": "93e21b2c6b813dde507c2ae7a4d3e9f26ade8b6f62c3ea4757a54e8d64b65d6a",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=utf-8",
+      "file": "committed-body.txt",
+      "path": "/committed",
+      "sha256": "d39b7ae4453cfcfc9ea16bd38cae2dd9e80f6be49bfcc062985f15da00d19085",
+      "status": 200
+    }
+  ],
+  "upstream": "http://127.0.0.1:@PORT@/vanished"
+}
