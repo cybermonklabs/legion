@@ -42,7 +42,11 @@ import "time"
 //
 // The grid compares the clock's own readings. A time Real reads carries a monotonic reading, which
 // Go compares and subtracts by, so a step of the wall clock does not move the grid; a time from a
-// clocktest.Fake carries none, so a step there shifts it (clocktest.Fake.StepWall).
+// clocktest.Fake carries none, so a step there shifts it (clocktest.Fake.StepWall). Each tick is
+// armed for its grid moment as Now reads it (Next), so a ticker needs a clock whose Now and timers
+// run on one timeline: on one whose Now reads another source (clocktest.WithNow), each tick lands
+// off its grid by the difference, that much early where Now reads behind the timers' clock (at
+// once where the difference passes the interval) and that much late where it reads ahead.
 type Ticker struct {
 	clock    Clock
 	interval time.Duration
