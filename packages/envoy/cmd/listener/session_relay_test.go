@@ -735,15 +735,27 @@ func TestSessionConsumerNewEpochHeardAfterTheRunRestartedRestartsNothing(t *test
 	requireFrames(t, []relayedFrame{first}, held)
 	var run *relayRun
 	withHeldRelayFrame(t, rig, first, func(held *relayFrame) { run = held.run })
-	// Observe a newer wake on this run first so the registration that opened it
-	// cannot be mistaken for the late notification below.
+	// Wake the run with a mark after its restart and take that wake, so no wake waits on it before
+	// the late notification below.
 	barrier := rig.deps.consumers.mark()
 	rig.relays.registered(sessionID, false, barrier)
 	awaitRelayWake(t, run, barrier)
 
-	// The run has restarted and sent a frame; the loop hears the registration only now.
+	// The run has restarted and sent a frame; the loop hears the registration only now. It
+	// neither restarts the run nor wakes it: the restart took its mark after the registration took
+	// its own, so the registration is owed nothing
+	// (TestSessionConsumerRegistrationTheRestartCoveredWakesNothing).
+	loopBarrierID, loopBarrier := startLoopBarrierRun(t, rig)
 	rig.relays.registered(sessionID, true, heard)
-	awaitRelayWake(t, run, heard)
+	relayLoopApplied(t, rig, sessionID, loopBarrierID, loopBarrier)
+	select {
+	case <-run.done:
+		t.Fatal("the relay replaced the run for a new epoch it heard after the run's restart, want it kept")
+	default:
+	}
+	if waiting := len(run.resume); waiting != 0 {
+		t.Fatalf("the run holds a wake for the registration at mark %d, which its restart at mark %d covered, want none", heard, run.restartedAt.Load())
+	}
 	marker := rig.noneThroughMarker(t, standIn, sessionID)
 
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
@@ -770,6 +782,172 @@ func awaitRelayWake(t *testing.T, run *relayRun, mark uint64) {
 		}
 		return "no wake pending", false
 	})
+}
+
+// startLoopBarrierRun registers a session of its own through rig and returns its id and the run
+// that relays it, once that run has sent it a frame, which its silent stand-in leaves unanswered:
+// a run that stays and takes the wake of every registration of its session whose mark is after its
+// restart's, which every fresh mark relayLoopApplied hands it is.
+func startLoopBarrierRun(t *testing.T, rig *relayRig) (string, *relayRun) {
+	t.Helper()
+	sessionID := "ses_loop_barrier_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	item, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	var run *relayRun
+	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { run = held.run })
+	return sessionID, run
+}
+
+// relayLoopApplied returns once the relay loop has applied every notice it was sent for
+// sessionID: it waits until the loop has taken them (sessionRelays.events holds none for
+// sessionID), then wakes barrier, the run of barrierID (startLoopBarrierRun), with a fresh mark
+// and waits for that wake. The loop applies each batch of notices it takes whole before it takes
+// the next (sessionRelays.loop), so the barrier's notice, sent after the take, is applied after
+// every notice that take held.
+func relayLoopApplied(t *testing.T, rig *relayRig, sessionID, barrierID string, barrier *relayRun) {
+	t.Helper()
+	testwait.Until(t, "the relay loop to take the notices of "+sessionID, func() (string, bool) {
+		rig.relays.eventsMu.Lock()
+		_, waiting := rig.relays.events[sessionID]
+		rig.relays.eventsMu.Unlock()
+		return fmt.Sprintf("a notice of %s waiting: %t", sessionID, waiting), !waiting
+	})
+	mark := rig.deps.consumers.mark()
+	rig.relays.registered(barrierID, false, mark)
+	awaitRelayWake(t, barrier, mark)
+}
+
+// A registration the relay loop hears after the run's restart took its mark, when the
+// registration took its own before, wakes nothing, and the run's next failed pull waits its whole
+// first retry backoff (relayRetryFirst) on the relay's clock rather than restarting at once. The
+// restart read the session's topics and consumer under the session's lock after the registration
+// let it go, so the registration is owed nothing: the reason the restart drops the wakes waiting
+// when its pull starts (sessionRelays.restart, relayRun.dropWake). The loop hears a registration
+// so late whenever the registration's own entry write starts the run and the run's restart comes
+// first (TestSessionConsumerNewEpochHeardAfterTheRunRestartedRestartsNothing); the row hands the
+// relay that registration itself, so the order is the row's, not the machine's.
+func TestSessionConsumerRegistrationTheRestartCoveredWakesNothing(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID := "ses_covered_wake_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	// A mark taken before the session's relay starts, as a registration takes its own before its
+	// entry write starts the relay.
+	heard := rig.deps.consumers.mark()
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	held, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, held)
+	var run *relayRun
+	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { run = held.run })
+	if restarted := run.restartedAt.Load(); restarted <= heard {
+		t.Fatalf("the run's restart took mark %d, want one after the registration's %d", restarted, heard)
+	}
+	barrierID, barrier := startLoopBarrierRun(t, rig)
+
+	rig.relays.registered(sessionID, false, heard)
+	relayLoopApplied(t, rig, sessionID, barrierID, barrier)
+	select {
+	case <-run.done:
+		t.Fatal("the relay replaced the run for a registration its restart covered, want it kept")
+	default:
+	}
+	if waiting := len(run.resume); waiting != 0 {
+		t.Fatalf("the run holds a wake for the registration at mark %d, which its restart at mark %d covered, want none", heard, run.restartedAt.Load())
+	}
+
+	// The run's next failed pull waits its first retry backoff on the relay's clock. The row holds
+	// the session's lock, which the restart after that wait takes, and deletes the consumer under
+	// the run's pull, which ends with 409 Consumer Deleted (pullEnded).
+	locks := &rig.deps.consumers.locks
+	release := locks.lock(sessionID)
+	defer release()
+	backoff := fake.Now().Add(relayRetryFirst)
+	if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, sessionID)); err != nil {
+		t.Fatalf("delete the consumer of %s under its run's pull: %v", sessionID, err)
+	}
+	testwait.Until(t, "the run to arm its first retry backoff on the relay's clock", func() (string, bool) {
+		if users := lockUsers(locks, sessionID); users >= 2 {
+			t.Fatalf("the run restarted at once after its pull failed, want it to wait its %s retry backoff first: %d callers hold or wait for the lock", relayRetryFirst, users)
+		}
+		return fmt.Sprintf("armed %v", fake.Armed()), slices.ContainsFunc(fake.Armed(), backoff.Equal)
+	})
+	fake.Advance(relayRetryFirst)
+	awaitLockUsers(t, locks, sessionID, 2)
+}
+
+// A registration at or after the mark the run's last restart took still wakes the run: that
+// restart may have read the session's topics and consumer before the registration wrote its row.
+// Marks come from one counter (sessionDelivery.mark), so no registration takes the mark a restart
+// took; the row hands the relay the restart's own mark to hold that the comparison that skips a
+// covered registration's wake (relayRun.wake) is strict, so an equal mark wakes the run. It is the
+// control of TestSessionConsumerRegistrationTheRestartCoveredWakesNothing: a skip that swallowed
+// these wakes too would fail it.
+func TestSessionConsumerRegistrationAtOrAfterTheRestartStillWakesTheRun(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRelayRigOnFakeClock(t)
+	sessionID := "ses_uncovered_wake_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	held, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, held)
+	var run *relayRun
+	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { run = held.run })
+	restarted := run.restartedAt.Load()
+	if restarted == 0 {
+		t.Fatal("the run that sent a frame recorded no restart mark")
+	}
+	barrierID, barrier := startLoopBarrierRun(t, rig)
+
+	rig.relays.registered(sessionID, false, restarted)
+	relayLoopApplied(t, rig, sessionID, barrierID, barrier)
+	if waiting := len(run.resume); waiting != 1 {
+		t.Fatalf("the run holds %d wakes for a registration at its restart's own mark %d, want 1: an equal mark must wake it", waiting, restarted)
+	}
+	awaitRelayWake(t, run, restarted)
+	after := rig.deps.consumers.mark()
+	rig.relays.registered(sessionID, false, after)
+	awaitRelayWake(t, run, after)
+}
+
+// A restart's record of its mark drops the wake waiting for the run when that wake's mark is below
+// it, and keeps one at or above it, so a covered registration's wake that the loop sent before the
+// restart recorded its mark is gone as surely as one it would send after (relayRun.wake): a restart
+// whose pull then fails to start keeps no wake its restart covered.
+func TestARestartsRecordDropsTheWakeOfARegistrationItCovered(t *testing.T) {
+	t.Parallel()
+	covered := &relayRun{resume: make(chan uint64, 1)}
+	if !covered.wake(5) {
+		t.Fatal("a run that is not returning refused a wake")
+	}
+	covered.recordRestart(10)
+	if waiting := len(covered.resume); waiting != 0 {
+		t.Fatalf("the run holds %d wakes after a restart at mark 10 covered the one at mark 5, want none", waiting)
+	}
+	if !covered.wake(7) {
+		t.Fatal("a run that is not returning refused a wake")
+	}
+	if waiting := len(covered.resume); waiting != 0 {
+		t.Fatalf("the run holds %d wakes for a registration at mark 7 after a restart at mark 10, want none", waiting)
+	}
+
+	kept := &relayRun{resume: make(chan uint64, 1)}
+	if !kept.wake(9) {
+		t.Fatal("a run that is not returning refused a wake")
+	}
+	kept.recordRestart(9)
+	select {
+	case heard := <-kept.resume:
+		if heard != 9 {
+			t.Fatalf("the run holds wake %d after a restart at mark 9, want the wake at mark 9", heard)
+		}
+	default:
+		t.Fatal("a restart at mark 9 dropped the wake at mark 9, want it kept: an equal mark wakes the run")
+	}
 }
 
 // A relay restart sets the consumer's filter to the session's stored topics as they stand under
