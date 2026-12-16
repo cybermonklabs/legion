@@ -432,8 +432,9 @@ func (r *specFormRefusal) heldFrom(ctx context.Context, q queryer, reader string
 	}
 	held := *r
 	held.findings, held.unread = findings, list.Unread
-	if r.moreIssue != "" {
-		hidden, err := unseenIssueKeys(ctx, q, []string{r.moreIssue})
+	if r.moreIssue != "" && viewerHidesRows(ctx) {
+		viewer, _ := viewerFrom(ctx)
+		hidden, err := hiddenIssueKeys(ctx, q, viewer, []string{r.moreIssue})
 		if err != nil {
 			return nil, err
 		}

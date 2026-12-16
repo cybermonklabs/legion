@@ -207,7 +207,7 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 // finding is that document's (specform.Finding.Withheld), and keeps any text of the caller's own,
 // so its author still learns which text breaks the form and why; and
 // a finding is kept only where its document is the one read or one the caller sees
-// (access.DocumentClause). Each issue is judged by seenIssueKeys. A viewer that sees every row is
+// (access.DocumentClause). Each issue is judged by hiddenIssueKeys. A viewer that sees every row is
 // answered the root, the list and every finding as they are.
 func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding, list specFormList) (*string, []specFormFinding, specFormList, error) {
 	return specFormHeldFrom(ctx, q, read, root, findings, list, "you")
@@ -235,7 +235,8 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 			named = append(named, finding.Issue)
 		}
 	}
-	hidden, err := unseenIssueKeys(ctx, q, named)
+	viewer, _ := viewerFrom(ctx)
+	hidden, err := hiddenIssueKeys(ctx, q, viewer, named)
 	if err != nil {
 		return nil, nil, specFormList{}, err
 	}
@@ -263,7 +264,6 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	if len(ids) == 0 {
 		return root, findings, list, nil
 	}
-	viewer, _ := viewerFrom(ctx)
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
@@ -276,24 +276,6 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	return root, slices.DeleteFunc(findings, func(finding specFormFinding) bool {
 		return finding.ArtifactID != read && !slices.Contains(visible, finding.ArtifactID)
 	}), list, nil
-}
-
-// unseenIssueKeys is each of keys ctx's viewer may not read (issueKeyHiddenSQL, read through
-// seenIssueKeys), as a set; empty for a viewer that sees every row.
-func unseenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
-	seen, err := seenIssueKeys(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
-	hidden := make(map[string]bool, len(keys)-len(seen))
-	for _, key := range keys {
-		if !slices.Contains(seen, key) {
-			hidden[key] = true
-		}
-	}
-	return hidden, nil
 }
 
 // seenDescendants is descendants, the issues below root as refs.IssueDescendants read them, in

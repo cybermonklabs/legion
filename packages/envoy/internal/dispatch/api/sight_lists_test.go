@@ -6,8 +6,9 @@ package api
 // (seedHiddenConversation); every list answering a viewer who does not see HIDDEN without HIDDEN's
 // rows and with SEEN's, which it sees, and a viewer who sees every project exactly as once no
 // project is private; the event log paged in short pages listing what it lists in one; a direct
-// message of HIDDEN's session answering a viewer who may not read it as a message nobody holds; and
-// the Inbox's counts counting only the asks their viewer sees.
+// message of HIDDEN's session answering a viewer who may not read it as a message nobody holds;
+// the Inbox's counts counting only the asks their viewer sees; and a key no issue holds whose
+// prefix names HIDDEN answering as HIDDEN's issue does.
 
 import (
 	"context"
@@ -880,8 +881,9 @@ func TestTheInboxCountsCountOnlyTheAsksTheirViewerSees(t *testing.T) {
 
 // TestTheHiddenKeysReadAnswersAlikeOnEitherSideOfItsKeptPlan holds hiddenIssueKeys to one answer
 // on each side of hiddenIssueKeysKeptPlan: the key of the issue of a project the viewer does not
-// see, and neither the key of an issue of a project it sees nor a key no issue holds, read once
-// with as many keys as the kept plan reads and once with one more, which arrive under
+// see and a key no issue holds whose prefix names that project, and neither the key of an issue of
+// a project it sees nor a key no issue holds whose prefix names no project, read once with as many
+// keys as the kept plan reads and once with one more, which arrive under
 // QueryExecModeDescribeExec.
 func TestTheHiddenKeysReadAnswersAlikeOnEitherSideOfItsKeptPlan(t *testing.T) {
 	t.Parallel()
@@ -899,7 +901,7 @@ func TestTheHiddenKeysReadAnswersAlikeOnEitherSideOfItsKeptPlan(t *testing.T) {
 	}
 	viewer := model.Viewer{Sees: []string{"HKSEEN"}}
 	for _, count := range []int{hiddenIssueKeysKeptPlan, hiddenIssueKeysKeptPlan + 1} {
-		keys := []string{"HKSEEN-1", "HKHIDDEN-1"}
+		keys := []string{"HKSEEN-1", "HKHIDDEN-1", "HKHIDDEN-99"}
 		for len(keys) < count {
 			keys = append(keys, fmt.Sprintf("HKNONE-%d", len(keys)))
 		}
@@ -907,8 +909,103 @@ func TestTheHiddenKeysReadAnswersAlikeOnEitherSideOfItsKeptPlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hiddenIssueKeys over %d keys: %v", count, err)
 		}
-		if want := map[string]bool{"HKHIDDEN-1": true}; !maps.Equal(hidden, want) {
+		if want := map[string]bool{"HKHIDDEN-1": true, "HKHIDDEN-99": true}; !maps.Equal(hidden, want) {
 			t.Errorf("hiddenIssueKeys over %d keys = %v, want %v", count, hidden, want)
 		}
 	}
+}
+
+// TestAMissingKeyOfAHiddenProjectAnswersAsAHiddenIssue: two events of SEEN's issue, one naming
+// HIDDEN's issue as its parent and one naming HIDDEN-99, a key no issue holds whose prefix names
+// HIDDEN, answer sightOutsider, who does not see HIDDEN, alike in the issue's feed but for each
+// event's own id, seq and time, and neither names its key; sightControl, who sees HIDDEN, reads
+// each naming its key.
+//
+// Control: with the prefix arm of issueKeyHiddenSQL answering false in hiddenIssueKeysStatement,
+// the event naming HIDDEN-99 names it to sightOutsider, and the two answer apart.
+func TestAMissingKeyOfAHiddenProjectAnswersAsAHiddenIssue(t *testing.T) {
+	// Not parallel: its control sets hiddenIssueKeysStatement, which every held read of an issue's
+	// key reads.
+	f := newSightFixture(t)
+	missing := sightHidden + "-99"
+	if held := f.lookup(`select key from issues where key = $1`, missing); held != "x" {
+		t.Fatalf("an issue holds %s, which the test needs no issue to hold", missing)
+	}
+	seqs := map[string]int{}
+	for _, key := range []string{f.hidden.issue, missing} {
+		var seq int
+		if err := f.rig.database.Pool.QueryRow(t.Context(), `
+			with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select $1, next.last_seq, 'issue.updated', '{"kind":"user","id":"alice"}', jsonb_build_object('parent', $2::text), false
+			from next
+			returning seq`, f.seen.issue, key).Scan(&seq); err != nil {
+			t.Fatalf("write an event of %s naming %s as its parent: %v", f.seen.issue, key, err)
+		}
+		seqs[key] = seq
+	}
+	// eventsAs is each of the two events as login reads it in the feed, by the key it was written
+	// naming, without its own id, seq and time.
+	eventsAs := func(t *testing.T, login string) map[string]string {
+		t.Helper()
+		feed := "/api/v1/issues/" + f.seen.issue + "/events"
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, feed, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %.600s", feed, login, response.Code, response.Body.String())
+		}
+		read := map[string]string{}
+		for _, item := range logItems(t, response.Body.String()) {
+			var event map[string]any
+			if err := json.Unmarshal([]byte(item), &event); err != nil {
+				t.Fatalf("read the event %.600s: %v", item, err)
+			}
+			for key, seq := range seqs {
+				if event["seq"] != float64(seq) {
+					continue
+				}
+				delete(event, "id")
+				delete(event, "seq")
+				delete(event, "created_at")
+				encoded, err := json.Marshal(event)
+				if err != nil {
+					t.Fatalf("write the event naming %s: %v", key, err)
+				}
+				read[key] = string(encoded)
+			}
+		}
+		if len(read) != len(seqs) {
+			t.Fatalf("GET %s as %s lists %d of the two events (%v), want both", feed, login, len(read), seqs)
+		}
+		return read
+	}
+	for key, event := range eventsAs(t, sightControl) {
+		if !strings.Contains(event, key) {
+			t.Errorf("%s reads the event written naming %s as %s, want it to name %s", sightControl, key, event, key)
+		}
+	}
+	held := eventsAs(t, sightOutsider)
+	for key, event := range held {
+		if strings.Contains(event, key) {
+			t.Errorf("%s reads the event written naming %s as %s, which names it", sightOutsider, key, event)
+		}
+	}
+	if held[f.hidden.issue] != held[missing] {
+		t.Errorf("%s reads the event naming %s as %s, and the one naming %s as %s: want one answer",
+			sightOutsider, f.hidden.issue, held[f.hidden.issue], missing, held[missing])
+	}
+
+	t.Run("control: a prefix arm that answers false tells the two apart", func(t *testing.T) {
+		const arm = "else exists (select 1 from projects named"
+		if count := strings.Count(hiddenIssueKeysStatement, arm); count != 1 {
+			t.Fatalf("hiddenIssueKeysStatement holds %q %d times, want once: %s", arm, count, hiddenIssueKeysStatement)
+		}
+		statement := hiddenIssueKeysStatement
+		hiddenIssueKeysStatement = strings.Replace(statement, arm, "else false and exists (select 1 from projects named", 1)
+		testcleanup.Add(t, func() { hiddenIssueKeysStatement = statement })
+		broken := eventsAs(t, sightOutsider)
+		if !strings.Contains(broken[missing], missing) || broken[f.hidden.issue] == broken[missing] {
+			t.Errorf("with no prefix arm %s reads the event naming %s as %s, and the one naming %s as %s: want %s named and two answers",
+				sightOutsider, f.hidden.issue, broken[f.hidden.issue], missing, broken[missing], missing)
+		}
+	})
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // heldViewer is the viewer r's handler holds the rows it answers to, and whether it holds any:
@@ -47,14 +48,15 @@ func (s *server) heldSight(r *http.Request) (*model.Viewer, error) {
 	return &viewer, nil
 }
 
-// hiddenIssueKeys is each of keys that names an issue of a project viewer does not see
-// (access.ProjectClause over the issue's project, as it stands now, whatever cut ctx reads at). A
-// key no issue holds is not among them. It sends each key once: a listing names the same parent and
-// the same issue its priority comes from for many rows, and the 7,421 rows of one priority's page
-// named 18,814 keys. More than hiddenIssueKeysKeptPlan keys arrive under QueryExecModeDescribeExec,
-// so Postgres plans the statement with them in hand, as refs.blockNodesAddressed sends a long list
-// of blocks.
-func hiddenIssueKeys(ctx context.Context, q queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
+// hiddenIssueKeys is each of keys that names what viewer may not read (issueKeyHiddenSQL): an issue
+// of a project viewer does not see, and a key no issue holds whose prefix names such a project, so
+// a key tells a hidden issue from a missing one to no viewer. Each is read as it stands now,
+// whatever cut ctx reads at. It sends each key once: a listing names the same parent and the same
+// issue its priority comes from for many rows, and the 7,421 rows of one priority's page named
+// 18,814 keys. More than hiddenIssueKeysKeptPlan keys arrive under QueryExecModeDescribeExec, so
+// Postgres plans the statement with them in hand, as refs.blockNodesAddressed sends a long list of
+// blocks.
+func hiddenIssueKeys(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
 	hidden := map[string]bool{}
 	if len(keys) == 0 {
 		return hidden, nil
@@ -79,10 +81,9 @@ func hiddenIssueKeys(ctx context.Context, q queryer, viewer model.Viewer, keys [
 	return hidden, rows.Err()
 }
 
-// hiddenIssueKeysStatement is hiddenIssueKeys' read: the keys of $1 whose issue is of a project the
-// viewer bound at $2 does not see.
-var hiddenIssueKeysStatement = `select i.key from public.issues i where i.key = any($1::text[]) and not ` +
-	access.ProjectClause("i.project_key", "$2")
+// hiddenIssueKeysStatement is hiddenIssueKeys' read: the keys of $1 that name what the viewer bound
+// at $2 may not read (issueKeyHiddenSQL).
+var hiddenIssueKeysStatement = `select k.key from unnest($1::text[]) k(key) where ` + issueKeyHiddenSQL("k.key", "$2")
 
 // hiddenIssueKeysKeptPlan is the most keys hiddenIssueKeys reads under the plan Postgres keeps for
 // its statement rather than one it makes for the keys in hand. An array tells a generic plan

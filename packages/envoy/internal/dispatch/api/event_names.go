@@ -137,10 +137,11 @@ const childEventTypes = `('child.added', 'child.removed', 'child.status')`
 // event out in its own statement rather than leaving out its child_key: the event says only that
 // the parent has that child and how the child moves, which the parent's progress leaves out, and
 // only the statement can keep it out of a page's limit, offset and total. The child is read as it
-// stands now, at a cut too (public.issues), as hiddenIssueKeys reads it, and a child_key no issue
-// holds hides nothing, as a key of no issue hides nothing in leaveOutNames. The offset 0 keeps the
-// test a probe of issues_pkey for each child event: without it Postgres may turn the exists into a
-// hash of every issue the viewer does not see, built by a scan of issues for every page read.
+// stands now, at a cut too (public.issues). A child_key no issue holds leaves the event in, and
+// leaveOutNames leaves out that key alone where it names what the viewer may not read
+// (hiddenIssueKeys). The offset 0 keeps the test a probe of issues_pkey for each child event:
+// without it Postgres may turn the exists into a hash of every issue the viewer does not see, built
+// by a scan of issues for every page read.
 func hiddenChildEvent(event, viewerParam string) string {
 	return `(` + event + `.type in ` + childEventTypes + ` and exists (select from public.issues child_issue
 		where child_issue.key = ` + event + `.payload->>'child_key' and not ` + access.ProjectClause("child_issue.project_key", viewerParam) + `
@@ -223,7 +224,8 @@ func canonicalIDs(names []string) []string {
 // (leaveOutWho). Each such name is left out (leaveOutNames), and so is each priority an issue
 // event's advances say the issue inherits through an issue the caller does not see
 // (holdEventAdvances), and every other payload stays as the database returned it. Which rows hide
-// is read as it stands now, at a cut too (hiddenIssueKeys), and a name of no row hides nothing. The
+// is read as it stands now, at a cut too (hiddenIssueKeys), and a name of no row hides nothing but
+// an issue key whose prefix names a project the viewer does not see (issueKeyHiddenSQL). The
 // project the event's own actor's token names is left to the answer hold (holdAnswers), which
 // holds the JSON of every held answer as it is written, payloads included.
 func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event) error {
@@ -400,8 +402,8 @@ func (s *server) leaveOutHiddenActors(ctx context.Context, viewer model.Viewer, 
 	return nil
 }
 
-// hiddenRowNames is each of named that names a row viewer does not see, read over q: an issue by
-// its project (hiddenIssueKeysStatement), and every other kind by its statement of
+// hiddenRowNames is each of named that names a row viewer does not see, read over q: an issue's key
+// by issueKeyHiddenSQL (hiddenIssueKeysStatement), and every other kind by its statement of
 // hiddenNameStatements, the kinds named holds sent in one batch, and the names of a conversation
 // those answer in one more. More issues than hiddenIssueKeysKeptPlan are read apart, by
 // hiddenIssueKeys, under a plan made for their keys, which a statement of a batch cannot ask for.
