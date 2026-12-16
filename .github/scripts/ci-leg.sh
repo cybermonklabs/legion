@@ -660,8 +660,10 @@ cmd_service() {
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
   # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
-  # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
+  # Playwright browser leg's by `runtime-inputs browser <lane>`: its container's image and options,
+  # prepared contracts, tools and PostgreSQL server. The browser shards run outside the sandbox, so
+  # they are external and these identities key none of them today; the branch stays because they
+  # key the shards again once the shards run sandboxed, which is the shards' next change), a
   # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
   # bytes, and only the targets that read it inherit it), and target data, declared tools,
   # arguments and execution configuration by Bazel itself. Do not hash the caller: an unrelated
