@@ -83,6 +83,15 @@ func fault(rule, detail string) CitationFaults {
 func TestCitations(t *testing.T) {
 	t.Parallel()
 	const notRun = "test-not-run"
+	// models makes check-a a check of the property mutex of the model fixture, whose test the code
+	// finds by its selector's shape alone (ModelSelectors), and go-checks' report hold tests.
+	models := func(c *citationCase, tests ...TestOutcome) {
+		c.code = RunnerCode{"go": citationCode, "models": ModelSelectors{}}
+		check := citationCheck
+		check.Test = &Test{Runner: "models", Selector: "fixture mutex", Job: "go-checks"}
+		c.tree.Checks = []Check{check}
+		c.reports[0].Tests = tests
+	}
 	for _, row := range []struct {
 		name   string
 		change func(c *citationCase)
@@ -155,10 +164,16 @@ func TestCitations(t *testing.T) {
 		{name: "the code cannot be searched for the test", change: func(c *citationCase) {
 			c.test("example.com/citations/gone TestA", "go-checks")
 		}, want: fault("test-lookup-failed", "example.com/citations/gone TestA could not be looked up in the code at this commit (no required module provides package)")},
+		{name: "the report of a models check's job holds the property of another model", change: func(c *citationCase) {
+			models(c, TestOutcome{Package: ModelsPackagePrefix + "other", Test: "mutex", Outcome: "pass"})
+		}, want: fault(notRun, "go-checks did not run fixture mutex (its report does not hold it)")},
 		// The controls for the other direction: a test that ran leaves its check cited, whatever its
 		// outcome, and a tree with no program check cites nothing.
 		{name: "control: the test ran and passed", change: func(*citationCase) {}},
 		{name: "control: the test ran and failed", change: func(c *citationCase) { c.outcome("fail") }},
+		{name: "control: the report of a models check's job holds its property", change: func(c *citationCase) {
+			models(c, TestOutcome{Package: ModelsPackagePrefix + "fixture", Test: "mutex", Outcome: "pass"})
+		}},
 		{name: "control: no program check", change: func(c *citationCase) {
 			c.tree.Checks = []Check{checkStateProduction}
 			c.reports = nil

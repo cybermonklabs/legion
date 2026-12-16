@@ -1524,14 +1524,6 @@
       "uncached_seconds": 53.4,
       "uncached_runs": ["49384048764"]
     },
-    "//packages/envoy/internal/cipher/proxyrules:airlock_model": {
-      "uncached_seconds": 15.6,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/internal/cipher/proxyrules:formal_model_airlock": {
-      "uncached_seconds": 192.5,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test": {
       "uncached_seconds": 0,
       "uncached_runs": ["49384048764"]
@@ -1818,14 +1810,6 @@
     },
     "//packages/envoy/modelreplay/fixturelock:fixturelock_test": {
       "uncached_seconds": 1.5,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/modelreplay/fixturelock:formal_model_fixture": {
-      "uncached_seconds": 16.6,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/modelreplay/fixturelock:formal_model_fixture_sim": {
-      "uncached_seconds": 6.1,
       "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/natscred:natscred_test": {
@@ -2252,14 +2236,6 @@
       "uncached_seconds": 4.3,
       "uncached_runs": ["49384048764"]
     },
-    "//tests/models:formal_models_listed": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tests/models:formal_models_validate": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//tools/bazelci/bep:bep_test": {
       "uncached_seconds": 0.4,
       "uncached_runs": ["49384048764"]
@@ -2294,42 +2270,6 @@
     },
     "//tools/bazelci/runtimeinputs:runtimeinputs_test": {
       "uncached_seconds": 0.2,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/cmd/models:models_test": {
-      "uncached_seconds": 12.3,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/checker:checker_test": {
-      "uncached_seconds": 5.3,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/manifest:manifest_test": {
-      "uncached_seconds": 11.5,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/modeltools:modeltools_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/report:report_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/runner:runner_nested_command_test": {
-      "uncached_seconds": 4.6,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/runner:runner_test": {
-      "uncached_seconds": 23.6,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/selection:selection_test": {
-      "uncached_seconds": 2.7,
-      "uncached_runs": ["49384048764"]
-    },
-    "//tools/models/internal/verdict:verdict_test": {
-      "uncached_seconds": 0,
       "uncached_runs": ["49384048764"]
     },
     "//tools/moves/cmd/legion-carry:legion-carry_test": {

@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-backslash: check drops the refusal of a path the command sent with a "\", literal or as
 # "%5C" or "%5c", under an allow list, so an allow prefix bounds the path as it is written while
 # a service that takes "\" for "/" reads another. Caught by the comparison fuzz test: the model

@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-method-parameter-ampersand-only: check splits the query on "&" alone, so "x;_method=DELETE",
 # which a PHP service whose arg_separator.input holds ";" reads as "_method", gets through under
 # an allow list. Caught by the comparison fuzz test: the model splits on ";" too and still

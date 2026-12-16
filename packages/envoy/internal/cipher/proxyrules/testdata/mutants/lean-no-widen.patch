@@ -1,3 +1,4 @@
+# caught-by: lake build Airlock.no_widen
 # lean-no-widen: the model's check skips the kind's allow for a name whose binding has an
 # allow of its own, so a profile widens its kind. Caught by lake build: no_widen states that a
 # request check carries passes its kind's allowOK, and that proof no longer holds; check_ok

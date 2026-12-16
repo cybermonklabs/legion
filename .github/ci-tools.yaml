@@ -503,7 +503,8 @@ tools:
     mirror_from: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz
     mirror_member: ""
 
-  # Apalache, whose jar Quint uses for TLC. .github/actions/install-model-tools installs it with Java.
+  # Apalache, whose jar Quint uses for TLC. .github/actions/install-model-tools installs it with Java,
+  # and MODULE.bazel's apalache repository, the tlc tool of the Quint models' TLC checks, fetches it.
   - name: apalache
     version: 0.62.4
     digest: 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
@@ -518,7 +519,8 @@ tools:
     mirror_from: https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz
     mirror_member: ""
 
-  # Temurin's Java runtime for amd64. .github/actions/install-model-tools installs it for TLC and Apalache.
+  # Temurin's Java runtime for amd64. .github/actions/install-model-tools installs it for TLC and Apalache,
+  # and MODULE.bazel's temurin_jre_linux_amd64 repository, the tlc tool's Java, fetches it.
   - name: temurin-jre
     version: 21.0.13.1
     digest: 18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0
@@ -533,7 +535,8 @@ tools:
     mirror_from: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz
     mirror_member: ""
 
-  # Temurin's Java runtime for arm64, which .github/actions/install-model-tools installs there.
+  # Temurin's Java runtime for arm64, which .github/actions/install-model-tools installs there, and
+  # MODULE.bazel's temurin_jre_linux_arm64 repository fetches for the tlc tool.
   - name: temurin-jre-aarch64
     version: 21.0.13.1
     digest: 52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72

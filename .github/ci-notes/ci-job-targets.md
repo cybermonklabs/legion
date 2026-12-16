@@ -111,6 +111,10 @@ The check also refuses a target tagged both `slow` and `merge-group-placement`.
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
 The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
 
+A test tagged both `merge-group-placement` and `merge-group-excluded` runs on the daily schedule and on a dispatch that names its class, and on no pull request, merge group, train or manual full dispatch of main: each tag keeps it off the routes it already names, and no other rule reads the pair.
+The formal models' deep parts carry the pair ([`tests/models/README.md`](../../tests/models/README.md)): no merge waits for them, and the schedule's failure is their alert.
+`targets.test.sh` holds the pair to those routes, with a control tagged `merge-group-placement` alone that still runs in the merge group.
+
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 

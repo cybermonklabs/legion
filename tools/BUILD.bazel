@@ -19,9 +19,8 @@ exports_files(
     ],
 )
 
-# The module files go.work names, for textcheck_go_list_test and for //:go_work, the go.mod the
-# model manifest's test validates, and the two the worker image's go-modules stage copies, for its
-# image target (//packages/daemon:worker_image).
+# The module files go.work names, for textcheck_go_list_test and for //:go_work, and the two the
+# worker image's go-modules stage copies, for its image target (//packages/daemon:worker_image).
 # keep
 exports_files(
     [
@@ -32,7 +31,6 @@ exports_files(
         "//:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
     ],
 )
 
@@ -93,15 +91,6 @@ filegroup(
         "//tools/bazelci/repositoryinputs:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
         "//tools/internal/testcheckout:all_files",
-        "//tools/models/cmd/models:all_files",
-        "//tools/models/internal/buildjob:all_files",
-        "//tools/models/internal/checker:all_files",
-        "//tools/models/internal/manifest:all_files",
-        "//tools/models/internal/modeltools:all_files",
-        "//tools/models/internal/report:all_files",
-        "//tools/models/internal/runner:all_files",
-        "//tools/models/internal/selection:all_files",
-        "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",

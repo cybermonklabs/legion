@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-row-ignores-host: an allow row's host is not read, so a profile row for one host of its
 # kind allows the request at every host of the kind. Caught by the comparison fuzz test: the
 # model still answers "not allowed by the profile's rule" for a request to another host.

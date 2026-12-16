@@ -54,7 +54,7 @@ when main's entry is gone.
 
 A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-platforms, bazel-repository and bazel-superseded jobs, which save only the Bazel repository cache.
 It fills that cache on a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
-Such a run must restore the go-* and elan entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
+Such a run must restore the go-* entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
 A push counts as `all`.
 Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets.
 The Bazel jobs carry `inputs.only != 'dispatch-builds'`.
@@ -679,7 +679,7 @@ seven to ten minutes a leg.
 ## The entries that are no Go family
 
 The entries ci-caches.yaml fills outside the Go families include the elan home the formal-models
-job restores, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
+job of ci-results.yaml restores, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
 release-comparison targets use, each keyed on a release commit and the build script's hash.
 The prepush strace recorder (`prepush-strace`) is described in [The prepush strace recorder](#the-prepush-strace-recorder).
 The Bazel repository cache is described in [The Bazel caches](#the-bazel-caches).
@@ -818,15 +818,14 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-Two restores read the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
-run, and ci-results.yaml's job formal-models, where a program check names a Lean model. Both
-restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+One restore reads the elan home: ci-results.yaml's job formal-models, where a program check names a
+Lean model. ci.yaml's test-arm64 legs read none: the Lean model's targets run the toolchain Bazel
+fetches from the `lean` rows of `.github/ci-tools.yaml`. The airlock's `lean-toolchain` names the
+only Lean toolchain, so that restore and ci-caches.yaml's elan job hash that file.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use.
+The elan job runs on ubuntu-24.04-arm, the runner its reader uses.
 
 ## The fuzz corpus family
 

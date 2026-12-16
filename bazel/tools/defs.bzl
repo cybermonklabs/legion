@@ -1,4 +1,5 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test and
+tool_command_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -7,7 +8,9 @@ runner; deadline_test adds the outer deadline without another test target. Tool 
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
-the harness run there) under with-tools.sh, for a harness that runs tools.
+the harness run there) under with-tools.sh, for a harness that runs tools. tool_command_test is the
+same runner for a command a step or a person runs from a directory of the checkout: a formal
+model's checks (tests/models/README.md) are each one.
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
@@ -28,6 +31,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
 
 TOOLS = {
@@ -85,6 +89,20 @@ TOOLS = {
     ),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # TLC and the Apalache server, which .github/scripts/quint-check.sh runs for a Quint model's
+    # TLC checks: JAVA_HOME, the Temurin JRE whose bin/java runs both, and APALACHE_HOME,
+    # Apalache's distribution, whose lib/apalache.jar holds TLC and whose bin/apalache-mc starts the
+    # server Quint transpiles through. Neither goes on PATH: the script puts $JAVA_HOME/bin there.
+    "tlc": struct(
+        dirs = {
+            "APALACHE_HOME": "//bazel/tools:apalache_row",
+            "JAVA_HOME": "//bazel/tools:temurin_jre_row",
+        },
+        data = [
+            "//bazel/tools:apalache",
+            "//bazel/tools:temurin_jre",
+        ],
+    ),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -202,6 +220,26 @@ def tool_harness_test(name, src, tools, data = [], args = [], tags = [], cacheab
         tools = tools,
         args = [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        tags = tags,
+        cacheable = cacheable,
+        **kwargs
+    )
+
+def tool_command_test(name, command, tools, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
+    """A command, as a step or a person runs it from directory of the checkout, run from that
+    directory of a copy of the runfiles' main tree (//bazel/sh:harness.sh's --in and --) under
+    with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
+    The copy holds the declared files alone, as real files, so a command that patches or builds in
+    its tree (git apply, lake build) writes only its own copy. command is the program and its
+    arguments, each word as written, a `$` among them, since Bazel expands no make variable in it:
+    a program by its path from directory, or one PATH finds; data, every file it reads."""
+    with_tools_test(
+        name = name,
+        test = "//bazel/sh:harness.sh",
+        tools = tools,
+        args = ["--in", directory, "--"] + [shell.quote(word).replace("$", "$$") for word in command],
+        data = data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,

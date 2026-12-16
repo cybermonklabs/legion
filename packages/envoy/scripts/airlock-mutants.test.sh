@@ -24,11 +24,14 @@
 #     unpatched copy hides no hole;
 #   - with no database, the mutant is UNKNOWN and the run exits 3; with --skip-database-mutants it
 #     is SKIPPED, and a run in which no mutant ran at all still exits 3, as UNKNOWN;
-#   - a model mutant (lean-*) whose `lake build` fails in Airlock/Proofs.lean is PASS and names
-#     the theorem the error's line is in, and one whose build fails in another file is FAIL and
-#     the run exits 1, since a mutant that does not build is no proof that no longer holds. The
-#     fixture holds a Lean project of two files and a stand-in `lake` that fails where the
-#     mutated Model.lean's BREAKS line says.
+#   - a model mutant (lean-*) is held to its `# caught-by: lake build Airlock.<theorem>` line: one
+#     whose `lake build` fails in that theorem of Airlock/Proofs.lean is PASS and names it; one whose
+#     build fails in another file, fails only in another theorem, or passes is FAIL, and the run
+#     exits 1, since a mutant that does not build is no proof that no longer holds and a proof the
+#     line does not name is not the catch it promises. A model or Go mutant whose patch has no
+#     `# caught-by:` line of its kind is FAIL before anything is copied. The fixture holds a Lean
+#     project of two files and a stand-in `lake` that fails where the mutated Model.lean's BREAKS
+#     line says.
 #   - proxy mutants are caught only if their named test fails in both protocol runs;
 #   - a named test that passes or skips in the patched h2 run is a hole, even if HTTP/1.1 caught
 #     the mutant, and the line of a skip says the test was skipped in that run;
@@ -75,9 +78,10 @@ lean="$envoy/internal/cipher/proxyrules/lean"
 mkdir -p "$lean/Airlock" "$envoy/internal/cipher/proxyrules/testdata/mutants"
 printf -- '-- BREAKS=none\n' >"$lean/Airlock/Model.lean"
 printf 'theorem fixture_one : True := trivial\n\ntheorem fixture_two : True := by\n  trivial\n' >"$lean/Airlock/Proofs.lean"
-lean_mutant() { # <name> <what the mutated Model.lean's BREAKS line says>
+lean_mutant() { # <name> <what the mutated Model.lean's BREAKS line says> [<its caught-by line>]
 	cat >"$envoy/internal/cipher/proxyrules/testdata/mutants/$1.patch" <<EOF
-# $1: a fixture model mutant.
+${3:+# caught-by: $3
+}# $1: a fixture model mutant.
 
 --- a/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
 +++ b/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
@@ -86,8 +90,23 @@ lean_mutant() { # <name> <what the mutated Model.lean's BREAKS line says>
 +-- BREAKS=$2
 EOF
 }
-lean_mutant lean-fixture-proof proof
-lean_mutant lean-fixture-model model
+lean_mutant lean-fixture-proof proof 'lake build Airlock.fixture_two'
+lean_mutant lean-fixture-model model 'lake build Airlock.fixture_two'
+lean_mutant lean-fixture-other-theorem proof-one 'lake build Airlock.fixture_two'
+lean_mutant lean-fixture-builds nothing 'lake build Airlock.fixture_two'
+lean_mutant lean-fixture-unnamed proof
+lean_mutant lean-fixture-comparison proof comparison
+cat >"$envoy/internal/cipher/proxyrules/testdata/mutants/go-fixture-unnamed.patch" <<'EOF'
+# go-fixture-unnamed: a fixture Go mutant whose header names no catcher.
+
+--- a/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
++++ b/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
+@@ -1 +1 @@
+--- BREAKS=none
++-- BREAKS=go
+EOF
+printf '#!/bin/sh\nexit 0\n' >"$work/bin/airlock-model"
+chmod +x "$work/bin/airlock-model"
 
 cat >"$work/bin/lake" <<'EOF'
 #!/usr/bin/env bash
@@ -95,6 +114,7 @@ cat >"$work/bin/lake" <<'EOF'
 # says, as a real build fails in a proof or in the model, and an error names the line it is on.
 [ "$1" = build ] || { echo "stand-in lake: only lake build is answered, not $*" >&2; exit 2; }
 case "$(cat Airlock/Model.lean)" in
+*BREAKS=proof-one*) echo "error: Airlock/Proofs.lean:1:30: type mismatch"; exit 1 ;;
 *BREAKS=proof*) echo "error: Airlock/Proofs.lean:4:2: unsolved goals"; exit 1 ;;
 *BREAKS=model*) echo "error: Airlock/Model.lean:1:0: unknown identifier"; exit 1 ;;
 esac
@@ -271,12 +291,32 @@ out="$(run "" --skip-database-mutants requests-fixture-caught requests-fixture-m
 check "the SKIPPED line names the skipped mutant" 3 "SKIPPED: requests-fixture-caught" "$out" $?
 
 out="$(run "" lean-fixture-proof)"
-check "a model mutant whose build fails in a proof is caught, naming the theorem" 0 \
-	"PASS: lean-fixture-proof — caught by lake build, a proof no longer holds: fixture_two (Airlock/Proofs.lean:4:2" "$out" $?
+check "a model mutant whose build fails in the theorem its line names is caught, naming it" 0 \
+	"PASS: lean-fixture-proof — caught by lake build at Airlock.fixture_two, a proof no longer holds: fixture_two (Airlock/Proofs.lean:4:2" "$out" $?
 
 out="$(run "" lean-fixture-model)"
 check "a model mutant whose build fails outside the proofs fails the run" 1 \
 	"FAIL: lean-fixture-model — the mutant does not build outside the proofs, at Airlock/Model.lean:1" "$out" $?
+
+out="$(run "" lean-fixture-other-theorem)"
+check "a model mutant whose build fails only in another theorem than its line names fails the run" 1 \
+	"FAIL: lean-fixture-other-theorem — lake build failed in fixture_one, not in Airlock.fixture_two, which its line names" "$out" $?
+
+out="$(run "" lean-fixture-builds)"
+check "a model mutant whose build passes fails the run" 1 \
+	"FAIL: lean-fixture-builds — lake build passed, so Airlock.fixture_two, which its line names, did not catch it" "$out" $?
+
+out="$(run "" lean-fixture-unnamed)"
+check "a model mutant whose patch has no caught-by line fails the run" 1 \
+	"FAIL: lean-fixture-unnamed — its patch names no catcher of its kind: its header needs one line '# caught-by: lake build Airlock.<theorem>'" "$out" $?
+
+out="$(run "" lean-fixture-comparison)"
+check "a model mutant whose caught-by line names the comparison fails the run" 1 \
+	"FAIL: lean-fixture-comparison — its patch names no catcher of its kind: its header needs one line '# caught-by: lake build Airlock.<theorem>', not '# caught-by: comparison'" "$out" $?
+
+out="$(AIRLOCK_MODEL="$work/bin/airlock-model" run "" go-fixture-unnamed)"
+check "a Go mutant whose patch has no caught-by line fails the run" 1 \
+	"FAIL: go-fixture-unnamed — its patch names no catcher of its kind: its header needs one line '# caught-by: comparison'" "$out" $?
 
 : >"$FIXTURE_RUNS"
 out="$(run "" proxy-fixture-caught)"

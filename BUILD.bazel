@@ -1166,6 +1166,7 @@ filegroup(
         "//scripts/sessions:all_files",
         "//skills:all_files",
         "//tests/models:all_files",
+        "//tests/models/fixture:all_files",
         "//tools:all_files",
         "//tools/bazelci/bep:all_files",
         "//tools/bazelci/cmd/bazel-cache:all_files",
@@ -1182,15 +1183,6 @@ filegroup(
         "//tools/bazelci/repositoryinputs:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
         "//tools/internal/testcheckout:all_files",
-        "//tools/models/cmd/models:all_files",
-        "//tools/models/internal/buildjob:all_files",
-        "//tools/models/internal/checker:all_files",
-        "//tools/models/internal/manifest:all_files",
-        "//tools/models/internal/modeltools:all_files",
-        "//tools/models/internal/report:all_files",
-        "//tools/models/internal/runner:all_files",
-        "//tools/models/internal/selection:all_files",
-        "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
@@ -1239,10 +1231,10 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, the envoy-go step target
-# (//.github/ci/jobs:envoy-go_steps), whose install action reads it, and fixturegit's pin of jj,
-# which every test that runs the pinned jj reads.
+# The tool pins, for the tool list the harnesses of .github/scripts read, the envoy-go step target
+# (//.github/ci/jobs:envoy-go_steps), whose install action reads it, modelreplay's Quint pins
+# (readQuintPins), which every test that replays a model reads, and fixturegit's pin of jj, which
+# every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1251,7 +1243,6 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
     ],
 )
 

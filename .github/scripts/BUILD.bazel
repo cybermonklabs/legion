@@ -99,6 +99,7 @@ exports_files(
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
+        "quint-check.sh",
         "race_memory.py",
         "repo-paths.sh",
         "squawk-migrations.sh",

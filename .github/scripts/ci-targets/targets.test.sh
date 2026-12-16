@@ -470,6 +470,32 @@ class Routes(unittest.TestCase):
                 "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"}}.get(route, set(PLACED))
             self.assertEqual(placed, want, route)
 
+    def test_both_merge_group_placement_and_merge_group_excluded_run_on_the_schedule_and_a_named_dispatch_alone(self):
+        # A formal model's deep part (tests/models/README.md): merge-group-placement keeps it off pull
+        # requests and merge-group-excluded off merge groups, trains and manual full dispatches of main,
+        # so the daily schedule and a dispatch naming its class alone run it. The control, tagged
+        # merge-group-placement alone, still runs in the merge group.
+        deep = "//a:deep_part_test"
+        control = "//a:placed_test"
+        fixture = dict(GRAPH)
+        fixture[deep] = {"kind": "sh_test", "tags": ["merge-group-excluded", "merge-group-placement"]}
+        fixture[control] = {"kind": "sh_test", "tags": ["merge-group-placement"]}
+        impacted = sorted([*EVERYTHING, deep, control])
+        for route, kwargs, runs in (
+                ("pull_request", {"impacted": impacted}, False),
+                ("group", {"impacted": impacted, "event": "merge_group",
+                           "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}, False),
+                ("group", {"event": "workflow_dispatch", "ref": "refs/heads/force-march/train"}, False),
+                ("full", {"event": "workflow_dispatch", "ref": "refs/heads/main"}, False),
+                ("full", {"event": "schedule", "ref": "refs/heads/main"}, True),
+                ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"}, True)):
+            with self.subTest(route=route, event=kwargs.get("event", "pull_request")):
+                graph = Graph(graph=fixture)
+                self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+                arm = graph.labels("test-arm64")
+                self.assertEqual(deep in arm, runs, arm)
+                self.assertEqual(control in arm, route != "pull_request", arm)
+
     def test_native_envoy_go_is_left_out_of_every_route(self):
         native = "//packages/envoy/internal/cistore:cistore_test"
         for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),

@@ -14,8 +14,8 @@ ignore_directories([
     # bun install's output, on a developer's machine; the Bun targets read the install that
     # bazel/bun/repositories.bzl makes.
     "**/node_modules",
-    # What the airlock model's lake build writes beside its sources (`models run airlock`, and
-    # //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
-    # leaves the package's files as they were.
+    # What the airlock model's lake build writes beside its sources when a person runs it in the
+    # checkout (lean/README.md, "Checks"); the model's targets build in a copy of their data, so a
+    # build leaves the package's files as they were.
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
 ])

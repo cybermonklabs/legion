@@ -5,10 +5,10 @@
 # them: what actions/setup-go does with `go-download-base-url: https://go.dev/dl`, `token: ''` and
 # `cache: false`, from the same source.
 #
-# Its caller is the Kubernetes Job that tools/models/internal/buildjob writes (job.go's script): a
-# plain container with no actions/setup-go, which points GITHUB_ENV and GITHUB_PATH at files of its
-# scratch directory and RUNNER_TEMP at that directory, and reads the two files back before it
-# builds the models command with this Go.
+# Its caller is install_go of scripts/e2e/dispatch-browser-timing/job-build.sh, the build Job's
+# script: a plain container with no actions/setup-go, which points GITHUB_ENV and GITHUB_PATH at
+# files of its scratch directory and RUNNER_TEMP at that directory, and reads the two files back
+# before it builds the server binaries with this Go.
 #
 # GOTOOLCHAIN=local is written first, before anything can fail, as setup-go writes it: a failed
 # install then leaves the job either no go at all or the image's own go, which refuses the version
@@ -21,8 +21,8 @@
 # it is unpacked. That catches a cut or corrupted download, which tar would otherwise unpack in part.
 # Each fetch is bounded: curl starts the file again on a retry, gives a try at most --max-time, and
 # starts no retry once --retry-max-time has passed, so the listing takes at most about 45 s and the
-# archive 105 s, a small part of the 1,800 s the Job's activeDeadlineSeconds allows beyond the
-# model's own budget (the Manifest function of tools/models/internal/buildjob/job.go).
+# archive 105 s, a small part of the 3,600 s the build Job's activeDeadlineSeconds allows
+# (scripts/e2e/dispatch-browser-timing/job-build.json).
 set -euo pipefail
 
 echo "GOTOOLCHAIN=local" >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"

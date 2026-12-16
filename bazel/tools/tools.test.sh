@@ -19,7 +19,10 @@
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
-#   Rust backend runs on it.
+#   Rust backend runs on it;
+# - for tlc: JAVA_HOME and APALACHE_HOME are runfile directories, the JRE prints the release its row
+#   file names and Apalache the one its second row file names, both on that JRE, and TLC from
+#   Apalache's jar checks a two-state specification to its end.
 set -euo pipefail
 
 tool=${1:?usage: tools.test.sh <tool> [<row file>]}
@@ -126,6 +129,25 @@ case $tool in
       fail "quint run on the Rust backend failed with QUINT_HOME holding rust-evaluator-v$evaluator, the evaluator its row pins: $out"
     case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator, QUINT_HOME holding rust-evaluator-v$evaluator, the one its row pins: $out" ;; esac
     echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
+    ;;
+  tlc)
+    [ "$#" -ge 3 ] || fail "no Apalache row file"
+    read -r _ apalache _ <"$runfiles/$3" || fail "cannot read the Apalache row file $3"
+    for variable in JAVA_HOME APALACHE_HOME; do
+      value=${!variable:-}
+      case $value in "$runfiles"/*) ;; *) fail "$variable is '$value', which is no runfile directory" ;; esac
+    done
+    prints "$release" "$JAVA_HOME/bin/java" -version
+    # apalache-mc runs the java PATH finds, which quint-check.sh makes the declared JRE's.
+    PATH="$JAVA_HOME/bin:$PATH" prints "$apalache" "$APALACHE_HOME/bin/apalache-mc" version
+    spec=$TEST_TMPDIR/tlc
+    mkdir -p "$spec/meta"
+    printf -- '---- MODULE Control ----\nEXTENDS Naturals\nVARIABLE n\nInit == n = 0\nNext == n < 1 /\\ n'"'"' = n + 1\nSmall == n <= 1\n====\n' >"$spec/Control.tla"
+    printf 'INIT Init\nNEXT Next\nINVARIANT Small\n' >"$spec/Control.cfg"
+    out=$(cd "$spec" && "$JAVA_HOME/bin/java" -cp "$APALACHE_HOME/lib/apalache.jar" tlc2.TLC -deadlock -workers 1 -metadir "$spec/meta" Control 2>&1) ||
+      fail "TLC from $APALACHE_HOME/lib/apalache.jar did not check a two-state specification: $out"
+    case $out in *"2 distinct states found"*) ;; *) fail "TLC checked the two-state specification without counting its 2 distinct states: $out" ;; esac
+    echo "tools.test.sh $tool: TLC from Apalache's jar checked the two-state specification: 2 distinct states"
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;

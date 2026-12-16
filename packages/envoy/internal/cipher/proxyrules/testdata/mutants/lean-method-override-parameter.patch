@@ -1,3 +1,4 @@
+# caught-by: lake build Airlock.check_ok
 # lean-method-override-parameter: the model's check drops the refusal of a "_method" query
 # parameter under an allow list. Caught by lake build: check_ok, and T2 through it, state that a
 # request carried under an allow list holds no such parameter, and that proof no longer holds.

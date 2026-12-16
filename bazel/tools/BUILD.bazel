@@ -176,6 +176,28 @@ linux_tool(
     target = "ci_tools_row.txt",
 )
 
+# The tlc tool's JRE: the whole runtime, and JAVA_HOME, the repository's root, the directory of its
+# ci_tools_row.txt.
+linux_tool(
+    name = "temurin_jre",
+    repository = "temurin_jre",
+    target = "jre",
+)
+
+# The tlc tool's Apalache: one release for both CPUs, a Java program, and APALACHE_HOME, the
+# repository's root, the directory of its ci_tools_row.txt.
+alias(
+    name = "apalache",
+    actual = "@apalache//:apalache",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "apalache_row",
+    actual = "@apalache//:ci_tools_row.txt",
+    visibility = ["//visibility:public"],
+)
+
 linux_tool(
     name = "shellcheck",
     repository = "shellcheck",
@@ -228,6 +250,10 @@ linux_tool(
         ],
         "shellcheck": ["shellcheck"],
         "squawk": ["squawk"],
+        "tlc": [
+            "temurin_jre",
+            "apalache",
+        ],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool == "omp" else [
         ("", False),

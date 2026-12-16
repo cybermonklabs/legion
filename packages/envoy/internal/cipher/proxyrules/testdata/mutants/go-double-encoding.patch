@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-double-encoding: check drops the refusal of a decoded path that still holds an escaped "/",
 # ".", "\" or "%" under an allow list, so a server that decodes twice reads another path than the
 # allow prefix held. Caught by the comparison fuzz test: the model still answers "path has a

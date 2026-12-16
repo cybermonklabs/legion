@@ -1,3 +1,4 @@
+# caught-by: lake build Airlock.T1_structure
 # lean-method-carries-value: the model's rewrite appends the real value to the request's
 # method, so the method the service reads is one the decision never saw, and it carries the
 # value on the request line. Caught by lake build: T1_structure states r'.method = r.method,

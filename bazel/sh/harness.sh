@@ -18,26 +18,36 @@
 # later is in its own list, so it runs with no edit here. The run fails when any part fails, naming
 # each.
 #
+# A command a step or a person runs from a directory of the checkout (tool_command_test of
+# bazel/tools/defs.bzl) runs the same way: from that directory of the copy, with --in, and found by
+# its path from there or on PATH, after --, as checkout.sh runs a step's command in the checkout.
+#
 # Usage (the target's args):
-#   harness.sh <harness from the root> [<argument>...]
+#   harness.sh [--in <directory>] <harness from the root> [<argument>...]
+#   harness.sh [--in <directory>] -- <command> [<argument>...]
 #   harness.sh --parts <list flag> [--deadline <NAME>] <harness from the root>
+#     --in <directory>   runs from that directory of the copy, not its root; a harness is still
+#                        named from the root.
 #     --deadline <NAME>  exports NAME as this run's start plus its TEST_TIMEOUT less 30 s, in epoch
 #                        milliseconds, so a wait of the harness names what it waited for before
 #                        Bazel stops the run.
 set -euo pipefail
 
-usage='usage: harness.sh [--parts <list flag> [--deadline <NAME>]] <harness from the root> [<argument>...]'
-list_flag= deadline_name=
+usage='usage: harness.sh [--in <directory>] (<harness from the root> | -- <command>) [<argument>...] | harness.sh --parts <list flag> [--deadline <NAME>] <harness from the root>'
+list_flag= deadline_name= directory=. command=
 while [ "$#" -gt 0 ]; do
   case $1 in
     --parts) list_flag=${2:?$usage}; shift 2 ;;
     --deadline) deadline_name=${2:?$usage}; shift 2 ;;
+    --in) directory=${2:?$usage}; shift 2 ;;
+    --) command=yes; shift; break ;;
     *) break ;;
   esac
 done
 harness=${1:?$usage}
 shift
 [ -z "$deadline_name" ] || [ -n "$list_flag" ] || { echo "harness.sh: --deadline is a part's, so it takes --parts" >&2; exit 2; }
+[ -z "$list_flag" ] || { [ "$directory" = . ] && [ -z "$command" ]; } || { echo "harness.sh: a harness run in parts runs from the root, by its path" >&2; exit 2; }
 
 if [ -n "$deadline_name" ]; then
   start_ms=$(($(date +%s%N) / 1000000))
@@ -48,10 +58,17 @@ root=$TEST_TMPDIR/root
 mkdir -p "$root" "$TEST_TMPDIR/home"
 cp -RL "$TEST_SRCDIR/_main/." "$root/"
 export HOME=$TEST_TMPDIR/home
-cd "$root"
+[ -d "$root/$directory" ] || { echo "harness.sh: --in $directory names no directory of the copy: no declared file is under it" >&2; exit 2; }
+cd "$root/$directory"
 
-if [ -z "$list_flag" ]; then
+if [ -n "$command" ]; then
+  exec "$harness" "$@"
+fi
+if [ -z "$list_flag" ] && [ "$directory" = . ]; then
   exec "./$harness" "$@"
+fi
+if [ -z "$list_flag" ]; then
+  exec "$root/$harness" "$@"
 fi
 
 [ "$#" -eq 0 ] || { echo "harness.sh: a harness run in parts takes no argument but its part" >&2; exit 2; }
