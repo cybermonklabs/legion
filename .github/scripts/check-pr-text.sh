@@ -33,14 +33,20 @@
 #
 # It reads the event payload GitHub writes to GITHUB_EVENT_PATH, never the step's environment,
 # which the runner prints in the job log. A pull_request payload carries
-# the pull request: its number, and the base and head sha the run checks, which is the head the
-# event names rather than whatever head the pull request has by the time GitHub is read, since a
-# push can land while the job runs and gets a run of its own. A payload without one is refused.
+# the pull request: its number, and the head sha the run checks, which is the head the event names
+# rather than whatever head the pull request has by the time GitHub is read, since a push can land
+# while the job runs and gets a run of its own. A payload without one is refused.
 # The rest it reads with gh (GH_TOKEN, GITHUB_REPOSITORY) through GitHub's GraphQL API, whose
 # budget is its own, apart from the REST budget the rest of CI spends (THE READ below says what it
 # asks for and how it reads every page), each call through gh-read.sh's gh_wait_reset, which waits
 # out a spent API budget (REST's or GraphQL's) within the JOB_TIMEOUT_MINUTES both jobs that run
-# this script set, and fails by name past it. The title, body and branch name are the pull request's
+# this script set, and fails by name past it. What git holds it reads with git, never through
+# GitHub's REST API: a commit list GraphQL lists short (past 1000 commits) and every diff the
+# issue-key rule reads, from a clone of the base branch's commits and the pull request's head,
+# refs/pull/<number>/head, read anonymously from GITHUB_SERVER_URL; git fetches and reads those
+# objects as data, and nothing it fetches runs. A run that needs neither, as each run does while
+# the rule is inactive and the pull request holds no more than 1000 commits, clones nothing. A git
+# read that fails is UNKNOWN, refused with exit 2. The title, body and branch name are the pull request's
 # as it has them now, not the payload's: `.github/workflows/ci.yaml#pr-title` job checks at a push and can finish
 # long after a later edit's pr-title.yaml run, and both carry pr-title on the head, so a check of
 # the push's own text would report a pass over the edit's refusal. The commits are those from the
@@ -54,7 +60,12 @@
 # and those runs' checks are the ones the merge reads. A NUL byte in any of them, which would make
 # `grep -I` treat the file as binary and skip it, is stripped first.
 #
-# Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> .github/scripts/check-pr-text.sh
+# Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> [GITHUB_SERVER_URL=<url>]
+#   .github/scripts/check-pr-text.sh
+# GITHUB_SERVER_URL (https://github.com by default, as Actions sets it) is where git clones
+# <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
+# and 2 when a git read or the issue-key rule's cutoff is UNKNOWN, or check-private-names.sh
+# exits 2.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
@@ -87,7 +98,6 @@ if ! jq -e '.pull_request' "$event" > "$pull"; then
   exit 1
 fi
 number=$(jq -er '.number' "$pull")
-base=$(jq -er '.base.sha' "$pull")
 head=$(jq -er '.head.sha' "$pull")
 cutoff_file=.github/issue-key-cutoff
 
@@ -111,13 +121,13 @@ cutoff_file=.github/issue-key-cutoff
 # those the pull request's page now lists too). Of 40 open pull requests read both ways on
 # 2026-11-22, 39 listed the same commits in the same order; the 40th held more than 1000 commits,
 # and GitHub's comparison lists no more than 1000 while it reports them all (pull request 4259 on
-# 2026-11-22: 1000 listed of its 1872). So a comparison listed short of its total is read from the
-# REST compare route instead, from the payload's base sha to the event's head, and refused if that
-# comes back short too; one whose total is above 1000 is read no further than its first page,
-# since its later pages cannot make it whole. A comparison GitHub cannot make is an error in its
-# answer, which gh fails on, so it is refused as the read is. Each commit's date is GitHub's
-# committedDate, which is in UTC as the REST route's is: its committer { date } keeps the
-# committer's own offset, and THE ISSUE-KEY RULE compares the date as text with a cutoff in UTC.
+# 2026-11-22: 1000 listed of its 1872). So a comparison listed short of its total is read from git
+# instead (THE COMMITS below), which lists every commit from the base branch to the event's head;
+# one whose total is above 1000 is read no further than its first page, since its later pages
+# cannot make it whole. A comparison GitHub cannot make is an error in its answer, which gh fails
+# on, so it is refused as the read is. Each commit's date is GitHub's committedDate, which is in
+# UTC: its committer { date } keeps the committer's own offset, and THE ISSUE-KEY RULE compares
+# the date as text with a cutoff in UTC.
 read -r -d '' pr_query << 'GRAPHQL' || true
 query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $marker: String!,
   $full: Boolean!, $commits: Boolean!, $commitsAfter: String, $history: Boolean!,
@@ -128,6 +138,7 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $ma
       title @include(if: $full)
       body @include(if: $full)
       headRefName @include(if: $full)
+      headRefOid @include(if: $full)
       baseRefName @include(if: $full)
       createdAt @include(if: $full)
       changedFiles @include(if: $full)
@@ -318,8 +329,40 @@ if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   title_status=1
 fi
 
+# The clone git reads from, made once and only by a read that needs it: the base branch's commits
+# alone (--filter=tree:0: no tree, no file), read anonymously from GITHUB_SERVER_URL, as the
+# repository is public. Each tree and blob a later read needs comes from the same remote, the
+# partial clone's own.
+history="$work/history.git"
+remote="${GITHUB_SERVER_URL:-https://github.com}/$repository"
+# clone_history: makes that clone unless it is made; a failure leaves git's message in
+# $work/git-error.
+clone_history() {
+  [ -d "$history" ] || git clone -q --bare --filter=tree:0 --single-branch --no-tags \
+    --branch "$base_ref" "$remote" "$history" 2> "$work/git-error"
+}
+# pr_commit <sha>: whether $history holds that commit of the pull request, having fetched the
+# pull request's head (refs/pull/<number>/head) without blobs the first time, and the commit by
+# its id when that ref has moved past it. A failure leaves git's message in $work/git-error.
+pr_fetched=''
+pr_commit() {
+  if [ -z "$pr_fetched" ]; then
+    pr_fetched=yes
+    git -C "$history" fetch -q --filter=blob:none --no-tags origin \
+      "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
+  fi
+  git -C "$history" cat-file -e "$1^{commit}" 2> /dev/null ||
+    git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
+}
+# git_unknown <what>: a git read the commit list needs did not come back whole.
+git_unknown() {
+  echo "::error::UNKNOWN: git could not read $1 ($(head -n 1 "$work/git-error")), so the pull" \
+    "request's commits cannot all be checked; it is refused, not passed" >&2
+  exit 2
+}
+
 # The commits, as one list of {sha, message, committer: {date (in UTC)}, parents (their count)}:
-# THE READ's comparison, or the compare route's when that comparison is short.
+# THE READ's comparison, or git's list when that comparison is short (THE COMMITS).
 commits_json="$work/commits.json"
 broken=$(jq -r '.commits.broken // empty' "$reads")
 if [ -n "$broken" ]; then
@@ -334,29 +377,44 @@ if [ "$compare_read" = whole ]; then
       parents: (.parents.totalCount // 0)}]' \
     "$reads" > "$commits_json"
 else
+  # THE COMMITS. git lists every commit the comparison holds, from the clone (clone_history) and
+  # the event's head (pr_commit): `git log <base branch>..<head>`, the range GitHub's comparison
+  # lists, oldest first, each committer date given in UTC (`TZ=UTC`, `format-local`), the form
+  # committedDate has. A read that fails, or a list whose records do not all parse or do not add
+  # up to `git rev-list --count`, is UNKNOWN: refused with exit 2, never passed.
   echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
-    "commits, so the compare route reads them instead"
-  # GitHub limits this route to 250 commits for a call with no paging parameter: `?per_page=100`
-  # is that parameter, and asks for the largest page GitHub serves; `--paginate` then reads every
-  # page it creates, printing one JSON object per page, each repeating total_commits.
-  compare_json="$work/compare.json"
-  gh_wait_reset gh api "repos/$repository/compare/$base...$head?per_page=100" --paginate \
-    > "$compare_json"
-  total_commits=$(jq -s '.[0].total_commits // empty' "$compare_json")
-  if ! [[ $total_commits =~ ^[0-9]+$ ]]; then
-    echo "::error::the compare route's answer for $base...$head names no whole-number" \
-      "total_commits, so the commit list cannot be checked against it" >&2
-    exit 1
+    "commits, so git reads them instead"
+  if ! clone_history; then
+    git_unknown "$base_ref's history"
+  elif ! pr_commit "$head"; then
+    git_unknown "#$number's head $head"
   fi
-  listed_commits=$(jq -s '[.[].commits[]] | length' "$compare_json")
-  if [ "$listed_commits" -ne "$total_commits" ]; then
-    echo "::error::the compare route reports $total_commits commits from the pull request's base to" \
-      "$head but listed $listed_commits, so not every commit can be checked" >&2
-    exit 1
+  range="refs/heads/$base_ref..$head"
+  if ! TZ=UTC git -C "$history" log -z --reverse --date-order --no-show-signature \
+    --date=format-local:%Y-%m-%dT%H:%M:%SZ --format='%H%n%P%n%cd%n%B' "$range" \
+    > "$work/git-commits" 2> "$work/git-error" ||
+    ! listed_commits=$(git -C "$history" rev-list --count "$range" 2> "$work/git-error"); then
+    git_unknown "the commits from $base_ref to $head"
   fi
-  jq -s '[.[].commits[] | {sha, message: .commit.message,
-      committer: (.commit.committer | {date}), parents: (.parents // [] | length)}]' \
-    "$compare_json" > "$commits_json"
+  # Each record: the sha, the parents' shas, the date, then the message, which git ends with a
+  # newline that GitHub's message does not carry.
+  if ! jq -R -s 'def chomp: if endswith("\n") then .[:-1] | chomp else . end;
+      split("\u0000")[:-1]
+      | map(capture("\\A(?<sha>[0-9a-f]{40}|[0-9a-f]{64})\n(?<parents>[0-9a-f ]*)\n(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n(?<message>[\\s\\S]*)\\z")
+        | {sha, message: (.message | chomp), committer: {date},
+           parents: (.parents | [splits(" ") | select(. != "")] | length)})' \
+    "$work/git-commits" > "$commits_json" 2> "$work/git-error"; then
+    git_unknown "the commits from $base_ref to $head as records"
+  fi
+  parsed_commits=$(jq length "$commits_json")
+  if [ "$parsed_commits" != "$listed_commits" ]; then
+    echo "git lists $listed_commits commits and $parsed_commits of its records parse" > "$work/git-error"
+    git_unknown "the commits from $base_ref to $head whole"
+  fi
+  if [ "$listed_commits" -gt 1000 ]; then
+    echo "check-pr-text: git lists $listed_commits commits from $base_ref to $head, past the 1000 that" \
+      "GitHub's comparison lists; every one is read" >&2
+  fi
 fi
 jq -r '.[].message' "$commits_json" |
   tr -d '\000' > "$text/commits"
@@ -491,17 +549,17 @@ fi
 # it adds. A merge commit's own diff is against its first parent, which for a merge of the base
 # branch forward is everything the base branch changed since the branch left it, other pull
 # requests' text among it: so a merge's message is read, its own diff is not, and the pull
-# request's net diff (the pulls files route, the lines the pull request adds to its base) is read
-# once instead, which holds any line typed while resolving a conflict. The net diff is the whole
+# request's net diff (from where the head leaves the base branch to the head, the lines the pull
+# request adds to its base) is read once instead, which holds any line typed while resolving a
+# conflict. The net diff is the whole
 # pull request's, so it also holds the lines of its commits dated before the cutoff: a pull request
 # opened after the cutoff that holds a forward merge is read whole, those older lines included.
 # That exception errs toward reading more, and each of those lines lands on main as new text
 # anyway. A key that the new commits also remove is carried over, not new: a line edited around a
 # key it already held (whatever punctuation now follows it), a file moved with its keys, or a line
-# one commit removes and a later one puts back, passes (THE DIFF READING below). A diff
-# GitHub's REST answer does not hold whole (a file that adds lines with no patch, which GitHub
-# leaves out for a large file, or a list short of the diff's totals) is read from git instead, and
-# only a diff neither holds whole is UNKNOWN, and refused. The branch name is not read by this
+# one commit removes and a later one puts back, passes (THE DIFF READING below). Every diff is
+# git's, which holds it whole however many files it touches, and a diff git cannot read is
+# UNKNOWN, and refused. The branch name is not read by this
 # rule, neither on its own nor where a merge commit's message names the pull request's branch or
 # its base branch, as a forward merge's does; any other message is read as written. The daemon
 # names an issue's branch after its key today, and the change that names branches another way adds
@@ -519,21 +577,18 @@ else
   # group, never cancelled), so a higher version is tagged and published after every lower one.
   # That order is checked, not trusted: the next version's release, when it has one, must be
   # published no earlier, or the cutoff is refused as UNKNOWN. Which tags contain the marker is
-  # git's answer, from a clone of the base branch's commits alone (--filter=tree:0: no tree, no
-  # file), read anonymously, as the repository is public; the legion-v tags are lightweight tags on
+  # git's answer, from the clone of the base branch's commits (clone_history), which a commit list
+  # git read has made already or this rule makes now; the legion-v tags are lightweight tags on
   # those commits, so their refs come from one ref listing. A tag whose commit the clone lacks is
   # fetched by update-ref itself, that one commit from the partial clone's own remote, and the tags
   # are fetched only when that fails. So each run asks GitHub's API for a release or two, however
   # many releases there are; reading every release since the marker grew with each one.
-  history="$work/history.git"
-  remote="${GITHUB_SERVER_URL:-https://github.com}/$repository"
   # unknown <message...>: the cutoff cannot be derived, so the rule refuses rather than passes.
   unknown() {
     echo "::error::UNKNOWN: $*, so the issue-key rule's cutoff is unknown; it is refused, not passed" >&2
     key_status=2
   }
-  if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" "$remote" \
-    "$history" 2> "$work/git-error"; then
+  if ! clone_history; then
     unknown "git could not read $base_ref's history ($(head -n 1 "$work/git-error"))"
   elif ! git -C "$history" cat-file -e "$skill_commit^{commit}" 2> /dev/null; then
     unknown "$base_ref's history does not hold the commit that added $cutoff_file"
@@ -595,8 +650,8 @@ elif [ -n "$cutoff" ]; then
   # THE DIFF READING. A diff (one new commit's, or the net diff) is staged as one entry for each
   # path it touches: <stage>/<i>.patch, its patch, with <i>.status (added, renamed, copied, removed
   # or modified), <i>.path and <i>.old (the path before a rename or a copy, else empty), and
-  # <stage>/count. GitHub's REST answer is read first. Where it does not hold the whole diff, git
-  # reads the same diff from the pull request's head, which it never truncates. Then carry.awk
+  # <stage>/count, from git's diff, read from the pull request's head, which git never truncates.
+  # Then carry.awk
   # (written below) writes each entry's added lines at their line numbers in the new file, every
   # other line empty, with each issue-key-shaped word that a removed line also holds blanked as
   # <carried>: one removed occurrence carries one added one. The pool is every new commit's removed
@@ -706,44 +761,6 @@ BEGIN {
   }
 }
 AWK
-  stage_rest() {
-    local pages=$1 stage=$2 label=$3 i=0 file_status additions has_patch name old patch
-    if ! jq -s -j '[.[].files[]][] | .status, "\u0000", (.additions | tostring), "\u0000",
-        (.patch != null | tostring), "\u0000", .filename, "\u0000", (.previous_filename // ""),
-        "\u0000", ((.patch // "") | @base64), "\u0000"' "$pages" > "$stage/fields" 2> /dev/null; then
-      reason="GitHub's files of $label do not read as a list of files"
-      return 1
-    fi
-    while IFS= read -r -d '' file_status && IFS= read -r -d '' additions &&
-      IFS= read -r -d '' has_patch && IFS= read -r -d '' name && IFS= read -r -d '' old &&
-      IFS= read -r -d '' patch; do
-      i=$((i + 1))
-      if [ "$additions" -gt 0 ] && [ "$has_patch" != true ]; then
-        reason="GitHub returned no patch for file $i of $label"
-        return 1
-      fi
-      printf '%s' "$file_status" > "$stage/$i.status"
-      printf '%s' "$name" > "$stage/$i.path"
-      printf '%s' "$old" > "$stage/$i.old"
-      base64 -d <<< "$patch" | tr -d '\000' > "$stage/$i.patch"
-    done < "$stage/fields"
-    echo "$i" > "$stage/count"
-  }
-  # pr_commit <sha>: whether $history holds that commit of the pull request, having fetched the
-  # pull request's head (refs/pull/<number>/head) without blobs the first time, and the commit by
-  # its id when that ref has moved past it. Each blob a later diff reads comes from the same
-  # anonymous remote, the partial clone's own. A failure leaves git's message in
-  # $work/git-error.
-  pr_fetched=''
-  pr_commit() {
-    if [ -z "$pr_fetched" ]; then
-      pr_fetched=yes
-      git -C "$history" fetch -q --filter=blob:none --no-tags origin \
-        "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
-    fi
-    git -C "$history" cat-file -e "$1^{commit}" 2> /dev/null ||
-      git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
-  }
   # stage_git <from> <to> <stage>: stages the diff between two commits as git reads it, renames
   # found as GitHub finds them (-M): one whole diff, which fetches every blob at once, split at its
   # `diff --git` headers into sections and paired, in order, with the entries --name-status lists:
@@ -753,8 +770,8 @@ AWK
   stage_git() {
     local from=$1 to=$2 stage=$3 i=0 s=0 take code old name file_status sections
     rm -rf "$stage" && mkdir -p "$stage/sections"
-    # A NUL byte is dropped, as the REST path drops it: git reads a file as text when its first
-    # NUL comes past byte 8000, and the check's grep -I would skip a staged file that kept it.
+    # A NUL byte is dropped: git reads a file as text when its first NUL comes past byte 8000, and
+    # the check's grep -I would skip a staged file that kept it.
     git -C "$history" diff --no-color --no-ext-diff -M -U0 "$from" "$to" 2> "$work/git-error" |
       tr -d '\000' > "$work/whole.patch" || return 1
     git -C "$history" diff -M -z --name-status "$from" "$to" > "$work/name-status" 2> "$work/git-error" ||
@@ -800,24 +817,40 @@ AWK
     fi
     echo "$i" > "$stage/count"
   }
+  # unread <diff>: git could not stage that diff, so the lines it adds are UNKNOWN.
   unread() {
-    echo "::error::UNKNOWN: $1, and git could not read it either ($(head -n 1 "$work/git-error")), so" \
-      "the lines it adds cannot all be read; it is refused, not passed" >&2
+    echo "::error::UNKNOWN: git could not read $1 ($(head -n 1 "$work/git-error")), so the lines it" \
+      "adds cannot all be read; it is refused, not passed" >&2
     key_status=2
+  }
+  # capped <diff> <stage>: names a staged diff past the 3000 files GitHub's API lists of one, which
+  # git has listed and staged whole.
+  capped() {
+    local count
+    count=$(< "$2/count")
+    if [ "$count" -gt 3000 ]; then
+      echo "check-pr-text: git lists $count files in $1, past the 3000 that GitHub's API lists of a" \
+        "diff; every one is read" >&2
+    fi
   }
   carry_stages() {
     local stage
     for stage in "$@"; do printf '%s\t%s\n' "$stage" "$(< "$stage/count")"; done > "$work/stages"
     LC_ALL=C awk -v stages="$work/stages" -f "$work/carry.awk"
   }
+  # place_stage <stage> <part>: moves each entry's added lines to <part>/<path> under $keyed (an
+  # added file, or a renamed or copied one whose new path holds a key-shaped word its old path does
+  # not carry) or under $lines_only (any other). Each entry's status and paths are read with the
+  # read builtin, and its directory made only when it is missing, so a diff of 3000 files forks a
+  # process or two a file, not six.
   place_stage() {
     local stage=$1 part=$2 count i file_status name old dest
     count=$(< "$stage/count")
     for ((i = 1; i <= count; i++)); do
-      file_status=$(< "$stage/$i.status")
+      IFS= read -r -d '' file_status < "$stage/$i.status" || true
       [ "$file_status" != removed ] || continue
-      name=$(< "$stage/$i.path")
-      old=$(< "$stage/$i.old")
+      IFS= read -r -d '' name < "$stage/$i.path" || true
+      IFS= read -r -d '' old < "$stage/$i.old" || true
       case $file_status in
         added) dest="$keyed/$part/$name" ;;
         renamed | copied)
@@ -829,7 +862,7 @@ AWK
           ;;
         *) dest="$lines_only/$part/$name" ;;
       esac
-      mkdir -p "$(dirname "$dest")"
+      [ -d "${dest%/*}" ] || mkdir -p "${dest%/*}"
       mv "$stage/$i.added" "$dest"
     done
   }
@@ -869,27 +902,17 @@ AWK
       merges=$((merges + 1))
       continue
     fi
+    # A commit with no parent (a history the pull request starts afresh) is read against the empty
+    # tree, as its own files.
     stage="$work/stage-$short"
-    mkdir "$stage"
-    gh_wait_reset gh api "repos/$repository/commits/$sha?per_page=100" --paginate \
-      > "$work/commit-$short"
-    files=$(jq -s '[.[].files[]] | length' "$work/commit-$short")
-    listed=$(jq -s '[.[].files[] | .changes] | add // 0' "$work/commit-$short")
-    total=$(jq -s '.[0].stats.total // -1' "$work/commit-$short")
-    reason=''
-    if [ "$listed" -ne "$total" ]; then
-      reason="commit $short changes $total lines, and GitHub listed $listed of them in $files files"
-    else
-      stage_rest "$work/commit-$short" "$stage" "commit $short" || true
+    from="$sha^"
+    if ! pr_commit "$sha" ||
+      { [ "$parents" -eq 0 ] && ! from=$(git -C "$history" hash-object -t tree /dev/null); } ||
+      ! stage_git "$from" "$sha" "$stage"; then
+      unread "commit $short"
+      continue
     fi
-    if [ -n "$reason" ]; then
-      if pr_commit "$sha" && stage_git "$sha^" "$sha" "$stage"; then
-        echo "check-pr-text: $reason, so git reads that commit instead"
-      else
-        unread "$reason"
-        continue
-      fi
-    fi
+    capped "commit $short" "$stage"
     commit_stages+=("$stage")
     commit_parts+=("added/$short")
   done < "$work/new-commits"
@@ -897,34 +920,41 @@ AWK
     carry_stages "${commit_stages[@]}"
     for i in "${!commit_stages[@]}"; do place_stage "${commit_stages[i]}" "${commit_parts[i]}"; done
   fi
-  # The net diff, once, for the merges above: the files route lists 100 a page, up to GitHub's
-  # limit of 3000 files, and the pull request route totals them. A list short of those totals, or
-  # a file with no patch, is read from git instead: the diff from where the head leaves the base
-  # branch to the head. Its hits are `files:<path>:<line>`.
+  # The net diff, once, for the merges above: git's diff from where the head leaves the base branch
+  # to the head. Its hits are `files:<path>:<line>`. GitHub's totals of the pull request (THE READ's
+  # changedFiles, additions and deletions) are checked against it, each on its own, when GitHub's
+  # head is still the event's: a net diff git lists other than GitHub counts is UNKNOWN, and
+  # refused. When a push has moved the head since the event, those totals are another diff's and
+  # are not compared.
   if [ "$merges" -gt 0 ]; then
     stage="$work/stage-net"
-    mkdir "$stage"
-    gh_wait_reset gh api "repos/$repository/pulls/$number/files?per_page=100" --paginate \
-      > "$work/pr-files-pages"
-    jq -s '{files: [.[][]]}' "$work/pr-files-pages" > "$work/pr-files"
-    files=$(jq '.files | length' "$work/pr-files")
-    listed=$(jq '[.files[] | .changes] | add // 0' "$work/pr-files")
-    want_files=$(jq '.changedFiles // -1' "$live")
-    want_lines=$(jq '(.additions // -1) + (.deletions // 0)' "$live")
-    reason=''
-    if [ "$files" -ne "$want_files" ] || [ "$listed" -ne "$want_lines" ]; then
-      reason="#$number holds $merges merge commit(s), so its net diff is read, and GitHub listed $files"
-      reason+=" of its $want_files files and $listed of its $want_lines changed lines"
+    if ! pr_commit "$head" ||
+      ! fork=$(git -C "$history" merge-base "refs/heads/$base_ref" "$head" 2> "$work/git-error") ||
+      ! stage_git "$fork" "$head" "$stage"; then
+      unread "#$number's net diff"
+      stage=''
     else
-      stage_rest "$work/pr-files" "$stage" "#$number's net diff" || true
-    fi
-    if [ -n "$reason" ]; then
-      if pr_commit "$head" &&
-        fork=$(git -C "$history" merge-base "refs/heads/$base_ref" "$head" 2> "$work/git-error") &&
-        stage_git "$fork" "$head" "$stage"; then
-        echo "check-pr-text: $reason, so git reads the net diff instead"
-      else
-        unread "$reason"
+      capped "#$number's net diff" "$stage"
+      files=$(< "$stage/count")
+      # The added and the removed lines: a hunk's lines that start with "+" or "-" (-U0 leaves no
+      # context line), counted from each file's first hunk header, so the `---` and `+++` headers
+      # are not.
+      read -r added removed < <(awk '/^diff --git / { hunk = 0; next } /^@@ / { hunk = 1; next }
+        hunk && /^\+/ { a++ } hunk && /^-/ { r++ } END { print a + 0, r + 0 }' "$work/whole.patch")
+      live_head=$(jq -r '.headRefOid // ""' "$live")
+      want_files=$(jq '.changedFiles // -1' "$live")
+      want_added=$(jq '.additions // -1' "$live")
+      want_removed=$(jq '.deletions // -1' "$live")
+      if [ "$live_head" != "$head" ]; then
+        echo "check-pr-text: #$number's head is now ${live_head:-unknown}, not the event's $head, so" \
+          "GitHub's totals count another diff and are not compared with git's net diff" >&2
+      elif [ "$files" != "$want_files" ] || [ "$added" != "$want_added" ] ||
+        [ "$removed" != "$want_removed" ]; then
+        echo "::error::UNKNOWN: git's net diff of #$number holds $files files, $added added and" \
+          "$removed removed lines, and GitHub counts $want_files files, $want_added added and" \
+          "$want_removed removed at the same head, so the diff git read is not the pull request's;" \
+          "it is refused, not passed" >&2
+        key_status=2
         stage=''
       fi
     fi

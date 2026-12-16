@@ -159,6 +159,130 @@ GREP
   chmod +x "$1"
 }
 
+# failing_git <dir> <word>...: writes <dir>/git, a git that fails as a read that breaks does when
+# its arguments hold every <word>, and runs the git that PATH named when failing_git ran otherwise.
+# short_git <dir>: writes <dir>/git, a git whose `log -z` exits 0 with its first record alone, as a
+# read that comes back short does, and that runs that git otherwise. A case puts <dir> first on
+# PATH for one run.
+failing_git() {
+  local dir=$1
+  shift
+  mkdir -p "$dir"
+  {
+    printf '#!/usr/bin/env bash\nREAL_GIT=%q\nWORDS=(' "$(command -v git)"
+    printf ' %q' "$@"
+    printf ' )\n'
+    cat <<'GIT'
+for word in "${WORDS[@]}"; do
+  found=no
+  for a in "$@"; do if [ "$a" = "$word" ]; then found=yes; fi; done
+  [ "$found" = yes ] || exec "$REAL_GIT" "$@"
+done
+echo "fatal: the case refuses this read" >&2
+exit 128
+GIT
+  } > "$dir/git"
+  chmod +x "$dir/git"
+}
+short_git() {
+  mkdir -p "$1"
+  {
+    printf '#!/usr/bin/env bash\nREAL_GIT=%q\n' "$(command -v git)"
+    cat <<'GIT'
+log=no null=no
+for a in "$@"; do case $a in log) log=yes ;; -z) null=yes ;; esac; done
+[ "$log" = yes ] && [ "$null" = yes ] || exec "$REAL_GIT" "$@"
+"$REAL_GIT" "$@" | { IFS= read -r -d '' record; printf '%s\0' "$record"; cat > /dev/null; }
+GIT
+  } > "$1/git"
+  chmod +x "$1/git"
+}
+
+# THE PULL REQUEST'S HISTORY, for a case whose script reads git: a commit list GraphQL answers
+# short, or the issue-key rule's diffs. The bare repository pr_remote (`$work/remote/example/repo`,
+# the GITHUB_SERVER_URL run_pr_text names) holds main and refs/pull/7/head, as GitHub's does, and
+# serves a partial clone (uploadpack.allowFilter) and a commit fetched by its id
+# (uploadpack.allowAnySHA1InWant). A case builds commits with git itself in the work tree pr_src,
+# on the branch `pr`, which pr_start puts back on main (made, with docs/notes.md of three lines,
+# the first time): pr_write writes a file and stages it, pr_commit_as commits at a committer date
+# and records the commit's first 12 hex digits as short[<label>], pr_many adds many commits at
+# once, and pr_push pushes main and the head, names the head in the event and in the pull request
+# as GitHub has it now, and writes the comparison GraphQL answers (`$work/compare`, a page of 100
+# a JSON object, and `$work/pr-commits`) from git's own list of main..head.
+pr_src="$work/pr-src"
+pr_remote="$work/remote/example/repo"
+declare -A short=()
+pr_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$pr_src" -c user.name=Dev \
+    -c user.email=dev@example.com "$@"
+}
+pr_init() {
+  [ ! -d "$pr_src/.git" ] || return 0
+  mkdir -p "$pr_src/docs" "$work/remote/example"
+  pr_git init -q -b main
+  printf '# Notes\n\nNothing private here.\n' > "$pr_src/docs/notes.md"
+  pr_git add docs/notes.md
+  pr_commit_as - 2026-11-01T00:00:00Z "main, its tip"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git clone -q --bare "$pr_src" "$pr_remote"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$pr_remote" config uploadpack.allowFilter true
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$pr_remote" config uploadpack.allowAnySHA1InWant true
+}
+pr_start() {
+  pr_init
+  pr_git checkout -q -f -B pr main
+  pr_git clean -q -f -d -x
+}
+# pr_write <path> <line>...: writes those lines as the whole of <path> and stages it.
+pr_write() {
+  local path=$1
+  shift
+  mkdir -p "$(dirname "$pr_src/$path")"
+  printf '%s\n' "$@" > "$pr_src/$path"
+  pr_git add -- "$path"
+}
+# pr_commit_as <label> <date> <message>: commits what is staged, or nothing, at that author and
+# committer date (ISO 8601 with its offset); `-` records no label.
+pr_commit_as() {
+  local sha
+  GIT_AUTHOR_DATE=$2 GIT_COMMITTER_DATE=$2 pr_git commit -q --allow-empty -m "$3"
+  sha=$(pr_git rev-parse HEAD)
+  if [ "$1" != - ]; then short[$1]=${sha:0:12}; fi
+}
+# pr_many <n> <message>: n more commits on the branch, each changing nothing, with that message,
+# written by one git fast-import; the first names the branch's tip as its parent.
+pr_many() {
+  local n=$1 message=$2 i bytes when parent
+  bytes=$(printf '%s\n' "$message" | LC_ALL=C wc -c)
+  when=$(date -u -d 2026-11-01T00:00:00Z +%s)
+  parent=$(pr_git rev-parse HEAD)
+  for ((i = 0; i < n; i++)); do
+    printf 'commit refs/heads/pr\ncommitter Dev <dev@example.com> %s +0000\ndata %d\n%s\n' \
+      "$when" "$bytes" "$message"
+    if [ "$i" -eq 0 ]; then printf 'from %s\n' "$parent"; fi
+    printf '\n'
+  done | pr_git fast-import --quiet
+  pr_git reset -q --hard pr
+}
+pr_push() {
+  local head
+  head=$(pr_git rev-parse HEAD)
+  pr_git push -q --force "$pr_remote" main HEAD:refs/pull/7/head
+  jq --arg head "$head" '.pull_request.head.sha = $head' "$work/event.json" > "$work/event.next"
+  mv "$work/event.next" "$work/event.json"
+  jq --arg head "$head" '.head.sha = $head' "$work/pull" > "$work/pull.next"
+  mv "$work/pull.next" "$work/pull"
+  pr_git log -z --reverse --format='%H%x1f%P%x1f%cI%x1f%B' main..HEAD > "$work/git-log"
+  jq -R -s 'def chomp: if endswith("\n") then .[:-1] | chomp else . end;
+    [split("\u0000")[:-1][] | split("\u001f")
+      | {sha: .[0], parents: [.[1] | splits(" ") | select(. != "") | {sha: .}],
+         commit: {message: (.[3] | chomp), author: {name: "Dev", email: "dev@example.com"},
+           committer: {name: "Dev", email: "dev@example.com", date: .[2]}}}]' "$work/git-log" \
+    > "$work/pr-commits"
+  jq -c '. as $all | [range(0; ([length, 1] | max); 100) as $i
+    | {total_commits: ($all | length), commits: $all[$i:$i + 100]}][]' "$work/pr-commits" \
+    > "$work/compare"
+}
+
 # write_pr_text <title> <body> <commit message> [branch] [author email] [committer email]: writes
 # the fixture check-pr-text.sh reads as CI runs it. A pull_request event payload carries the head
 # the run checks (its base and head sha, and its one commit). The stand-in `gh` stands in for
@@ -204,21 +328,17 @@ GREP
 # failing on it), the budget back SECONDS later, and with `N SECONDS type` the same error with
 # words that name no rate limit (gh-read.sh reads neither: the rate_limit route decides). GET
 # /rate_limit (`gh api rate_limit --jq <filter>`, as gh-read.sh reads it) answers that reset for
-# the graphql budget at 0 until it passes, and both budgets whole otherwise. The REST routes it
-# answers are the ones the script still reads, each from a file a case
-# writes and otherwise as GitHub answers a repository with no such record: the compare route, for
-# a comparison GraphQL answered short, matched whole for the event's own base...head and refused
-# without --paginate (losing either paging token would pass on a list GitHub cut short at 250
-# commits), from `$work/compare-rest` when a case wrote one, else `$work/compare`; and, for the
-# issue-key rule, one release by its tag
-# (`$work/release.<tag>`, else a 404 as gh prints it, and a file holding `HTTP 500` a server
-# error), one commit's files (`$work/commit.<sha>`, else a refusal) and the pull request's files
-# (`$work/pr-files`, one JSON list a page as `gh api --paginate` prints them, else a refusal; read
-# without --paginate, also a refusal). Any other call is refused. A case rewrites those files, then
-# calls run_pr_text, which runs the script and sets `out` and `status`; the stub logs each call it
-# answers to `$work/calls`, a GraphQL call as `graphql <operation> <variables>`. The repository's
-# history and tags, which the rule reads with git, are a bare repository under `$work/remote`,
-# which run_pr_text names as GITHUB_SERVER_URL.
+# the graphql budget at 0 until it passes, and both budgets whole otherwise. The one REST route it
+# answers is the issue-key rule's release by its tag (`$work/release.<tag>`, else a 404 as gh
+# prints it, and a file holding `HTTP 500` a server error). The compare route, a commit's files
+# and a pull request's files it refuses, since git holds their answers and a read of one left
+# behind must fail a case; any other call is refused too. A case rewrites those files, then calls
+# run_pr_text, which runs the script and sets `out` and `status`; the stub logs each call it is
+# handed to `$work/calls`, a GraphQL call as `graphql <operation> <variables>`. It answers only the
+# pull request's scalar fields the query selects, so a field the script stops asking for is absent,
+# as GitHub leaves it. The repository's history and tags, which the script reads with git, are a
+# bare repository under `$work/remote` (THE PULL REQUEST'S HISTORY above), which run_pr_text names
+# as GITHUB_SERVER_URL.
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -320,6 +440,7 @@ if [ "$1 $2" = "api graphql" ]; then
       <<< "$request" > "$dir/thread-first"
   fi
   jq -n --argjson v "$variables" --arg operation "$operation" --slurpfile pull "$dir/pull" \
+    --arg q "$(jq -r '.query' <<< "$request")" \
     --slurpfile compare "$answer_dir/compare" --slurpfile history "$answer_dir/history" \
     --slurpfile comments "$answer_dir/comments" --slurpfile reviews "$answer_dir/reviews" \
     --slurpfile threads "$answer_dir/review-comments" --argjson cut "$cuts" \
@@ -372,8 +493,10 @@ if [ "$1 $2" = "api graphql" ]; then
         $pull[0] as $pull
         | {data: {repository: {pullRequest: (
             (if $v.full then {title: $pull.title, body: ($pull.body // ""), headRefName: $pull.head.ref,
-                baseRefName: ($pull.base.ref // "main"), createdAt: $pull.created_at,
-                changedFiles: $pull.changed_files, additions: $pull.additions, deletions: $pull.deletions}
+                headRefOid: $pull.head.sha, baseRefName: ($pull.base.ref // "main"),
+                createdAt: $pull.created_at, changedFiles: $pull.changed_files,
+                additions: $pull.additions, deletions: $pull.deletions}
+                | with_entries(select(.key as $k | $q | test("(^|[^A-Za-z])" + $k + "([^A-Za-z]|$)")))
               else {} end)
             + {baseRef: (if $base_gone then null else
                 (if $v.commits then {compare:
@@ -396,15 +519,6 @@ if [ "$1 $2" = "api graphql" ]; then
   exit
 fi
 printf '%s\n' "$*" >> "$dir/calls"
-# The compare route is the event's own base...head, matched whole: base-sha...event-head-sha as
-# write_pr_text writes the event, or a real commit's id where a case sets one for git to read.
-compare_route="api repos/example/repo/compare/$(jq -r '.pull_request.base.sha' "$dir/event.json")"
-compare_route+="...$(jq -r '.pull_request.head.sha' "$dir/event.json")?per_page=100"
-if [ "$1 $2" = "$compare_route" ]; then
-  [[ " $* " == *" --paginate "* ]] || { echo "compare route read without --paginate: $*" >&2; exit 3; }
-  if [ -e "$dir/compare-rest" ]; then cat "$dir/compare-rest"; else cat "$dir/compare"; fi
-  exit 0
-fi
 case "$1 $2" in
   "api rate_limit")
     [ "$3" = --jq ] && [ $# -eq 4 ] || { echo "rate_limit read with no --jq filter: $*" >&2; exit 3; }
@@ -420,13 +534,10 @@ case "$1 $2" in
     if [ ! -e "$file" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
     if grep -q -x 'HTTP 500' "$file"; then echo "gh: Server Error (HTTP 500)" >&2; exit 1; fi
     cat "$file" ;;
-  "api repos/example/repo/pulls/7/files?per_page=100")
-    [[ " $* " == *" --paginate "* ]] || { echo "files route read without --paginate: $*" >&2; exit 3; }
-    if [ -e "$dir/pr-files" ]; then cat "$dir/pr-files"; else echo "no files answer" >&2; exit 3; fi ;;
-  "api repos/example/repo/commits/"*"?per_page=100")
-    sha=${2#repos/example/repo/commits/}
-    sha=${sha%%\?*}
-    if [ -e "$dir/commit.$sha" ]; then cat "$dir/commit.$sha"; else echo "no such commit: $sha" >&2; exit 3; fi ;;
+  # A comparison, a commit's files and a pull request's files are git's to read.
+  "api repos/example/repo/compare/"* | "api repos/example/repo/commits/"* | "api repos/example/repo/pulls/"*"/files"*)
+    echo "the stand-in refuses $2: git holds its answer" >&2
+    exit 3 ;;
   *) echo "unexpected gh call: $*" >&2; exit 3 ;;
 esac
 GH
@@ -438,11 +549,11 @@ pr_commit() {
     '{commit: {message: $msg, author: {name: "Dev", email: $author_email},
                committer: {name: "Dev", email: $committer_email}}}'
 }
-write_pr_text() {
-  local title=$1 body=$2 message=$3 branch=${4:-fix/keep-the-order} commit
-  commit=$(pr_commit "$message" "${5:-}" "${6:-}")
-  jq -nc --argjson commit "$commit" '{total_commits: 1, commits: [$commit]}' > "$work/compare"
-  jq -nc --argjson commit "$commit" '[$commit]' > "$work/pr-commits"
+# write_pr_event <title> <body> [branch]: the event payload and the pull request as GitHub has it
+# now, with the placeholder head event-head-sha until pr_push names a commit, and no list, cut or
+# failure a case wrote before.
+write_pr_event() {
+  local title=$1 body=$2 branch=${3:-fix/keep-the-order}
   printf '%s' "$body" > "$work/pr-body"
   jq -n --arg title "$title" --arg branch "$branch" --rawfile body "$work/pr-body" \
     '{pull_request: {number: 7, title: $title, commits: 1,
@@ -451,17 +562,26 @@ write_pr_text() {
     > "$work/event.json"
   jq '.pull_request' "$work/event.json" > "$work/pull"
   rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* "$work/cutoff-commits" \
-    "$work"/release.* "$work"/commit.* "$work/pr-files" "$work"/cut.* "$work/base-gone" \
-    "$work/compare-not-found" "$work/graphql-fails" "$work/compare-rest" "$work/graphql-rate-limited" \
+    "$work"/release.* "$work"/cut.* "$work/base-gone" "$work/compare" "$work/pr-commits" \
+    "$work/compare-not-found" "$work/graphql-fails" "$work/graphql-rate-limited" \
     "$work/rate-reset" "$work"/miscount.*
 }
+write_pr_text() {
+  local commit
+  write_pr_event "$1" "$2" "${4:-fix/keep-the-order}"
+  commit=$(pr_commit "$3" "${5:-}" "${6:-}")
+  jq -nc --argjson commit "$commit" '{total_commits: 1, commits: [$commit]}' > "$work/compare"
+  jq -nc --argjson commit "$commit" '[$commit]' > "$work/pr-commits"
+}
+# The script's git runs under no configuration of this machine (a URL rewrite, a signing
+# setting), as on a runner.
 run_pr_text() {
   if [ $# -gt 0 ]; then write_pr_text "$@"; fi
   : > "$work/calls"
   set +e
   out=$(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo \
     GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" \
-    "$pr_text_script" 2>&1)
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$pr_text_script" 2>&1)
   status=$?
   set -e
 }
@@ -480,6 +600,7 @@ run_pr_text_in_job() {
   # of the process tree the helper reads.
   out=$(env -u STEP_TIMEOUT_MINUTES JOB_TIMEOUT_MINUTES="$1" GITHUB_EVENT_PATH="$work/event.json" \
     GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     PATH="$work/bin:$PATH" "$work/job/Runner.Worker" -c '"$@"; exit $?' worker "$pr_text_script" 2>&1)
   status=$?
   set -e
