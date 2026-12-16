@@ -38,13 +38,6 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
-- `DISPATCH_MERGE_BOT_GATE_ABSENT` defaults to `block`. Set it to `allow` only while
-  older daemons are being upgraded: absent or legacy publications are admitted and logged.
-  A published closed or unknown gate still blocks. Dispatch stores a publication's `open` only
-  from the issue's Legion daemon's own broker token (it holds `legion-status` and proves the
-  daemon's session), and stores any other publication as absent, a shared token that names the
-  daemon's session included. So under `block`, only a daemon on `dispatch_token_broker` can open
-  a gate.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
@@ -87,11 +80,16 @@ A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
 
-In stage and land mode the issue's design gate is a readiness fact as well. The bot reads the
-daemon's published verdict under `DISPATCH_MERGE_BOT_GATE_ABSENT` when it builds a group, when a
-staging run ends and before each queue entry. A head whose gate does not read open stays out of
-the group as `design_gate_not_open`, so the next staging leaves it out rather than testing the
-same group again.
+In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
+requires `Legion verification`: that check carries the gate once it is required, and the bot then
+reads no gate of its own. Until then the bot reads the verdict the issue's Legion daemon published
+when it builds a group, when a staging run ends and before each queue entry. A head whose gate
+does not read open stays out of the group as `design_gate_not_open`, so the next staging leaves it
+out rather than testing the same group again. An unreadable gate fact holds the head too: a failed
+read, no publication, a publication from a daemon older than the verdict, or an unknown verdict.
+Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
+holds `legion-status` and proves the daemon's session), and stores any other publication as
+absent, a shared token that names the daemon's session included.
 
 The same [Ready](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/ready.go)
 facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/group.go)

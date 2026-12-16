@@ -130,24 +130,23 @@ const GitHubCaller = "merge_bot"
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
 // clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
-	Modes           Modes
-	GroupSizes      GroupSizes
-	GateAbsentAllow bool
-	Store           BotStore
-	GitHub          GitHubReads
-	Stagings        StagingStore
-	StagingGitHub   StagingReads
-	TreeChecks      TreeCheckStore
-	TreeGitHub      TreeCheckReads
-	Results         func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
-	Log             *slog.Logger
-	Now             func() time.Time
-	Builder         StagingBuilder
-	Tokens          StagingTokens
-	Teller          Teller
-	Flaky           FlakyRecord
-	Writes          LandWrites
-	QueueLease      func(context.Context, func(context.Context) error) (bool, error)
+	Modes         Modes
+	GroupSizes    GroupSizes
+	Store         BotStore
+	GitHub        GitHubReads
+	Stagings      StagingStore
+	StagingGitHub StagingReads
+	TreeChecks    TreeCheckStore
+	TreeGitHub    TreeCheckReads
+	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
+	Log           *slog.Logger
+	Now           func() time.Time
+	Builder       StagingBuilder
+	Tokens        StagingTokens
+	Teller        Teller
+	Flaky         FlakyRecord
+	Writes        LandWrites
+	QueueLease    func(context.Context, func(context.Context) error) (bool, error)
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
@@ -477,8 +476,9 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
-// pull request's are read. In stage and land mode they hold the issue's design gate, so a held
-// head stays out of the group rather than ending each staging it enters not_ready (readIssue).
+// pull request's are read. In stage and land mode, while the ruleset does not require Legion
+// verification, they hold the issue's design gate, so a held head stays out of the group rather
+// than ending each staging it enters not_ready (readIssue).
 // One whose read fails is left out of the map, which Build reads as results not read, and logged.
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated, orders map[int]PersonOrderPlacement) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
@@ -495,7 +495,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
-		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef])
+		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

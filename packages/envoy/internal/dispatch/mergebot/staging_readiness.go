@@ -59,7 +59,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
 		}
-		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef])
+		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			return false, true
@@ -72,12 +72,16 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 }
 
 // readIssue reads what Ready needs of pr's Dispatch issue at head, against base, the judged head
-// of its base branch. Print mode reads no design gate: only stage and land act on it.
-func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+// of its base branch. In stage and land mode it reads the issue's design gate first while required,
+// the base ruleset's required checks, does not name Legion verification: that check carries the
+// gate once the ruleset requires it, and the bot then holds no gate of its own. Print mode reads
+// no design gate.
+func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string, required []string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	if mode := b.Modes.Of(repo); (mode == ModeStage || mode == ModeLand) && !b.designGateReady(ctx, repo, pr.Rank.IssueKey, Member{Number: pr.Number, Head: head}) {
+	if mode := b.Modes.Of(repo); (mode == ModeStage || mode == ModeLand) && !slices.Contains(required, LegionVerificationCheck) &&
+		!b.designGateReady(ctx, repo, pr.Rank.IssueKey) {
 		return IssueResults{DesignGateNotOpen: true}, nil
 	}
 	if b.Results == nil {
@@ -86,7 +90,10 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number)
 }
 
-func (b *Bot) designGateReady(ctx context.Context, repo, issue string, member Member) bool {
+// designGateReady is whether issue's design gate reads open in the verdict its Legion daemon
+// published. An unreadable gate fact is not open: a failed read, no publication, a publication
+// from a daemon older than the verdict, and an unknown verdict.
+func (b *Bot) designGateReady(ctx context.Context, repo, issue string) bool {
 	if issue == "" {
 		return false
 	}
@@ -95,13 +102,5 @@ func (b *Bot) designGateReady(ctx context.Context, repo, issue string, member Me
 		b.log().Warn("dispatch: merge bot: read design gate", "repo", repo, "issue", issue, "error", err)
 		return false
 	}
-	if !published || !openPresent {
-		if b.GateAbsentAllow {
-			b.log().Warn("dispatch: merge bot: admit head without a published design-gate verdict",
-				"repo", repo, "issue", issue, "number", member.Number, "head", member.Head)
-			return true
-		}
-		return false
-	}
-	return open != nil && *open
+	return published && openPresent && open != nil && *open
 }

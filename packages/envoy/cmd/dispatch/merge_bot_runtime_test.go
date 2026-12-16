@@ -287,9 +287,8 @@ func runtimeLandTestedHeads(t *testing.T) {
 	h.assert("landed-group-passes-at-tested-tree", "c-tree", nil, check.Conclusion == "success", check)
 }
 
-// runtimeLandOpenGatesOnly runs the real process under the default
-// DISPATCH_MERGE_BOT_GATE_ABSENT=block: only a head whose issue published an open gate is
-// grouped, staged and entered.
+// runtimeLandOpenGatesOnly runs the real process while the ruleset does not require Legion
+// verification: only a head whose issue published an open gate is grouped, staged and entered.
 func runtimeLandOpenGatesOnly(t *testing.T) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", Members: 2, Gates: map[int]bool{1: true, 2: false}}, true)
 	var group mergebot.Group

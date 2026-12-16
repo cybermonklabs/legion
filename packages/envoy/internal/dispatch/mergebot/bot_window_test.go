@@ -42,14 +42,17 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	w := &botWindow{h: h, store: mergebotstore.New(database.Pool), gh: newFakeReads(t)}
 	w.head = h.Commit(h.Origin.SHA("main"), "p edits p", map[string]string{"p.txt": "p\n"})
 	h.Issue("ACME-1", "ACME", 2, "M")
+	// The issue's Legion daemon published its design gate open, which a stage- or land-mode bot
+	// reads while the ruleset does not require Legion verification; staging_gate_test.go reads the
+	// other verdicts.
+	h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present) values ('ACME-1', now(), true, true)`)
 	h.Open(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
 	h.CI.Failed(w.head, "pr-title", "private-names")
 	h.Settle(1, w.head)
 	h.Reconcile()
-	// This fixture has no Legion daemon to publish design gates; staging_gate_test.go reads them.
-	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, GateAbsentAllow: true, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
+	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
 		Results: func(_ context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()

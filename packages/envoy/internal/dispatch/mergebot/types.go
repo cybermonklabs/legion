@@ -113,9 +113,9 @@ const (
 	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
 	// at that head or an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
-	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate is
-	// not read as open under DISPATCH_MERGE_BOT_GATE_ABSENT: closed, unknown, unread, or not
-	// published under block.
+	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate does
+	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
+	// unread, not published, or published by a daemon older than the verdict.
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"

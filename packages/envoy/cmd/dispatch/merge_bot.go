@@ -52,21 +52,20 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	reads := mergebotgithub.New(gitHub)
 	stagingReads := reads.ForStaging(slog.Default())
 	bot := &mergebot.Bot{
-		Modes:           boot.MergeBotModes,
-		GroupSizes:      boot.MergeBotGroupSizes,
-		GateAbsentAllow: boot.MergeBotGateAbsentAllow,
-		Store:           mergeBotRecords{Store: records, pool: pool},
-		GitHub:          &reads,
-		Stagings:        records,
-		StagingGitHub:   &stagingReads,
-		TreeChecks:      records,
-		TreeGitHub:      &reads,
-		Results:         gate.ResultsAt,
-		Log:             slog.Default(),
-		Tokens:          mergeBotTokens{client: gitHub},
-		Teller:          api.NewMergeBotTeller(deps),
-		Flaky:           mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
-		Writes:          mergebotgithub.NewLandWrites(gitHub, pool),
+		Modes:         boot.MergeBotModes,
+		GroupSizes:    boot.MergeBotGroupSizes,
+		Store:         mergeBotRecords{Store: records, pool: pool},
+		GitHub:        &reads,
+		Stagings:      records,
+		StagingGitHub: &stagingReads,
+		TreeChecks:    records,
+		TreeGitHub:    &reads,
+		Results:       gate.ResultsAt,
+		Log:           slog.Default(),
+		Tokens:        mergeBotTokens{client: gitHub},
+		Teller:        api.NewMergeBotTeller(deps),
+		Flaky:         mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
+		Writes:        mergebotgithub.NewLandWrites(gitHub, pool),
 	}
 	if boot.MergeBotFast {
 		bot.Intervals = mergebot.FastIntervals()
