@@ -32,19 +32,22 @@ export interface PendingState {
 
 /**
  * What a refusal of an update cost the page. `dropped` counts the person's edits the document lost
- * and the server never took, each kept in the store as a row that parks; `changed` is true
- * whenever the store's rows changed, including when the refusal only replaced a recovery row, so
- * the host knows a fresh admission will not meet the same refusal again.
+ * and the server never took; `kept` counts those of them the store keeps as rows that park, which
+ * is all of them but an edit whose own write the store had refused. `changed` is true whenever the
+ * store's rows changed, including when the refusal only replaced a recovery row, so the host knows
+ * a fresh admission will not meet the same refusal again.
  */
 export interface RefusalOutcome {
   changed: boolean;
   dropped: number;
+  kept: number;
 }
 
 /** What `refused` answers when it dropped nothing and the store did not change. */
 export const NOTHING_DROPPED: Readonly<RefusalOutcome> = Object.freeze({
   changed: false,
   dropped: 0,
+  kept: 0,
 });
 
 export interface PendingSync {
@@ -1253,6 +1256,7 @@ export function startPendingSync({
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
+          kept: parkedRows.length,
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);

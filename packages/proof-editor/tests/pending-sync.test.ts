@@ -1063,9 +1063,10 @@ function refuse(sync: PendingSync, seed: [client: number, clock: number][]) {
   return sync.refused();
 }
 
-/** What `refused` answers: the person's edits the document lost, and whether the store changed. */
-function outcome(dropped: number, changed = dropped > 0) {
-  return { changed, dropped };
+/** What `refused` answers: the person's edits the document lost, how many of them the store keeps,
+ *  and whether the store changed. */
+function outcome(dropped: number, changed = dropped > 0, kept = dropped) {
+  return { changed, dropped, kept };
 }
 
 /** The keys of the rows a document's store would restore: every row but those that park. */
@@ -1825,7 +1826,7 @@ for (const dependency of ["origin", "rightOrigin", "parent", "deletion"] as cons
   });
 }
 
-test("a refused local edit whose write failed still participates in the drop and is not stored in the recovery", async () => {
+test("a refused local edit whose write failed still participates in the refusal, is not stored in the recovery, and is counted as not kept", async () => {
   const logged = quietConsoleError();
   try {
     const artifact = artifactId();
@@ -1841,7 +1842,7 @@ test("a refused local edit whose write failed still participates in the drop and
     const refusedAt = Y.getState(page.doc.store, client);
     changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
 
-    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1));
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, true, 0));
 
     const rows = await recoveryRows(artifact);
     expect(rows).toHaveLength(1);

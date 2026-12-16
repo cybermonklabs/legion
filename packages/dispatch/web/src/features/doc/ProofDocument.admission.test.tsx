@@ -696,7 +696,7 @@ test("an update refusal reads the document again and says the edit was not saved
     expect(editors[0]?.access).toBe("read");
     expect(connections[0]?.destroyed).toBe(false);
     await act(async () => {
-      dropped.resolve({ changed: true, dropped: 3 });
+      dropped.resolve({ changed: true, dropped: 3, kept: 3 });
       await dropped.promise;
     });
     await waitFor(() => expect(connections).toHaveLength(2));
@@ -710,7 +710,7 @@ test("an update refusal reads the document again and says the edit was not saved
 
     // A refusal that dropped edits never backs off: each reads the document again at once.
     for (const count of [2, 3, 4, 5, 6]) {
-      const settled = Promise.resolve({ changed: true, dropped: 1 });
+      const settled = Promise.resolve({ changed: true, dropped: 1, kept: 1 });
       await act(async () => {
         refuseUpdate(settled);
         await settled;
@@ -784,7 +784,7 @@ test("an update refusal keeps the old editor frozen across an access refresh and
     expect(old.destroyed).toBe(false);
 
     await act(async () => {
-      dropped.resolve({ changed: true, dropped: 1 });
+      dropped.resolve({ changed: true, dropped: 1, kept: 1 });
       await dropped.promise;
     });
     await waitFor(() => expect(connections).toHaveLength(2));
@@ -796,7 +796,7 @@ test("an update refusal keeps the old editor frozen across an access refresh and
     });
     expect(views[1]?.editable).toBe(true);
   } finally {
-    dropped.resolve({ changed: true, dropped: 1 });
+    dropped.resolve({ changed: true, dropped: 1, kept: 1 });
     view.unmount();
   }
 });
@@ -832,7 +832,11 @@ test("an update refusal that trimmed only a recovery row reads the document agai
     act(() => status("connected"));
     act(() => pending({ count: 0, kept: 0, readOnly: false, stored: true }));
     for (const count of [1, 2, 3, 4, 5, 6]) {
-      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, { changed: true, dropped: 0 });
+      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+        changed: true,
+        dropped: 0,
+        kept: 0,
+      });
       // Every timer scheduled during the refusal is held; re-admission still opens immediately.
       await waitFor(() => expect(connections).toHaveLength(count + 1));
       expect(refusal.delays.some((delay) => delay <= 8_000)).toBe(false);
@@ -854,7 +858,11 @@ test("an update refusal that changed nothing reads the document again on the ref
   try {
     await sync();
     for (const [index, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
-      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, { changed: false, dropped: 0 });
+      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+        changed: false,
+        dropped: 0,
+        kept: 0,
+      });
       expect(refusal.delays).toEqual([delay]);
       expect(connections).toHaveLength(index + 1);
       act(() => refusal.release());
@@ -862,7 +870,8 @@ test("an update refusal that changed nothing reads the document again on the ref
       act(() => fake.sync());
     }
     expect(
-      (await refuseUpdateHoldingTimers(refuseUpdate, { changed: false, dropped: 0 })).delays
+      (await refuseUpdateHoldingTimers(refuseUpdate, { changed: false, dropped: 0, kept: 0 }))
+        .delays
     ).toEqual([]);
     expect(
       await within(view.container).findByText(

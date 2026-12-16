@@ -3,7 +3,11 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
-import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import type {
+  DocumentConnection,
+  PendingState,
+  RefusalOutcome,
+} from "@legion/proof-editor/transport";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -442,14 +446,17 @@ export function ProofDocument({
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
-  // How many of the person's edits the server's last refusal of an update dropped: it outlives
-  // the connection that closed, until this document is opened again.
-  const [refusedEdits, setRefusedEdits] = useState<number | undefined>(undefined);
+  // How many of the person's edits the server's last refusal of an update cost, and how many of
+  // those the store keeps: they outlive the connection that closed, until this document is opened
+  // again.
+  const [refusedEdits, setRefusedEdits] = useState<
+    Pick<RefusalOutcome, "dropped" | "kept"> | undefined
+  >(undefined);
   const shownPending = useMemo<ShownPending | undefined>(
     () =>
       pending === undefined || refusedEdits === undefined
         ? pending
-        : { ...pending, refused: refusedEdits },
+        : { ...pending, refused: refusedEdits.dropped, refusedKept: refusedEdits.kept },
     [pending, refusedEdits]
   );
   // Whoever waits for this browser's edits of this document to reach the server
@@ -1240,18 +1247,18 @@ export function ProofDocument({
               }
               refusedConnectionRef.current = connection;
               // Each edit typed from now on would follow the refused one, so the editor takes
-              // none while the pending store drops what the server refused.
+              // none while the pending store keeps apart what the server refused.
               construction?.setAccess("read");
-              void outcome.then(({ changed, dropped }) => {
+              void outcome.then(({ changed, dropped, kept }) => {
                 if (!mounted || document !== connection) {
                   return;
                 }
                 teardown();
                 if (changed) {
-                  // The refused content is gone from the store, so a fresh read and a new document
-                  // cannot meet the same refusal: no back-off.
+                  // The refused content is out of what the store sends, so a fresh read and a new
+                  // document cannot meet the same refusal: no back-off.
                   if (dropped > 0) {
-                    setRefusedEdits(dropped);
+                    setRefusedEdits({ dropped, kept });
                   }
                   setConnection("connecting");
                   admit();

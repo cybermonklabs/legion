@@ -25,27 +25,46 @@ function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
 
-/** What the page shows of this browser's unsent edits: the pending store's report, and `refused`,
- *  how many of the person's edits the server's last refusal of an update cost. The connection that
- *  refusal closed is gone, so the page keeps that count. */
-export type ShownPending = PendingState & { refused?: number };
+/** What the page shows of this browser's unsent edits: the pending store's report, `refused`, how
+ *  many of the person's edits the server's last refusal of an update cost, and `refusedKept`, how
+ *  many of those the store keeps, all of them where it is absent. The connection that refusal
+ *  closed is gone, so the page keeps both counts. */
+export type ShownPending = PendingState & { refused?: number; refusedKept?: number };
+
+/** Which of a refusal's `refused` edits the store keeps, `kept` of them, said of the edits the
+ *  notice names: undefined where it keeps none. */
+function keptWords(refused: number, kept: number): string | undefined {
+  if (kept === 0) {
+    return undefined;
+  }
+  if (kept < refused) {
+    return `${kept} of them ${kept === 1 ? "is" : "are"} kept in this browser.`;
+  }
+  if (refused === 1) {
+    return "It is kept in this browser.";
+  }
+  return refused === 2 ? "Both are kept in this browser." : "All are kept in this browser.";
+}
 
 /** The notice of a refusal that cost `pending.refused` edits: the refused edit, then each later
- *  edit that built on it, all kept in this browser as rows the page cannot send, which the kept
- *  edits' link shows (`KeptEditsLink`); none when no refusal cost an edit. */
+ *  edit that built on it, then which of them this browser keeps as rows the page cannot send,
+ *  which the kept edits' link shows (`KeptEditsLink`); none when no refusal cost an edit. */
 function refusedNotice(pending: ShownPending): string | undefined {
   const refused = pending.refused ?? 0;
   if (refused === 0) {
     return undefined;
   }
-  const refusal = "Your last edit was not saved: it holds content this document does not take.";
   const later = refused - 1;
-  if (later === 0) {
-    return `${refusal} It is kept in this browser.`;
-  }
-  return later === 1
-    ? `${refusal} 1 later edit that builds on it was not saved either. Both are kept in this browser.`
-    : `${refusal} ${later} later edits that build on it were not saved either. All are kept in this browser.`;
+  const words = [
+    "Your last edit was not saved: it holds content this document does not take.",
+    later === 0
+      ? undefined
+      : later === 1
+        ? "1 later edit that builds on it was not saved either."
+        : `${later} later edits that build on it were not saved either.`,
+    keptWords(refused, Math.min(pending.refusedKept ?? refused, refused)),
+  ];
+  return words.filter((sentence) => sentence !== undefined).join(" ");
 }
 
 /** Whether the document is connected and the edits this browser keeps for it wait on nothing but
