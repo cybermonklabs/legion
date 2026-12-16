@@ -160,6 +160,15 @@ bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
   --count 1 -v --out "$TMPDIR/process/shard-rules.log"
 ```
 
+The watchdog's control (build tag `e2e`, no stack and no input):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch --tags e2e \
+  --run '^(TestIdentifierWatchdogNamesASilentRun|TestIdentifierWatchdogHearsARunThatKeepsPrinting|TestIdentifierWatchdogEndsARunWhoseOutputBlocks)$' \
+  --count 1 -v --out "$TMPDIR/process/watchdog.log"
+```
+
 ## Shards and the union
 
 One process cannot run every case of `TestIdentifierRefusalsLive` inside a build Job's 12-hour limit, so the proof runs it as a fixed list of disjoint shards, each in a Job of its own, and then checks the shards' records together.
@@ -315,7 +324,7 @@ For the removed-builder control, run every shard and the union: each record hold
 - `EXPECTED_TESTED_MAIN` — complete mode only: the 40-hex tested main the proof chose before its first shard.
   The wrapper fails before any build unless the tested main (`BASE_COMMIT`, or the first parent of a `--pr-base` merge) is that commit, and records it in `manifest.json` as `expected_tested_main`.
 
-- `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, the shard record, the copied difference inventory, the private answers ([Private answers](#private-answers)) and the private `private-protected-tokens.json` the union's evidence scan reads ([Synthetic evidence output format](#synthetic-evidence-output-format)).
+- `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, the shard record, the copied difference inventory, the private answers ([Private answers](#private-answers)), the private `private-protected-tokens.json` the union's evidence scan reads ([Synthetic evidence output format](#synthetic-evidence-output-format)) and, where the watchdog ended the run, its `goroutines-<unix seconds>.txt` ([Storage a case compares](#storage-a-case-compares)).
   Complete mode and a shard require it; the wrapper sets `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` to `<evidence>/private-answers` whenever it is set, and refuses that directory where it already holds files.
 
 - `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` — the private answer store's directory, which only the wrapper sets; it refuses a value its caller sets.
@@ -361,6 +370,14 @@ Each settle logs one line, `partition settle role=<role> case=<case> label=<labe
 Each `quiesce` logs one line, `quiesce-phases: role=<role> case=<case> label=<label> ready_lead=<duration>`, with the lead its settles took and the time of each of its phases (`partitions`, `renewal`, `settle`, `reaps` with the sessions it held for the reaper, and `resettle`) and, beside each settle, the time it waited on each kind of busy work; each request `sendBuiltWitnessed` sends logs `send-phases:` with its waits before its window, its exchange and its access line, and `reply-controls` logs `reply-seed-phases:` for each seed and `reply-probe-phases:` for each lone-CR probe, so a case's long wait is named by its phase.
 Every 30 s, and at the end of each case (an entry's form in one phase, a family or an R4 case), the run prints one line to standard output rather than to a test's log, `mem: at=<case-end|tick> case=<case> phase=<phase> go_heap=<B> go_goal=<B> go_total=<B> goroutines=<n> rss=<B> children=<n> children_rss=<B> sandbox=<B> pgdata=<B>` (`identifierMemLine`): the test process's Go heap, heap goal and Go total, its goroutines and VmRSS, the count and VmRSS of the processes that descend from it, its cgroup's memory as the remote test launcher's sampler reads it (under gVisor, the whole sandbox's) and the size of `/pgdata`, each `unread` where the process cannot read it.
 Its case and phase are the ones the case's helpers last named (`identifierInventoryPhase`), or `compare` while a comparison runs, so a case that never ends shows as a run of `tick` lines naming it, and a comparison that never ends as those lines at `phase=compare` with a rising `go_heap`.
+Where the run has an evidence directory, which the wrapper gives every run of the test, `TestMain` puts one pipe in place of the test process's standard output and standard error, and of the log package's output, before the first test, and a reader forwards each byte to the real standard output and notes when it got there (`watchIdentifierRunOutput`).
+`go test` hands the test binary one pipe as both its outputs, so the log keeps every write whole and in the order it was made.
+The pipe hears every byte the process's Go code writes: the testing package takes `os.Stdout` as its writer when its tests start, after the pipe is in place, and every other writer reads `os.Stdout` or `os.Stderr` as it writes.
+Only the runtime's own reports, such as a crash's, go to the real standard error unheard, and a crash ends the process with whatever the reader had not yet forwarded.
+From the start of `TestIdentifierRefusalsLive` (`identifierArmWatchdog`) until the reader has forwarded the process's last byte, a watchdog ends a run that gets no byte to the real standard output for 10 minutes (`identifierSilenceBound`); the mem line alone prints every 30 s, so only a run whose ticker or whose output is stuck reaches the bound.
+It writes every goroutine's stack (`runtime/pprof`'s goroutine profile at debug 2) to `goroutines-<unix seconds>.txt` in the evidence directory, then to standard error, then prints `--- FAIL: TestIdentifierRefusalsLive (identifier refusals watchdog: no byte reached standard output or standard error for <silence> (bound 10m0s); last case mark case=<case> phase=<phase>; every goroutine's stack is in <file>)`, whose case and phase are the ones the mem line would print, and ends the process with status 1.
+It gives the two outputs a minute at most (`identifierWatchdogWriteBound`), so a standard output that takes no write, which stalls the reader and so is a silence too, still ends the run, with the file as its record.
+`TestIdentifierWatchdogNamesASilentRun`, `TestIdentifierWatchdogHearsARunThatKeepsPrinting` and `TestIdentifierWatchdogEndsARunWhoseOutputBlocks` hold the watchdog to that on a short bound, with the end of the process replaced so that the test goes on.
 On a `B` or `H` database cloned from `W`'s, `quiesce` also waits for the BM25 count fill to record itself done (`search_items_bm25_fill.done`, `identifierBM25FillBusy`), for at most a minute, and fails naming that table past it.
 On a `B` or `H` database, `quiesce` also waits until no check state mark is due (`check_states_owed` rows with `due_at <= now()`, `identifierCheckStatesOwedBusy`), and fails naming that table and the count past its bound: a write to a table a check state is computed from inserts its issue's mark in the writer's own transaction, and the check states settler every `B` and `H` process runs deletes it in a pass at most a second later, so a window that closed first would hold the mark; `W` has no such table, so nothing is waited for there.
 Every window, a probe's (`openWindow`), a request capture's and an R4 window, holds the suggestion outcome sweep on its database from its readying to its closing snapshot (`identifierWindowReadiness`, `identifierTakeSweepHold`).

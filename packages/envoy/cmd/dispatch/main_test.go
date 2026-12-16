@@ -1958,6 +1958,12 @@ var dispatchTestParallelism = 8
 
 var twoBuildCLIDir string
 
+// watchTestOutput, which only the e2e build sets (watchIdentifierRunOutput), puts the identifier
+// refusals watchdog's pipe in place of standard output and standard error. TestMain calls it before
+// m.Run, since the testing package takes os.Stdout as its writer as m.Run starts, and calls the
+// drain it returns once the tests and cmdtest's cleanup have written their last byte.
+var watchTestOutput func() (drain func())
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
 // parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
@@ -1987,7 +1993,11 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
-	os.Exit(cmdtest.Run(func() int {
+	drain := func() {}
+	if watchTestOutput != nil {
+		drain = watchTestOutput()
+	}
+	code := cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate)
 		wait()
@@ -2008,7 +2018,9 @@ func TestMain(m *testing.M) {
 			}
 		}
 		return code
-	}))
+	})
+	drain()
+	os.Exit(code)
 }
 
 // dispatchCopy is the path of this test binary, which a memory test runs as its Dispatch server
