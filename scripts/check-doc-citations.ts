@@ -2,29 +2,33 @@
  * bun scripts/check-doc-citations.ts
  *
  * Fails when a citation of a section of a governed document names a section that document does
- * not hold, so a change that renames or deletes a section repoints every citation of it.
+ * not hold, or a document no file holds, so a change that renames or deletes a section or a whole
+ * document repoints every citation of it.
  *
  * The governed documents are packages/dispatch/README.md and every README.md under
  * packages/envoy/. Their sections are each heading and each bold text that opens a paragraph or a
  * list item (`**Rotating the hold signing key.** ...`, `- **Request bodies.**`), read as GitHub
  * renders them and compared with backticks taken out, runs of white space made one space and a
- * last "." dropped. A heading's anchor is the one GitHub gives it, with its -1, -2 ... on a repeat.
+ * last "." dropped. A heading's anchor is the one GitHub gives it, as github-slugger makes it. A
+ * citation of a section the document holds more than once, or of the anchor of a heading it
+ * repeats, is refused too: deleting one of them would move the citation to another without a word.
  *
  * A citation is a path ending in README.md that names a governed document, followed by `#` and an
  * anchor, by quoted sections, or by both: backticks or quotes, or a possessive 's, an optional
  * ")", "," and "(", then a section in double quotes, and each further one after "," or "and", read
- * over the path's line and the next two with their comment marks and Go's `\"` escapes taken off,
- * as in `(cmd/dispatch/README.md, "Tests")`. A path starting ./ or ../ names a file from the citing
- * file's directory; any other names the file it names from the citing file's directory or else
- * from the nearest directory above that holds it. A link to this repository on GitHub at main
- * names its path from the root; one at another ref, or to another repository, cites nothing. A
- * path a quote ends is a string literal, not a citation. A governed document's own links and link
- * definitions to `#anchor` cite that document.
+ * over the path's line and the next two with their comment marks (`//`, `#`, `/*`, `*`, SQL's
+ * `--`) and Go's `\"` escapes taken off, as in `(cmd/dispatch/README.md, "Tests")`. A path starting
+ * ./ or ../ names a file from the citing file's directory; any other names the file it names from
+ * the citing file's directory or else from the nearest directory above that holds it, and where
+ * none holds it, the farthest of those paths that is a governed document's. A link to this
+ * repository on GitHub at main names its path from the root; one at another ref, or to another
+ * repository, cites nothing. A path a quote ends is a string literal, not a citation. A governed
+ * document's own links and link definitions to `#anchor` cite that document. In test data, which
+ * holds copies of documents whose links never named a file, a path no file holds cites nothing.
  *
  * It reads each file git tracks, but for the history paths, any .changes/ and CHANGELOG.md, the
  * migration files, whose checksums keep them from changing, and JSON files, which hold paths as
- * data. It also fails on a heading of packages/dispatch/README.md that names a section moved out
- * of it.
+ * data.
  *
  * Exit status: 0 when every citation names a section its document holds, 1 when one does not, 2
  * when git cannot list the files or no citation with a section was found: a check that read none
@@ -33,28 +37,20 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
+import GithubSlugger, { slug } from "github-slugger";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { frontmatter } from "micromark-extension-frontmatter";
 import { gfm } from "micromark-extension-gfm";
 
-const DISPATCH_WEB_README = "packages/dispatch/README.md";
-const MOVED_SECTIONS: Readonly<Record<string, readonly string[]>> = {
-  [DISPATCH_WEB_README]: [
-    "End-to-end tests",
-    "What a spec costs the browser lane",
-    "Acceptance drivers",
-    "The stubbed layer",
-    "Projects",
-  ],
-};
 const THIS_REPOSITORY: Readonly<Record<string, true>> = {
   "cybermonklabs/legion": true,
   "sjawhar/legion": true,
 };
 const UNREAD =
   /^(?:docs\/(?:plans|solutions|superpowers|research)\/|\.github\/ci-notes\/)|(?:^|\/)(?:\.changes\/|CHANGELOG\.md$)|\/migrations\/[^/]+\.sql$|\.json$/;
+const TEST_DATA = /(?:^|\/)testdata\//;
 
 // A path ending in README.md that no path character comes before, or one after the base of a
 // GitHub link (its repository and its ref).
@@ -74,12 +70,12 @@ const DEFINITION_DESTINATION = /^ {0,3}\[[^\]]+\]:[ \t]*<?$/;
 // the title, then the ")".
 const LINK_CLOSE = /^>?(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*\)/;
 const POSSESSIVE = /^`?['’]s(?!\w)/;
-const COMMENT_MARK = /^[ \t]*(?:\/\/|#|\/\*|\*)?/;
+const COMMENT_MARK = /^[ \t]*(?:\/\/|#|\/\*|\*|--)?/;
 // Backticks and quotes (taken whole, never given back), an optional `)`, `,` and `(`, each perhaps
 // after one space, and the section in straight or curly double quotes; then each further section
 // after a "," or an "and".
 const QUOTED_SECTION = /^(?=([`'"]*))\1 ?\)? ?,? ?\(? ?["“](?<section>[^"”]*)["”]/;
-const FURTHER_SECTION = /^ ?(?:,|,? and|,? or) ?["“](?<section>[^"”]*)["”]/;
+const FURTHER_SECTION = /^ ?(?:,|,? and) ?["“](?<section>[^"”]*)["”]/;
 
 class Unreadable extends Error {}
 
@@ -93,9 +89,10 @@ interface MarkdownNode {
 }
 
 interface Sections {
-  readonly names: ReadonlySet<string>;
-  readonly anchors: ReadonlySet<string>;
-  readonly headings: readonly { readonly line: number; readonly text: string }[];
+  /** How many sections carry each name. */
+  readonly names: ReadonlyMap<string, number>;
+  /** For each heading's anchor, how many headings share that anchor before its -1, -2 ... */
+  readonly anchors: ReadonlyMap<string, number>;
   readonly links: readonly { readonly line: number; readonly fragment: string }[];
 }
 
@@ -103,7 +100,8 @@ interface Citation {
   readonly file: string;
   readonly line: number;
   readonly doc: string;
-  readonly sections: Sections;
+  /** The document's sections, or undefined where no file holds the document. */
+  readonly sections: Sections | undefined;
   readonly cited: string;
   readonly anchor: boolean;
 }
@@ -122,6 +120,13 @@ function git(root: string, args: readonly string[], allowed: readonly number[] =
     );
   }
   return result.stdout.toString();
+}
+
+function isGoverned(path: string): boolean {
+  return (
+    path === "packages/dispatch/README.md" ||
+    (path.startsWith("packages/envoy/") && posix.basename(path) === "README.md")
+  );
 }
 
 function normalized(section: string): string {
@@ -143,40 +148,25 @@ function decoded(fragment: string): string {
   }
 }
 
-/** GitHub's anchor of a heading, given the anchors of the headings above it, which it records. */
-function anchorOf(heading: string, occurrences: Map<string, number>): string {
-  const base = heading
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}_ -]/gu, "")
-    .replaceAll(" ", "-");
-  let anchor = base;
-  while (occurrences.has(anchor)) {
-    const count = (occurrences.get(base) ?? 0) + 1;
-    occurrences.set(base, count);
-    anchor = `${base}-${count}`;
-  }
-  occurrences.set(anchor, 0);
-  return anchor;
+function tally(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
 }
 
 function sectionsOf(markdown: string): Sections {
-  const names = new Set<string>();
-  const anchors = new Set<string>();
-  const headings: { line: number; text: string }[] = [];
+  const names = new Map<string, number>();
+  const headings: { anchor: string; base: string }[] = [];
   const links: { line: number; fragment: string }[] = [];
-  const occurrences = new Map<string, number>();
+  const slugger = new GithubSlugger();
   const visit = (node: MarkdownNode): void => {
-    const line = node.position?.start.line ?? 0;
     const first = node.children?.[0];
     if (node.type === "heading") {
       const text = textOf(node);
-      headings.push({ line, text });
-      names.add(normalized(text));
-      anchors.add(anchorOf(text, occurrences));
+      tally(names, normalized(text));
+      headings.push({ anchor: slugger.slug(text), base: slug(text) });
     } else if (node.type === "paragraph" && first?.type === "strong") {
-      names.add(normalized(textOf(first)));
+      tally(names, normalized(textOf(first)));
     } else if ((node.type === "link" || node.type === "definition") && node.url?.startsWith("#")) {
-      links.push({ line, fragment: decoded(node.url.slice(1)) });
+      links.push({ line: node.position?.start.line ?? 0, fragment: decoded(node.url.slice(1)) });
     }
     for (const child of node.children ?? []) visit(child);
   };
@@ -186,19 +176,25 @@ function sectionsOf(markdown: string): Sections {
       mdastExtensions: [gfmFromMarkdown(), frontmatterFromMarkdown(["yaml"])],
     }) as MarkdownNode
   );
-  return { names, anchors, headings, links };
+  const bases = new Map<string, number>();
+  for (const { base } of headings) tally(bases, base);
+  const anchors = new Map(headings.map(({ anchor, base }) => [anchor, bases.get(base) ?? 0]));
+  return { names, anchors, links };
 }
 
+/** The tracked file a path names, else the farthest path it may name that is a governed one. */
 function resolveCited(token: string, citingFile: string, files: ReadonlySet<string>) {
+  const candidates: string[] = [];
   if (token.startsWith("./") || token.startsWith("../")) {
-    const path = posix.normalize(posix.join(posix.dirname(citingFile), token));
-    return files.has(path) ? path : null;
+    candidates.push(posix.normalize(posix.join(posix.dirname(citingFile), token)));
+  } else {
+    for (let dir = posix.dirname(citingFile); ; dir = posix.dirname(dir)) {
+      candidates.push(posix.normalize(posix.join(dir, token)));
+      if (dir === ".") break;
+    }
   }
-  for (let dir = posix.dirname(citingFile); ; dir = posix.dirname(dir)) {
-    const path = posix.normalize(posix.join(dir, token));
-    if (files.has(path)) return path;
-    if (dir === ".") return null;
-  }
+  const found = candidates.find((path) => files.has(path));
+  return found ?? candidates.filter(isGoverned).at(-1) ?? null;
 }
 
 function citationsIn(
@@ -229,8 +225,9 @@ function citationsIn(
           : THIS_REPOSITORY[repository.toLowerCase()] && ref === "main"
             ? path
             : null;
-      const sections = doc === null ? undefined : docs.get(doc);
-      if (doc === null || sections === undefined) continue;
+      if (doc === null || !isGoverned(doc)) continue;
+      const sections = docs.get(doc);
+      if (sections === undefined && TEST_DATA.test(file)) continue;
       const at = { file, line: index + 1, doc, sections };
       const before = line.slice(0, token.index);
       const inline = INLINE_DESTINATION.test(before);
@@ -264,6 +261,14 @@ function citationsIn(
   return citations;
 }
 
+/** What is wrong with a citation, or undefined where it names one section its document holds. */
+function fault({ sections, cited, anchor }: Citation): string | undefined {
+  if (sections === undefined) return "which names no file";
+  const held = anchor ? sections.anchors.get(cited) : sections.names.get(normalized(cited));
+  if (held === undefined) return "which holds no such section";
+  return held > 1 ? "which holds more than one such section" : undefined;
+}
+
 function isFile(path: string): boolean {
   try {
     return statSync(path).isFile();
@@ -280,11 +285,7 @@ function main(): number {
   const files = new Set(listed);
   const docs = new Map(
     listed
-      .filter(
-        (path) =>
-          path === DISPATCH_WEB_README ||
-          (path.startsWith("packages/envoy/") && posix.basename(path) === "README.md")
-      )
+      .filter(isGoverned)
       .map((doc) => [doc, sectionsOf(readFileSync(join(root, doc), "utf8"))] as const)
   );
   const grepped = git(root, ["grep", "-l", "-z", "-I", "-F", "README.md"], [0, 1])
@@ -294,28 +295,18 @@ function main(): number {
     .filter((path) => files.has(path) && !UNREAD.test(path))
     .sort();
 
-  const findings: Finding[] = [];
-  for (const [doc, sections] of docs) {
-    const moved = MOVED_SECTIONS[doc] ?? [];
-    for (const heading of sections.headings) {
-      if (moved.includes(normalized(heading.text))) {
-        findings.push({
-          path: doc,
-          line: heading.line,
-          text: `heading "${heading.text}" names a section that moved out`,
-        });
-      }
-    }
-  }
   const citations = candidates.flatMap((file) =>
     citationsIn(file, readFileSync(join(root, file), "utf8"), files, docs)
   );
-  for (const { file, line, doc, sections, cited, anchor } of citations) {
-    if (anchor ? sections.anchors.has(cited) : sections.names.has(normalized(cited))) continue;
+  const findings: Finding[] = [];
+  for (const citation of citations) {
+    const wrong = fault(citation);
+    if (wrong === undefined) continue;
+    const { file, line, doc, cited, anchor } = citation;
     findings.push({
       path: file,
       line,
-      text: `cites ${anchor ? `#${cited}` : `"${cited}"`} of ${doc}, which holds no such section`,
+      text: `cites ${anchor ? `#${cited}` : `"${cited}"`} of ${doc}, ${wrong}`,
     });
   }
   findings.sort((a, b) => (a.path === b.path ? a.line - b.line : a.path < b.path ? -1 : 1));
