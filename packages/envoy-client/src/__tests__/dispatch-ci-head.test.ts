@@ -226,6 +226,35 @@ test("dispatch ci-head prints a held head whose revision has no time", async () 
   ]);
 });
 
+// Dispatch keeps the line breaks and escape characters of GitHub's text, so a run's name holding a
+// line break must not print a line of its own, as a passing go-checks here; --json keeps the text.
+test("dispatch ci-head prints GitHub's text with its control characters escaped", async () => {
+  const last = held.checks?.[2];
+  const status = held.statuses?.[0];
+  if (last === undefined || status === undefined) {
+    throw new Error("the held fixture holds no third run or no status");
+  }
+  const forged: CiHeadV2 = {
+    ...held,
+    checks: [
+      { ...last, name: "lint\n- go-checks: run 1 completed, success", app_slug: "app\u001b[2J" },
+    ],
+    statuses: [{ ...status, context: "ci/legacy\r- deploy: success", creator_login: "bot\u0085" }],
+  };
+  expect((await lines(forged)).slice(4)).toEqual([
+    "Check runs: 1",
+    "- lint\\n- go-checks: run 1 completed, success: run 101 by app\\x1b[2J (app 15368), completed, success, https://github.com/acme/widgets/runs/101",
+    "Commit statuses: 1",
+    "- ci/legacy\\r- deploy: success: failure, https://ci.example/legacy/12, created 2026-12-15T02:06:00Z, creator bot\\u0085, creator id 41, revision 2",
+  ]);
+
+  const json = await cli(["ci-head", "--repo", "acme/widgets", "--sha", sha, "--json"], () =>
+    Response.json(forged)
+  );
+  expect(json.code, json.output).toBe(0);
+  expect(JSON.parse(json.output)).toEqual(forged);
+});
+
 // A head the copy has no record of, and one whose record holds no revision, print unread with
 // the reason and no revision, run or status: an empty answer must never read as a head with no
 // failure.

@@ -10,7 +10,8 @@ body: |-
   part GitHub gave none of. A head with no run or no status says so. A view that is not settled,
   where a check had not finished or its settlement was pending, not complete, or holds an
   unresolved run says it proves no pass. A commit that is no whole lowercase SHA or a repository
-  that is no owner/name is refused before any request.
+  that is no owner/name is refused before any request. Each text of the answer prints with its
+  control and format characters escaped, so a line break in a run's name starts no line.
   --json prints the wire answer, and DispatchClient.ciHead reads
   GET /api/v2/ci/heads/{owner}/{repo}/{sha}.
 time: 2026-12-15T05:24:47Z

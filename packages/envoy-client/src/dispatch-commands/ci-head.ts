@@ -1,4 +1,5 @@
 import type { CiHeadCheckV2, CiHeadStatusV2, CiHeadV2 } from "@legion/contracts/dispatch-api-v2";
+import { printableStrings } from "../runner-log";
 import type { DispatchToolResult, SessionContext } from "./context";
 import { optionalBoolean, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
@@ -76,7 +77,12 @@ export async function ciHeadCommand(context: SessionContext): Promise<DispatchTo
     throw refusalWithCode(error);
   }
   return {
-    text: optionalBoolean(args, "json") === true ? JSON.stringify(head, null, 2) : ciHeadText(head),
+    // GitHub's text (a run's name, a status's context, a URL) may hold a line break or an escape
+    // sequence, which would print a line this command did not write.
+    text:
+      optionalBoolean(args, "json") === true
+        ? JSON.stringify(head, null, 2)
+        : ciHeadText(printableStrings(head)),
     details: {
       repo: head.repo,
       sha: head.sha,

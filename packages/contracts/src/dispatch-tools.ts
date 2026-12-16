@@ -3208,8 +3208,10 @@ export const dispatchToolSpecs = [
       "newest of its context: `- <context>: <state>, <target URL>, created <time>, creator " +
       "<login>, creator id <id>, revision <n>`, each part GitHub gave none of printed as " +
       "`no target URL`, `no creator login` or `no creator id`. A head with no run or no status " +
-      "prints `none in the copy` for it. A run's output text and a status's description are not " +
-      "printed. --json prints the wire answer: repo, sha, held, unread, revision, revision_at, " +
+      "prints `none in the copy` for it. Each text of the answer prints with its control and " +
+      "format characters escaped (`\\n`, `\\x1b`), so no text starts a line of its own. A run's " +
+      "output text and a status's description are not printed. --json prints the wire answer, " +
+      "its text as Dispatch holds it: repo, sha, held, unread, revision, revision_at, " +
       "settled, complete, checks and statuses, each check with name, app_id, app_slug, " +
       "check_run_id, check_suite_id, workflow_event, status, conclusion, started_at, " +
       "completed_at, url, unresolved and revision, each status with context, state, target_url, " +

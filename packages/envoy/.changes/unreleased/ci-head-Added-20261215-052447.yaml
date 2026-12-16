@@ -3,8 +3,11 @@ body: |-
   GET /api/v2/ci/heads/{owner}/{repo}/{sha} answers what Dispatch's copy of intake's CI evidence
   holds of one commit, read from the copy alone in one statement: it asks GitHub and intake
   nothing, writes nothing and enrolls no head, so the backfill is never asked for a head it finds
-  absent. Any signed-in caller may read it, read-only tokens included. The answer is {repo, sha,
-  held, unread, revision, revision_at, settled, complete, checks, statuses}. A head the copy has
+  absent. Any signed-in person and any token may read it, read-only tokens included, but three
+  kinds of token are refused 403: a results-only token (RESULTS_ONLY_TOKEN), an approve-only
+  token (APPROVE_ONLY_TOKEN) and a read-only token that reads Dispatch as of a past time
+  (AS_OF_TOKEN_NOT_SERVED). The answer is {repo, sha, held, unread, revision, revision_at,
+  settled, complete, checks, statuses}. A head the copy has
   no record of answers 200 with held false and unread absent, and one whose record holds no
   revision unread not_held; revision, revision_at, settled, complete, checks and statuses are then
   null, never false or empty. revision_at is when intake's revisions stream stored the newest
