@@ -65,7 +65,7 @@ const TOKEN =
 // fragment: up to white space or ")", or, in one written in "<" and ">", up to the ">".
 const ANCHOR = /^#([^\s()[\]<>{}`"'|*,;\\$]+)/;
 const DESTINATION_ANCHOR = /^#([^\s)]+)/;
-const ANGLE_ANCHOR = /^#([^\s>]+)/;
+const ANGLE_ANCHOR = /^#([^<>]+)/;
 // What comes before a path that is a Markdown link's destination: an inline link's "](", or a
 // link reference definition's label, each perhaps with a space or an opening "<".
 const INLINE_DESTINATION = /\]\([ \t]*<?$/;
