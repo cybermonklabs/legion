@@ -57,7 +57,7 @@ import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatc
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
-import { machineID, machineLabel } from "@legion/envoy-client/machine";
+import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
@@ -6752,7 +6752,6 @@ describe("envoy OMP extension", () => {
           // The relay subject is open, so the registration asks for consumer delivery.
           delivery: { consumer: true, epoch: expect.any(String) },
           host: machineID(),
-          ...(machineLabel() === undefined ? {} : { machine_label: machineLabel() }),
           plugin: "@sjawhar/pi-envoy",
           plugin_version: packageVersion,
         },
@@ -16817,11 +16816,34 @@ describe("envoy OMP extension", () => {
         // The relay subject is open, so the registration asks for consumer delivery.
         delivery: { consumer: true, epoch: expect.any(String) },
         host: machineID(),
-        ...(machineLabel() === undefined ? {} : { machine_label: machineLabel() }),
         plugin: "@sjawhar/pi-envoy",
         plugin_version: packageVersion,
       },
     });
+  });
+  test("a session whose launch names a machine label registers with it beside its host", async () => {
+    process.env.ENVOY_MACHINE_LABEL = " example-devpods ";
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/subscribe" && init?.body != null) {
+        bodies.push(JSON.parse(init.body.toString()));
+      }
+      return responseWithRegistration(input, init, {
+        session_id: "ses_labelled",
+        machine_id: "test",
+        dir: "/tmp",
+        topics: [],
+      });
+    });
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-labelled-session");
+    const fixture = createPi();
+
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_labelled"));
+
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies[0]?.machine_label).toBe("example-devpods");
+    expect(bodies[0]?.host).toBe(machineID());
   });
   test("never registers a followed topic reaching a private stream subject", async () => {
     const registrations: { readonly topics: readonly string[] }[] = [];

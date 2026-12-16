@@ -8,7 +8,7 @@ import {
   fieldsAddress,
   useAddressFields,
 } from "../../lib/page-address";
-import { sessionMachine } from "../machines/machine-model";
+import { sessionMachine } from "../refs/session-machine";
 import { AGENT_GROUPS, type AgentGroup } from "./agent-groups";
 
 /**

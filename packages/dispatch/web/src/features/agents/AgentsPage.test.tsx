@@ -949,7 +949,6 @@ test("matchesFilters names a labelled session's machine by its label, and its se
 
   expect(narrow(["example-devpods"])).toBe(true);
   expect(narrow(["example-pod-a"])).toBe(false);
-  // The free text holds the pod's own name as well as the label.
   expect(narrow([], "example-pod-a")).toBe(true);
   expect(narrow([], "devpods")).toBe(true);
 });
@@ -972,10 +971,8 @@ test("a row names and links the machine label of its session, and a session with
     const region = await screen.findByRole("region", { name: "Agents" });
     await within(region).findByRole("heading", { name: "Reviewer" });
     const placeOf = (name: string) => {
-      const row = card(region, name);
-      const link = row.querySelector("[data-agent-machine]");
+      const link = card(region, name).querySelector("[data-agent-machine]");
       return [
-        row.querySelector("[data-agent-dir]")?.getAttribute("title"),
         link?.getAttribute("data-agent-machine"),
         link?.getAttribute("href"),
         link?.textContent,
@@ -983,17 +980,37 @@ test("a row names and links the machine label of its session, and a session with
     };
 
     expect(placeOf("Reviewer")).toEqual([
-      "example-devpods · /workspaces/reviewer",
       "example-devpods",
       "/machines/example-devpods",
       "example-devpods",
     ]);
-    expect(placeOf("Planner")).toEqual([
-      "build-host · /workspaces/planner",
-      "build-host",
-      "/machines/build-host",
-      "build-host",
-    ]);
+    expect(placeOf("Planner")).toEqual(["build-host", "/machines/build-host", "build-host"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a row's hover names the pod a labelled session runs in, where its name differs from the label", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+  const box: Agent = {
+    ...agents[1],
+    host: "example-box",
+    machine_label: "example-box",
+    session_id: "box-session",
+    title: "Box",
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod, box] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await within(region).findByRole("heading", { name: "Box" });
+    const hoverOf = (name: string) =>
+      card(region, name).querySelector("[data-agent-dir]")?.getAttribute("title");
+
+    expect(hoverOf("Reviewer")).toBe("example-devpods (example-pod-a) · /workspaces/reviewer");
+    expect(hoverOf("Box")).toBe("example-box · /workspaces/reviewer");
+    expect(hoverOf("Planner")).toBe("build-host · /workspaces/planner");
   } finally {
     page.view.unmount();
     page.restore();

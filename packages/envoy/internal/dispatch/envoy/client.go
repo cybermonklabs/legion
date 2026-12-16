@@ -232,10 +232,8 @@ type Session struct {
 	// machine and keeps its routing meaning. The listener falls back to MachineID when a
 	// session's plugin predates this field, so Host is never empty here.
 	Host string `json:"host"`
-	// MachineLabel is the machine a person finds the session under, as the listener answered it
-	// (listenerwire.SessionInfo.MachineLabel): the Agents page groups the session under it, else
-	// under Host. Empty, and no key of an agents row, for a session whose launch named none and on
-	// a role lookup's answer, which carries none.
+	// MachineLabel is the listener's listenerwire.SessionInfo.MachineLabel. Empty, and no key of an
+	// agents row, for a session that names none and on a role lookup's answer, which carries none.
 	MachineLabel string `json:"machine_label,omitempty"`
 	// TmuxPlace is where the session's process sits in tmux, as the listener answered it, and GET
 	// /api/v1/agents answers it unchanged, where packages/contracts' TmuxPlace declares it for the

@@ -10,7 +10,6 @@ import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
-import { sessionMachine } from "../machines/machine-model";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
@@ -27,6 +26,7 @@ import { registryOf } from "./agent-registry-store";
 import { mentionOptions } from "./party-options";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { roleHolders } from "./role-holders";
+import { sessionMachine } from "./session-machine";
 
 function Reader({
   name,

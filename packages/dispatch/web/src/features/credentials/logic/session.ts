@@ -1,5 +1,5 @@
 import type { AgentStateRow, CredentialSession } from "../../../api/types";
-import { sessionMachine } from "../../machines/machine-model";
+import { sessionMachine } from "../../refs/session-machine";
 
 /** A row of either registry read, by the fields a line reads. */
 export type CredentialSessionRow = Pick<

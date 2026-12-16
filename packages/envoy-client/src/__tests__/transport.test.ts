@@ -88,13 +88,6 @@ function recordFetch(responses: readonly Response[]): RecordedFetch {
 
 const PLUGIN = { name: "@sjawhar/pi-envoy", version: "11.0.0" };
 
-/** The machine label this process's registration carries, read as the client reads it, so a body
- *  compared whole holds in a session pod whose launch named a label as on a machine with none. */
-function machineLabelField(): { machine_label?: string } {
-  const label = machineLabel();
-  return label === undefined ? {} : { machine_label: label };
-}
-
 function jsonResponse(body: unknown): Response {
   return Response.json(body);
 }
@@ -155,7 +148,7 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       client_instance_id: "0f8c2b1a4d6e7f90",
       host: machineID(),
-      ...machineLabelField(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
@@ -196,7 +189,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       host: machineID(),
-      ...machineLabelField(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });

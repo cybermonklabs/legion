@@ -308,7 +308,6 @@ test("a machine label's page draws every pod's server apart, though their socket
       `example-pod-a · ${SOCKET_A}`,
       `example-pod-b · ${SOCKET_A}`,
     ]);
-    // Two drawings, each of its own pod's pane.
     expect(
       servers.map((server) => within(server).getByTestId("window-pane").getAttribute("data-agent"))
     ).toEqual([id("a"), id("b")]);

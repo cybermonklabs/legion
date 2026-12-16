@@ -175,7 +175,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
           {model.servers.map((server) => (
             <ServerPart
               counts={counts}
-              key={serverKey(server.host, server.socket, server.serverPid)}
+              key={serverKey(server)}
               now={now}
               picked={picked}
               server={server}
@@ -211,21 +211,22 @@ function ServerPart({
   // Each part reads only the choice that names its own server: an absent one, or one naming
   // another server or a window this server does not hold, draws this server's first window, so
   // every server draws one whichever window the address names.
-  const chosen = chosenWindowId(picked, server.host, server.socket, server.serverPid);
+  const chosen = chosenWindowId(picked, server);
   const drawn = windows.find((entry) => entry.window.windowId === chosen) ?? windows[0];
+  const hostPart = server.showHost ? `${server.host} · ` : "";
 
   // No box around the drawing: a border or a padding of the server's own would take the
   // drawing's width off the page's, and R6 holds the drawing to the width of the page.
   return (
     <section
-      aria-label={`tmux server ${server.showHost ? `${server.host} · ` : ""}${server.socket}`}
+      aria-label={`tmux server ${hostPart}${server.socket}`}
       className={`border-t pt-3 ${borderDefault}`}
       data-server-pid={server.serverPid}
       data-socket={server.socket}
       data-testid="machine-server"
     >
       <h2 className={`min-w-0 break-words text-sm font-semibold ${textPrimaryOnCanvas}`}>
-        {server.showHost ? `${server.host} · ` : ""}
+        {hostPart}
         {server.socket}
         {server.showPid ? ` · pid ${server.serverPid}` : ""}
       </h2>
@@ -251,12 +252,7 @@ function ServerPart({
                 data-window={entry.window.windowId}
                 title={`${entry.sessionName}:${entry.window.windowIndex} ${entry.window.windowName}`}
                 to={`?${new URLSearchParams({
-                  window: windowChoice(
-                    server.host,
-                    server.socket,
-                    server.serverPid,
-                    entry.window.windowId
-                  ),
+                  window: windowChoice(server, entry.window.windowId),
                 })}`}
               >
                 <TruncatedText>

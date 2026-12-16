@@ -22,13 +22,6 @@ import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt"
 import { machineID, machineLabel } from "./machine";
 import type { TmuxPlace } from "./tmux-place";
 
-/** A registration's `machine_label` member: machineLabel() where the launch names one, else no
- *  key, so a registration from a launch that names none is the body an older listener reads. */
-function machineLabelField(): { machine_label?: string } {
-  const label = machineLabel();
-  return label === undefined ? {} : { machine_label: label };
-}
-
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
  *  configuration refuses such a URL before a client is made (`envoy-config.ts`). */
 const ENVOY_URL_SETTING = "the configured Envoy URL";
@@ -1599,10 +1592,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // subscription names, else the one it registered through; only the owner relays the
     // session's consumer, and any other listener leaves inbox messages to it silently.
     host: machineID(),
-    // The machine a person finds this session under, where its launch names one (machineLabel():
-    // ENVOY_MACHINE_LABEL), beside host; omitted where it names none, so a list shows the session
-    // under its host. No delivery reads it.
-    ...machineLabelField(),
+    // JSON.stringify drops an undefined member, so a launch that names no label sends no key.
+    machine_label: machineLabel(),
     // The pane this session sits in (`readTmuxPlace`), beside the machine holding it. Omitted
     // when the caller reports none, which clears the place the listener holds for this session
     // rather than keeping it: the listener's entry is built fresh from this body, so a session

@@ -69,7 +69,6 @@ import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../deliver
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
-import { sessionMachine } from "../machines/machine-model";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -77,6 +76,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
+import { sessionMachine } from "../refs/session-machine";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -616,7 +616,10 @@ function AgentRow({
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machine = sessionMachine(agent);
-  const machineAndDir = `${machine} · ${agent.dir}`;
+  // The row shows a labelled session's label; the hover names its pod too, which no page shows
+  // elsewhere.
+  const hoverMachine = machine === agent.host ? machine : `${machine} (${agent.host})`;
+  const machineAndDir = `${hoverMachine} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's
   // work and the whole path is the hover its `title` is. Below `md` it has a line of its own
   // under the name and a phone has no hover to ask that `title` with, so it shows the path

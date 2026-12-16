@@ -41,15 +41,15 @@ func TestSessionEntryFromSubscribe_DefaultsHostEmpty(t *testing.T) {
 
 // A session pod's launch names the machine a person finds it under (envoy-client's
 // ENVOY_MACHINE_LABEL), which is neither where its process runs (Host) nor the listener that
-// routes it (MachineID). It reaches the entry trimmed, as a person typed it, and leaves both of
-// the others as they were.
+// routes it (MachineID). The registration's machine_label reaches the entry trimmed, as a person
+// typed it, and leaves both of the others as they were.
 func TestSessionEntryFromSubscribe_CarriesTheMachineLabelTrimmed(t *testing.T) {
 	t.Parallel()
-	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{
-		SessionID:    "ses_pod",
-		Host:         "example-pod-a",
-		MachineLabel: " example-devpods\n",
-	}, "example-listener", sessionDeliveryOutcome{}, nil)
+	var body listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(`{"session_id":"ses_pod","host":"example-pod-a","machine_label":" example-devpods\n"}`), &body); err != nil {
+		t.Fatalf("decode subscribe body: %v", err)
+	}
+	got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil)
 
 	if got.MachineLabel != "example-devpods" || got.Host != "example-pod-a" || got.MachineID != "example-listener" {
 		t.Fatalf("entry = %+v, want machine label example-devpods, host example-pod-a and machine id example-listener", got)
