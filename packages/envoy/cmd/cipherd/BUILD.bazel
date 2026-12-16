@@ -387,8 +387,9 @@ go_test(
 )
 
 # The tests of cipherd_test's //go:build multiprocess files, in its build with that tag. They take
-# cipherd_test's servers, data and ENVOY_TEST_BINARIES, and the database-skip count runs after them
-# as after cipherd_test.
+# cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of the brokers Bazel built
+# on that Postgres and reach them on the sandbox's loopback, and the database-skip count runs
+# after them as after cipherd_test.
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
@@ -396,8 +397,4 @@ go_tagged_test(
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 1200,
     tag = "multiprocess",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
