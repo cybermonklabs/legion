@@ -2726,7 +2726,6 @@ GROUPS = [
         "TestRigDaemonLiveRefusesAHeadWithoutItsPasses",
         "TestRigDaemonReadRigPushOverAlternates",
         "TestRoleHoldersExecutorRetriesARefusal",
-        "TestRolePromptFileCopyFollowsTheSourceAtLaunch",
         "TestRunBuildsTheRuntimeOverTheWorkerStream",
         "TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut",
         "TestRunExitsAtOnceWhenPostgresRefusesThePassword",
