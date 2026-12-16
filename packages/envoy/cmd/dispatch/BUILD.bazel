@@ -209,6 +209,7 @@ go_test(
         "awareness_simultaneous_multiprocess_test.go",
         "backfill_form_test.go",
         "block_index_lease_test.go",
+        "browser_principal_test.go",
         "census_removed_test.go",
         "change_outbox_boot_test.go",
         "change_set_no_markdown_test.go",
@@ -244,9 +245,11 @@ go_test(
         "github_api_base_test.go",
         "github_callers_test.go",
         "github_counts_e2e_test.go",
+        "github_principal_test.go",
         "github_reads_test.go",
         "graph_cost_test.go",
         "history_memory_test.go",
+        "iap_fixture_entry_test.go",
         "issue_ask_repair_test.go",
         "issue_create_clients_e2e_test.go",
         "issue_create_receiver_e2e_test.go",
@@ -449,6 +452,9 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
+    # the browser suite's signed-IAP server.
+    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",

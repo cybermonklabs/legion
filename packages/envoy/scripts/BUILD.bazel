@@ -156,12 +156,18 @@ harness_test(
 )
 
 # Job test-x86_64: the reuse test for dev-postgres.sh (a fake docker; refuses a dispatch-pg off the
-# pinned image).
+# pinned image). Its move replay starts two real clusters on //bazel/postgres's checksum-pinned
+# PostgreSQL 18, which DEV_POSTGRES_SERVER names, so the tree is an input of its key.
 harness_test(
     name = "dev_postgres_test",
     src = "dev-postgres.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
     deadline = 900,
+    env = {"DEV_POSTGRES_SERVER": "$(rlocationpath //bazel/postgres:bin_postgres)"},
     tags = ["x86_64"],
 )
 
@@ -354,9 +360,7 @@ go_srcs(
 # the module cache (go mod download fetches what it lacks) and patches with
 # internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
 # forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as the sibling forced_order_*_test targets run it. Each forced-order target is
-# exclusive, as main's own job ran them: on a leg shared with CPU-heavy tests a cluster's reply to
-# the read after a delete can pass the 10 s bound (forced_order_test.go's "register again").
+# the checkout, as the sibling forced_order_*_test targets run it.
 harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -371,7 +375,6 @@ harness_test(
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
@@ -638,7 +641,6 @@ harness_test(
     deadline = 900,
     env_inherit = ["LEGION_E2E_PG_DSN"],
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -668,7 +670,6 @@ harness_test(
     deadline = 900,
     env_inherit = ["LEGION_E2E_PG_DSN"],
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -707,7 +708,6 @@ harness_test(
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
@@ -742,7 +742,6 @@ harness_test(
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
@@ -751,8 +750,8 @@ harness_test(
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
 # a read during that write can find the file empty or cut short. Every reader of the file in these
 # runs reads it again until it is whole (testnats.AwaitConsumerStored, forcedorder.StoredState and
-# hooktest's state), so a busy machine only makes such a reader read again; the target is exclusive
-# as the other forced-order targets are.
+# hooktest's state), so this target runs beside the other forced-order targets, and a busy machine
+# only makes such a reader read again.
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
@@ -778,7 +777,6 @@ harness_test(
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],

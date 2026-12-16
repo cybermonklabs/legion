@@ -37,6 +37,14 @@ tag (`.github/ci/test-times.json` has no row for it, and `slow` needs a row abov
 test leg of ci.yaml runs it on a pull request whose change reaches it, as on every merge group
 and daily run. On a pull request, then, the race build of that target runs the storm that the
 native leg skips.
+The target is `exclusive`, so Bazel runs it alone in its leg, as the plain build's
+`natscallout_alone_test` target is tagged: the test holds the hub to its real 2 s authorization
+timeout. On one CPU shared with a CPU burner, the race build failed 3 of 5 and then 17 of 20 runs,
+with the hub giving up on requests the returning service had admitted; alone on four CPUs it
+passed 25 of 25. The same target runs the race build of the two other storms that hold a hub to
+its 2 s timeout, `TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout` and
+`TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout`, which
+`natscallout_test` skips too.
 
 The native command's anchored `--skip` leaves the following rows out of the unit legs:
 
