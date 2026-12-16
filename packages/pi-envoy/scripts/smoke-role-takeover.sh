@@ -229,8 +229,13 @@ fi
 readonly listener_bin
 
 # ENVOY_STACK_BINARIES, when set, is the runfile path of //packages/envoy:envoy_stack_binaries,
-# which the Bazel target gives (packages/envoy/envoy_stack.bzl): the bundle is under TEST_SRCDIR.
+# which the Bazel target gives (bazel/bun/envoy_stack.bzl): the bundle is under TEST_SRCDIR. Under
+# Bazel (TEST_SRCDIR set) the smoke takes natsd, fixturebuckets and the listener from that bundle
+# and builds none with go, so a target without it fails here rather than building them.
 stack_bin=""
+if [[ -z "${ENVOY_STACK_BINARIES:-}" && -n "${TEST_SRCDIR:-}" ]]; then
+  refuse "TEST_SRCDIR is set, so this runs under Bazel, and ENVOY_STACK_BINARIES is unset: the target takes //packages/envoy:envoy_stack_binaries and ENVOY_STACK_BINARIES from ENVOY_STACK (bazel/bun/envoy_stack.bzl)"
+fi
 if [[ -n "${ENVOY_STACK_BINARIES:-}" ]]; then
   [[ -n "${TEST_SRCDIR:-}" ]] ||
     refuse "ENVOY_STACK_BINARIES=${ENVOY_STACK_BINARIES} is a runfile path, and TEST_SRCDIR, the runfiles directory Bazel sets, is unset"

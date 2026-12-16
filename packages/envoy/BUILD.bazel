@@ -1406,7 +1406,7 @@ static_binaries(
 # directory under the names the stacks run them by, as `go build` names each but cipher, which the
 # CI results stack runs as agent-secrets. Each test that starts a stack holds this bundle in its
 # data and reads it at its runfile path (ENVOY_STACK_BINARIES), both from ENVOY_STACK in
-# envoy_stack.bzl, so no such test builds a stack with the host go and its key depends on the
+# bazel/bun/envoy_stack.bzl, so no such test builds a stack with the host go and its key depends on the
 # executable bytes. The names are STACK_COMMANDS in packages/envoy-client/test/envoy-stack.ts, the
 # only commands the TypeScript stack helpers start from it (packages/pi-envoy/scripts/
 # smoke-role-takeover.sh reads natsd, fixturebuckets and the listener from it itself), and

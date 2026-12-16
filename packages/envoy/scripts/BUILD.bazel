@@ -1,9 +1,9 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:envoy_stack.bzl", "ENVOY_STACK")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//packages/envoy:envoy_stack.bzl", "ENVOY_STACK")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of

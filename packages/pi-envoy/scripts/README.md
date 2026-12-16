@@ -122,7 +122,7 @@ runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `t
 
 It builds natsd, fixturebuckets and the listener from the checkout, or under Bazel uses those of
 `//packages/envoy:envoy_stack_binaries`, which the target holds in its data and names at its
-runfile path in `ENVOY_STACK_BINARIES` (`packages/envoy/envoy_stack.bzl`). It
+runfile path in `ENVOY_STACK_BINARIES` (`bazel/bun/envoy_stack.bzl`). It
 provisions the local NATS server with the copied buckets before starting the listener, as
 [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
 Real client processes drive the listener on loopback:
@@ -250,8 +250,9 @@ SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.s
 
 Under `bazel test` the smoke takes natsd, fixturebuckets and the listener from the stack bundle at
 `$TEST_SRCDIR/$ENVOY_STACK_BINARIES`, built by Bazel from this checkout, and builds none of them.
-It refuses with exit 2 if `ENVOY_STACK_BINARIES` is set with no `TEST_SRCDIR`, or any of the three
-files in the bundle is missing or not executable.
+It refuses with exit 2 if `ENVOY_STACK_BINARIES` is set with no `TEST_SRCDIR`, if `TEST_SRCDIR` is
+set (a run under Bazel) with no `ENVOY_STACK_BINARIES`, or if any of the three files in the bundle
+is missing or not executable.
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows

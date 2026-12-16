@@ -32,15 +32,15 @@ interface Run {
 
 /**
  * Runs `call`, a TypeScript expression over `checkoutBinaries`, `buildDispatchServer` and `bin`,
- * in a child with `prebuilt` (name to contents) in a stand-in bundle that TEST_SRCDIR and
- * ENVOY_STACK_BINARIES name (both unset when `prebuilt` is undefined; TEST_SRCDIR alone unset with
- * `noSrcdir`), and a `go` first on PATH that records its run and fails.
+ * in a child with `prebuilt` (name to contents) in a stand-in bundle, and a `go` first on PATH that
+ * records its run and fails. `vars` says which of ENVOY_STACK_BINARIES (naming the bundle) and
+ * TEST_SRCDIR (its runfiles directory) the child gets: both where `prebuilt` is given, else neither.
  */
 function run(
   name: string,
   prebuilt: Record<string, string> | undefined,
   call: string,
-  noSrcdir = false
+  vars = { binaries: prebuilt !== undefined, srcdir: prebuilt !== undefined }
 ): Run {
   const work = makeDirectory(name);
   const stack = join(work, "stack-bin");
@@ -70,10 +70,8 @@ try {
 `
   );
   const env: Record<string, string> = { PATH: `${fakeGo}:/usr/bin:/bin`, HOME: work };
-  if (prebuilt !== undefined) {
-    env.ENVOY_STACK_BINARIES = "stack-bin";
-    if (!noSrcdir) env.TEST_SRCDIR = work;
-  }
+  if (vars.binaries) env.ENVOY_STACK_BINARIES = "stack-bin";
+  if (vars.srcdir) env.TEST_SRCDIR = work;
   const child = spawnWithin(
     { part: "the child bun", boundMs: CHILD_BOUND_MS },
     [process.execPath, "run", "./child.ts"],
@@ -117,11 +115,26 @@ test("ENVOY_STACK_BINARIES with no TEST_SRCDIR fails the stack, naming both, and
     "no-srcdir",
     { dispatch: "prebuilt" },
     checkout(["./cmd/dispatch"]),
-    true
+    {
+      binaries: true,
+      srcdir: false,
+    }
   );
 
   expect(output).toBe(
     `threw: ENVOY_STACK_BINARIES="stack-bin" is a runfile path, and TEST_SRCDIR, the runfiles directory Bazel sets, is unset`
+  );
+  expect(ranGo).toBe(false);
+});
+
+test("under Bazel (TEST_SRCDIR set) with no ENVOY_STACK_BINARIES a stack refuses to build with go", () => {
+  const { output, ranGo } = run("no-bundle", undefined, checkout(["./cmd/dispatch"]), {
+    binaries: false,
+    srcdir: true,
+  });
+
+  expect(output).toBe(
+    "threw: TEST_SRCDIR is set, so this runs under Bazel, and ENVOY_STACK_BINARIES is unset: the target takes //packages/envoy:envoy_stack_binaries and ENVOY_STACK_BINARIES from ENVOY_STACK (bazel/bun/envoy_stack.bzl)"
   );
   expect(ranGo).toBe(false);
 });

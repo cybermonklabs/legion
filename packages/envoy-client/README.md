@@ -405,7 +405,7 @@ to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t
 
 Under Bazel each target that starts a stack holds `//packages/envoy:envoy_stack_binaries` in its
 data and reads it at its runfile path, `$TEST_SRCDIR/$ENVOY_STACK_BINARIES`; it takes the bundle
-and both env entries from `ENVOY_STACK` in `packages/envoy/envoy_stack.bzl`, whose
+and both env entries from `ENVOY_STACK` in `bazel/bun/envoy_stack.bzl`, whose
 `BUN_RUNNER_RUNFILE_ONLY_` twin keeps the bundle out of the target's own copy of the tree
 (`bazel/bun/runner.sh`). The bundle holds the Go commands the stacks start, each built from this
 checkout and named as `go build` names it, but `./cmd/cipher`, which is `agent-secrets`: `natsd`,
@@ -417,9 +417,10 @@ not name fails at once, under Bazel or not (`packages/pi-envoy/scripts/smoke-rol
 reads the bundle itself, for `natsd`, `fixturebuckets` and `listener`), a start fails on a bundle
 that lacks what it starts or holds it as no regular file, and
 `//packages/envoy-client:stack_commands_bundle` fails when the bundle lacks a command the list
-names or holds one it does not. Outside Bazel, each stack builds its own binaries with `go` in its
-scratch directory, which can take longer under load than the guard allows; `bazel test` of the
-target gives the bundle instead.
+names or holds one it does not. Under Bazel (`TEST_SRCDIR` set) a stack whose target gives no
+`ENVOY_STACK_BINARIES` refuses to build with `go`, naming `ENVOY_STACK`. Outside Bazel, each stack
+builds its own binaries with `go` in its scratch directory, which can take longer under load than
+the guard allows; `bazel test` of the target gives the bundle instead.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default the `dispatch` of the bundle `ENVOY_STACK_BINARIES` names, else

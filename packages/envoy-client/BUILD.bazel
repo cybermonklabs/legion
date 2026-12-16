@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
-load("//packages/envoy:envoy_stack.bzl", "ENVOY_STACK")
+load("//bazel/bun:envoy_stack.bzl", "ENVOY_STACK")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -105,7 +105,7 @@ bun_script_test(
 # (test/envoy-stack.ts, test/dispatch-stack.ts, test/ci-results-stack.ts), from the Go programs
 # Bazel builds for them, //packages/envoy:envoy_stack_binaries, which each reads at its runfile
 # path (ENVOY_STACK_BINARIES) and never in its own copy of the tree, so none runs the host go and
-# the runner copies none of the bundle there; ENVOY_STACK (packages/envoy/envoy_stack.bzl) gives
+# the runner copies none of the bundle there; ENVOY_STACK (bazel/bun/envoy_stack.bzl) gives
 # the bundle and both entries together. Each runs outside the sandbox, so the natsd of every stack
 # on the runner claims its loopback address in the one claim directory under /tmp
 # (packages/envoy/internal/testport), which a sandbox's own /tmp would hide from the others; the

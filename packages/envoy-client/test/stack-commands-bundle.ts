@@ -6,7 +6,7 @@
 // helpers start no other command from it. Its control takes one listed command out of a copy of
 // the bundle and shows both this check and checkoutBinaries refusing it by name.
 // //packages/envoy-client:stack_commands_bundle runs it with the bundle and ENVOY_STACK_BINARIES
-// from ENVOY_STACK (packages/envoy/envoy_stack.bzl); its name holds no .test, so bun_test's glob
+// from ENVOY_STACK (bazel/bun/envoy_stack.bzl); its name holds no .test, so bun_test's glob
 // leaves it out and the target runs it by path.
 
 import { expect, test } from "bun:test";

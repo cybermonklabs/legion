@@ -10,9 +10,10 @@ import { z } from "zod";
 // ENVOY_STACK_BINARIES, when set and not empty, is the runfile path (an rlocationpath, relative to
 // TEST_SRCDIR) of //packages/envoy:envoy_stack_binaries, the Go commands the stacks start, built
 // from this checkout. A Bazel target that starts a stack gives it with the bundle in its data, both
-// from ENVOY_STACK (packages/envoy/envoy_stack.bzl), so each stack starts those binaries where
-// Bazel put them and runs no Go beside rows that read real clocks ({@link checkoutBinaries}).
-// Outside Bazel it is unset, and each stack builds them with the host go.
+// from ENVOY_STACK (bazel/bun/envoy_stack.bzl), so each stack starts those binaries where Bazel put
+// them and runs no Go beside rows that read real clocks ({@link checkoutBinaries}). Under Bazel
+// (TEST_SRCDIR set) without it, a stack refuses rather than build them; outside Bazel it is unset,
+// and each stack builds them with the host go.
 const { LEGION_E2E_ENVOY_STACK, ENVOY_STACK_BINARIES, TEST_SRCDIR } = process.env;
 
 /**
@@ -197,13 +198,21 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
 
 /**
  * The bundle's directory, `$TEST_SRCDIR/$ENVOY_STACK_BINARIES`, which holds each of `names` as a
- * regular file, or undefined when ENVOY_STACK_BINARIES is unset. A bundle that lacks one of them,
- * or an ENVOY_STACK_BINARIES with no TEST_SRCDIR to read it under, throws, naming what is missing;
- * so does a name {@link STACK_COMMANDS} does not list, set or not.
+ * regular file, or undefined outside Bazel, where both are unset and the caller builds them. A
+ * bundle that lacks one of them, an ENVOY_STACK_BINARIES with no TEST_SRCDIR to read it under, and
+ * a TEST_SRCDIR (a run under Bazel) with no ENVOY_STACK_BINARIES each throw, naming what is
+ * missing; so does a name {@link STACK_COMMANDS} does not list, set or not.
  */
 export function prebuiltStackBin(names: readonly string[]): string | undefined {
   refuseUnlisted(names.map((name) => [name, STACK_COMMANDS[name] ?? name] as const));
-  if (!ENVOY_STACK_BINARIES) return undefined;
+  if (!ENVOY_STACK_BINARIES) {
+    if (TEST_SRCDIR) {
+      throw new Error(
+        "TEST_SRCDIR is set, so this runs under Bazel, and ENVOY_STACK_BINARIES is unset: the target takes //packages/envoy:envoy_stack_binaries and ENVOY_STACK_BINARIES from ENVOY_STACK (bazel/bun/envoy_stack.bzl)"
+      );
+    }
+    return undefined;
+  }
   if (!TEST_SRCDIR) {
     throw new Error(
       `ENVOY_STACK_BINARIES=${JSON.stringify(ENVOY_STACK_BINARIES)} is a runfile path, and TEST_SRCDIR, the runfiles directory Bazel sets, is unset`
