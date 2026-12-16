@@ -5001,27 +5001,71 @@ export interface TryRefusal {
 }
 
 /**
- * tryRefusals reads every refusal line of a serving process's log: a meaning vector try's
- * (MAIN_WAITS_REFUSAL), its owner as the line names it; the task-progress publish's
- * (TASK_PROGRESS_REFUSAL), one refusal for each issue its issues= names (slog's `[A B]`); and a
- * NOWAIT writer's write again (NOWAIT_REWRITE_LINE), its site the writer= it names.
+ * RefusalLine is the shape of a server line that says a try of a site was refused and its write
+ * left for later: its message, where its site comes from (a key of the line, or the one site the
+ * message stands for), and where its owner comes from (a key, keys joined by `#`, or a key holding
+ * a list in slog's `[A B]`).
  */
+export interface RefusalLine {
+  msg: string;
+  site: { key: string } | { name: string };
+  owner: { key: string } | { keys: string[] } | { list: string };
+}
+
+/**
+ * The CI record watch's line where a head row it would write is held: it marks the pull request's
+ * issues instead, whose settle keeps the record's expiry (the A-moves' A6, delivery.recordWatch.
+ * writeRecord).
+ */
+export const RECORD_WATCH_REFUSAL =
+  "dispatch delivery: the CI record watch found a head row held; it marks the pull request's issues, whose settle keeps the record's expiry";
+
+/**
+ * The CI reconcile pass's line where a head row one of its writes tries is held, which it leaves
+ * for its next pass (cireconcile headWriteTry); its write= names the write (noteHeadWrite).
+ */
+export const RECONCILE_HEAD_REFUSAL =
+  "ci reconcile left a head row another transaction holds for its next pass";
+
+/**
+ * REFUSAL_LINES is every refusal line the phase reads as a turned try's reach: a meaning vector
+ * try's (MAIN_WAITS_REFUSAL), the task-progress publish's (TASK_PROGRESS_REFUSAL, one refusal for
+ * each issue it names), a NOWAIT writer's write again (NOWAIT_REWRITE_LINE, its site the writer it
+ * names), the CI record watch's (RECORD_WATCH_REFUSAL, its owner the pull request), and the CI
+ * reconcile's (RECONCILE_HEAD_REFUSAL, its site the write it names, its owner the pull request).
+ */
+export const REFUSAL_LINES: RefusalLine[] = [
+  { msg: MAIN_WAITS_REFUSAL, site: { key: "site" }, owner: { key: "owner" } },
+  { msg: TASK_PROGRESS_REFUSAL, site: { key: "site" }, owner: { list: "issues" } },
+  { msg: NOWAIT_REWRITE_LINE, site: { key: "writer" }, owner: { key: "owner" } },
+  {
+    msg: RECORD_WATCH_REFUSAL,
+    site: { name: "record-watch" },
+    owner: { keys: ["repository", "pr"] },
+  },
+  { msg: RECONCILE_HEAD_REFUSAL, site: { key: "write" }, owner: { keys: ["repository", "pr"] } },
+];
+
+/** tryRefusals reads every refusal line of a serving process's log (REFUSAL_LINES). */
 export function tryRefusals(log: string): TryRefusal[] {
   return log.split("\n").flatMap((line) => {
     const msg = slogField(line, "msg");
-    const rewrite = msg === NOWAIT_REWRITE_LINE;
-    if (msg !== MAIN_WAITS_REFUSAL && msg !== TASK_PROGRESS_REFUSAL && !rewrite) return [];
+    const shape = REFUSAL_LINES.find((one) => one.msg === msg);
+    if (shape === undefined) return [];
     const at = rfc3339Micros(slogField(line, "time") ?? "");
-    const site = slogField(line, rewrite ? "writer" : "site");
+    const site = "name" in shape.site ? shape.site.name : slogField(line, shape.site.key);
     if (Number.isNaN(at) || site === null) return [];
-    if (msg === TASK_PROGRESS_REFUSAL)
-      return (slogField(line, "issues") ?? "")
+    if ("list" in shape.owner)
+      return (slogField(line, shape.owner.list) ?? "")
         .replace(/^\[|\]$/g, "")
         .split(/[\s,]+/)
-        .filter((issue) => issue !== "")
+        .filter((owner) => owner !== "")
         .map((owner) => ({ at_us: at, site, owner, line }));
-    const owner = slogField(line, "owner");
-    return owner === null ? [] : [{ at_us: at, site, owner, line }];
+    const parts = ("keys" in shape.owner ? shape.owner.keys : [shape.owner.key]).map((key) =>
+      slogField(line, key)
+    );
+    if (parts.some((part) => part === null)) return [];
+    return [{ at_us: at, site, owner: parts.join("#"), line }];
   });
 }
 
@@ -5519,6 +5563,10 @@ type SetupName =
   | "intake-pull-request-two-spellings"
   | "check-states-owed"
   | "github-authority-repository"
+  | "intake-head-record"
+  | "intake-head-record-put"
+  | "ci-verification"
+  | "ci-linked-issues"
   | "intake-shipped"
   | "intake-run"
   | "published-controller"
@@ -5707,13 +5755,27 @@ interface Site {
    */
   expiry?: (c: SiteContext) => { event_id: string; role: string };
   /**
-   * A site the head turns into a try (MainWaitsFix): it never waits, and the server logs each
-   * refusal with its site and its owner (MAIN_WAITS_REFUSAL). Its reach is a refusal of its own
-   * owner in a serving process's log after the hold (tryRefusal), its drive shows no request of
+   * A site the head turns into a try (MainWaitsFix, the A-moves): it never waits, and the server
+   * logs each refusal with its site and its owner (REFUSAL_LINES). Its reach is a refusal of its
+   * own owner in a serving process's log after the hold (tryRefusal), its drive shows no request of
    * its writer (Site.writer) waiting while the holder holds and its work done after the release
-   * (contentionVerdict's "no-wait"), and the liveness case times its success (meaning-cases).
+   * (contentionVerdict's "no-wait"), and the liveness case times the success of a MainWaitsFix
+   * writer's (MAIN_WAITS_TRY_SITES, meaning-cases).
    */
-  tries?: { site: TrySite; owner: (c: SiteContext) => string };
+  tries?: { site: string; owner: (c: SiteContext) => string };
+  /**
+   * A publish once the hold is released, before the proof is read: the next put of what the
+   * request put, which a turned try that left its write for the next put needs (the CI record
+   * watch's, A6).
+   */
+  afterRelease?: (c: SiteContext) => { subject: string; body: string };
+  /**
+   * How often the afterHold setups are staged again, from the hold until the proof is read: their
+   * pass is one another process of the drive can take in the intended writer's place and end with
+   * nothing to write (the measured server's check-states settle, which runs with NATS off and so
+   * reads no CI record), where every process of a deployment would write.
+   */
+  restageMs?: number;
   /**
    * The Go test at main's tip that is the site's baseline where the base has no code path for it
    * (baseAbsent): it reads the waiting backend's transaction age and fails there over 5 s. Null
@@ -9752,6 +9814,66 @@ export const SITES: Site[] = [
       ),
   },
   {
+    id: "record-watch-write",
+    site: "delivery.recordWatch.writeRecord, the CI record watch's write of a head's record expiry for a put of its CI record (delivery/ci_record_marks.go): at main it waits for the head row in its statement, at the head a try (TryExec) whose refusal marks the pull request's issues, whose settle writes the expiry outside its transaction (recordCIExpiry)",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-head-record"],
+    on: "intake",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+set\\s+ci_record_expires_at\\b"],
+    tries: { site: "record-watch", owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}` },
+    // The next put of the record, which the watch writes once the row is free.
+    afterRelease: (c) => ({ subject: c.o.publishSubject ?? "", body: c.o.publishBody ?? "" }),
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the head's CI record expiry written once the row was free",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and ci_record_expires_at is not null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  },
+  {
+    id: "check-states-expiry",
+    site: "api.checkStatesSettler.recordCIExpiry, the check-states settle's store of when a current head's CI record leaves the bucket (api/check_states.go), before its transaction opens: at main it waits for the head row in its statement, at the head in tries that roll back (store.Pool.RunHolding, store.TryWriteRows) and writes once the row is free",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: [
+      "issue",
+      "ci-verification",
+      "intake-head-record",
+      "ci-linked-issues",
+      "intake-head-record-put",
+    ],
+    afterHold: ["check-states-owed"],
+    restageMs: 1500,
+    reach: "pass",
+    on: "intake",
+    nats: true,
+    eventual: true,
+    // Only the intake server reads the CI bucket, so only its settle stores an expiry.
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+set\\s+ci_record_expires_at\\b"],
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the head's CI record expiry, which the setup cleared, stored by a settle after the hold",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and ci_record_expires_at is not null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  },
+  {
     id: "github-authority-repository",
     site: "delivery.Intake.endGitHubAuthority, a GitHub repository event's end of the repository's snippet generation through the intake (delivery/github_authority.go, store.EndGitHubAuthority): at main the row is waited for inside its transaction, at the head before BEGIN and written NOWAIT (RunHolding, TryWrite)",
     lock: "github-snippet-row",
@@ -10172,7 +10294,20 @@ interface IntakeServer {
   window: boolean;
   /** Its pool's backends across its life, which a drain of it reads (recordCohort). */
   cohort: BootCohort;
+  /** Whether it runs the CI reconcile pass every INTAKE_RECONCILE_EVERY_S, from its start. */
+  reconcile: boolean;
 }
+
+/**
+ * How the loopback answers the CI reads of a commit a site names (the CI reconcile's readWhole):
+ * "failing" is GitHub's 502 for each, a failure a later read may mend, and "empty" is no check run
+ * and no suite. A commit no site names reads no check run and a 404 for its suites, which the
+ * reconcile takes as GitHub's refusal for good (permanentVerifyFailure).
+ */
+export type IntakeCommitAnswer = "failing" | "empty";
+
+/** How often a reconcile intake runs the CI reconcile pass, a test process's setting. */
+const INTAKE_RECONCILE_EVERY_S = 5;
 
 /**
  * intakeServer is the phase's intake server (IntakeServer), booted the first time a claim site or
@@ -10182,10 +10317,16 @@ interface IntakeServer {
  * INTAKE_REPO, its deploy workflow and production job, and INTAKE_AUTHOR as the population. It
  * answers once the server listens and its log says it took the hold of both durables: the
  * delivery intake's and the Legion state intake's. With window, it also records INTAKE_REPO's
- * merge window facts from the envelopes it takes; an intake booted the other way is stopped first.
+ * merge window facts from the envelopes it takes; with reconcile, it runs the CI reconcile pass
+ * at its start and every INTAKE_RECONCILE_EVERY_S, in place of a deployment's 5 minutes; an
+ * intake booted another way is stopped first.
  */
-async function intakeServer(phase: Phase, window = false): Promise<IntakeServer> {
-  if (phase.intake?.window === window) return phase.intake;
+async function intakeServer(
+  phase: Phase,
+  window = false,
+  reconcile = false
+): Promise<IntakeServer> {
+  if (phase.intake?.window === window && phase.intake.reconcile === reconcile) return phase.intake;
   await stopIntake(phase);
   if (phase.bootScript === undefined || phase.natsUrl === undefined)
     throw new Error("the intake server needs --boot-script and --nats-url");
@@ -10225,6 +10366,11 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
       let pattern = path;
       const pull = /^\/repos\/[^/]+\/[^/]+\/pulls\/([0-9]+)(\/commits)?$/.exec(path);
       const run = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/([0-9]+)(\/jobs)?$/.exec(path);
+      const commitRead =
+        /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})\/(check-runs|check-suites|status)$/.exec(
+          path
+        );
+      const commitAnswer = phase.commitAnswers.get(commitRead?.[1] ?? "");
       if (path === "/app") body = { id: 17, slug: "short-transactions" };
       else if (path === `${base}/installation` || path === "/app/installations/7")
         body = installation;
@@ -10346,6 +10492,14 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
       } else if (path === `${base}/rules/branches/main`) {
         // The default branch's rules (delivery.readRules): none.
         body = [];
+      } else if (commitRead !== null && commitAnswer !== undefined) {
+        pattern = `${base}/commits/{sha}/${commitRead[2]}`;
+        if (commitAnswer === "failing") {
+          status = 502;
+          body = { message: "Server Error" };
+        } else if (commitRead[2] === "check-runs") body = { total_count: 0, check_runs: [] };
+        else if (commitRead[2] === "check-suites") body = { total_count: 0, check_suites: [] };
+        else body = { state: "pending", total_count: 0, statuses: [] };
       } else if (path.startsWith(`${base}/commits/`) && path.endsWith("/check-runs")) {
         // The check runs published at a head (mergewindow.Evaluator.observePublications): none.
         body = { total_count: 0, check_runs: [] };
@@ -10424,6 +10578,12 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
         // auxiliary server's do (writerReach); the measured server runs without them.
         DISPATCH_TEST_HOOKS: "1",
         PGAPPNAME: INTAKE_APPLICATION,
+        ...(reconcile
+          ? {
+              DISPATCH_TEST_CI_RECONCILE_INTERVAL: `${INTAKE_RECONCILE_EVERY_S}s`,
+              DISPATCH_TEST_CI_RECONCILE_AT_START: "1",
+            }
+          : {}),
         ...(window
           ? {
               DISPATCH_MERGE_WINDOW_REPOS: INTAKE_REPO,
@@ -10487,6 +10647,7 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
     githubEnv,
     window,
     cohort,
+    reconcile,
   };
   return phase.intake;
 }
@@ -11739,6 +11900,40 @@ const LOCK_WAIT_VERIFICATION =
 const LOCK_WAIT_PRODUCTION_VERIFICATION =
   `:::check{#k1 surface="cli" subject="production" program="${LOCK_WAIT_DEPLOY_PROGRAM}" run="bun test" negative_control="Hold the lock inside the transaction and watch the wait fail."}\n` +
   "A write waits for its lock before its transaction begins.\n" +
+  ":::\n";
+
+/** The CI job CI_CHECK_VERIFICATION's check names, of which the CI record holds no run. */
+const CI_CHECK_JOB = "recipe-ci";
+
+/**
+ * How many more issues ci-linked-issues makes, each linking the head's pull request. Every
+ * process runs the check-states settler, and the first to take an issue's lease settles it; the
+ * measured server, which runs with NATS off, settles an issue in some 10 ms with no expiry to
+ * store, so a mark of one issue is nearly always its. It settles the issues of one commit's marks
+ * one at a time, so the intake server, the one that reads the CI bucket, takes one of them.
+ */
+const CI_LINKED_ISSUES = 8;
+
+/** The issues a check-states mark of the site names: its own and those ci-linked-issues made. */
+function checkStatesKeys(c: SiteContext): string[] {
+  return [c.o.key ?? "", ...(c.o.linkedKeys === undefined ? [] : c.o.linkedKeys.split(","))];
+}
+
+/** text with each letter at a position j whose bit j of pattern is set in upper case. */
+export function caseSpelling(text: string, pattern: number): string {
+  return Array.from(text, (char, index) =>
+    (pattern >> index) & 1 ? char.toUpperCase() : char
+  ).join("");
+}
+
+/**
+ * The Verification document of the check-states expiry site: k1, a `before_merge` check CI proves
+ * (no run, its negative control named), so a settle reads the CI record of each of the issue's
+ * heads and stores when it expires (checkStatesCIAt, recordCIExpiry).
+ */
+const CI_CHECK_VERIFICATION =
+  `:::check{#k1 surface="cli" negative_control="Hold the head row inside the settle's statement and watch the wait fail." ci_check="${CI_CHECK_JOB}"}\n` +
+  "CI runs the recipe's job at the head.\n" +
   ":::\n";
 
 /** One more paragraph than the in-request block-index bound, plus the heading. */
@@ -14453,6 +14648,12 @@ interface Phase {
   intake: IntakeServer | null;
   intakeStarts: number;
   /**
+   * How the intake's loopback GitHub answers the CI reads of each commit a site names
+   * (IntakeCommitAnswer), set before the intake boots, since a reconcile intake's first pass runs
+   * as it starts.
+   */
+  commitAnswers: Map<string, IntakeCommitAnswer>;
+  /**
    * Each quiet-owner site's issue, made and settled before the phase loop (prepareQuietOwners),
    * which the site's first drive's "issue" step takes in place of making one under the load.
    */
@@ -14756,6 +14957,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       auxStarts: 0,
       intake: null,
       intakeStarts: 0,
+      commitAnswers: new Map(),
     };
     // Every trigger the install made must still stand, so each site's writes are captured.
     const standing: { statement: number; row: number }[] = await stage`
@@ -15381,6 +15583,36 @@ export async function prepareQuietOwners(
       })
   );
   return prepared;
+}
+
+/**
+ * restageUntilStopped runs stage every ms, one run at a time, until its stop is called
+ * (Site.restageMs); the stop answers how many runs it made. A run that fails ends the loop, and
+ * every stop throws its error.
+ */
+export function restageUntilStopped(
+  stage: () => Promise<void>,
+  ms: number
+): { stop: () => Promise<number> } {
+  let stopped = false;
+  let times = 0;
+  const loop = (async () => {
+    for (;;) {
+      await Bun.sleep(ms);
+      if (stopped) return;
+      await stage();
+      times++;
+    }
+  })();
+  // Until a stop reads it, a failed run must not become an unhandled rejection.
+  void loop.catch(() => {});
+  return {
+    stop: async () => {
+      stopped = true;
+      await loop;
+      return times;
+    },
+  };
 }
 
 /**
@@ -18169,13 +18401,139 @@ export async function setupSite(
         });
       }
     } else if (name === "check-states-owed") {
-      // A due mark of the issue's check states, as a write a state is computed from makes it in its
-      // own transaction (check_states_owe), whose notification wakes every process's settler.
-      await phase.stage`select check_states_owe(${c.o.key ?? ""})`;
+      // A due mark of the check states of the issue and of each issue linking its head, in one
+      // transaction, as a write a state is computed from makes it (check_states_owe), whose
+      // notification wakes every process's settler.
+      const keys = checkStatesKeys(c);
+      await phase.stage`select check_states_owe(k) from unnest(${keys}::text[]) as k`;
       record.setup.push({
         name,
         status: 200,
-        detail: `staged: a due check-states mark of ${c.o.key} (check_states_owe)`,
+        detail: `staged: a due check-states mark of ${keys.join(", ")} (check_states_owe), in one commit`,
+      });
+    } else if (name === "ci-verification") {
+      await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
+        withActor(c, { name: "verification.md", content: CI_CHECK_VERIFICATION })
+      );
+    } else if (name === "ci-linked-issues") {
+      // CI_LINKED_ISSUES more issues, each with the CI-check Verification and a link to the head's
+      // pull request, so the settle of each computes the head's expiry too (linkedPullRequestTerms).
+      // A link's URL is unique across issues, so each spells the scheme and host in a case of
+      // its own; the read matches those without case (pullRequestURLPattern).
+      const keys: string[] = [];
+      for (let index = 0; index < CI_LINKED_ISSUES; index++) {
+        const created = await send(
+          name,
+          "POST",
+          "/api/v1/issues",
+          "agent",
+          withActor(c, {
+            project: c.project,
+            title: `Lock wait ${site.id} (linked ${index + 1})`,
+            spec: lockWaitMarkdown(site.id),
+            force: true,
+          })
+        );
+        const key = id(stringMember(created, "key"), name);
+        await send(
+          name,
+          "POST",
+          `/api/v1/issues/${key}/artifacts`,
+          "agent",
+          withActor(c, { name: "verification.md", content: CI_CHECK_VERIFICATION })
+        );
+        keys.push(key);
+      }
+      const urls = keys.map(
+        (_, index) =>
+          `${index % 2 === 0 ? "https" : "HTTPS"}://${caseSpelling("github.com", index >> 1)}/${INTAKE_REPO}/pull/${c.o.intakeNumber ?? ""}`
+      );
+      await phase.stage`
+        insert into issue_external_links (issue_key, url, kind)
+        select k, u, 'github_pull_request' from unnest(${keys}::text[], ${urls}::text[]) as l(k, u)`;
+      c.o.linkedKeys = keys.join(",");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${keys.join(", ")}, each with the CI-check Verification and a link to ${INTAKE_REPO}#${c.o.intakeNumber}`,
+      });
+    } else if (name === "intake-head-record-put") {
+      // The put of the head's CI record (intake-head-record), then a quiet start: the record
+      // watch's expiry written and no due mark of the site's issues left (checkStatesKeys), so no
+      // settle of the setup's own marks is in flight; then the expiry cleared, which marks
+      // nothing (only a move of the head's identity or state does, check_states_owe_head_update),
+      // so only a later write stores it again.
+      if (phase.natsUrl === undefined) throw new Error("no --nats-url publishes the CI record");
+      const put = await natsPublish(phase.natsUrl, c.o.publishSubject ?? "", [
+        c.o.publishBody ?? "",
+      ]);
+      if (put.status !== 200) throw new Error(`the CI record was not put: ${put.error ?? ""}`);
+      const quietBy = performance.now() + 60_000;
+      for (;;) {
+        const quiet: { ok: boolean }[] = await phase.stage`
+          select exists (select 1 from pull_request_heads where repo = ${INTAKE_REPO}
+                           and number = ${Number(c.o.intakeNumber)} and ci_record_expires_at is not null)
+             and not exists (select 1 from check_states_owed
+                             where issue_key = any(${checkStatesKeys(c)}::text[]) and due_at <= now()) as ok`;
+        if (quiet[0]?.ok === true) break;
+        if (performance.now() >= quietBy)
+          throw new Error(
+            "the record watch wrote no expiry, or the issues' marks stayed due, for 60 s"
+          );
+        await Bun.sleep(250);
+      }
+      await phase.stage`
+        update pull_request_heads set ci_record_expires_at = null
+        where repo = ${INTAKE_REPO} and number = ${Number(c.o.intakeNumber)}`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the CI record put under ${c.o.publishSubject}, the watch's expiry written and cleared, and no due mark of ${checkStatesKeys(c).join(", ")}`,
+      });
+    } else if (name === "intake-head-record") {
+      // An open head of a pull request of INTAKE_REPO attributed to the setup's issue, and the put
+      // of its CI record into the CI bucket (cistore.Key: owner.repo.pr<number>.<commit>), as the
+      // listener writes it, which the intake's CI record watch applies (recordWatch.apply).
+      await intakeServer(phase);
+      const number = 200000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      const sha = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+        byte.toString(16).padStart(2, "0")
+      ).join("");
+      // Neither reconcile of the intake takes the row up, so no write of theirs stands in the
+      // drive's place: it is stamped as the CI reconcile stamps a head it gave up (ci_read_sha and
+      // ci_gave_up_sha at its head, giveUp), which neither of its reads of the heads nor its check
+      // of due heads takes up again, and judged by a rule no version is past (attribution_rule at
+      // int4's maximum, which the delivery reconcile's stale-head refresh skips,
+      // ListStalePullRequestHeads).
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at, checked_at,
+          ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${INTAKE_REPO}, ${number}, ${sha}, ${`record-${number}`}, 'main', 'open', ${c.o.key ?? ""},
+          ${`${c.o.key} recipe`}, ${`https://github.com/${INTAKE_REPO}/pull/${number}`}, clock_timestamp(), clock_timestamp(),
+          ${sha}, ${sha}, 2147483647)`;
+      c.o.intakeNumber = String(number);
+      c.o.intakeHeadSha = sha;
+      c.o.publishSubject = `$KV.envoy_ci_state.${INTAKE_OWNER}.${INTAKE_NAME}.pr${number}.${sha}`;
+      c.o.publishBody = JSON.stringify({
+        owner: INTAKE_OWNER,
+        repo: INTAKE_NAME,
+        number: String(number),
+        sha,
+        checks: {},
+        suites: {},
+        last_event_at: Math.floor(Date.now() / 1000),
+        generation: 1,
+        emitted_count: 0,
+        settled_emitted: false,
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${number}'s open head at ${sha}, attributed to ${c.o.key}, and its CI record's put under ${c.o.publishSubject}`,
       });
     } else if (name === "github-authority-repository") {
       // The snippet generation of INTAKE_REPO, with the numeric id GitHub gives the repository,
@@ -21260,9 +21618,21 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     // No other lane than the parked probe's may stand at the hold to reach the site in its place.
     if (record.parked !== undefined && record.parked !== null)
       record.parked.others_at_hold = await parkedOthers(watch, c);
+    let restage: { stop: () => Promise<number> } | null = null;
     if (site.afterHold !== undefined) {
       await setupSite(phase, { ...site, setup: site.afterHold }, c, record, resources);
       mark("staged under hold");
+      if (site.restageMs !== undefined) {
+        const again = { ...site, setup: site.afterHold };
+        restage = restageUntilStopped(
+          () => setupSite(phase, again, c, { ...record, setup: [] }, resources),
+          site.restageMs
+        );
+        // A drive that ends before its proof is read stops the restage here.
+        resources.cleanups.push(async () => {
+          await restage?.stop();
+        });
+      }
     }
     await gate?.open();
     const callsAtHold = site.lock === "cursor" ? await cursorCalls() : null;
@@ -21446,6 +21816,13 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     c.o.releasedUs = String(released.t_us);
     record.held_ms = released.mono_ms - held.mono_ms;
     if (!freed) record.failures.push("the holder's session no longer held the lock it released");
+    if (site.afterRelease !== undefined) {
+      if (phase.natsUrl === undefined) throw new Error("no --nats-url publishes the next put");
+      const again = site.afterRelease(c);
+      const put = await natsPublish(phase.natsUrl, again.subject, [again.body]);
+      if (put.status !== 200) throw new Error(`the next put was not published: ${put.error ?? ""}`);
+      mark("published again");
+    }
     await followingRead;
     if (tryLog !== null) {
       tryLogText = await tryLog.read();
@@ -21514,6 +21891,17 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       );
     } else if (record.completion === null) {
       await prove(released);
+    }
+    if (restage !== null) {
+      const stopping = restage;
+      restage = null;
+      const times = await stopping.stop();
+      for (const name of site.afterHold ?? [])
+        record.setup.push({
+          name,
+          status: 200,
+          detail: `staged again ${times} times, every ${site.restageMs} ms, from the hold until the proof was read (Site.restageMs)`,
+        });
     }
     if (record.completion?.ok === true) mark("completed");
     if (record.claim) {
@@ -28066,7 +28454,14 @@ export function lockWaitOwners(
   return records.flatMap((record) => {
     const refusal = record.reached?.how === "refused try" ? record.reached.refusal : undefined;
     const tried = SITES.find((site) => site.id === record.id)?.tries !== undefined;
-    if (record.arm !== "head" || !tried || refusal === undefined || refusal.owner === "") return [];
+    if (
+      record.arm !== "head" ||
+      !tried ||
+      refusal === undefined ||
+      refusal.owner === "" ||
+      !(MAIN_WAITS_TRY_SITES as readonly string[]).includes(refusal.site)
+    )
+      return [];
     const done = record.completion?.ok === true ? record.completion.t_us : null;
     const released = record.marks?.find((mark) => mark.what === "released")?.t_us;
     return [

@@ -83,6 +83,7 @@ import {
   type ContentionRecord,
   call,
   caseReasons,
+  caseSpelling,
   catalogIndex,
   changedWindowMarkdown,
   chooseKeptList,
@@ -187,6 +188,8 @@ import {
   prepareQuietOwners,
   probeSend,
   productionPathTableProblems,
+  RECORD_WATCH_REFUSAL,
+  REFUSAL_LINES,
   type ReadError,
   type ReadWitness,
   type RecoverySnapshot,
@@ -208,6 +211,7 @@ import {
   renewDriveSpec,
   repairArrivals,
   requireCold,
+  restageUntilStopped,
   restartAuxServer,
   retireCohort,
   retireIntake,
@@ -23244,4 +23248,113 @@ test("A-moves: a head row, a repository's snippet generation and a GitHub connec
   if (!("sql" in ended)) throw new Error("the authority's proof reads no row");
   expect(ended.sql).toContain("delivery_id = $2 and effect = 'github_authority'");
   expect(ended.params).toEqual(["short-transactions/intake", "d-1"]);
+});
+
+test("A-moves A6: the CI record watch's refusal line is read as the record-watch try of its pull request, the line shapes every site's refusal is read by, and the site holds the head row and proves the expiry written", () => {
+  const line = `time=2026-12-16T10:00:00.5Z level=INFO msg="${RECORD_WATCH_REFUSAL}" repository=short-transactions/intake pr=200007 sha=abc`;
+  expect(tryRefusals(line)).toEqual([
+    {
+      at_us: Date.parse("2026-12-16T10:00:00.5Z") * 1000,
+      site: "record-watch",
+      owner: "short-transactions/intake#200007",
+      line,
+    },
+  ]);
+  expect(REFUSAL_LINES.map((shape) => shape.msg)).toContain(MAIN_WAITS_REFUSAL);
+  const watch = SITES.find((candidate) => candidate.id === "record-watch-write");
+  if (watch === undefined) throw new Error("no record-watch-write site");
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "P-1", intakeNumber: "200007", intakeHeadSha: "abc" },
+  };
+  expect([watch.lock, watch.rowKey?.(c), watch.tries?.site, watch.tries?.owner(c)]).toEqual([
+    "head-row",
+    ["short-transactions/intake", "200007"],
+    "record-watch",
+    "short-transactions/intake#200007",
+  ]);
+  const proof = watch.proof(c, null);
+  if (!("sql" in proof)) throw new Error("the record watch's proof reads no row");
+  expect(proof.sql).toContain("ci_record_expires_at is not null");
+  expect(proof.params).toEqual(["short-transactions/intake", "200007", "abc"]);
+  // The next put after the release is the request's own put again.
+  const put = { ...c, o: { ...c.o, publishSubject: "$KV.envoy_ci_state.k", publishBody: "{}" } };
+  expect(watch.afterRelease?.(put)).toEqual({ subject: "$KV.envoy_ci_state.k", body: "{}" });
+});
+
+test("A-moves A1b: the check-states expiry site holds the head row, stages its due mark again until the proof, proves the cleared expiry stored again, and restageUntilStopped stages in turn until stopped and throws a failed run's error", async () => {
+  const expiry = SITES.find((candidate) => candidate.id === "check-states-expiry");
+  if (expiry === undefined) throw new Error("no check-states-expiry site");
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "P-1", intakeNumber: "200009", intakeHeadSha: "def" },
+  };
+  expect([
+    expiry.lock,
+    expiry.rowKey?.(c),
+    expiry.setup,
+    expiry.afterHold,
+    expiry.restageMs,
+    expiry.reach,
+  ]).toEqual([
+    "head-row",
+    ["short-transactions/intake", "200009"],
+    [
+      "issue",
+      "ci-verification",
+      "intake-head-record",
+      "ci-linked-issues",
+      "intake-head-record-put",
+    ],
+    ["check-states-owed"],
+    1500,
+    "pass",
+  ]);
+  expect(expiry.site.startsWith("api.checkStatesSettler.recordCIExpiry")).toBe(true);
+  const proof = expiry.proof(c, null);
+  if (!("sql" in proof)) throw new Error("the expiry proof reads no row");
+  expect(proof.sql).toContain("ci_record_expires_at is not null");
+  expect(proof.params).toEqual(["short-transactions/intake", "200009", "def"]);
+
+  let running = 0;
+  let most = 0;
+  let runs = 0;
+  const restage = restageUntilStopped(async () => {
+    running++;
+    most = Math.max(most, running);
+    await Bun.sleep(5);
+    running--;
+    runs++;
+  }, 10);
+  await Bun.sleep(80);
+  const times = await restage.stop();
+  expect(times).toBe(runs);
+  expect(times).toBeGreaterThan(1);
+  expect(most).toBe(1);
+  await Bun.sleep(40);
+  expect(runs).toBe(times);
+
+  // The linked issues' links: eight spellings of one pull request's URL, each its own text.
+  const spellings = Array.from(
+    { length: 8 },
+    (_, index) =>
+      `${index % 2 === 0 ? "https" : "HTTPS"}://${caseSpelling("github.com", index >> 1)}`
+  );
+  expect(new Set(spellings).size).toBe(8);
+  expect(new Set(spellings.map((one) => one.toLowerCase()))).toEqual(
+    new Set(["https://github.com"])
+  );
+  expect(caseSpelling("github.com", 0b101)).toBe("GiThub.com");
+
+  const failing = restageUntilStopped(async () => {
+    throw new Error("the mark was refused");
+  }, 5);
+  await Bun.sleep(30);
+  await expect(failing.stop()).rejects.toThrow("the mark was refused");
 });
