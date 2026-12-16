@@ -889,9 +889,10 @@ func TestRelayRunWakeFromBeforeARestartCostsNoRetryStep(t *testing.T) {
 	}
 }
 
-// A wake sent after a run's restart started its pull is a registration that restart did not
-// read, and it still ends the retry wait of a failure after the restart at once: the restart
-// drops only the wake waiting when its pull starts (relayRun.dropWake), not every wake.
+// A wake sent after a run's restart started its pull, for a registration that took its mark after
+// that restart, is a registration that restart did not read, and it still ends the retry wait of a
+// failure after the restart at once: the restart drops only the wake waiting when its pull starts
+// (relayRun.dropWake), not every wake.
 func TestRelayRunWakeAfterARestartEndsTheRetryWaitAtOnce(t *testing.T) {
 	t.Parallel()
 	rig, run := newRestartableRun(t, "ses_wake_after_restart_")
@@ -908,6 +909,62 @@ func TestRelayRunWakeAfterARestartEndsTheRetryWaitAtOnce(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the retry wait did not end on the wake sent after the restart that started the run's pull")
+	}
+}
+
+// A wake the loop sends only after a run's restart started its pull, for a registration that took
+// its mark before that restart, costs the run no step of its retry backoff: the restart read that
+// registration's row, so the retry wait drops the wake (relayRun.waitRetry). The loop sends such a
+// wake whenever it takes a registration's own entry write alone, starts the run on it, and hears
+// the registration after that run restarted. Kept, the wake ended the retry wait of the run's next
+// failure at once: in
+// TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStreamOrder the first
+// listener's pull, ended by the next owner's restart (409 Consumer Deleted), restarted at once
+// beside the next owner, and CI saw the next owner sent the frames out of stream order, or the
+// first listener send them itself, or no hand-over at all.
+func TestRelayRunWakeHeardLateForARegistrationItsRestartReadCostsNoRetryStep(t *testing.T) {
+	t.Parallel()
+	rig, run := newRestartableRun(t, "ses_wake_heard_late_")
+	heard := rig.relays.delivery.mark()
+	rig.restartRun(t, run)
+	if !run.wake(heard) {
+		t.Fatal("a run that is not returning refused a wake")
+	}
+	const backoff = 300 * time.Millisecond
+	started := time.Now()
+	if !run.waitRetry(context.Background(), clock.Real(), backoff) {
+		t.Fatal("the retry wait reported the run stopped")
+	}
+	if waited := time.Since(started); waited < backoff {
+		t.Fatalf("the retry wait ended after %s, want its whole %s backoff: the wake of a registration (mark %d) the restart read (mark %d) cut it short", waited.Round(time.Millisecond), backoff, heard, run.restartedAt.Load())
+	}
+}
+
+// A run that returns on its own reports no wake for a registration its last restart already read,
+// so the loop starts no run in its place for it, and still reports one for a registration that
+// restart did not read (relayRun.exit, relayRun.owes). Reported, the first restarted the
+// session's consumer for nothing new, and could do so while another listener deleted and created
+// that consumer again, as the retry wait's restart did before it dropped such a wake.
+func TestRelayRunExitReportsOnlyAWakeItsRestartDidNotRead(t *testing.T) {
+	t.Parallel()
+	rig, read := newRestartableRun(t, "ses_exit_wake_read_")
+	heard := rig.relays.delivery.mark()
+	rig.restartRun(t, read)
+	if !read.wake(heard) {
+		t.Fatal("a run that is not returning refused a wake")
+	}
+	if got, woken := read.exit(); woken {
+		t.Fatalf("the run's exit reported the wake of mark %d, of a registration its restart (mark %d) read", got, read.restartedAt.Load())
+	}
+
+	unread := &relayRun{sessionID: read.sessionID, resume: make(chan uint64, 1)}
+	rig.restartRun(t, unread)
+	after := rig.relays.delivery.mark()
+	if !unread.wake(after) {
+		t.Fatal("a run that is not returning refused a wake")
+	}
+	if got, woken := unread.exit(); !woken || got != after {
+		t.Fatalf("the run's exit reported a wake %t of mark %d, want the wake of mark %d, of a registration after its restart (mark %d)", woken, got, after, unread.restartedAt.Load())
 	}
 }
 
