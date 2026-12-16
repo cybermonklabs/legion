@@ -30,7 +30,7 @@ import {
  * Each variant's fixed count of seeded random orders, for each of its two seeds. One seed's orders
  * may add a tenth of the whole cover's time. Each variant's last line prints the milliseconds its
  * cover orders and its seeded orders took, so a reader can compare them with that bound; nothing
- * enforces it (the attempt-order section of `.github/ci-notes/ci-job-pi-shared.md` gives the readings).
+ * enforces it (`.github/ci-notes/ci-job-test-arm64.md#the-attempt-order-targets` gives the readings).
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 450, command: 60 }
 

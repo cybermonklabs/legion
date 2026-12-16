@@ -40,7 +40,7 @@ For each case, the test asserts:
 
 In the first case it also asserts that, when the Bash tool started, the journal already held the bytes of the response that carried its `tool_use`.
 
-To run it, from `packages/daemon`, with Claude Code installed by bun (as CI's `capture-coverage` job does, `.github/scripts/capture-coverage-run.sh`):
+To run it, from `packages/daemon`, with Claude Code installed by bun (as CI's `//.github/scripts:capture_coverage_run` does, `.github/scripts/capture-coverage-run.sh`):
 
 ```sh
 bun add --cwd "$dir" --exact --no-save @anthropic-ai/claude-code@2.1.311
@@ -48,5 +48,5 @@ LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linu
   go test ./internal/claudebridge/ -run '^TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed$' -count=1 -timeout 35m -v
 ```
 
-It takes several minutes and starts one Claude Code at a time, so run it in CI's `capture-coverage` job or in a build Job, not on a shared machine.
-`.github/ci-notes/ci-job-claude-envoy.md#capture-coverage` says when CI runs it.
+It takes several minutes and starts one Claude Code at a time, so run it in CI's `//.github/scripts:capture_coverage_run` or in a build Job, not on a shared machine.
+`.github/ci-notes/ci-job-test-x86_64.md#the-claude-code-coverage-run` says when CI runs it.

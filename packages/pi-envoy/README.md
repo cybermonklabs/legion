@@ -416,6 +416,9 @@ On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
 started.
+A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is withdrawn too:
+Stop records the withdrawal on disk before the accept answers, and the accept's answer reads it,
+so the message never reaches the host, and a refused accept shows no card.
 The stopped answer names each withdrawn attempt once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records the withdrawn frames as finished,

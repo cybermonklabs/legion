@@ -459,11 +459,15 @@ func mkdirNoFollow(path string, mode fs.FileMode, then func(parent int, name str
 // and a directory still holds what it held, so an operator reading the boot's log finds what a
 // pane left exactly as it left it.
 //
-// The name is taken only where it is free (renameNoReplace). The pane user writes this directory
-// and could put an entry of its own at the aside name, and a pane must not be able to stop a
-// boot, so a taken name is tried again with a counter and the last attempt ends in the random
-// text crypto/rand makes, which no pane can have made first — the way a replacement names its
-// own temporary file (temporaryName).
+// The name is taken only where it is free (rolefile.RenameNoReplace). The pane user writes this
+// directory and could put an entry of its own at the aside name, and a pane must not be able to
+// stop a boot, so a taken name is tried again with a counter and the last attempt ends in the
+// random text crypto/rand makes, which no pane can have made first — the way a replacement names
+// its own temporary file (temporaryName). Where the rename proves the name free by a stat first
+// (rolefile.RenameUnlessThere), the window between the stat and the rename is a pane user's to
+// win, and what it wins is an entry of its own at the aside name replaced by another of its own.
+// Nothing of the daemon's stands at that name — the daemon makes it here and nowhere else — and
+// the boot goes on either way.
 func renameAsideNoFollow(parent int, name, path string) (string, error) {
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	for attempt := 1; ; attempt++ {
@@ -475,7 +479,7 @@ func renameAsideNoFollow(parent int, name, path string) (string, error) {
 			aside += "." + strconv.Itoa(attempt)
 		}
 		shown := filepath.Join(filepath.Dir(path), aside)
-		err := renameNoReplace(parent, name, aside)
+		err := rolefile.RenameNoReplace(parent, name, aside)
 		if errors.Is(err, unix.EEXIST) && attempt <= asideNamesCounted {
 			continue
 		}
@@ -491,25 +495,6 @@ func renameAsideNoFollow(parent int, name, path string) (string, error) {
 // name is needed only where two entries were renamed aside at the same name within one second,
 // which is a pane making them, so the count is small and the random name ends it.
 const asideNamesCounted = 8
-
-// renameUnlessThere renames from to to, both under the directory descriptor parent, where
-// nothing stands at to, and answers EEXIST where something does, as RENAME_NOREPLACE answers it:
-// it is renameNoReplace on a kernel that has no such flag, the stat following no link.
-//
-// The window between the stat and the rename is a pane user's to win, and what it wins is an
-// entry of its own at the aside name replaced by another of its own. Nothing of the daemon's
-// stands at that name — the daemon makes it here and nowhere else — and the boot goes on either
-// way.
-func renameUnlessThere(parent int, from, to string) error {
-	var stat unix.Stat_t
-	switch err := unix.Fstatat(parent, to, &stat, unix.AT_SYMLINK_NOFOLLOW); {
-	case err == nil:
-		return unix.EEXIST
-	case !errors.Is(err, unix.ENOENT):
-		return err
-	}
-	return unix.Renameat(parent, from, parent, to)
-}
 
 // kindStanding names what a pane left at a name, in the words rolefile.Kind prints, for the
 // boot's one log line; a directory is named with the uid that owns it, which is what makes it

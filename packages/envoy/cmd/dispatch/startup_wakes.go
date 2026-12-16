@@ -46,6 +46,7 @@ func (startup *startupState) configureWakes() {
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
+	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
 	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
 	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
@@ -107,6 +108,7 @@ func (startup *startupState) configureWakes() {
 		editNotices:          editNoticesWake,
 		events:               eventsWake,
 		writeReceipts:        writeReceiptsWake,
+		checkStates:          checkStatesWake,
 		factsEvents:          factsEventsWake,
 		factsState:           factsStateWake,
 		factsChanges:         factsChangesWake,

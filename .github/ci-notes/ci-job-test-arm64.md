@@ -1,0 +1,173 @@
+# Notes for test-arm64 and the shared test-leg steps
+
+The `test-arm64` legs, as many as the selection needs and at most 12 ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), run the untagged machine class selected by `targets`.
+The x86_64 and browser jobs reuse the same step bodies through YAML anchors and `.github/scripts/ci-leg.sh`.
+Their class-specific preparation is documented in [test-x86_64](ci-job-test-x86_64.md) and [test-browser](ci-job-test-browser.md).
+
+## Manifest validation and preparation
+
+`validate` checks `selection.json`, the leg's part and `base.txt` before running a test.
+A missing, malformed or incomplete manifest, wrong run or head, future attempt, a leg number the manifest does not hold, or a differing part fails by name.
+An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
+A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
+
+`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; and `go-envoy-infra`, on which the 1.2 GB infra restore runs only for a part that holds a test of the infra module.
+`prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
+No step condition reads a part file; every other preparation decision stays inside the script.
+The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
+All legs use setup-bazel's shared repository cache and S3 remote cache, with no Bazel disk cache or disk-cache fill.
+The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
+
+## Restore ordering
+
+An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
+Go extracts module files read-only, so a later restore over them reports `Cannot open: File exists` and is treated as a miss.
+A `lookup-only` step extracts nothing and is not subject to that ordering.
+The arm64 go-daemon and go-envoy-test restores precede setup-bazel and every module download; the frozen rc passes their fixed cache path to the tests.
+A step between them makes the module cache writable, since go-daemon's modules are read-only and the go-envoy-test restore would otherwise read as a miss.
+
+## Declared runtime inputs and the frozen rc
+
+After services start, `service` writes `$RUNNER_TEMP/runtime.bazelrc` once.
+`runtime-inputs services` records the same full set of service images and settings on every nonempty arm64 leg, including the pg-stat-statements service.
+The step appends existing pre-freeze collectors and, on arm64, `GOCACHE` at the fixed restored path.
+Runner executable and library bytes are declared by `runtime-inputs runner`.
+The caller's whole workflow file is not a runtime dependency and is not hashed into test identity.
+Target data, tools, arguments and execution configuration remain Bazel inputs.
+Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.
+
+Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
+`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
+The service step makes the file read-only and records its SHA-256 in `leg/runtime.bazelrc.sha256`.
+Both ordinary and fresh execution use this same frozen configuration.
+
+## Execution, evidence and verdict
+
+`ordinary` runs `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the exact part.
+A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
+The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
+
+`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
+It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
+Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the same layout main's `bazel-test` action wrote for `.github/scripts/go_cpu_record.py`.
+Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
+`evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
+A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
+A leg that runs no `bazel test` writes no ledger, and the daily fresh run keeps its own under `fresh/go-test-events/`.
+The upload, also under `always()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`.
+A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
+If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
+
+`verdict` reads `bazel-cache verdict --command test --requested <part>` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
+Only a complete PASS for every requested label succeeds.
+A FLAKY result or any failed attempt fails the leg.
+
+## Memory: what Bazel reserves for the largest actions
+
+Bazel starts a local action once the CPU and memory it reserves fit in what is left, and reserves 250 MB for an action that names nothing.
+A hosted runner has 16 GB and 4 CPUs, so Bazel ran four actions at once whatever their memory, and in run 49231659819 three legs lost their runner after swapping: the machine lines showed available memory falling to 1.1 GB with two Go compiles of 6.2 and 5.1 GB resident.
+The largest actions now reserve what they were measured to use:
+
+- A Go package's compile reserves memory by its number of source files, from 1.3 GB at 150 files to 8.5 GB from 1,140, and a link by its number of inputs, 5 GB from 2,500 (`patches/rules_go-action-memory.patch`, which gives the measurements).
+  The dispatch API package has 1,730 files and its compile peaked at 7.4 GB here and 8.1 GB in CI, so two of its compiles no longer run at once.
+  A package of a generated Pulumi SDK reserves 52 MB a file, from 1.3 GB to 8.5 GB from 124 files, since its few files of generated types peak higher: gcp `compute` (287 files) at 7.4 GB and aws `ec2` (183) at 3.4 GB here, which ran at once in run 49315318350's `test-arm64 (3)` (6.6 GB and 5.0 GB at its last machine line) until the runner was lost.
+- The tests whose own binaries were measured largest reserve it with a `resources:memory:<MB>` tag: `//packages/envoy/internal/dispatch/api:api_test` (7.1 GB) and `//packages/envoy/cmd/listener:listener_test` (4.7 GB).
+- The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
+- A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race builds the forced-order tests and the stale-bound session test make are not compiled from nothing.
+
+Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
+
+## Scheduled ordinary and fresh comparison
+
+Only scheduled main runs `daily`: an ordinary cached run followed by a fresh run of that leg's `daily-compare` tests with every cache read disabled.
+Before starting it, the leg verifies that runtime.bazelrc still has the SHA-256 frozen by `service`.
+It compares the ordinary and fresh BEPs with `bazel-cache daily` once.
+An empty daily set writes `leg/daily/empty` and invokes neither the fresh run nor the comparator.
+When a daily pair is owed, the leg requires a complete PASS from both BEPs and comparator status 0.
+The artifact holds `ordinary/`, `fresh/` and `daily/` together so the comparison can be read from the actual executions.
+
+## The attempt-order targets
+
+The attempt-order model's order targets run, for each host (Claude Code, Codex and Oh My Pi), the model's transition cover, full orders that together take every transition of each variant's reference graph (`packages/pi-shared/test/attempt-orders.ts#transitionCover`), and a fixed number of random full orders of a seed (`packages/pi-shared/test/attempt-orders.ts#randomOrders`).
+Each target runs one host driver: Claude Code and Codex each use one named test for the target's shard, while Oh My Pi runs each order as a separate test so its harness resets state between orders.
+The tests are those of packages/claude-envoy/tests/attempt-orders-claude-transitions.ts, packages/claude-envoy/tests/attempt-orders-codex-transitions.ts and packages/pi-envoy/test/attempt-orders-pi-transitions.ts, which their packages' scripts `test:orders:claude`, `test:orders:codex` and `test:orders:pi` run.
+No name of theirs is a test file's, so no package's `bun run test` runs them.
+Every `/order` cell stays covered by each host's cell cover, the fast test, which the plugins' own Bun targets run on every change that reaches them.
+
+They are Bazel test targets with no class tag, so the graph selects them as it selects any arm64 test ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): on a pull request whose change reaches their inputs, and on every merge group, scheduled run and dispatch naming test-arm64, where Bazel's test cache answers each target whose inputs did not change.
+They carry neither `slow`, since none measures above 600 s, nor `merge-group-placement`, so a pull request that changes their inputs runs them, as the pi-shared and tooling-checks jobs did before #9174.
+Claude Code's six order targets (`//packages/claude-envoy:bun_test_orders_claude_<index>`), Codex's one (`//packages/claude-envoy:bun_test_orders_codex_0`) and the three model targets (`//packages/pi-shared:bun_test_models_<host>`) are `moderate` tests, which `.bazelrc#test:ci --test_timeout=60,300,900,4200` bounds at 300 s, about three times the slowest of them (103.3 s in CI at 52a85448), so Bazel names a hung target well inside its leg's limit.
+Before #9174 the same 300 s bound came from the pi-shared configuration's `--test_timeout=60,300,300,3600` on these targets as `long` tests.
+The scripts keep their 480 s guards for a run outside Bazel, and in CI the 300 s bound fires first.
+Oh My Pi's four order targets (`//packages/pi-envoy:bun_test_orders_pi_<index>`) are `long` tests, which that flag bounds at 900 s, so the launcher of `test:orders:pi` ends each target's run 480 s after its start.
+Each order target's `env` passes its shard (`ATTEMPT_ORDERS_SHARD`), the fixed seed 2471 (`ATTEMPT_ORDERS_SEED`) and its host's digest file (`ATTEMPT_ORDERS_DIGEST_FILE`); no flag of a leg passes any of them.
+These targets need no install of Oh My Pi, Claude Code or Codex, since the drivers stand in for each host process.
+
+On a run that changes a host's order targets' inputs, the host's targets together run one eighth of the host's transition cover and the seeded orders of two seeds: 2471 and a second seed.
+The eighth and the second seed come from the SHA-256 digest of the targets' own Bazel inputs, which a genrule beside them writes over their srcs and data and the Bun macro's pins, install inputs and runner (`packages/claude-envoy/BUILD.bazel#attempt_orders_digest`, which Claude Code's and Codex's targets share, since they name the same inputs, and `packages/pi-envoy/BUILD.bazel#attempt_orders_pi_digest`), so a test result is a pure function of its inputs and Bazel's cache holds.
+The eighth is the digest's first 8 hex digits as an integer modulo 8, and the second seed its next 8 hex digits as an unsigned 32-bit integer (`packages/pi-shared/test/attempt-order-shards.ts#orderDraw`).
+The model targets run whole on each run that changes their inputs.
+The other seven eighths of a cover run on later changes to its targets' inputs.
+The digest picks the eighth, not a turn, so seeing all eight takes about 22 input changes on average: 8 × H(8) ≈ 21.7, where H(8) is the eighth harmonic number.
+No scheduled run draws a new seed: it selects the targets whole, and the test cache answers each one whose inputs, and so whose digest, did not change.
+
+The model's own per-variant checks run in `packages/pi-shared/test/attempt-orders-models.ts`, also outside Bun's discovery.
+The required `ATTEMPT_ORDERS_MODEL_HOST` selects `claude`, `codex` or `pi`; a missing or invalid value refuses to load the file and names that variable.
+Each host's `//packages/pi-shared:bun_test_models_<host>` target sets it and runs pi-shared's one `test:models` script.
+The model targets check every variant's bounded paths, disjoint outcomes, transition and cell covers, seeded orders and selected-order legality.
+One more row per host checks that its cell covers witness every `/order` cell that lists it.
+The source and recovery cells' witness-title check and the other light rows stay in `packages/pi-shared/test/attempt-orders.test.ts`, in pi-shared's `test:main` lane.
+`test:models` sets a 480000 ms row guard and loads the row-deadline preload; the guard ends a hung row when the script runs on its own.
+In CI each model target's 300 s bound starts before Bun does, so it ends a hung row first.
+
+Oh My Pi's script runs `packages/pi-envoy/test/attempt-orders-pi-batches.ts`, which runs the shard's orders in batches of at most 300, one after another, each a `bun test` process of its own.
+Each simulated process of an order loads the extension afresh, and Bun keeps every module a process loads until that process ends, so one process of a whole shard grew about 3 MiB an order (1,448 MiB at 304 orders in a pod); a batch process's peak is one batch's, however many orders its shard holds.
+Each batch adds a Bun start: in a pod a batch of 300 spent about 2 s outside its rows (shard 0/8 of seed 2471: 9 batches, 117.5 s, of which the rows took 98.8 s).
+Each batch registers only its own orders, each a row of its own under the same 60 s guard and row-deadline preload.
+The launcher reads the fixed seed, the eighth and the second seed once, builds the shard's plan once and hands each batch its orders.
+It writes the one JUnit report Bazel asks for, holding every batch's rows, and the run fails when a batch fails, ends without a report, or reports other rows than its orders or a skipped row; the later batches still run.
+It ends the run 480 s after its start, stopping the batch that runs, and fails, naming the shard, the eighth, both seeds, the line that runs the shard again and how many orders ran.
+
+The launcher holds the whole shard's plan while each batch runs, so a shard's peak is that plan beside one batch.
+After its batches it prints one `pi-shard-memory` line, a JSON object (`packages/pi-envoy/test/attempt-orders-pi-batches.ts#ShardMemory`).
+On Linux its `sampled_peak_tree_rss_bytes` is that peak as sampled: the largest sum of VmRSS over the launcher and every live process below it, each found by the PPid of its `/proc/<pid>/status`, in samples the launcher takes every 50 ms (`sample_interval_ms`) while it awaits a batch; `samples` counts them and `sampling_window_ms` is the time they span.
+A page two of those processes share counts once for each.
+The sum holds the launcher and its descendants only: the processes above the launcher, `bun run` and `bazel/bun/runner.sh` among them, and the leg's other processes are not in it.
+No sample falls while the launcher builds the plan or reads a batch's report, since its timer fires only while its event loop is idle: `launcher_vmhwm_after_plan_bytes`, the kernel's high-water mark of the launcher's own RSS once the plan is built, holds the planning peak, and `launcher_vmhwm_bytes` the launcher's own peak over the run.
+`child_max_rss_bytes` is the largest maxRSS that Bun reports in the resource usage of a batch process once it has exited.
+It is the runtime's figure, not one the launcher measures for a batch alone, and it shows nothing of the tree's sum.
+A value no read gave is null, `unavailable` says why the peak has none (a host without `/proc`, or no sample that could read the launcher), `metric_errors` holds the first failed read of each kind, and none of it changes a batch's verdict.
+A CI run of a `bun_test_orders_pi_<index>` target gives a CI shard's figure: that line in the target's test.log, in the `bazel-bep-test-arm64-<leg>` artifact of the leg that ran it.
+
+Each Bazel order target runs one shard of its host's eighth and seeds.
+The partition is fixed and part of the tests (`packages/pi-shared/test/attempt-order-shards.ts#shardPlan`): eighth `<e>` holds each cover order whose index in the cover leaves `<e>` when divided by 8, and the target's `ATTEMPT_ORDERS_SHARD`, `<index>/<count>`, holds each order of that eighth whose position in it leaves `<index>` when divided by `<count>`, and each seeded order of either seed whose index leaves `<index>`.
+So a host's targets hold each order of the eighth and of both seeds once, and the eight eighths together hold the whole cover.
+A file started without a shard, or without a readable digest file or the variables that override it, does not load, and its error names the variables.
+A failure names its selection, its index in the whole selection with the call that rebuilds the order (`packages/pi-shared/test/attempt-orders.ts#formatSelectedOrder`), and for a cover order its eighth.
+Each target prints the line that runs its shard's orders again, in its host's package directory; `packages/claude-envoy/README.md`'s "The attempt orders" gives it for each host, and the commands that run each whole cover outside CI.
+
+Each host's count of order targets is the denominator of its shards (`packages/claude-envoy/BUILD.bazel#_ORDER_SHARDS` and `packages/pi-envoy/BUILD.bazel#_ORDER_SHARDS`): 6 for Claude Code, 1 for Codex and 4 for Oh My Pi.
+Each count aims to keep its host's slowest target at three quarters of its bound or less in CI: 225 s of the 300 s bound for Claude Code and Codex, and 360 s of the launcher's 480 s for Oh My Pi.
+A leg's limit follows its selection ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), so no job's limit bounds the counts, as the pi-shared job's 11 minutes did before #9174.
+A host whose slowest target takes more than its three quarters in CI gets one more target, and the first CI run at the new count checks it again.
+A projection from a measurement outside CI that puts a host's slowest target above its three quarters raises its count as well, before the change reaches CI, to a count whose projection does not.
+
+Measured in a build Job of 4 CPUs and 8 GiB at 5f30610a, every target run 4 at a time over its whole cover and the fixed seed's seeded orders, at the counts that tree had: Claude Code's 44 shards took 213 to 341 s each, 12,015 CPU-s in all; Codex's 8 shards 73 to 82 s, 620 CPU-s; Oh My Pi's 9 shards 1,130 to 1,269 s, 11,072 CPU-s; and the model targets 388 s (Claude Code), 102 s (Oh My Pi) and 27 s (Codex); 24,224 CPU-s in all, in 6,763 s of wall time.
+Seed 2471's seeded orders alone, at 00d12a40, took Claude Code 122 s (5,200 orders), Codex 16 s (510) and Oh My Pi about 140 s (1,400), about 278 s in all.
+The transition covers hold 300,241 orders for Claude Code, 18,157 for Codex and 72,261 for Oh My Pi.
+A run that changes every host's inputs runs an eighth of each cover, both seeds' orders and the models: about 2,930 CPU-s (the whole-cover figures less the fixed seed's orders, over 8), 556 and 517, so about 4,000 CPU-s in that Job, an estimate of 40 to 52 CPU-min in CI, where claude-envoy's test rows ran 1.3 to 1.7 times faster than in such a Job.
+By host, an eighth and both seeds' orders over the host's count come to about 290 s a target for Claude Code, 110 s for Codex and 410 s for Oh My Pi in that Job, about 170 to 220 s, 60 to 85 s and 240 to 320 s in CI: averages over each host's targets, and projections.
+The CI readings below are of the jobs before #9174, which ran these targets: the pi-shared job ran Claude Code's and Codex's order targets and the models, and the tooling-checks job ran Oh My Pi's.
+In CI run 48941795965 at 193bf73e the targets took 129.8 to 151.3 s for Claude Code, 115.6 s for Codex and 142.7 to 234.2 s for Oh My Pi, and the models 155.1 s (Claude Code), 39.7 s (Oh My Pi) and 11.4 s (Codex), each under its host's three quarters of its bound.
+In CI run 48983710125 at 52a85448 the targets took 60.6 to 72.6 s for Claude Code, 47.8 s for Codex and 170.1, 162.7, 159.8 and 166.9 s for Oh My Pi, and the models 103.3 s (Claude Code), 25.9 s (Oh My Pi) and 6.9 s (Codex).
+`.github/ci/test-times.json` holds no row of these targets yet, so the selector packs each at its job's estimate and names it in a notice until a table written from a run of the legs holds them.
+
+Each variant's count of seeded orders is fixed (each test file's `RANDOM_ORDERS`), 5,200, 510 and 1,400 for each seed for the three hosts.
+The counts were 8% of each variant's cover at cb323824, rounded down to hundreds for Claude Code and Oh My Pi and to tens for Codex, when the covers held 66,727 orders for Claude Code (13,923, 24,858, 13,973 and 13,973 for plain/bridge, plain/mod-prompt, command/bridge and command/mod-prompt), 6,535 for Codex (5,684 plain and 851 command) and 18,218 for Oh My Pi (11,965 plain and 6,253 command).
+A seeded order is a full one; there it was on average 1.00 to 1.13 times as long as its variant's cover orders, so the seeded orders added 7.6% to 8.6% of each variant's cover steps (a count, in an agent pod on 2026-12-08, of each variant's cover and seed 2471's orders and their mean lengths at cb323824).
+Those are the model's steps, not time, and they show nothing of the bound, which is on time: one seed's orders may add a tenth of the whole cover's time.
+So each target prints, for each variant, how many of its transition-cover orders and of its seeded orders passed and the milliseconds each took (`Completed ... orders for <host>/<kind>/<mode>: <n> transition-cover orders in <ms> ms, <n> seeded orders in <ms> ms`).
+In CI run 48235630830 at 1aa3c1a3, on the smaller covers of that time (each target's test.log), the seeded orders took, as a share of the cover's time, 5.5%, 6.1%, 6.0% and 7.7% for Claude Code's plain/bridge, plain/mod-prompt, command/bridge and command/mod-prompt, 8.2% and 5.4% for Codex's plain and command, and 7.2% and 7.6% for Oh My Pi's plain and command: every variant is under the tenth.
+In Kubernetes Jobs at seed 2471, on covers of 303,921 Claude Code, 23,245 Codex and 72,261 Oh My Pi orders, they took 1.44% to 2.18%.
+Oh My Pi's launcher prints those lines for the whole shard, from the times its batches' reports give their rows, and then the batches' total time beside their rows' time.
+Claude Code's and Codex's scripts retain their 8-minute single named-test guard; Oh My Pi's script retains each order's 60 s row guard (the comment on test:orders:pi in packages/pi-envoy/package.json).

@@ -118,6 +118,9 @@ function server(
     sessionStateDirectory: () => at.state,
     promptFrames: options.frames ?? (() => frames(at.config, SESSION)),
     readOwed: async () => ({ owes: true, work: WORK }),
+    reportNews: async () => {
+      throw new Error("no wait was declared in this case")
+    },
     reportActivity: async () => undefined,
     inbox: async (text, eventId) => {
       inbox.push({ text, frame: inboxUserUUID(eventId) })

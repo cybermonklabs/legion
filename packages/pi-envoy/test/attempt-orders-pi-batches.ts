@@ -29,8 +29,8 @@
  *
  * The launcher ends the run RUN_BOUND_MS after its start: it stops the batch process that is
  * running, starts no other, and fails, naming the shard, the eighth, both seeds, the line that
- * runs the shard again and how many orders ran. Bazel runs the order targets in the
- * tooling-checks population under its default bounds, so this is their 480 s bound; each order
+ * runs the shard again and how many orders ran. Bazel bounds the order targets, long tests, at
+ * 900 s in CI, so this is their 480 s bound; each order
  * keeps the row guard of the command it is given (`--timeout`).
  */
 import {
@@ -72,8 +72,8 @@ import { ATTEMPT_KINDS } from "@legion/pi-shared/test/attempt-table";
  * Each kind's fixed count of seeded random orders, for each of the run's two seeds. One seed's
  * orders may add a tenth of the whole cover's time. After the batches the launcher prints, for
  * each kind, the milliseconds its passed cover orders and seeded orders took, so a reader can
- * compare them with that bound; nothing enforces it (the attempt-order section of
- * `.github/ci-notes/ci-job-pi-shared.md` gives the readings).
+ * compare them with that bound; nothing enforces it
+ * (`.github/ci-notes/ci-job-test-arm64.md#the-attempt-order-targets` gives the readings).
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, command: 500 };
 
@@ -84,8 +84,8 @@ const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, comma
  */
 const BATCH_ORDERS = 300;
 /**
- * The bound on a whole run of the launcher, from its start. Bazel runs the order targets in the
- * tooling-checks population under its default bounds, so the launcher holds their 480 s itself.
+ * The bound on a whole run of the launcher, from its start. Bazel bounds the order targets, long
+ * tests, at 900 s in CI, so the launcher holds their 480 s itself.
  */
 const RUN_BOUND_MS = 480_000;
 /** The path of the file that holds the orders of the batch one `bun test` process runs. */

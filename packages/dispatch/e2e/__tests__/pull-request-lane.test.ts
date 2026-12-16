@@ -23,7 +23,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/reference-lane";
+import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/shard-lanes";
 import {
   type ListedRow,
   pullRequestLaneProjects,
@@ -72,9 +72,7 @@ test(
     expect(fullProjects.length).toBeGreaterThan(0);
     expect(pullRequestProjects).toEqual([...pullRequestLaneProjects]);
     expect(pullRequestGrep).toBe(`--grep=${tagged("pr").source}`);
-    expect(laneValue(pullRequestArm, "lane_files")).toBe("");
     expect(laneValue(fullArm, "lane_grep")).toBe("");
-    expect(laneValue(fullArm, "lane_files")).toBe("");
     const subset = rowsOfListing(await lane);
     const full = new Set(rowsOfListing(await fullSelection).map(rowKey));
     expect(subset.length).toBeGreaterThan(0);

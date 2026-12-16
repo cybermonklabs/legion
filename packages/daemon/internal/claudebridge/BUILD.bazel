@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "claudebridge",
@@ -83,7 +84,9 @@ go_test(
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":claudebridge"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -111,9 +114,21 @@ go_test(
     ],
 )
 
-# The coverage list, which the capture-coverage job's run reads (.github/scripts/capture-coverage-run.sh).
+# The coverage list, which the coverage run's harness reads as its committed case
+# (//.github/scripts:capture_coverage_run_test).
 # keep
 exports_files(
     ["coverage-versions.json"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The coverage test's Go sources, coverage-versions.json among them as the library's embedsrcs,
+# which //.github/scripts:capture_coverage_run builds with the host go for each Claude Code release
+# a change adds to that list (bazel/go:srcs.bzl).
+# keep
+go_srcs(
+    name = "claudebridge_test_go_srcs",
+    testonly = True,
+    visibility = ["//.github/scripts:__pkg__"],
+    deps = [":claudebridge_test"],
 )

@@ -118,14 +118,7 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 // the probe, so the state directory is as it was. attempts is the stderr each foreground attempt
 // of the probe writes to as its own (newControllerStartCommand).
 func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
-	absolute, err := filepath.EvalSymlinks(configPath)
-	if err == nil {
-		absolute, err = filepath.Abs(absolute)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
-	}
-	cfg, err := config.LoadController(absolute, daemonURL)
+	cfg, err := loadControllerConfig(configPath, daemonURL)
 	if err != nil {
 		return 0, err
 	}
@@ -212,8 +205,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// one. So is OMP_SESSION_EXCLUSIVE (runtime.SessionExclusiveVariable), which a resumed pane is
 	// told: this controller resumes no recorded session, and an inherited value would stop it where
 	// Oh My Pi would otherwise move a held session to a new id.
-	// A session REST budget inherited from a role is dropped too: an operator-run controller
-	// takes the built-in default, not that role's daemon setting.
 	// A machine that holds its Dispatch credential at the broker drops the operator's own
 	// Dispatch bearer and pointer as well: either
 	// would be presented in place of the traded token as a bearer Dispatch refuses
@@ -239,7 +230,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
-	delete(env, ghconfig.SessionRESTBudgetVariable)
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -382,6 +372,22 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, fmt.Errorf("run Oh My Pi: %w", err)
 	}
 	return 0, nil
+}
+
+// loadControllerConfig reads the controller's file at configPath with the strict operator-side
+// loader (config.LoadController), daemonURL as the start's --daemon-url: the path with its symbolic
+// links resolved and made absolute first, a path that does not resolve refused as a file that
+// could not be read. `legion controller start` (controllerStart) and `legion reopened-report`
+// (reopenedReportReader) read it so.
+func loadControllerConfig(configPath, daemonURL string) (config.ControllerConfig, error) {
+	absolute, err := filepath.EvalSymlinks(configPath)
+	if err == nil {
+		absolute, err = filepath.Abs(absolute)
+	}
+	if err != nil {
+		return config.ControllerConfig{}, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
+	}
+	return config.LoadController(absolute, daemonURL)
 }
 
 // controllerEnvironment is what the controller's Oh My Pi is told on top of the operator's own

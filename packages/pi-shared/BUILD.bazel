@@ -32,8 +32,8 @@ _LANE_DATA = glob(["**"]) + [
     "//skills:tree",
 ]
 
-# Job pi-shared (unit pi-shared/pi-shared): the test script's first command (`bun run test:main`:
-# every test file but src/jj-attribution.test.ts).
+# Job test-arm64: the test script's first command (`bun run test:main`: every test file but
+# src/jj-attribution.test.ts).
 bun_test(
     name = "bun_test",
     srcs = glob(
@@ -46,11 +46,10 @@ bun_test(
     script = "test:main",
 )
 
-# Job pi-shared (unit pi-shared/pi-shared): the test script's second command (`bun run test:jj`:
-# src/jj-attribution.test.ts alone, at --timeout 240000, which the package's `"//"` note sizes).
-# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout, 300 s
-# for a "long" test under the pi-shared configuration's --test_timeout=60,300,300,3600, is above
-# that guard, so a hung row ends at the guard the note sizes.
+# Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
+# alone, at --timeout 520000, which the package's `"//"` note sizes). It runs the host's jj (on
+# PATH), refusing on GitHub Actions without one. Its Bazel timeout is above that guard, so a hung
+# row ends at the guard the note sizes.
 bun_test(
     name = "bun_test_jj_attribution",
     timeout = "long",
@@ -60,15 +59,13 @@ bun_test(
     script = "test:jj",
 )
 
-# The three models targets, which the pi-shared population runs (.github/ci/configurations.json,
-# configuration pi-shared, job pi-shared of .github/workflows/ci-job-pi-shared.yaml) beside the
-# Claude Code and Codex order targets: each host's model rows and /order-cell witnesses, whole,
-# outside normal Bun discovery. Each target runs the one `test:models` script, and its
+# Job test-arm64: the three models targets, each host's model rows and /order-cell witnesses,
+# whole, outside normal Bun discovery. Each target runs the one `test:models` script, and its
 # ATTEMPT_ORDERS_MODEL_HOST alone selects the host. The script sets a 480000 ms row guard for a run
-# outside Bazel, but the population's flags bound a "long" test to 300 s
-# (`--test_timeout=60,300,300,3600`), a bound that
-# starts before Bun does, so it ends a hung row first. :test_support leaves out the model rows and
-# their reference driver, so each target names the rows' file in srcs and
+# outside Bazel; each target is moderate, which .bazelrc's test:ci --test_timeout bounds at 300 s,
+# a bound that starts before Bun does, so in CI it ends a hung row first
+# (.github/ci-notes/ci-job-test-arm64.md#the-attempt-order-targets). :test_support leaves out the
+# model rows and their reference driver, so each target names the rows' file in srcs and
 # test/attempt-orders-reference.ts in data. The rows' other imports, test/attempt-orders.ts,
 # test/attempt-table.ts and the envoy-client, cipher-client, contracts and test-fixtures modules
 # they import, are in :test_support, and none reads a witness's test file. They reach contracts'
@@ -77,7 +74,7 @@ bun_test(
 [
     bun_test(
         name = "bun_test_models_%s" % host,
-        timeout = "long",
+        timeout = "moderate",
         srcs = ["test/attempt-orders-models.ts"],
         data = [
             "test/attempt-orders-reference.ts",
@@ -93,8 +90,7 @@ bun_test(
     ]
 ]
 
-# Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: contracts'
-# gen-api.ts, then tsc).
+# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
@@ -164,8 +160,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

@@ -199,9 +199,12 @@ type Store interface {
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
-	// in), with the role of its first step: every step of the issue's generation but the owner's,
-	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
-	// project's record, have none.
+	// in), with its own role: the role its stored claim records once that claim exists, else the
+	// role of its first step in the plan in force by task and place, so a plan edit that removes a
+	// claimed agent's first place does not move its App. Every step of the issue's generation counts
+	// but the owner's, whose agent holds no name on the issue. A name that is a role of the runtime
+	// keeps that role's own slot whether or not it is answered here (agentSlots). An issue with no
+	// plan rows, and one of another project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 
@@ -252,9 +255,6 @@ type Options struct {
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
-	// GitHubSessionRESTBudget is every role's hourly REST allowance per agent session, including
-	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
-	GitHubSessionRESTBudget int
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime
@@ -426,7 +426,8 @@ type Options struct {
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
-	// each change to its Sandbox or pod triggers (probe_interval_seconds).
+	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
+	// (probe_interval_seconds).
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
 	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
@@ -498,6 +499,14 @@ type Options struct {
 	// which is one no live record and no launch since the last read names, once that cache's
 	// retention passes. Required for supervision.
 	CacheRepositories func() []ghrepo.Repository
+	// Paused is the project's pause flag: the id of the open pause and true while the project is
+	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
+	// supervise.Deps.Paused is). While it reads paused the sweep keeps no repository cache: it makes
+	// none and deletes every cache it made without waiting for the retention, once the cache sends
+	// no tar (retirePausedCache), since a paused project launches no issue pod, the one kind of pod
+	// that reads a cache. The first sweep after the resume makes the cache set's caches again. nil
+	// is a daemon whose project is never paused.
+	Paused func() (int64, bool)
 	// GitBaseURL is the deployment's git base URL (`git_base_url`, workspace.GitOrigin's Base), ""
 	// for GitHub, and GitCA the CA bundle git trusts for that base alone (`git_ca_file`, as boot
 	// read it), nil for none. An issue pod's workspace-init and a repository cache's pod are told
@@ -537,7 +546,7 @@ type Options struct {
 	LeakCheckSetting leakguard.Setting
 	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
 	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
-	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// carries the floor kind (Contracts.Below). checkSupervision refuses a runtime without
 	// them.
 	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it

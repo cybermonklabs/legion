@@ -51,6 +51,9 @@ const endpoint = createPhaseHookEndpoint({
     effect("owed", { input })
     return env["PHASE_OWES"] === "work" ? { owes: true, work: WORK } : { owes: false, work: "" }
   },
+  reportNews: async () => {
+    throw new Error("no wait was declared in this process")
+  },
   reportActivity: async (input) => effect("activity", { input }),
   inbox: async (text, eventId) => effect("inbox", { text, frame: inboxUserUUID(eventId) }),
   publish: async (input) => {

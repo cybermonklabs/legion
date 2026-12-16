@@ -8,7 +8,7 @@ import { type FakeSession, setLiveSessions, setSessionLive } from "./agents";
 import { createAgentMessage, replyToMessageDelivery } from "./api";
 import { inboxRow } from "./inbox-pane";
 import { agentRowId } from "./inbox-threads";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { withAlice } from "./users";
 
 /**
