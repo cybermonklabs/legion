@@ -377,6 +377,10 @@ interface EarlyThread {
    *  offline the read is paused, and the column stays held until the reader acts or selects
    *  another item. */
   readonly opening: () => boolean;
+  /** The thread stands under its block, has told where it opens and opens in this layout phase
+   *  (`DocumentThreadPlacement.opened`): selected in a document already drawn, its block takes it
+   *  before it tells. No section or mark is placed over it first. */
+  readonly opensUnderBlock: () => boolean;
   /** The turn the early stage and then the placement hold in place. */
   readonly theirTurn: RefObject<TheirTurn | undefined>;
 }
@@ -607,7 +611,7 @@ function useDocumentAtBlock({
       // or not the scroll has got there yet: it is what the head's "Open page" opens at. The
       // bar below it is drawn for as long as the document is, placement or none.
       setSectionBlockId(headingId);
-      if (hold?.writes() === true && !early) {
+      if (hold?.writes() === true && !early && earlyRef.current?.opensUnderBlock() !== true) {
         const turn = earlyRef.current?.theirTurn.current;
         if (turn !== undefined) {
           // The reader was reading the thread's early stage: the turn they read stays in the
@@ -1120,6 +1124,14 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     : `[data-inbox-decision-footer="${CSS.escape(item)}"]`;
   const drawnSelectorRef = useRef(drawnSelector);
   drawnSelectorRef.current = drawnSelector;
+  // A thread tells where it opens in the commit that draws its turns, and its layout effects run
+  // before this pane's: in the commit that selects it, the item is started afresh below, and its
+  // placement armed (`useDocumentAtBlock`), only after it told. Its opening waits until then
+  // (`toldOpen`), so the scroll still comes before the browser paints that commit.
+  const startedFor = useRef<string | undefined>(undefined);
+  const toldOpen = useRef<
+    { readonly firstUnread: HTMLElement | null; readonly threadId: string } | undefined
+  >(undefined);
   const early = useMemo<EarlyThread | undefined>(
     () =>
       hasEarly
@@ -1127,11 +1139,24 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
             holds: () =>
               !placedRef.current && host.querySelector(drawnSelectorRef.current) !== null,
             opening: () => hasThread && !placedRef.current && !openingDone.current,
+            opensUnderBlock: () =>
+              placedRef.current && toldOpen.current?.threadId === itemRef.current,
             theirTurn,
           }
         : undefined,
     [hasEarly, hasThread, host]
   );
+  // The turn, and whether the thread is done opening or fell back, are of `item`: the next item's
+  // placement holds no turn the reader read in this one. Ahead of the placement's own effects, so
+  // its first pass for the item reads no turn of the item before.
+  useLayoutEffect(() => {
+    theirTurn.current = undefined;
+    openingDone.current = false;
+    fellBeforeOpening.current = false;
+    standingOpen.current = undefined;
+    fallenOutside.current = false;
+    startedFor.current = item;
+  }, [item]);
   const readiness = useQuery({
     ...decisionReadinessQuery(artifactId, blockId),
     enabled: decision !== undefined,
@@ -1271,25 +1296,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const keptFor = builds ? artifactId : undefined;
   if (kept.artifactId !== keptFor) setKept({ artifactId: keptFor, footers: new Map() });
 
-  // A thread tells where it opens in the commit that draws its turns, and its layout effects run
-  // before this pane's: in the commit that selects it, the item is started afresh below, and its
-  // placement armed (`useDocumentAtBlock`), only after it told. Its opening waits until then
-  // (`toldOpen`), so the scroll still comes before the browser paints that commit.
-  const startedFor = useRef<string | undefined>(undefined);
-  const toldOpen = useRef<
-    { readonly firstUnread: HTMLElement | null; readonly threadId: string } | undefined
-  >(undefined);
-  // The turn, and whether the thread is done opening or fell back, are of `item`: the next item's
-  // placement holds no turn the reader read in this one.
-  useLayoutEffect(() => {
-    theirTurn.current = undefined;
-    openingDone.current = false;
-    fellBeforeOpening.current = false;
-    standingOpen.current = undefined;
-    fallenOutside.current = false;
-    startedFor.current = item;
-  }, [item]);
-
   // The item's first content has drawn once it stands in the element with no Markdown still
   // parsing, and two frames have passed; the open's bound is the most the build waits.
   useLayoutEffect(() => {
@@ -1324,14 +1330,33 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const writes = document.writes;
   const scroller = document.scroller;
   const fellBack = document.fellBack;
+  // The placement's keeper of a turn, read when it runs, so neither the opening below nor the
+  // effect that keeps a placed turn is made again with each mark it brings into view.
+  const holdTheirTurn = useRef(document.holdTheirTurn);
+  holdTheirTurn.current = document.holdTheirTurn;
   // The thread's own rule picks the turn it opens at; the scroll is this column's, and only while
   // the reader has not taken the column over, or for a fall-back whose card would stand wholly
-  // outside the column. A thread under its block is placed with its section instead, and opens
-  // here once it falls back to standing alone.
+  // outside the column. A thread standing alone opens at its first unread reply, or where it
+  // stands. One under its block is placed with its section, which the reader may already be
+  // reading when its read lands, and opens again only once it falls back to standing alone -
+  // unless its block took it in the commit that selects it (`selecting`), its read already held,
+  // as in a document already drawn: then nothing of the section has been shown, and it opens
+  // there once, at its first unread reply or else its first turn, and the placement keeps that
+  // turn, with the comment's mark where both fit.
   const openThread = useCallback(
-    (threadId: string, firstUnread: HTMLElement | null) => {
+    (threadId: string, firstUnread: HTMLElement | null, selecting: boolean) => {
       const column = scroller.current;
-      if (threadId !== itemRef.current || placedRef.current) return;
+      if (threadId !== itemRef.current) return;
+      if (placedRef.current) {
+        if (!selecting || openingDone.current) return;
+        openingDone.current = true;
+        const opensAt = firstUnread ?? host.querySelector<HTMLElement>("[data-inbox-thread-turn]");
+        if (opensAt === null || column === null || !writes()) return;
+        placeInView(opensAt, { block: "start" });
+        theirTurn.current = turnAt(opensAt, column);
+        holdTheirTurn.current(theirTurn.current);
+        return;
+      }
       openingDone.current = true;
       standingOpen.current = firstUnread;
       if (firstUnread !== null && column !== null && (writes() || fallenOutside.current)) {
@@ -1343,7 +1368,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       fallenOutside.current = false;
       if (fellBeforeOpening.current) fellBack(threadId);
     },
-    [fellBack, scroller, writes]
+    [fellBack, host, scroller, writes]
   );
   const placement = useMemo<DocumentThreadPlacement>(
     () => ({
@@ -1354,7 +1379,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         if (fellBeforeOpening.current) fellBack(threadId);
       },
       opened: (threadId, firstUnread) => {
-        if (startedFor.current === threadId) openThread(threadId, firstUnread);
+        if (startedFor.current === threadId) openThread(threadId, firstUnread, false);
         else toldOpen.current = { firstUnread, threadId };
       },
       reading: (threadId) => {
@@ -1372,7 +1397,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   useLayoutEffect(() => {
     const told = toldOpen.current;
     toldOpen.current = undefined;
-    if (told !== undefined) openThread(told.threadId, told.firstUnread);
+    if (told !== undefined) openThread(told.threadId, told.firstUnread, true);
   });
 
   const holdQuestion = useCallback(
@@ -1420,8 +1445,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // comment's mark comes into view with it only while the column may still be written. Once, as
   // the element moves: a mark that changes afterwards moves no turn, and keeping one then would
   // undo whatever the reader has scrolled since.
-  const holdTheirTurn = useRef(document.holdTheirTurn);
-  holdTheirTurn.current = document.holdTheirTurn;
   useLayoutEffect(() => {
     const turn = theirTurn.current;
     if (placed && turn !== undefined) holdTheirTurn.current(turn);

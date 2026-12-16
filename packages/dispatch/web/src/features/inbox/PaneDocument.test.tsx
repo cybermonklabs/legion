@@ -1994,3 +1994,68 @@ test("a thread the reader moves to, its read already held, opens at its first un
     layout.restore();
   }
 });
+
+/** The two threads of `budget` with nothing unread: each opens at its first turn. */
+const ALL_READ: Partial<MyReplyThreadRow> = {
+  read_through: "2026-10-12T02:00:00Z",
+  unread: false,
+  unread_count: 0,
+};
+
+// In a document already drawn, a thread the reader selects is placed under its block in the
+// commit that selects it, before it tells where it opens: it still opens there, at its own rule's
+// turn, in that commit, so the browser paints it in view, and no later pass moves the column. The
+// column is too short to hold the comment's mark with either turn, so the turn stays at its top;
+// where both fit, the mark comes into view with it, as a placed thread's first open brings it.
+test.each([
+  { name: "first unread reply", read: {}, turns: ["comment-6", "comment-2"] },
+  {
+    name: "first turn, where nothing is unread",
+    read: ALL_READ,
+    turns: ["comment-5", "comment-1"],
+  },
+])(
+  "in a document already drawn, the thread selected after another, and the first again after it, opens under its block at its $name, at the column's top, in the commit that selects it",
+  async ({ read, turns }) => {
+    jest.useFakeTimers();
+    getComment.mockImplementation(async (id) =>
+      id === "comment-5" ? SECOND_THREAD_READ : THREAD_READ
+    );
+    const first = issueThread(read);
+    const second = { ...SECOND_THREAD, ...read };
+    /** Where the column stood at the end of each commit since the reader selected a thread. */
+    let painted: number[] | undefined;
+    const { rerender, runtime, view } = renderPane(
+      first,
+      drawMarkedSection,
+      (client) => client.setQueryData(["comment", "comment-5"], SECOND_THREAD_READ),
+      () => {
+        const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+        if (column !== null) painted?.push(column.scrollTop);
+      }
+    );
+    const layout = layOutThread(50);
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      await placeThread(runtime, view.container);
+      for (const [row, turn] of [
+        [second, turns[0]],
+        [first, turns[1]],
+      ] as const) {
+        painted = [];
+        rerender(row);
+        expect(painted[0], `${row.thread_id} in the commit that selects it`).toBe(
+          PLACED_TURNS[turn ?? ""]
+        );
+        for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+        expect(scroller.scrollTop, `${row.thread_id} once its passes have run`).toBe(
+          PLACED_TURNS[turn ?? ""]
+        );
+      }
+    } finally {
+      view.unmount();
+      layout.restore();
+      realClock();
+    }
+  }
+);
