@@ -277,7 +277,7 @@ async function main() {
   await entriesOf(args.newRoot);
   const { isReference, parse } = await readersOf(args.newRoot);
   let all: { id: string; text: string; selections?: Selection[]; itemLines?: readonly number[] }[];
-  let linesUnread = 0;
+  const unread = new Set<string>();
   if (args.set === "generated") {
     all = planSet((text) => itemPlaces(text, parse(text), isReference)).plans.map(({ cases, items, spec }) => {
       const pairs = new Map<string, Selection>();
@@ -294,7 +294,7 @@ async function main() {
     // The checkout's compiler reads the audit's texts, as reader-steps.ts reads them.
     const ts: typeof TypeScript = await import(Bun.resolveSync("typescript", args.newRoot));
     const sampled = sampledSet(ts, generateTexts(), parse);
-    linesUnread = sampled.errors.length;
+    for (const { textId } of sampled.errors) unread.add(textId);
     all = sampled.plans.map(({ spec }) => ({
       id: spec.id, itemLines: [...new Set((sampled.carets.get(spec.id) ?? []).map(({ line }) => line - 1))], text: spec.text,
     }));
@@ -323,7 +323,7 @@ async function main() {
         try {
           lines = [...new Set(sampledCarets(all[text].text, parse).map(({ line }) => line - 1))];
         } catch {
-          linesUnread++;
+          unread.add(all[text].id);
           lines = [];
         }
       }
@@ -332,6 +332,7 @@ async function main() {
     selectionsOf.set(text, selections);
     return { from, index, selections: selections.filter(([start]) => start >= from && start < to), text: all[text].text, to };
   });
+  const linesUnread = new Set(chosen.map(({ text }) => all[text].id).filter((id) => unread.has(id))).size;
 
   const calls: Record<CaretKey | SelectionKey | "typing", number> = {
     "Enter": 0, "selection Shift-Tab": 0, "selection Tab": 0, "Shift-Tab": 0, "Tab": 0, "typing": 0,
