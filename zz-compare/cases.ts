@@ -1178,9 +1178,9 @@ export function footnoteListTexts(): TextSpec[] {
 /** The lists of `listRespellTexts`, by kind and by how many lists follow the old list in the
  *  parent item: `b`'s sublist `c` and the list `d` after `b`'s list share a mark, and `e`'s list,
  *  where there is one, uses the mark `d`'s does not. Shift+Tab on `b` puts `d`'s list right after
- *  `c`'s, in `b`, where the editor keeps two lists: the key writes `d`'s items with a mark neither
- *  it nor `e`'s list uses, and where no such mark is left, a numbered list's two delimiters, the
- *  key changes nothing. */
+ *  `c`'s, in `b`, where the editor keeps each list apart: the key writes `d`'s items with another
+ *  mark, one `e`'s list does not use where one is left, and where the other delimiter is `e`'s
+ *  own, `e`'s list takes the other delimiter in turn. */
 export const LIST_RESPELL_FOLLOWING = ["one", "two"] as const;
 const LIST_RESPELL_LISTS: Readonly<Record<"bullet" | "numbered", Readonly<Record<(typeof LIST_RESPELL_FOLLOWING)[number], readonly string[]>>>> = {
   bullet: { one: ["- a", "  - b", "    * c", "  * d"], two: ["- a", "  - b", "    * c", "  * d", "  + e"] },

@@ -7821,11 +7821,11 @@ export async function footnoteListControls(root: string) {
   ], ["typed-after-blank-paragraph", "typed-after-blank-paragraph", "typed-after-blank-paragraph", "differs", "differs", "differs", "differs"]);
 }
 
-// Shift+Tab on `b` puts the list after `b`'s old list into `b`, right after `b`'s own sublist; the
-// editor keeps two lists there. Where that list shares the sublist's mark, the model writes it with
-// a mark neither it nor the list after it uses, each number kept, so the two stay apart; where no
-// mark is left, a numbered list followed by one with the other delimiter, the key changes nothing
-// (`lists-joined`, the architect's ruling). A following list with another mark needs no respell.
+// Shift+Tab on `b` puts the lists after `b`'s old list into `b`, right after `b`'s own sublist;
+// the editor keeps each a list of its own. Where the first shares the sublist's mark, the model
+// writes it with another mark, each number kept, one the list after it does not use where one is
+// left; where the other delimiter is that list's own, that list takes the other delimiter in turn,
+// and so on. A following list with another mark needs no respell.
 export async function listRespellControls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   // Where the list holding each item whose first paragraph is `words` starts, in one reading of `text`.
@@ -7839,20 +7839,23 @@ export async function listRespellControls(root: string) {
     visit(parse(text), undefined);
     return words.map((each) => found.get(each));
   };
+  // The move, whether `c` and each item after it stand in a list apart from the one before, and the refusal.
   const lift = (text: string) => {
     const places = itemPlaces(text, parse(text), isReference);
     const spec = { from: { item: 1, name: "line-end" }, key: "Shift-Tab", scope: "caret" } as const;
     const moved = plainMoveAt(text, parse, places, spec);
-    const [c, d] = listsOf(moved, "c", "d");
-    return [moved, c !== d, readBackRefusalAt(text, parse, places, spec)?.reason ?? null];
+    const lists = listsOf(moved, ...["c", "d", "e", "f"].filter((each) => moved.includes(` ${each}`)));
+    return [moved, lists.every((list, index) => index === 0 || list !== lists[index - 1]), readBackRefusalAt(text, parse, places, spec)?.reason ?? null];
   };
-  want("list respell: Shift+Tab keeps the list after the old list apart from the lifted item's sublist with a free mark, each number kept; with no free mark it changes nothing; another mark needs no respell", [
+  want("list respell: Shift+Tab keeps each list after the old list apart from the list before it with another mark, each number kept, in turn where the only other delimiter is the next list's; another mark needs no respell", [
     lift("- a\n  - b\n    * c\n  * d"),
     lift("- a\n  - b\n    * c\n  * d\n  + e"),
     lift("1. a\n   1. b\n      1) c\n   5) d"),
     lift("> - a\n>   - b\n>     * c\n>   * d"),
     lift("[^1]: - a\n      - b\n        * c\n      * d"),
     lift("1. a\n   1. b\n      1) c\n   5) d\n   7. e"),
+    lift("1. a\n   1. b\n      1) c\n   5) d\n   7. e\n   9) f"),
+    lift("- a\n  - b\n    * c\n  * d\n  - e\n  + f"),
     lift("- a\n  - b\n    + c\n  * d"),
   ], [
     ["- a\n- b\n  * c\n  - d", true, null],
@@ -7860,7 +7863,9 @@ export async function listRespellControls(root: string) {
     ["1. a\n2. b\n   1) c\n   5. d", true, null],
     ["> - a\n> - b\n>   * c\n>   - d", true, null],
     ["[^1]: - a\n    - b\n      * c\n      - d", true, null],
-    ["1. a\n2. b\n   1) c\n   5) d\n   7. e", false, "lists-joined"],
+    ["1. a\n2. b\n   1) c\n   5. d\n   7) e", true, null],
+    ["1. a\n2. b\n   1) c\n   5. d\n   7) e\n   9. f", true, null],
+    ["- a\n- b\n  * c\n  + d\n  - e\n  + f", true, null],
     ["- a\n- b\n  + c\n  * d", true, null],
   ]);
 }

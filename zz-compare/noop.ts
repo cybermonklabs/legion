@@ -409,20 +409,17 @@ function unitsOf(text: string, tree: MdNode, sourceLines: readonly (number | und
 }
 
 /** A Shift+Tab lift takes the parent's later blocks into its last lifted item at that item's
- *  content column. Another selected run can lift those lines itself instead. `joined` is the first
- *  item of a list among them that the move puts right after the lifted item's last list with no
- *  mark left to keep the two apart (`respellFollowing`). */
+ *  content column. Another selected run can lift those lines itself instead. */
 interface TakenBlocks {
   readonly from: number;
   readonly to: number;
   readonly parent: MdNode;
   readonly into: MdNode;
   readonly elsewhere: ReadonlySet<number>;
-  readonly joined?: MdNode;
 }
 
 /** The reasons of a `read-back-refusal`. */
-export const READ_BACK_REASONS = ["outside-block-changed", "moved-item-not-preserved", "typed-word-changes-later-block", "empty-item-read-as-words", "lists-joined"] as const;
+export const READ_BACK_REASONS = ["outside-block-changed", "moved-item-not-preserved", "typed-word-changes-later-block", "empty-item-read-as-words"] as const;
 
 /** Evidence for a `read-back-refusal`: the first outside unit the plain move changes, or the
  *  first adopted parent block that no longer reads inside the lifted item; for the newline key,
@@ -430,9 +427,7 @@ export const READ_BACK_REASONS = ["outside-block-changed", "moved-item-not-prese
  *  leaves empty after indented code, which its reader reads as words (`emptyItemRefusal`).
  *  `expected` is the reading the read-back needed (for an adopted block, with the lifted item as
  *  its container) and `actual` what it read; each is JSON `[kind, words, container, depth,
- *  quotes, checked]`, null where the unit is absent. For `lists-joined` each is JSON `["list",
- *  id]`, the id of the first item of the list the unit reads in: its own before the move, another
- *  after it. */
+ *  quotes, checked]`, null where the unit is absent. */
 export interface ReadBackRefusal {
   readonly reason: (typeof READ_BACK_REASONS)[number];
   readonly unit: string;
@@ -574,21 +569,6 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
         reason: "moved-item-not-preserved",
         unit: lifted?.id ?? "lifted item",
       };
-    // The list that follows the old list reads as more of the lifted item's last list: its first
-    // item heads no list of its own after the move.
-    const joined = blocks.joined === undefined ? undefined : beforeByNode.get(blocks.joined);
-    if (joined !== undefined) {
-      const other = afterById.get(joined.id);
-      let head: MdNode | undefined;
-      const visit = (node: MdNode) => {
-        if (node.type === "list" && other !== undefined && node.children?.includes(other.node)) head = node.children[0];
-        for (const child of node.children ?? []) visit(child);
-      };
-      visit(afterTree);
-      const headId = after.find((unit) => unit.node === head)?.id ?? null;
-      if (headId !== joined.id)
-        return { actual: JSON.stringify(["list", headId]), expected: JSON.stringify(["list", joined.id]), reason: "lists-joined", unit: joined.id };
-    }
     const sourcesTaken = new Set<number>();
     for (let line = blocks.from; line <= blocks.to; line++) {
       const source = reading.sourceLines[line];
@@ -929,38 +909,43 @@ function lift(
   let next = last.endLine + 1;
   while (next <= to && indentOf(lines[next]).rest === "") next++;
   if (later.length === 0 && next <= to) joinEmpty(lines, last, next, removed);
-  return { elsewhere, from: listEnd + 1, into: last.node, joined: respellFollowing(lines, items, parent, first, last, later, to), parent: parent.node, to };
+  respellFollowing(lines, items, parent, first, last, later, to);
+  return { elsewhere, from: listEnd + 1, into: last.node, parent: parent.node, to };
 }
 
 /** Where a Shift+Tab puts the parent's later blocks, up to line `to`, into the lifted item `last`
- *  and the first of them is a list of the kind and mark of the list `last` then ends with (its own
- *  last sublist, or the one the adopted siblings `later` join or open), the editor keeps two lists,
- *  which its writer writes with two marks: the move writes that following list's items with a mark
- *  neither it nor the list right after it uses, each number kept (`- a` / `  - b` / `    * c` /
- *  `  * d` gives `- a` / `- b` / `  * c` / `  - d`). Where no such mark is left, a numbered list's
- *  two delimiters both taken, the two lists would read as one: the following list's first item,
- *  which the read-back refuses (`lists-joined`, the architect's ruling). A following list that
- *  another selected run lifts itself stays out of `last`. */
-function respellFollowing(lines: string[], items: readonly ListItem[], parent: ListItem, first: ListItem, last: ListItem, later: readonly ListItem[], to: number): MdNode | undefined {
+ *  and the first of them is a list of the kind and mark of the list `last` then ends with (the one
+ *  the adopted siblings `later` join or open, each keeping its mark, or else its own last
+ *  sublist), the editor keeps two lists, which its writer writes with two marks. Only side-by-side
+ *  lists must differ, so the move writes that following list's items with another mark, each
+ *  number kept: one the list right after it does not use, where one is left (`- a` / `  - b` /
+ *  `    * c` / `  * d` / `  - e` gives `- a` / `- b` / `  * c` / `  + d` / `  - e`). Where none is
+ *  left, a numbered list's two delimiters, the other delimiter is the next list's own, so that
+ *  list takes its other delimiter in turn, and so on, until a list's new mark is not the next
+ *  one's or no list follows (`1) c` / `5) d` / `7. e` gives `1) c` / `5. d` / `7) e`). A
+ *  following list that another selected run lifts itself stays out of `last`. */
+function respellFollowing(lines: string[], items: readonly ListItem[], parent: ListItem, first: ListItem, last: ListItem, later: readonly ListItem[], to: number): void {
   const blocks = parent.node.children ?? [];
-  const at = blocks.indexOf(first.list);
-  const following = blocks[at + 1];
-  if (following?.type !== "list") return undefined;
   const own = last.node.children?.at(-1);
-  const ends = own?.type === "list" ? items.find((item) => item.list === own) : later[0];
-  const respelled = items.filter((item) => item.list === following);
-  if (ends === undefined || respelled.length === 0 || respelled[0].startLine > to) return undefined;
+  const ends = later[0] ?? (own?.type === "list" ? items.find((item) => item.list === own) : undefined);
+  if (ends === undefined) return;
   const numbered = (item: ListItem) => /^\d/.test(item.token);
   const mark = (item: ListItem) => item.token.slice(-1);
-  const head = respelled[0];
-  if (numbered(ends) !== numbered(head) || mark(ends) !== mark(head)) return undefined;
-  const afterBlock = blocks[at + 2];
-  const next = afterBlock?.type === "list" ? items.find((item) => item.list === afterBlock) : undefined;
-  const taken = (each: string) => each === mark(head) || (next !== undefined && numbered(next) === numbered(head) && each === mark(next));
-  const free = (numbered(head) ? [".", ")"] : ["-", "*", "+"]).find((each) => !taken(each));
-  if (free === undefined) return head.node;
-  for (const item of respelled) rewriteMarker(lines, item, item.token, `${item.token.slice(0, -1)}${free}`);
-  return undefined;
+  // The first item of `block` where it is a list the move takes into `last`.
+  const headOf = (block: MdNode | undefined) => {
+    const head = block?.type === "list" ? items.find((item) => item.list === block) : undefined;
+    return head !== undefined && head.startLine <= to ? head : undefined;
+  };
+  let before = { numbered: numbered(ends), mark: mark(ends) };
+  for (let at = blocks.indexOf(first.list) + 1; ; at++) {
+    const head = headOf(blocks[at]);
+    if (head === undefined || numbered(head) !== before.numbered || mark(head) !== before.mark) return;
+    const next = headOf(blocks[at + 1]);
+    const others = (numbered(head) ? [".", ")"] : ["-", "*", "+"]).filter((each) => each !== mark(head));
+    const other = others.find((each) => next === undefined || numbered(next) !== numbered(head) || each !== mark(next)) ?? others[0];
+    for (const item of items) if (item.list === blocks[at]) rewriteMarker(lines, item, item.token, `${item.token.slice(0, -1)}${other}`);
+    before = { numbered: numbered(head), mark: other };
+  }
 }
 
 /** The runs of consecutive items of one list among `roots`, in document order. */
