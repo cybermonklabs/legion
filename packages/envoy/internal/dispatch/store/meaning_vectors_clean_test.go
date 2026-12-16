@@ -412,3 +412,224 @@ func TestAStaleCopyDeletedByAnotherWriteKeepsItsPartitionDirty(t *testing.T) {
 		return n
 	})
 }
+
+// commentWithAWindow seeds a comment on LABL-1 with one window embedded at a vector whose first
+// axis is first, makes LABL's partition and builds its graph, then forgets the dirty rows and repairs
+// the fixture wrote. It answers the comment's id and its window's id.
+func commentWithAWindow(t *testing.T, db *Store, first string) (comment, window string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := db.Pool.QueryRow(ctx, `insert into comments (issue_key, author, body) values ('LABL-1', '{"kind":"user","id":"alice"}', 'A remark.') returning id::text`).Scan(&comment); err != nil {
+		t.Fatal(err)
+	}
+	window = "comment/" + comment + "#b1"
+	execFixture(t, ctx, db, "take away the windows the comment's triggers owed", `delete from embeddings where kind = 'comment_block'`)
+	execFixture(t, ctx, db, "embed the comment's window", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('comment_block', $1, 'text', 'h', 'h', `+firstAxisVector(first)+`, 'model', now())`, window)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "forget the fixture's dirty rows and repairs", `delete from meaning_vectors_dirty; delete from meaning_vectors_owner_repairs`)
+	return comment, window
+}
+
+// firstAxisVector is a 1,536-axis vector literal whose first axis is first and every other axis 0.
+func firstAxisVector(first string) string {
+	return `('[` + first + `,' || array_to_string(array_fill(0::real, array[1535]), ',') || ']')::vector`
+}
+
+// xidOf is the top-level transaction id tx holds, taking one where it holds none.
+func xidOf(t *testing.T, tx pgx.Tx) string {
+	t.Helper()
+	var xid string
+	if err := tx.QueryRow(context.Background(), `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
+		t.Fatal(err)
+	}
+	return xid
+}
+
+// heldWhileThenCleaned holds the clean of LABL, read while inFlight (another login's write
+// transaction, xid taken between the hide's and the copy delete's) is open, to
+// MeaningVectorCleanHeld; then, once inFlight ends, a fresh read of LABL to MeaningVectorCleaned with
+// no dead row, the control that a partition still cleans once the transaction in flight ends.
+func heldWhileThenCleaned(t *testing.T, db *Store, inFlight pgx.Tx, xids string) {
+	t.Helper()
+	ctx := context.Background()
+	repairAll(t, db)
+	for deadline := time.Now().Add(10 * time.Second); deadRows(t, db) == 0; time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the statistics never counted the deleted copy as a dead row")
+		}
+	}
+	index := labelIndex(t, db)
+	if index.RepairsPending || len(index.Dirty) == 0 {
+		t.Fatalf("LABL reads %+v; want dirty rows and no repair pending", index)
+	}
+	clean, err := db.CleanMeaningVectorPartition(ctx, index)
+	if err != nil || clean.Outcome != MeaningVectorCleanHeld {
+		t.Errorf("with a transaction in flight that took its xid between the hide's and the copy delete's (%s), LABL (dirty rows %v through xid %d, read at xmax %d) cleaned to %+v, %v with %d dead rows; want MeaningVectorCleanHeld",
+			xids, index.Dirty, index.DirtyThrough, index.SnapshotXmax, clean, err, deadRows(t, db))
+	}
+	if err := inFlight.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clean, err = db.CleanMeaningVectorPartition(ctx, labelIndex(t, db))
+	if err != nil || clean.Outcome != MeaningVectorCleaned || deadRows(t, db) != 0 {
+		t.Fatalf("control: once the transaction in flight ended the clean answered %+v, %v with %d dead rows", clean, err, deadRows(t, db))
+	}
+}
+
+// TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld is the second final review's
+// probe: xids are not taken in commit order. A soft delete H takes its xid first; another login's
+// write transaction T takes the next one and stays open; the embed worker's write W replaces the
+// comment's copy while H is uncommitted, so the comment is still readable to it and its replacement
+// delete writes no dirty row, and commits; H then deletes the windows, marks LABL dirty under its
+// own, older xid, and commits. The cutoff T holds is past H, the newest dirty xid, but not past W,
+// so W's dead copy stays. The clean must answer held, by the xmax of the snapshot the dirty rows
+// were read in, which is past W; at a23c668c it answered cleaned with the dead copy left. The
+// control: once T ends, a fresh read cleans LABL and no dead row is left.
+func TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	comment, window := commentWithAWindow(t, db, "1")
+	execFixture(t, ctx, db, "edit the comment: its window owes a new vector", `update embeddings set text_snapshot = 'new text', content_hash = 'h2' where kind = 'comment_block' and id = $1`, window)
+	hide, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hide.Rollback(ctx)
+	hideXID := xidOf(t, hide)
+	if _, err := hide.Exec(ctx, `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment); err != nil {
+		t.Fatal(err)
+	}
+	inFlight, err := otherLogin(t, db).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inFlight.Rollback(ctx)
+	inFlightXID := xidOf(t, inFlight)
+	var embedXID string
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		embedXID = xidOf(t, tx)
+		_, err := tx.Exec(ctx, `update embeddings set embedding = `+firstAxisVector("0.5")+`, embedded_hash = 'h2', embedded_at = now() where kind = 'comment_block' and id = $1`, window)
+		return err
+	}); err != nil {
+		t.Fatalf("the embed worker's write: %v", err)
+	}
+	if _, err := hide.Exec(ctx, `delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, comment); err != nil {
+		t.Fatal(err)
+	}
+	if err := hide.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The other login's next statement takes a snapshot after the hide's commit, so it holds its
+	// xid and no older snapshot.
+	if _, err := inFlight.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	heldWhileThenCleaned(t, db, inFlight, fmt.Sprintf("hide %s, in flight %s, embed write %s", hideXID, inFlightXID, embedXID))
+}
+
+// TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld builds the red team's N2
+// deterministically: meaning_vectors_sync reads the owner's project in one statement and deletes
+// the replaced copy in a later one. The embed worker's write W reads the comment as readable (the
+// soft delete H, xid older, is uncommitted), then waits for its replacement delete on a row lock a
+// third transaction holds on the copy; H commits, marking LABL dirty under its older xid; the lock
+// is released and W deletes the copy, its insert of a new copy now finding the comment hidden, and
+// commits with no dirty row. Another login's transaction T, xid between H's and W's, stays open.
+// The clean must answer held; without the reading snapshot's xmax it answered cleaned with W's dead
+// copy left. The control: once T ends, a fresh read cleans LABL and no dead row is left.
+func TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	comment, window := commentWithAWindow(t, db, "1")
+	hide, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hide.Rollback(ctx)
+	hideXID := xidOf(t, hide)
+	if _, err := hide.Exec(ctx, `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment); err != nil {
+		t.Fatal(err)
+	}
+	locker, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locker.Rollback(ctx)
+	var locked int
+	if err := locker.QueryRow(ctx, `select count(*) from (select 1 from meaning_vectors_p_labl where kind = 'comment_block' and id = $1 for update) l`, window).Scan(&locked); err != nil || locked != 1 {
+		t.Fatalf("lock the comment's copy: %d rows, %v", locked, err)
+	}
+	inFlight, err := otherLogin(t, db).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inFlight.Rollback(ctx)
+	inFlightXID := xidOf(t, inFlight)
+	embed, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer embed.Release()
+	var embedPID int32
+	if err := embed.QueryRow(ctx, `select pg_backend_pid()`).Scan(&embedPID); err != nil {
+		t.Fatal(err)
+	}
+	type written struct {
+		xid string
+		err error
+	}
+	done := make(chan written, 1)
+	go func() {
+		var w written
+		w.err = pgx.BeginFunc(ctx, embed, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&w.xid); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update embeddings set embedding = `+firstAxisVector("0.5")+`, embedded_at = now() where kind = 'comment_block' and id = $1`, window)
+			return err
+		})
+		done <- w
+	}()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		var waiting bool
+		if err := db.Pool.QueryRow(ctx, `select coalesce((select wait_event_type = 'Lock' and wait_event in ('transactionid', 'tuple') and query like 'update embeddings%'
+			from pg_stat_activity where pid = $1), false)`, embedPID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the embed write never waited on the copy's row lock, so this reads nothing of the sync's delete")
+		}
+	}
+	if err := hide.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := locker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w := <-done
+	if w.err != nil {
+		t.Fatalf("the embed worker's write: %v", w.err)
+	}
+	var left, dirtyByEmbed int
+	if err := db.Pool.QueryRow(ctx, `select (select count(*) from meaning_vectors_p_labl where kind = 'comment_block'),
+		(select count(*) from meaning_vectors_dirty where xid::text = $1)`, w.xid).Scan(&left, &dirtyByEmbed); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 || dirtyByEmbed != 0 {
+		t.Fatalf("after the embed write LABL holds %d copies of the comment and the write marked %d dirty rows; want 0 and 0, the interleaving N2 names", left, dirtyByEmbed)
+	}
+	if _, err := inFlight.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	heldWhileThenCleaned(t, db, inFlight, fmt.Sprintf("hide %s, in flight %s, embed write %s", hideXID, inFlightXID, w.xid))
+}

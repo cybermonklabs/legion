@@ -100,7 +100,7 @@ const (
 	meaningVectorPrewarmReadFailedLine  = "dispatch: reading the meaning vector graphs to prewarm failed"
 	meaningVectorPrewarmStaleLine       = "dispatch: a prewarmed meaning vector partition changed or the server restarted while it was read; a later pass reads it again"
 	meaningVectorCleanBusyLine          = "dispatch: a dirty meaning vector partition was not vacuumed: another process is vacuuming it; a later pass tries again"
-	meaningVectorCleanHeldLine          = "dispatch: a dirty meaning vector partition is not clean yet: a snapshot that can still see copies its dirty rows deleted is open, so VACUUM's removable cutoff is not past them; a later pass tries again"
+	meaningVectorCleanHeldLine          = "dispatch: a dirty meaning vector partition is not clean yet: a transaction in flight when its dirty rows were read, or a snapshot that can still see the copies they cover, is open, so VACUUM's removable cutoff is not past them; a later pass tries again"
 	meaningVectorCleanUnreadLine        = "dispatch: a dirty meaning vector partition's VACUUM report showed no removable cutoff for it, dead rows left on pages it could not lock, or the wraparound failsafe; a later pass tries again"
 )
 
@@ -199,7 +199,8 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 				case clean.Outcome == store.MeaningVectorCleanBusy:
 					slog.Warn(meaningVectorCleanBusyLine, "partition", index.Table)
 				case clean.Outcome == store.MeaningVectorCleanHeld:
-					slog.Warn(meaningVectorCleanHeldLine, "partition", index.Table, "removable_cutoff", clean.Cutoff, "dirty_through", index.DirtyThrough)
+					slog.Warn(meaningVectorCleanHeldLine, "partition", index.Table, "removable_cutoff", clean.Cutoff,
+						"dirty_through", index.DirtyThrough, "snapshot_xmax", index.SnapshotXmax)
 				default:
 					slog.Warn(meaningVectorCleanUnreadLine, "partition", index.Table)
 				}
