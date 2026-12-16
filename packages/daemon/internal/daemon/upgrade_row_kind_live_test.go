@@ -84,6 +84,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -534,7 +535,7 @@ func (r *rowKRun) seed(s *rowKStep) {
 	}
 	approved := 1
 	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: r.issue, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
@@ -655,9 +656,9 @@ func (r *rowKRun) nameSecondImplementer(s *rowKStep) claim.Agent {
 		if stored == nil {
 			return fmt.Errorf("the task has no plan at generation %d", r.generation)
 		}
-		task, err := stored.Task()
-		if err != nil {
-			return err
+		task, ok := stored.TaskOf("a")
+		if !ok {
+			return fmt.Errorf("the plan at generation %d holds no task a", r.generation)
 		}
 		steps := append([]record.PlanStep(nil), stored.Steps[task.Task]...)
 		at := -1
