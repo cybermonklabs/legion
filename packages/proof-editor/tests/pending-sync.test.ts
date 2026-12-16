@@ -13,6 +13,7 @@ import * as Y from "yjs";
 import { newFormKey, type PendingEdits, type PendingKey } from "../src/pending-edits";
 import { type PendingSync, startPendingSync } from "../src/pending-sync";
 import { withFakeIndexedDB } from "./fake-indexeddb";
+import { holdWrite } from "./held-write";
 import {
   artifactId,
   closeStores,
@@ -1192,6 +1193,36 @@ test("with no store, saved names each edit the server has not acknowledged as un
   sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
   await sync.frameReceived(syncStatusFrame(true));
   expect((await sync.saved()).unsaved).toEqual([]);
+});
+
+// The toolbar draws each report (`PendingState`). An edit whose write to the store is still in
+// flight, or that the store then refuses - the browser's quota, say - is held by no store, so no
+// report counts it: the page never shows it as saved, while its write is out or after.
+test("no report counts an edit whose write is in flight or that the store refuses", async () => {
+  let refused: Uint8Array | undefined;
+  const held = holdWrite((row) => refused !== undefined && row.update === refused);
+  cleanups.push(() => held.restore());
+  const logged = quietConsoleError();
+  cleanups.push(() => logged.mockRestore());
+  const { states, type } = await scripted();
+  await eventually("the first report", () =>
+    expect(states.map((state) => state.count)).toEqual([0])
+  );
+
+  type("stored");
+  refused = type(" refused");
+  // The refused edit's write runs only once the stored edit's has committed and that commit's
+  // report has been given or dropped.
+  await held.running;
+  expect(
+    states.map((state) => state.count),
+    "while the write is in flight"
+  ).toEqual([0]);
+  held.refuse();
+
+  await eventually("the report after the refusal", () =>
+    expect(states.map((state) => state.count)).toEqual([0, 1])
+  );
 });
 
 // The count a report drops for a row written behind it is left to that row's own write to ask

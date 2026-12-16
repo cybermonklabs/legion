@@ -229,10 +229,12 @@ export function startPendingSync({
   let reporting: Promise<void> | undefined;
   let reportAgain = false;
   const persistedSeqByOrdinal = new Map<number, number>();
-  // The newest row this tab has asked the store to hold, by the `seq` the store assigned it: a
-  // report whose count was asked for while this grew holds a document without that row, and is
-  // dropped rather than given (`report`).
-  let recordedThrough = 0;
+  // This tab's writes to the store: how many it has asked for, and how many of them the store has
+  // not answered yet. The tally counts a row only once its write commits (`PendingEdits.tally`),
+  // so a count taken while a write is out, or asked for while one began, holds a document without
+  // that row, and is dropped rather than given (`report`).
+  let writesAsked = 0;
+  let writesOut = 0;
   let recorded: RecordedUpdate[] = [];
   let sent: SentFrame[] = [];
 
@@ -261,19 +263,18 @@ export function startPendingSync({
         if (destroyed) {
           return;
         }
-        // Read before the tally is asked for: the tally holds every row this tab had asked the
-        // store to hold by then, its write through or not (`PendingEdits.tally`).
-        const countedThrough = recordedThrough;
+        // A count taken while a write is out holds a document without its row, and on a document
+        // with nothing else pending it would answer none pending. Whoever waits for this
+        // browser's edits to reach the server (Dispatch's `features/doc/pending-waiter.ts`) would
+        // be answered by it while the row it waits for is still to be counted, so there is no
+        // report to give here: the write asks for a fresh one as soon as the store answers it,
+        // whether the store takes the row or refuses it (`record`). Nor is the row shown as saved
+        // before the store holds it.
+        if (writesOut > 0) continue;
+        const askedBefore = writesAsked;
         const tally =
           edits === undefined ? { count: 0, kept: 0, oldestAt: undefined } : await edits.tally();
-        // A row this tab asked the store to hold while the tally was in flight is one the tally
-        // may not hold, and on a document with nothing else pending it would answer none pending.
-        // Whoever waits for this browser's edits to reach the server (Dispatch's
-        // `features/doc/pending-waiter.ts`) would be answered by it while the row it waits for is
-        // still to be counted, so there is no report to give here: the row's own write asks for a
-        // fresh one as soon as it settles, whether the store takes the row or refuses it
-        // (`record`).
-        if (countedThrough !== recordedThrough) continue;
+        if (writesAsked !== askedBefore) continue;
         const state: PendingState = {
           count: tally.count,
           kept: tally.kept,
@@ -312,6 +313,8 @@ export function startPendingSync({
       written: Promise.resolve(false),
     };
     recorded.push(entry);
+    writesAsked += 1;
+    writesOut += 1;
     entry.written = ready
       .then((edits) => {
         if (edits === undefined) {
@@ -319,17 +322,18 @@ export function startPendingSync({
         }
         const row = edits.record(update);
         entry.seq = row.seq;
-        recordedThrough = row.seq;
         persistedSeqByOrdinal.set(entry.ordinal, row.seq);
         return row.written.then(() => true);
       })
       .then(
         async (stored) => {
+          writesOut -= 1;
           entry.stored = stored;
           await report();
           return stored;
         },
         async (error: unknown) => {
+          writesOut -= 1;
           entry.stored = false;
           console.error("Could not store a pending document edit", error);
           // The report this row's write was left to give (`report`, above) is owed whether the
