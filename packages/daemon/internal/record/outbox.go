@@ -3112,7 +3112,7 @@ const (
 	MergeForwardAsk MergeForwardStep = "ask"
 	// MergeForwardHold tells the worker of the phase the issue stays in, when that is the
 	// planner, the tester, the reviewer, the merger or, at step, the role of the running step, to
-	// stop writing the workspace while the merge runs.
+	// push nothing to the pull request's branch while the merge runs.
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
@@ -3388,8 +3388,9 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 //
 // The ask names the pull request, the head, the base and the phase the issue stays in, gives why
 // the daemon acted, and tells the role asked (the agent of the task's implementation step, or in
-// merging the merger) to merge the base forward in the issue workspace every role of the issue
-// shares, as its role's text says for a forward merge, and to push the issue branch, with no
+// merging the merger) to merge the base forward in its own working copy of the pull request's
+// branch, the one `legion working-copy --branch <branch>` prints (the issue's own branch where the
+// row names none), as its role's text says for a forward merge, and to push that branch, with no
 // handoff and no completion for the merge. Where the record holds that ask as made at the asked
 // agent's own step, in the phase the row names (implementing on today's steps), it also says that
 // the agent's own assignment there and its completion stand: the act starts no phase entry there.
@@ -3398,8 +3399,9 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // reviews still apply.
 //
 // The hold gives why the daemon acted, and tells the worker that the agent of the task's
-// implementation step is asked to merge the head forward in the workspace they share and that the
-// issue stays in its phase, to stop writing the workspace now (the merger also: not to merge the
+// implementation step is asked to merge the head forward in its own working copy and push the pull
+// request's branch, which the worker's copy sees only once it takes the new head, and that the
+// issue stays in its phase, to push nothing to that branch now (the merger also: not to merge the
 // pull request or put it in the merge queue), not to complete its phase at the old head but at the
 // new head the daemon names, to keep its session and its turn's jobs, that it is told the new head
 // when it lands, and that a result it recorded at the old head stays a result of the old head. The
@@ -3432,6 +3434,12 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // daemon asks the role whose merge it is where the next step needs it.
 func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 	pull := fmt.Sprintf("pull request %s#%d", pr.Repo, p.PullRequest)
+	// The merge forward is pr's, whose branch is a task's or the issue's own; a row that records
+	// no branch is the issue's.
+	branch := pr.Branch
+	if branch == "" {
+		branch = claim.IssueBranch(issue)
+	}
 	switch p.Step {
 	case MergeForwardAsk:
 		own := ""
@@ -3447,18 +3455,18 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 			" The issue stays in %s. %s"+
 			" Merge %s forward in your own working copy of %s, the directory `legion working-copy --branch %s` prints, and keep every edit of your own there."+
 			" Each other session works in a working copy of its own and sees your merge only once you push it."+
-			" Merge as your role's text says for a forward merge, and push the issue branch."+
+			" Merge as your role's text says for a forward merge, and push %s."+
 			" Write no handoff and make no completion for this forward merge.%s",
-			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, claim.IssueBranch(issue), claim.IssueBranch(issue), own)
+			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, branch, branch, branch, own)
 	case MergeForwardHold:
-		where := fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in its own working copy and push the issue's branch; your own working copy sees that merge only once you take the new head.", p.Base)
-		stop, merger, keep := " Push nothing to the issue's branch now.", "", " Keep your session and the jobs of your turn."
+		where := fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in its own working copy and push %s; your own working copy sees that merge only once you take the new head.", p.Base, branch)
+		stop, merger, keep := " Push nothing to "+branch+" now.", "", " Keep your session and the jobs of your turn."
 		switch p.Role {
 		case claim.RoleMerger:
 			merger = " Do not merge the pull request, and do not put it in the merge queue."
 		case claim.RoleReviewer:
-			where = fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in its own working copy and push the issue's branch."+
-				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base)
+			where = fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in its own working copy and push %s."+
+				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base, branch)
 			stop = " Stop your review now, including your jobs' work."
 			keep = " Preserve your tracked and untracked local edits and evidence in your own working copy before the merge or relaunch." +
 				" Tell the agent of the task's implementation step which paths you changed and where you saved them through its role topic." +

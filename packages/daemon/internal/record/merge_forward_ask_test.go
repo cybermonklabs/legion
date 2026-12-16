@@ -58,6 +58,29 @@ func TestAMergeForwardNamesTheAskedAgentsOwnCopyAndNotTheIssuesWorkspace(t *test
 	}
 }
 
+// A merge forward belongs to one pull request, and a task's pull request is on the task's branch:
+// the ask names the copy of that branch and its push, and so does every hold, never the issue's
+// own branch, whose copy holds none of the task's work.
+func TestAMergeForwardOfATasksPullRequestNamesTheTasksBranch(t *testing.T) {
+	t.Parallel()
+	pr := PullRequest{Repo: "acme/widgets", Task: "b", Branch: "legion/WIDGETS-42.b"}
+	for _, m := range []MergeForwardMessage{
+		{Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer, PullRequest: 7},
+		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, Role: claim.RoleTester, PullRequest: 7},
+		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing, Role: claim.RoleReviewer, PullRequest: 7},
+		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Merging, Role: claim.RoleMerger, PullRequest: 7},
+	} {
+		text := m.Message("WIDGETS-42", pr)
+		if !strings.Contains(text, "legion/WIDGETS-42.b") || strings.Contains(text, "issue branch") || strings.Contains(text, "issue's branch") {
+			t.Fatalf("the %s message to the %s says %q, want it to name the pull request's branch legion/WIDGETS-42.b and not the issue's", m.Step, m.Role, text)
+		}
+	}
+	ask := MergeForwardMessage{Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer, PullRequest: 7}.Message("WIDGETS-42", pr)
+	if !strings.Contains(ask, "`legion working-copy --branch legion/WIDGETS-42.b`") || !strings.Contains(ask, "push legion/WIDGETS-42.b") {
+		t.Fatalf("the ask says %q, want the task branch's copy command and its push", ask)
+	}
+}
+
 // A landed merge forward stored with the key reviewAsked, which no code writes or reads, still
 // decodes, with the head it landed at, since scanPullRequest decodes pull_requests.merge_forward
 // with no refusal of an unknown key.
