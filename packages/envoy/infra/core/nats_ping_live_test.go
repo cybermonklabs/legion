@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,9 +32,12 @@ import (
 //
 // Two of them hang a replica of a test auth service. Two replicas answer in one queue group, as the
 // auth service runs its replicas (dispatch://INFRA-840), and replica A is behind the proxy.
-// nats-server sends each authorization request to one member of the group, so while A keeps its
-// place, each client the server routes to A waits out the 2 s authorization timeout and is
-// refused.
+// nats-server sends each authorization request to one member of the group. The hung-replica tests
+// set the server's authorization timeout from the test's deadline (withTestAuthorizationTimeout),
+// since what they measure is where the server routes a request, not how fast a loaded runner lets a
+// client's CONNECT arrive. So while A keeps its place, each client the server routes to A is
+// refused at the server's first PING, 2 to 2.4 s after its CONNECT, which nats.go's handshake reads
+// as an error (core/nats_callout.go says why no setting moves that PING).
 //
 // The other two freeze a keyed client for 15 s, as a client whose event loop blocks, and then let
 // it go on.
@@ -79,31 +84,34 @@ func startHubOn(t *testing.T, config string) (uri, monitor string) {
 
 // hangOutcome is what a hung replica left: whether the server closed A within hungReplicaDeadline
 // of the hang, by the close time the server itself records for A, how long after the hang that
-// was (0 when the server had not closed A when the test stopped waiting), and the errors of the
-// clients that connected afterwards that the server refused.
+// was (0 when the server had not closed A when the test stopped waiting), the errors of the
+// clients that connected afterwards that the server refused, and how many of those clients'
+// authorization requests replica B answered.
 type hangOutcome struct {
 	closedWithin bool
 	closedAfter  time.Duration
 	refused      []error
+	answeredByB  int64
 }
 
-// hangAReplica runs the hub's image on config, rig's authorization rendered, starts replicas A
-// (through a testnats.Proxy) and B in the callout's queue group as rig's service user, freezes A
-// for good, waits up to hungReplicaDeadline for the server to close A, judges that by the close
-// time the server records for A rather than by when a read of /connz returned, and, once the
-// server has closed A, waits for A's subscription to leave the server's subscriptions to the
-// callout subject (awaitSubscriptionGone), whose read it first requires to list that subscription
-// before the hang (requireSubscriptionListed). It then connects clientsAfterTheHang clients
-// presenting the admitted token, one at a time, each with ConnectSeed's own connect timeout, which
-// the test's deadline sets: a client routed to A ends at the server's 2 s authorization timeout or
-// at nats.go's handshake on the server's first PING, not at a client timeout. Before it returns it
-// waits for an answer counted for each client the server admitted (calloutRig.answer). The
-// answering cleanup keeps the service connection open until each held callback has returned.
+// hangAReplica runs the hub's image on config with the authorization timeout set from the test's
+// deadline (withTestAuthorizationTimeout), rig's authorization rendered, starts replicas A (through
+// a testnats.Proxy) and B in the callout's queue group as rig's service user, freezes A for good,
+// waits up to hungReplicaDeadline for the server to close A, judges that by the close time the
+// server records for A rather than by when a read of /connz returned, and, once the server has
+// closed A, waits for A's subscription to leave the server's subscriptions to the callout subject
+// (awaitSubscriptionGone), whose read it first requires to list that subscription before the hang
+// (requireSubscriptionListed). It then connects clientsAfterTheHang clients presenting the admitted
+// token, one at a time, each with ConnectSeed's own connect timeout, which the test's deadline
+// sets: a client routed to A ends at the server's first PING, not at a client timeout. Before it
+// returns it waits for B to have answered each client the server admitted
+// (calloutRig.connectService's count). The answering cleanup keeps the service connection open
+// until each held callback has returned.
 func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	t.Helper()
-	uri, monitor := startHubOn(t, config)
+	uri, monitor := startHubOn(t, withTestAuthorizationTimeout(t, config))
 	monitorRead := testwait.Context(t)
-	rig.connectService(t, uri, calloutQueue, 0, natsgo.Name("example-replica-b"))
+	answeredByB := rig.connectService(t, uri, calloutQueue, 0, natsgo.Name("example-replica-b"))
 	proxy := testnats.StartProxy(t, uri)
 	rig.connectService(t, proxy.URL(), calloutQueue, 0, natsgo.Name(replicaA))
 	opened, listed := connection(t, monitorRead, monitor, "open", replicaA)
@@ -140,7 +148,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	} else {
 		t.Logf("the server still listed %s %s after the hang", replicaA, time.Since(hung).Round(100*time.Millisecond))
 	}
-	before := rig.requests.Load()
+	before := answeredByB.Load()
 	admitted := int64(0)
 	for i := range clientsAfterTheHang {
 		start := time.Now()
@@ -153,8 +161,30 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 		admitted++
 		conn.Close()
 	}
-	rig.awaitAnswers(t, before+admitted, "replica B answered each client the server admitted")
+	outcome.answeredByB = testwait.Until(t, fmt.Sprintf("replica B to answer each of the %d clients the server admitted", admitted), func() (int64, bool) {
+		answered := answeredByB.Load() - before
+		return answered, answered >= admitted
+	})
 	return outcome
+}
+
+// withTestAuthorizationTimeout is config with the authorization block's timeout set to the time
+// left to the test's give-up (testwait.GiveUpAt), in whole seconds rounded up, in place of the
+// server's default 2 s, which the callout block keeps (core/nats_callout.go): that timeout bounds
+// both how soon a client's CONNECT must arrive after the server accepts it (server/server.go
+// createClient's auth timer) and how long the server waits for the callout's answer, and neither is
+// what these tests measure. Under -timeout 0, whose waits have no end, config keeps the default.
+func withTestAuthorizationTimeout(t *testing.T, config string) string {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return config
+	}
+	const block = "authorization {\n"
+	require.Equal(t, 1, strings.Count(config, block), "the configuration does not hold one authorization block:\n%s", config)
+	require.NotRegexp(t, `(?m)^  timeout:`, config, "the authorization block sets a timeout of its own")
+	seconds := int64(math.Ceil(time.Until(end).Seconds()))
+	return strings.Replace(config, block, block+"  timeout: "+strconv.FormatInt(seconds, 10)+"\n", 1)
 }
 
 // stallOutcome is what a 15 s stall left a client: whether its connection is still the one it
@@ -330,21 +360,23 @@ func renderedWithPing(t *testing.T, rig *calloutRig) string {
 
 // TestAHungReplicaLeavesTheCalloutsQueueGroup (t-c-22): on the rendered block, which sets
 // ping_interval 20 s and ping_max 2 beside the callout, the server closes the hung replica within
-// 81 s, and every client that connects afterwards is admitted, by the replica left.
+// 81 s, and every client that connects afterwards is admitted, each by replica B, the replica left:
+// B answered every one of their authorization requests.
 func TestAHungReplicaLeavesTheCalloutsQueueGroup(t *testing.T) {
 	t.Parallel()
 	rig := newCalloutRig(t, false)
 	outcome := hangAReplica(t, rig, renderedWithPing(t, rig))
 	require.True(t, outcome.closedWithin, "the server did not close the hung replica %s within %s of the hang (closed after %s; 0 is not closed)", replicaA, hungReplicaDeadline, outcome.closedAfter)
 	require.Empty(t, outcome.refused, "%d of %d clients were refused after the hung replica should have left the queue group", len(outcome.refused), clientsAfterTheHang)
+	require.Equal(t, int64(clientsAfterTheHang), outcome.answeredByB, "replica B answered %d of the %d clients' authorization requests", outcome.answeredByB, clientsAfterTheHang)
 }
 
 // TestWithoutThePingLinesAHungReplicaKeepsItsPlace is the control, which shows the test above can
 // fail: the same block without the ping lines, so the server's defaults (ping_interval 2 minutes,
 // ping_max 2) hold. The server has not closed the hung replica when the deadline passes, and at
-// least one client after it is refused, routed to the replica that answers nothing: at the 2 s
-// authorization timeout, or by nats.go's handshake on the server's first PING, whichever comes
-// first.
+// least one client after it is refused, routed to the replica that answers nothing: by nats.go's
+// handshake on the server's first PING, or, under -timeout 0, which keeps the server's 2 s
+// authorization timeout (withTestAuthorizationTimeout), at that timeout if it comes first.
 func TestWithoutThePingLinesAHungReplicaKeepsItsPlace(t *testing.T) {
 	t.Parallel()
 	rig := newCalloutRig(t, false)
@@ -354,7 +386,7 @@ func TestWithoutThePingLinesAHungReplicaKeepsItsPlace(t *testing.T) {
 	require.False(t, outcome.closedWithin, "the server closed the hung replica %s %s after the hang with its default ping settings, within %s", replicaA, outcome.closedAfter, hungReplicaDeadline)
 	require.NotEmpty(t, outcome.refused, "no client was routed to the hung replica")
 	for _, err := range outcome.refused {
-		require.True(t, errors.Is(err, natsgo.ErrAuthorization) || strings.Contains(err.Error(), "PING"), "a refusal other than the authorization timeout: %v", err)
+		require.True(t, errors.Is(err, natsgo.ErrAuthorization) || strings.Contains(err.Error(), "PING"), "a refusal other than the first PING or the authorization timeout: %v", err)
 	}
 }
 
