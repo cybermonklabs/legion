@@ -12,6 +12,7 @@ import {
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStream,
   type ClaudeRowIdentity,
+  type ClaudeRowSender,
   type ClaudeStreamMessage,
   claudeResponseStreamId,
   claudeRowStreamId,
@@ -399,6 +400,9 @@ interface IndexedAppend {
   /** The row shows nothing unless this session claimed it as a card: a row the mod wrote into a
    *  turn is `isMeta`, which shows nothing of its own. */
   readonly onlyClaimed?: true
+  /** The row shows nothing as the index projects it, claimed as a card or not: only the sender
+   *  its identity records (`ClaudeRowIdentity`, `sender`) draws it. */
+  readonly onlyRecorded?: true
   readonly results?: readonly { readonly index: number; readonly toolCallId: string }[]
   readonly sourceToolAssistantUuid?: string
 }
@@ -435,9 +439,11 @@ type NativeMessage = {
       readonly streamId: string
       readonly tag: string
       readonly row: NativeRow
-      /** The row is a card this session claimed that a Dispatch message names, read with its
-       *  card text: the person's row, in the words the card delivered. */
+      /** The row is read with the card text this session claimed it as (`ClaudeRowIdentity`,
+       *  `card`): the person's row, in the words the card delivered. */
       readonly card?: true
+      /** The sender the row's identity records, which the row is drawn from. */
+      readonly sender?: ClaudeRowSender
     }
   | {
       readonly role: "toolResult"
@@ -454,6 +460,8 @@ type NativeMessage = {
       readonly summary?: NativeRow | undefined
       /** The row is the card this session claimed, read with its card text. */
       readonly card?: true
+      /** The sender the row's identity records, which the row is drawn from. */
+      readonly sender?: ClaudeRowSender
     }
 )
 
@@ -626,14 +634,13 @@ function describeNativeRow(
     // A row of a card's shape is a card only where this session claimed it, which the row's
     // identity says (`ClaudeRowIdentity`, `card`). Identities reach this reader apart from the
     // transcript, and can arrive after the row is indexed, so what the card would show is kept
-    // beside what the row shows, and a row that shows only as a card - the `isMeta` row the mod
-    // wrote into a turn - is kept for its claim.
+    // beside what the row shows, and a row that shows nothing either way - the `isMeta` row the
+    // mod wrote into a turn - is kept for the claim or the sender its identity records.
     const claimedCard = claimedCardText(event.message.content)
     const card =
       claimedCard === undefined
         ? undefined
         : rowMessage(options.appendMessages(event, at, "metadata", claimedCard, tag))
-    if (message === undefined && card === undefined) return [uuid, row]
     return [
       uuid,
       {
@@ -642,7 +649,8 @@ function describeNativeRow(
           ...append,
           ...(card !== undefined && { claimable: true as const }),
           ...(card?.role === "event" && { cardOrigin: card.origin }),
-          ...(message === undefined && { onlyClaimed: true as const }),
+          ...(message === undefined && card !== undefined && { onlyClaimed: true as const }),
+          ...(message === undefined && card === undefined && { onlyRecorded: true as const }),
         },
         ...(message?.role === "event" && { eventOrigin: message.origin }),
       },
@@ -787,6 +795,43 @@ function transcriptMessages(
     const append = row.append
     // Every chain row is a row of `native`, which `places` places.
     const timestamp = places.get(row.uuid) ?? Number.NaN
+    // A row the live view drew keeps the sender it drew the row from (`ClaudeRowIdentity`,
+    // `sender`), which its delivery decided: this read draws the row from that sender.
+    const recorded =
+      append !== undefined && append.results === undefined ? identityOf(row.uuid) : undefined
+    if (append !== undefined && recorded?.sender !== undefined) {
+      const { card, sender, visible } = recorded
+      if (
+        (append.requiresVisibility && visible !== true) ||
+        !options.canShowNativeAppend(row.uuid, append.door, visible)
+      ) {
+        continue
+      }
+      messages.push(
+        sender.role === "user"
+          ? {
+              ...(card === true && { card }),
+              role: "user",
+              row,
+              sender,
+              streamId: claudeRowStreamId("user", row.uuid),
+              tag: row.uuid,
+              timestamp,
+            }
+          : {
+              ...(card === true && { card }),
+              id: row.uuid,
+              origin: sender.origin,
+              role: "event",
+              row,
+              sender,
+              timestamp,
+            },
+      )
+      continue
+    }
+    // A row noted before its identity kept a sender is read by its delivery's rules again.
+    if (append?.onlyRecorded === true) continue
     // A row this session claimed as a card (`ClaudeRowIdentity`, `card`), where it has a card's
     // shape. One a Dispatch message names is a person's Send the session took as a card: the tag
     // outranks the card claim, so it is the person's row, as the live view drew it. The tag is the
@@ -1006,6 +1051,7 @@ function indexedBodies(
       undefined,
       claimedCard,
       tagOf(row.uuid),
+      message.role === "toolResult" ? undefined : message.sender,
     )) {
       return body
     }
@@ -1013,9 +1059,20 @@ function indexedBodies(
   }
 }
 
+/** The sender an identity line records (`ClaudeRowIdentity`, `sender`), where it has that shape. */
+function readSender(value: unknown): ClaudeRowSender | undefined {
+  if (!isObject(value)) return undefined
+  if (value["role"] === "user") return { role: "user" }
+  const { origin } = value
+  return value["role"] === "event" && typeof origin === "string"
+    ? { origin, role: "event" }
+    : undefined
+}
+
 function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity] | undefined {
   const { at, card, dispatchMessageId, place, stepId, uuid, visible } = data
   if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) return undefined
+  const sender = readSender(data["sender"])
   return [
     uuid,
     {
@@ -1023,6 +1080,7 @@ function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity
       ...(card === true && { card }),
       ...(typeof dispatchMessageId === "string" && { dispatchMessageId }),
       ...(typeof place === "number" && Number.isFinite(place) && { place }),
+      ...(sender !== undefined && { sender }),
       ...(typeof stepId === "string" && { stepId }),
       uuid,
       ...(typeof visible === "boolean" && { visible }),

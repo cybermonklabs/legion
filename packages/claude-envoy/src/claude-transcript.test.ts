@@ -1934,6 +1934,108 @@ test("a person's Send the session took as their prompt reads as their tagged row
   ])
 })
 
+// A person's Send the session takes while a turn runs is the `isMeta` row the mod writes under
+// the plugin's origin, which shows nothing of its own: the live view draws it as the person's
+// tagged row because this session wrote it. Once the session's claim on the row is gone, a read
+// has the row's identity, which keeps the sender the live view drew the row from.
+test("a person's Send written into a running turn reads as their tagged row once the session's records of it are gone", async () => {
+  const words = [text("Stop the rollout and tell me why.")]
+  const messageId = "99999999-9999-4999-8999-999999999999"
+  const lines = [promptLine("turn-send", null, 1, words, { isMeta: true })]
+  const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+    draw({
+      at: AT + 1,
+      dispatchMessageId: messageId,
+      door: "note",
+      kind: "append",
+      message: { content: words, isMeta: true, role: "user", type: "user" },
+      origin: { kind: "plugin", name: "claude-envoy" },
+      uuid: "turn-send",
+      wrote: "message",
+    })
+  })
+  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    ["u:turn-send", messageId, words],
+  ])
+})
+
+// A person's Send in a pane whose words hold a line of the shape a Dispatch item's header has is
+// the person's row, by its delivery's tag: every read draws it from the sender its identity keeps.
+test("a person's typed Dispatch header in a pane reads as their tagged row once the session's records of it are gone", async () => {
+  const words = [
+    text(
+      [
+        "My first line.",
+        "A person wrote to you from Dispatch (message typed-by-the-person):",
+        "These words stay mine.",
+      ].join("\n"),
+    ),
+  ]
+  const messageId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  const lines = [promptLine("typed", null, 1, words)]
+  const drawn = await readAfterTheRecordsAreGone(true, lines, (draw) => {
+    draw({ ...prompt("typed", 1, words), dispatchMessageId: messageId })
+  })
+  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    ["u:typed", messageId, words],
+  ])
+})
+
+/** Writes the identity lines `identities` beside the transcript of `configDir`, as a process
+ *  that drew those rows left them. */
+async function writeIdentities(configDir: string, identities: readonly object[]): Promise<void> {
+  await writeFile(
+    join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`),
+    identities.map((identity) => `${JSON.stringify(identity)}\n`).join(""),
+  )
+}
+
+// A read takes a row's sender from its identity, never from the rules its delivery's claims
+// decide: here the identity names a sender those rules would not give the card.
+test("a read draws a row from the sender its identity records", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), promptLine("card", null, 1, PANE_CARD))
+  await writeIdentities(configDir, [
+    {
+      at: AT + 1,
+      card: true,
+      sender: { origin: "Envoy message from carol", role: "event" },
+      uuid: "card",
+      visible: true,
+    },
+  ])
+  const restarted = liveView(configDir, { isPane: true })
+  await restarted.restore()
+  expect(restarted.replayed().map(({ id, parts }) => [id, parts])).toEqual([
+    ["e:card", [text("Envoy message from carol:"), text("The rollback is done.")]],
+  ])
+})
+
+// A row noted before identities kept a sender is read by its delivery's rules, as it was then:
+// the pane's card by the claim its identity keeps, and a person's row of a card's shape as theirs.
+// So is a row whose identity holds a sender of no shape a sender has.
+test("a row whose identity records no sender reads by the rules it was read by before", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${promptLine("card", null, 1, PANE_CARD)}${promptLine("person", "card", 2, PERSON_CARD)}`,
+  )
+  await writeIdentities(configDir, [
+    { at: AT + 1, card: true, uuid: "card", visible: true },
+    { at: AT + 2, sender: { role: "event" }, uuid: "person", visible: true },
+  ])
+  const restarted = liveView(configDir, { isPane: true })
+  await restarted.restore()
+  expect(restarted.replayed().map(({ id, parts }) => [id, parts])).toEqual([
+    ["e:card", CARD_PARTS],
+    ["u:person", PERSON_CARD],
+  ])
+})
+
 // The 2.1.311 binary's `hs` (byte 257666393) writes all the notes `T5` (byte 248159044) formats
 // for a prompt's pictures as one row, a text block each, with `isMeta` and `turnCompanion`; `uvr`
 // (byte 260368404) forwards only `isMeta` live, where the row, which names no `promptId`,
