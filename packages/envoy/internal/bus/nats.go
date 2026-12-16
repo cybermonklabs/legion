@@ -4120,9 +4120,9 @@ var errHandleReplaced = errors.New("bus: the send's JetStream context is of a co
 // connection connForRequest serves, which waits for nothing on a withLossAtOnce client or under
 // WithLockHeld, and answers the loss, unsent, at once there when that connection is down: after
 // that loss, for every write, since nothing of it reached the stream; and after
-// nats.ErrConnectionClosed with no loss named, which a send made while nats.go read its connection
-// as reconnecting can get (RequestOnConnectionWithoutWait then follows no connection), for a write
-// not sent once.
+// nats.ErrConnectionClosed with no loss named, which a send can get from the JetStream context of a
+// connection the client replaced after the send read it, a close its watch leaves nats.go's
+// (closedUnder), for a write not sent once.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and

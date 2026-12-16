@@ -20,7 +20,8 @@ var errSevered = errors.New("bus: the connection was severed")
 // weak reference to the socket of each net.Conn it hands nats.go, so that sever can end the
 // connection without nats.go's connection lock (Client.Sever). It keeps every socket it handed out
 // that something still holds, not only the last: nats.go dials from its reconnect goroutine, and
-// natscred's probe dials through this same dialer, since it copies the connection's CustomDialer.
+// natscred's probe dials through this same dialer's probe view (ForProbe), whose sockets it keeps
+// too.
 // The references are weak because nats.go does not close every socket it drops: a reconnect whose
 // handshake fails leaves its socket to the garbage collector, whose finalizer closes it, and a
 // strong reference here would keep that socket, and its descriptor, for the life of the process.
@@ -36,9 +37,16 @@ var errSevered = errors.New("bus: the connection was severed")
 // the loss of what the connection carried before it (Client.lostOrClosed), and nothing before a
 // successful reconnect moves it but a terminal close. The epoch is exact with the moves: nothing
 // is queued between a close and the channel, so a load before a close sees that close and a load
-// after it does not. It is prompt on plain TCP, which every first-party generated deployment
-// uses; under TLS the wrapper sits below tls.Conn, so a move can lag a drop by close_notify's
-// write, whose deadline is 5 s (crypto/tls conn.go), on a transport a deployment supplies.
+// after it does not.
+//
+// The witness is prompt on plain TCP, which every first-party generated deployment uses (the infra
+// generators and the compose files write nats:// URLs and no TLS block, and their tests check it).
+// A URL a deployment supplies itself (the host and AWS webhook listeners' NATS URL settings, the
+// Kubernetes dispatch's) can name tls, ws or wss (natsurl's schemes), and a server that requires TLS
+// upgrades a nats:// URL: either gives a TLS transport, under which the wrapper sits below
+// tls.Conn, so a move of the epoch can lag a drop by close_notify's write, whose deadline is 5 s
+// (crypto/tls conn.go). This is a statement of scope, not of every deployment: the bus refuses no
+// TLS transport.
 type severableDialer struct {
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// severing is the context of every dial, and sever cancels it, so a dial in progress -- one a

@@ -686,10 +686,12 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // that took each live client's lock in turn, with the watch taken on the caller's goroutine, would
 // keep call from starting until that client's held handshake ended, up to its connect timeout
 // (connectTimeout, 5 s), past the caller's bound: the listener's role lane reads a claim within
-// 2 s (TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake). The cost is
-// BoundedOnConnection's: a drop or a reconnect after call sent its request and before the watch
-// took the connection's life and its reconnect count is not seen, and call is then waited for
-// until ctx ends, or, under a ctx that can never end, until its own MaxWait.
+// 2 s (TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake). Before its admission it
+// takes the owner's early signals of the connection (earlyWatchOf: the loss epoch, the client's
+// stop and the connection's close for good, with no lock of nats.go's and no I/O), and the wait
+// selects on them from the start, so a drop after call sent its request ends it at the drop however
+// late the watch beside it runs: an admission that read the connection up leaves any later
+// reconnect attempt behind a close the epoch sees.
 func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) (T, bool, error) {
 	conn := kv.Conn()
 	if conn == nil {
@@ -785,14 +787,10 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // of whether the connection is lost at a connection event (connWatch.lostAtEvent) wait for
 // nats.go's connection lock. So the watch is taken on a goroutine of its own beside call and read
 // on another (connWatch.bound), and the wait ends at ctx's end however long nats.go holds that
-// lock. The cost is the order of the watch and the send: a drop or a reconnect after call sent its
-// request and before the watch took the life and the count is not seen, and the call is then
-// waited for until ctx ends, as Bounded waits. That window is the time from the send to the
-// watch's read, which only nats.go's lock stretches. The one caller, roles.Buckets, hands it
-// within's ctx: readTimeout (2 s) from the read's start, or the caller's own deadline when that is
-// sooner (Dispatch's outbox resolving a role's holder, roles.ResolveHolder: one such read of the
-// claim and one of the holder's session). So a loss missed that way costs one read at most 2 s,
-// where a loss seen costs it the wait for the connection to be back.
+// lock. The early signals of the connection (earlyWatchOf: its loss epoch, the client's stop and
+// its close for good), taken before the admission with no lock of nats.go's, end the wait from the
+// start, so a drop or a close after call sent its request is the loss at once however late the
+// watch beside call reads the connection, also while a reconnect's handshake holds nats.go's lock.
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	conn := client.Connection()
 	// Taken before the admission, as BoundedOn takes them.
@@ -815,19 +813,21 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 
 // boundedBeside is the wait of BoundedOn and BoundedOnConnection: call starts at once on a
 // goroutine of its own, watch, which reads nats.go's state, runs on another, and the wait ends at
-// the first of call's answer, ctx's end and the loss of the connection the watch follows, which
-// connWatch.bound reads on a third. An answer ready when ctx ends or the loss is seen wins over
-// both, as one ready when ctx ends wins in Bounded: a select chooses at random among the cases
-// that are ready, so the answer is read once more before either ends the wait. ctx wins over a
-// loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
-// nats.go's answer for a close or a ForceReconnect of the followed connection once that connection
-// was lost (closedUnder), while ctx runs, is the loss too, unanswered: nats.go gives it in the
-// same hold of its connection lock in which it reports the event, so the answer and the life's end
-// come at about the same moment, in either order, and the server may have taken the call. Such an
-// answer can also come before the watch has read the connection, the watch's goroutine being
-// scheduled late, and a watch not taken yet follows nothing: so an answer of that kind
-// (closeAnswer) waits for the watch, within ctx, before it is read.
-// A watch on no connection follows none, and call is then waited for as Bounded waits.
+// the first of call's answer, ctx's end, the early signals taken before the call (earlyWatch: a
+// close of a socket of the connection since then, its close for good, the client's stop) and the
+// loss of the connection the watch follows, which connWatch.bound reads on a third. An answer ready
+// when ctx ends or the loss is seen wins over both, as one ready when ctx ends wins in Bounded: a
+// select chooses at random among the cases that are ready, so the answer is read once more before
+// either ends the wait. ctx wins over a loss seen at the same moment, and the abandoned call runs
+// on to its own end, as Bounded's does. nats.go's answer for a close or a ForceReconnect of the
+// followed connection once that connection was lost (closedUnder), while ctx runs, is the loss
+// too, unanswered: nats.go gives it in the same hold of its connection lock in which it reports the
+// event, so the answer and the life's end come at about the same moment, in either order, and the
+// server may have taken the call. Such an answer can also come before the watch has read the
+// connection, the watch's goroutine being scheduled late, and a watch not taken yet follows
+// nothing: so an answer of that kind (closeAnswer) waits for the watch, within ctx and the early
+// signals, before it is read. A watch on no connection follows none, and with no early signals
+// (a connection no client owns) call is then waited for as Bounded waits.
 //
 // A panic in call reaches the caller as a panic of its own while the caller still waits, so a
 // caller that recovers a panic in its call still does when call runs on a goroutine of its own:
@@ -1099,13 +1099,17 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // is returned unchanged; a request lost in flight keeps RequestOnConnection's loss error, which
 // names the client a retry waits for (Reconnected). A connection already down when the send is
 // due, nats.go connecting or reconnecting it (connecting), has no request of this call's in flight
-// to lose, so the request follows nothing then and answers what nats.go answers it, its refusal of
-// a send while it reconnects among them, as a bus JetStream context's request does
-// (watchedRequest): RequestOnConnection's loop sends that one again once the connection is back
-// (sentNothingWhileDown). A watch whose life ended with that drop would otherwise race nats.go's
-// refusal and could answer a request nothing sent as lost in flight. A request whose connection
-// is up when the send is due follows the watch taken before the send hook, so a reconnect or a
-// close since then is the loss. Watch acquisition and the read of the connection's status still
+// to lose yet, so the request follows the connection's loss epoch loaded after that read, its close
+// for good and the client's stop (downStartWatch): a failed reconnect attempt closes no socket, so
+// until a reconnect succeeds the request answers what nats.go answers it, its refusal of a send
+// while it reconnects among them, and RequestOnConnection's loop sends that one again once the
+// connection is back (sentNothingWhileDown). A request nats.go sends after a reconnect is lost at
+// the next drop, and a close of the running client's connection is the loss; the client's own stop
+// answers nats.ErrConnectionClosed. When a reconnect succeeds and drops again before nats.go's
+// refusal reaches the wrapper, the answer is the loss, send outcome unknown: the one case in which
+// a request nats.go refused is answered as lost. A request whose connection is up when the send is
+// due follows the watch taken before the send hook, so a reconnect or a close since then is the
+// loss. Watch acquisition and the read of the connection's status still
 // read nats.go's connection lock within ctx, so this is not a guarantee of immediate return while
 // a reconnect handshake holds that lock, except for a caller that holds a lock across the request
 // (lockHeld): each of those reads is given ConnLockWait (readHeldWithin), and one that has not

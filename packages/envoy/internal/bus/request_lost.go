@@ -12,8 +12,9 @@ import (
 )
 
 // ErrRequestLostWithConnection ends a request whose connection was lost before its answer came:
-// nats.go reported the connection the request went out on dropped - reconnecting, disconnected or
-// closed - or the client found it replaced by another it dialled, closed, or reconnected in place
+// nats.go closed a socket of the connection the request went out on (its loss epoch,
+// severableDialer) or reported that connection dropped - reconnecting, disconnected or closed - or
+// the client found it replaced by another it dialled, closed, or reconnected in place
 // (connWatch). The caller can no longer tell whether that answer will come. The server does not
 // drop the request with the connection it came on: it holds that connection's subscriptions, and
 // with them the route of a reply and a waiting pull request, until it reads the connection's close,

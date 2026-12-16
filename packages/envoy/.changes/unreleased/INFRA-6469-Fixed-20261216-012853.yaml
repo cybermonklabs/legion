@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+    A bus request whose reply its NATS connection's drop lost now fails at the drop with
+    `bus: the request was lost with its NATS connection`, in two cases where it waited out its
+    whole deadline before. One: a JetStream or KV call (a legacy JetStream context's method, a
+    `KeyValue` call, a call `BoundedOn` or `BoundedOnConnection` waits for, a watcher's stop) whose
+    connection dropped before the bus had read the connection, because nats.go held its connection
+    lock for a reconnect's handshake, or because nothing followed that connection yet (the first
+    call on it, a connection started in the background). Two: a request made while the connection
+    was down that nats.go sent once it reconnected (any of those calls, and
+    `RequestOnConnectionWithoutWait`, which Dispatch's lease-held reads make), at the next drop.
+    The bus now reads each drop from the connection's own socket closes, with no lock of
+    nats.go's, before the call is sent.
+
+    A request made while the connection is down still returns nats.go's own refusal, `bus: NATS
+    is reconnecting`, however many reconnect attempts fail meanwhile. A close of a running
+    client's connection is now the loss for `RequestOnConnectionWithoutWait` made while the
+    connection was down too, where it returned nats.go's `nats: connection closed`; the client's
+    own `Close` or `Drain` still answers `nats: connection closed`. An authorization or
+    permission refusal a request already has, such as `ErrPublishDenied`, is returned as it is
+    when the connection drops at the same moment, where it could be renamed the loss.
+time: 2026-12-16T01:28:53Z
+custom:
+    Issue: INFRA-6469
