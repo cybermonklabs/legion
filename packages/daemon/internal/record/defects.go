@@ -55,8 +55,11 @@ const DefectClosedByPerson = "closed_by_person"
 // empty where the door named no person, the operator's grant among them, and on every other row.
 // CarriedBy is the generation of the change that carries it, 0 for none yet. CarriedTask is the plan
 // task whose return carries it (workflow's carryReturn), "" for every other carry and for none: only
-// a reported defect (DefectKindDefect) a change carries names one. MergedAt is when the carrying
-// change merged, WithdrawnAt when a withdrawal ended it, with its reason.
+// a reported defect (DefectKindDefect) a change carries names one. ReportedTask is the plan task of
+// the reporting claim's open run where the report came from a step of a task, "" for none: a
+// defect reported before the column existed, one whose claim ran no open run, and every other
+// kind. The workflow reads from it that a task's attester reported a defect of that task. MergedAt
+// is when the carrying change merged, WithdrawnAt when a withdrawal ended it, with its reason.
 type Defect struct {
 	ID             int64
 	Issue          string
@@ -71,6 +74,7 @@ type Defect struct {
 	ReportedAt     time.Time
 	CarriedBy      uint64
 	CarriedTask    string
+	ReportedTask   string
 	MergedAt       *time.Time
 	WithdrawnAt    *time.Time
 	WithdrawReason string
@@ -95,7 +99,7 @@ type CheckRead struct {
 }
 
 const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, coalesce(carried_by, 0),
-	carried_task, merged_at, withdrawn_at, withdraw_reason`
+	carried_task, coalesce(reported_task, ''), merged_at, withdrawn_at, withdraw_reason`
 
 // openDefect selects a defect that still holds: no withdrawal ended it and no merged change
 // carried it.
@@ -115,13 +119,15 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 		return 0, fmt.Errorf("record a %s defect of %s: only a request of a person names the person who asked", defect.Kind, defect.Issue)
 	case defect.CarriedTask != "" && (defect.Kind != DefectKindDefect || defect.CarriedBy == 0):
 		return 0, fmt.Errorf("record a %s defect of %s: only a reported defect a change carries names the task that carries it", defect.Kind, defect.Issue)
+	case defect.ReportedTask != "" && defect.Kind != DefectKindDefect:
+		return 0, fmt.Errorf("record a %s defect of %s: only a reported defect names the task it was reported from", defect.Kind, defect.Issue)
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by,
-		carried_task)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12) returning id`,
+		carried_task, reported_task)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12, nullif($13, '')) returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
-		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask).Scan(&id); err != nil {
+		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, defect.ReportedTask).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	return id, nil
@@ -293,7 +299,8 @@ func scanDefect(row scanner) (Defect, error) {
 	var generation, carriedBy int64
 	var kind, role string
 	if err := row.Scan(&defect.ID, &defect.Issue, &generation, &kind, &defect.Text, &role, &defect.Head, &defect.Check, &defect.Result,
-		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.CarriedTask, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason); err != nil {
+		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.CarriedTask, &defect.ReportedTask, &defect.MergedAt, &defect.WithdrawnAt,
+		&defect.WithdrawReason); err != nil {
 		return Defect{}, err
 	}
 	if generation < 0 || carriedBy < 0 {
