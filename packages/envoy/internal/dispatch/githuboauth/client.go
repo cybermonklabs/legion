@@ -25,6 +25,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // Timeout bounds each request to GitHub, the whole of its answer's body included.
@@ -62,6 +64,8 @@ type Client struct {
 // New is the client of the App whose OAuth client is clientID and clientSecret, at the GitHub web
 // origin webOrigin and the API base apiBase (GitHub's own, https://api.github.com, when empty). It
 // follows no redirect, so no answer can carry the client secret or a token to another address.
+// Each request it sends counts on the access line of the request whose context it is sent on
+// (accesslog.GitHubTransport), as every request of Dispatch's to GitHub does.
 func New(clientID, clientSecret, webOrigin, apiBase string) *Client {
 	if apiBase == "" {
 		apiBase = defaultAPIBase
@@ -72,6 +76,7 @@ func New(clientID, clientSecret, webOrigin, apiBase string) *Client {
 		webOrigin:    strings.TrimSuffix(webOrigin, "/"),
 		apiBase:      strings.TrimSuffix(apiBase, "/"),
 		http: &http.Client{
+			Transport:     accesslog.GitHubTransport(nil),
 			Timeout:       Timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},

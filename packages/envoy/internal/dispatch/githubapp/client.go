@@ -7,7 +7,6 @@ package githubapp
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rsa"
 	"encoding/base64"
@@ -32,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -668,10 +668,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
-	// Both observers wrap the transport of a copy, so neither changes a client a caller passed.
-	// The request observer sees each redirect and the HTTP status before send reads the body.
+	// Each layer wraps the transport of a copy, so none changes a client a caller passed. The
+	// request observer sees each redirect and the HTTP status before send reads the body, and the
+	// access line's count (accesslog.GitHubTransport) sees each request the client sends.
 	observed := *c.http
-	transport := cmp.Or(observed.Transport, http.DefaultTransport)
+	transport := accesslog.GitHubTransport(observed.Transport)
 	if c.rate != nil {
 		transport = c.rate.Transport(transport)
 	}
@@ -681,8 +682,8 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	}
 	observed.Transport = requestObserverTransport{client: c, base: transport, prefix: prefix}
 	c.http = &observed
-	// ArtifactZip's one round trip goes through the same transport, so the rate counter and the
-	// request observer see its requests too.
+	// ArtifactZip's one round trip goes through the same transport, so the rate counter, the
+	// request observer and the access line's count see its requests too.
 	c.oneTrip = &roundTrip{transport: observed.Transport}
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)

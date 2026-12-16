@@ -105,6 +105,14 @@ func WithoutCounting(ctx context.Context) context.Context {
 	return context.WithValue(ctx, withoutCountKey{}, true)
 }
 
+// Counted reports whether a request sent on ctx counts as a call to GitHub: false where
+// WithoutCounting marked ctx. Dispatch's access line counts its requests' calls to GitHub by it
+// too (accesslog.GitHubTransport), so the line and these counts agree on what a call to GitHub is.
+func Counted(ctx context.Context) bool {
+	skip, _ := ctx.Value(withoutCountKey{}).(bool)
+	return !skip
+}
+
 type appKey struct{}
 
 // WithApp marks ctx's calls to GitHub as calls the App's JWT signs, app being the App's id: a
@@ -405,10 +413,10 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 // recorder is told of the call after the lock is let go, so a slow recorder holds up no other
 // call's count.
 func (c *Counter) count(request *http.Request, status int, headers http.Header, took time.Duration) {
-	if skip, _ := request.Context().Value(withoutCountKey{}).(bool); skip {
+	ctx := request.Context()
+	if !Counted(ctx) {
 		return
 	}
-	ctx := request.Context()
 	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
 	var answer Bucket
 	if headers != nil {
