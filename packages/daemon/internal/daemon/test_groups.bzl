@@ -3040,9 +3040,9 @@ GROUPS = [
 ]
 
 # The plugin-pack tests (daemon_plugin_pack_test), which no group holds and the race legs skip
-# (daemon_test's -test.skip). They run the real Oh My Pi, and two of them
-# (TestTheRealPluginsOnTheRealOhMyPi, TestThePromptReferenceProbeOnTheRealOhMyPi) pack the plugins
-# in the checkout (testcheckout), which the sandbox the other parts run in mounts read-only.
+# (daemon_test's -test.skip). They run the declared Oh My Pi (the part's tools), and two of them
+# (TestTheAgentModelCheckOnTheRealOhMyPi, TestTheRealPluginsOnTheRealOhMyPi) read the plugin
+# releases //packages/pi-envoy:release and //packages/pi-legion:release pack.
 PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
