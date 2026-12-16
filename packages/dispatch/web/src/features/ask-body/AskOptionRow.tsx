@@ -74,11 +74,9 @@ function wordsComplete(box: HTMLElement): boolean {
  *  browser paints, and no frame shows the complete words in the box drawn without them. */
 function OptionTextBox({
   children,
-  identifier,
   onComplete,
 }: {
   children: ReactNode;
-  identifier: string;
   onComplete: () => void;
 }): ReactNode {
   const box = useRef<HTMLSpanElement>(null);
@@ -99,11 +97,7 @@ function OptionTextBox({
     return () => watch.disconnect();
   }, [onComplete]);
   return (
-    <span
-      className="min-w-0"
-      ref={box}
-      {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
-    >
+    <span className="min-w-0" ref={box} {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "" }}>
       {children}
     </span>
   );
@@ -160,7 +154,6 @@ function OptionText({
     <span className="min-w-0">{words}</span>
   ) : (
     <OptionTextBox
-      identifier={identifier}
       key={`${identifier}\0${option.label}\0${option.description ?? ""}\0${completed}`}
       onComplete={complete}
     >

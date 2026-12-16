@@ -403,7 +403,7 @@ export function ApprovalRequestReview({
             <span
               className="block"
               key={`${identifier}\0${approveWords}`}
-              {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+              {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "" }}
             >
               {approveWords}
             </span>

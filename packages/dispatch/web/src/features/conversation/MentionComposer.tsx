@@ -2424,7 +2424,7 @@ function ComposerControls({
       <span
         className="block"
         key={`${identifier}\0${title}`}
-        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "" }}
       >
         {title}
       </span>
