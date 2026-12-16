@@ -2,8 +2,11 @@
 // into a real DOM textarea with the checkout's own listener installed, along each path a browser
 // puts words into a box. The DOM is happy-dom, the Proof editor harness's own (resolved from
 // <root>/packages/proof-editor), with three stand-ins for what it lacks (`openTyping`). The
-// editor's side of each path is `Editor.put` (editor.ts).
-import type { CaseSpec, ItemPlaces, MdNode } from "./cases.ts";
+// editor's side of each path is `Editor.put` (editor.ts). The textarea's key is here too
+// (`textareaKey`): the helper's edit, and the same key through the checkout's key handler in that
+// box, with what the box's own code did besides its text (`BoxConduct`).
+import type { CaseSpec, ItemPlaces, Key, MdNode } from "./cases.ts";
+import type { Helper } from "./editor.ts";
 import { keptBoxAt } from "./named.ts";
 
 export type TypingTarget = "key-caret" | "new-item";
@@ -53,8 +56,9 @@ export const TYPING_PATHS = ["keys", "insert-text", "paste", "drop", "compositio
 export type TypingPath = (typeof TYPING_PATHS)[number];
 
 /** The box after words were typed along one path: its text and its caret, the selection's end
- *  (after a drop, which leaves the dropped words selected, the end of those words). */
-export interface PathTyped {
+ *  (after a drop, which leaves the dropped words selected, the end of those words), and what its
+ *  own code did besides (`BoxConduct`). */
+export interface PathTyped extends BoxConduct {
   readonly path: TypingPath;
   readonly text: string;
   readonly caret: number;
@@ -133,6 +137,136 @@ export function typedStage(
   return after !== text && editor.doc !== editor.before;
 }
 
+/** A native command the box issued through `document.execCommand`: the selection it replaced, as
+ *  that stood at the call, and the words it put there (none for `delete`). */
+export interface NativeCommand {
+  readonly command: "insertText" | "delete";
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+/** What the box's own code did besides its text during a key or along one path: each error it
+ *  raised, thrown out of a key handler or a helper, or caught by the window from a listener, and
+ *  each breach of one native edit per change (`nativeEditBreach`). happy-dom reports a listener's
+ *  error only as the window's `error` event and goes on, the browser's own input included, so the
+ *  text alone can hide it. Each list is absent where empty. */
+export interface BoxConduct {
+  readonly errors?: readonly string[];
+  readonly breaches?: readonly string[];
+  readonly commands?: readonly NativeCommand[];
+}
+
+/** Why one step of the box's own code, one call into its key handler or one event's listeners,
+ *  breaks one native edit per change, or undefined where it keeps it. The box's undo is the
+ *  browser's undo of one native command, so a step that changes the text `before` into `after`
+ *  issues exactly one (`commands`), whose replaced range and words give `after` from `before`; a
+ *  step that changes nothing issues none. */
+export function nativeEditBreach(before: string, after: string, commands: readonly NativeCommand[]): string | undefined {
+  if (commands.length === 0)
+    return after === before ? undefined : `changed the text with no native command: ${JSON.stringify(before)} to ${JSON.stringify(after)}`;
+  if (commands.length > 1) return `issued ${commands.length} native commands for one change: ${JSON.stringify(commands)}`;
+  const [command] = commands;
+  if (after === before) return `issued a native command where the text did not change: ${JSON.stringify(command)}`;
+  const made = before.slice(0, command.start) + command.text + before.slice(command.end);
+  return made === after
+    ? undefined
+    : `native ${command.command} over ${command.start}..${command.end} gives ${JSON.stringify(made)}, not the box's ${JSON.stringify(after)}`;
+}
+
+/** An error as a record keeps it: its name and message, and the first frame of its stack. */
+function errorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const frame = error.stack?.split("\n").find((line) => line.trimStart().startsWith("at "))?.trim();
+  return `${error.name}: ${error.message}${frame === undefined ? "" : ` (${frame})`}`;
+}
+
+function conductOf(errors: readonly string[], breaches: readonly string[], commands: readonly NativeCommand[]): BoxConduct {
+  return {
+    ...(errors.length > 0 ? { errors } : {}),
+    ...(breaches.length > 0 ? { breaches } : {}),
+    ...(commands.length > 0 ? { commands } : {}),
+  };
+}
+
+/** The textarea's key without the words typed after it (`textareaKey`). */
+export interface KeyPressed extends BoxConduct {
+  readonly range: readonly [number, number];
+  readonly taken: boolean;
+  /** The helper took the key with an edit that changes nothing: for Tab and Shift+Tab an empty
+   *  range and replacement, as `textareaListKey` reads one; for the newline key an edit that
+   *  leaves the text as it was. */
+  readonly noChange: boolean;
+  /** The text right after the key. */
+  readonly text: string;
+  /** For Enter and a caret Tab or Shift+Tab, the caret the key left, where the words are put in. */
+  readonly caretAfterKey: number | undefined;
+  /** The caret, or the ends of the selection, as the key left them: Enter's edit's caret, or the
+   *  one after the browser's newline; where the Tab edit maps them, or where they were where the
+   *  helper returns none. */
+  readonly selectionAfterKey: readonly [number, number];
+}
+
+/** The textarea's key on `text` at `from`, or over `from`..`to` for a selection, applying the
+ *  helper's edit as the probes do: Enter's edit, or the browser's own newline where the helper
+ *  returns none; Tab's and Shift+Tab's edit, or nothing. For Enter and a caret Tab or Shift+Tab,
+ *  the caret the key left, where words typed after it go in: Enter's edit's caret, or the one after
+ *  the browser's newline; the Tab edit's mapped caret, as `textareaListKey` puts the caret back, or
+ *  the same place where the helper returns nothing. A selection is not typed after, since typing
+ *  would replace it. The same key goes through the checkout's key handler in `typing`'s box
+ *  (`Typing.press`): what that box's code did besides its text is the key's, and so is a handler
+ *  that leaves another text than the edit. An edit that throws leaves the text and the selection
+ *  as they were, with its error, so that the case is still compared. */
+export function textareaKey(helper: Helper, typing: Typing, text: string, key: Key, from: number, to: number | undefined): KeyPressed {
+  const errors: string[] = [];
+  let planned: KeyPressed;
+  try {
+    planned = helperKey(helper, text, key, from, to);
+  } catch (error) {
+    errors.push(errorText(error));
+    const end = to ?? from;
+    planned = { caretAfterKey: undefined, noChange: false, range: [from, end], selectionAfterKey: [from, end], taken: false, text };
+  }
+  const pressed = typing.press(text, from, to ?? from, key);
+  if (pressed === undefined) return { ...planned, ...conductOf(errors, [], []) };
+  const breaches = [...(pressed.breaches ?? [])];
+  if (errors.length === 0 && pressed.errors === undefined && pressed.text !== planned.text)
+    breaches.push(`the key handler left ${JSON.stringify(pressed.text)}, not the edit's ${JSON.stringify(planned.text)}`);
+  return { ...planned, ...conductOf([...errors, ...(pressed.errors ?? [])], breaches, pressed.commands) };
+}
+
+function helperKey(helper: Helper, text: string, key: Key, from: number, to: number | undefined): KeyPressed {
+  if (key === "Enter") {
+    const edit = helper.listNewlineEdit(text, from);
+    const after =
+      edit === undefined
+        ? `${text.slice(0, from)}\n${text.slice(from)}`
+        : text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+    const caret = edit === undefined ? from + 1 : edit.caret;
+    return {
+      caretAfterKey: caret,
+      noChange: edit !== undefined && after === text,
+      range: [from, from],
+      selectionAfterKey: [caret, caret],
+      taken: edit !== undefined,
+      text: after,
+    };
+  }
+  const end = to ?? from;
+  const outdent = key === "Shift-Tab";
+  const edit = to === undefined ? helper.listTabEdit(text, from, outdent) : helper.listSelectionTabEdit(text, from, end, outdent);
+  const after = edit === undefined ? text : text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+  const selectionAfterKey = edit === undefined ? ([from, end] as const) : ([edit.map(from), edit.map(end)] as const);
+  return {
+    caretAfterKey: to === undefined ? selectionAfterKey[0] : undefined,
+    noChange: edit !== undefined && edit.start === edit.end && edit.replacement === "",
+    range: [from, end],
+    selectionAfterKey,
+    taken: edit !== undefined,
+    text: after,
+  };
+}
+
 /** Which of the checkout's listeners the box runs: `listenListTyping` where the checkout exports
  *  it; else `textareaListInput` as the `beforeinput` listener alone, as hosts installed it before;
  *  else none, the browser's plain typing. */
@@ -142,10 +276,22 @@ export type TypingListener = "listenListTyping" | "textareaListInput" | "none";
 export interface TypingHelper {
   listenListTyping?(field: HTMLTextAreaElement): () => void;
   textareaListInput?(event: InputEvent, field: HTMLTextAreaElement): boolean;
+  /** The host's Tab and Shift+Tab: its list edit for a Tab keydown, and whether it took the key. */
+  textareaListKey?(event: KeyboardEvent, field: HTMLTextAreaElement): boolean;
   /** The host's newline key: its list edit for an Enter keydown, and whether it took the key. */
   textareaListNewline?(event: KeyboardEvent, field: HTMLTextAreaElement, newlineKey: "Enter" | "Shift+Enter"): boolean;
   /** The newline key's edit, for a checkout with no `textareaListNewline`. */
   listNewlineEdit?(text: string, caret: number): { start: number; end: number; text: string; caret: number } | undefined;
+}
+
+/** A key pressed in the box through the checkout's key handler: the text and the selection it
+ *  left, whether the handler took the key, the native commands the box issued, and what its code
+ *  did besides (`BoxConduct`). */
+export interface KeyHandled extends BoxConduct {
+  readonly text: string;
+  readonly selection: readonly [number, number];
+  readonly taken: boolean;
+  readonly commands: readonly NativeCommand[];
 }
 
 export interface Typing {
@@ -153,6 +299,11 @@ export interface Typing {
   /** `text` with `words` typed at `caret` along each path (`TYPING_PATHS`), each from `text` and
    *  `caret` afresh. */
   type(text: string, caret: number, words: string): readonly PathTyped[];
+  /** `key` pressed on `text` with `from`..`to` selected, through the checkout's handler for it as
+   *  a host calls it on a keydown, with the checkout's listener installed: `textareaListKey` for
+   *  Tab and Shift+Tab, `textareaListNewline` for Enter, where a handler that does not take the
+   *  key leaves the browser's own line break. Undefined where the checkout has no such handler. */
+  press(text: string, from: number, to: number, key: Key): KeyHandled | undefined;
   close(): Promise<void>;
 }
 
@@ -178,6 +329,7 @@ interface DomWindow {
   readonly KeyboardEvent: new (type: string, init: Record<string, unknown>) => unknown;
   readonly DataTransfer: new () => { setData(format: string, data: string): void; getData(format: string): string };
   readonly happyDOM: { close(): Promise<void> };
+  addEventListener(type: "error", listener: (event: { readonly error?: unknown; readonly message?: string }) => void): void;
 }
 
 /** A box in a happy-dom window, with the checkout's listener (`TypingListener`). happy-dom lacks
@@ -194,7 +346,12 @@ interface DomWindow {
  *  The browser's own typing, where no listener cancels an input, is the text in the selection's
  *  place and the caret after it, set directly: happy-dom's `setRangeText(…, "end")` puts the caret
  *  at the end of the whole text. A drop is Chrome's: its cancelable `beforeinput`, then, unless a
- *  listener cancels it, the words dropped at the caret and left selected, then its `input`. */
+ *  listener cancels it, the words dropped at the caret and left selected, then its `input`.
+ *  Each step of the box's own code, one call into a key handler or one event fired at the box, is
+ *  checked once it returns against the native commands it issued (`nativeEditBreach`); an event a
+ *  step fires inside itself, as a command's own `input`, is that step's. The browser's own typing
+ *  is no step. A throw out of the box's code and each window `error` event during a key or a path
+ *  are that key's or that path's errors (`BoxConduct`). */
 export async function openTyping(happyDomPath: string, helper: TypingHelper): Promise<Typing> {
   const { Window } = (await import(happyDomPath)) as { Window: new () => DomWindow };
   const window = new Window();
@@ -212,6 +369,37 @@ export async function openTyping(happyDomPath: string, helper: TypingHelper): Pr
     field.value = value.slice(0, selectionStart) + words + value.slice(selectionEnd);
     field.setSelectionRange(selectionStart + words.length, selectionStart + words.length);
   };
+  // What the box's code does during the key or the path now running (`watch`).
+  let watched: { readonly commands: NativeCommand[]; readonly errors: string[]; readonly breaches: string[] } | undefined;
+  let stepping = false;
+  const step = <T>(run: () => T): T => {
+    const seen = watched;
+    if (stepping || seen === undefined) return run();
+    const before = field.value;
+    const issued = seen.commands.length;
+    stepping = true;
+    try {
+      return run();
+    } finally {
+      stepping = false;
+      const breach = nativeEditBreach(before, field.value, seen.commands.slice(issued));
+      if (breach !== undefined) seen.breaches.push(breach);
+    }
+  };
+  const dispatch = (event: unknown) => step(() => field.dispatchEvent(event));
+  window.addEventListener("error", (event) => watched?.errors.push(errorText(event.error ?? event.message)));
+  const watch = (run: () => void) => {
+    const seen = { breaches: [] as string[], commands: [] as NativeCommand[], errors: [] as string[] };
+    watched = seen;
+    try {
+      run();
+    } catch (error) {
+      seen.errors.push(errorText(error));
+    } finally {
+      watched = undefined;
+    }
+    return seen;
+  };
   const inputEvent = (type: string, init: { inputType: string; data: string | null; cancelable: boolean; isComposing?: boolean; dataTransfer?: unknown }) => {
     const event = new window.InputEvent(type, { bubbles: true, ...init, data: init.data ?? "" });
     if (init.data === null) event.data = null;
@@ -221,24 +409,19 @@ export async function openTyping(happyDomPath: string, helper: TypingHelper): Pr
    *  browser's own typing of `words` and `input`. */
   const input = (inputType: string, data: string | null, words: string, dataTransfer?: unknown) => {
     const before = inputEvent("beforeinput", { cancelable: true, data, dataTransfer, inputType });
-    if (!field.dispatchEvent(before)) return;
+    if (!dispatch(before)) return;
     place(words);
-    field.dispatchEvent(inputEvent("input", { cancelable: false, data, dataTransfer, inputType }));
+    dispatch(inputEvent("input", { cancelable: false, data, dataTransfer, inputType }));
   };
   Object.defineProperty(document, "execCommand", {
     configurable: true,
     value: (command: string, _showUi?: boolean, value?: string) => {
-      if (command === "insertText") {
-        const words = value ?? "";
-        place(words);
-        field.dispatchEvent(inputEvent("input", { cancelable: false, data: words, inputType: "insertText" }));
-        return true;
-      }
-      if (command === "delete") {
-        place("");
-        return true;
-      }
-      return false;
+      if (command !== "insertText" && command !== "delete") return false;
+      const words = command === "insertText" ? (value ?? "") : "";
+      watched?.commands.push({ command, end: field.selectionEnd, start: field.selectionStart, text: words });
+      place(words);
+      if (command === "insertText") field.dispatchEvent(inputEvent("input", { cancelable: false, data: words, inputType: "insertText" }));
+      return true;
     },
   });
   const listener: TypingListener =
@@ -271,7 +454,7 @@ export async function openTyping(happyDomPath: string, helper: TypingHelper): Pr
   const newline = () => {
     if (helper.textareaListNewline !== undefined) {
       const press = new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" });
-      if (helper.textareaListNewline(press as KeyboardEvent, box, "Enter")) return;
+      if (step(() => helper.textareaListNewline?.(press as KeyboardEvent, box, "Enter"))) return;
     } else {
       const { value, selectionStart, selectionEnd } = field;
       const edit = selectionStart === selectionEnd ? helper.listNewlineEdit?.(value, selectionStart) : undefined;
@@ -301,21 +484,21 @@ export async function openTyping(happyDomPath: string, helper: TypingHelper): Pr
       field.setSelectionRange(at, at);
       const dataTransfer = transfer(words);
       const init = { data: null, dataTransfer, inputType: "insertFromDrop" };
-      if (!field.dispatchEvent(inputEvent("beforeinput", { ...init, cancelable: true }))) return;
+      if (!dispatch(inputEvent("beforeinput", { ...init, cancelable: true }))) return;
       place(words);
       field.setSelectionRange(at, at + words.length);
-      field.dispatchEvent(inputEvent("input", { ...init, cancelable: false }));
+      dispatch(inputEvent("input", { ...init, cancelable: false }));
     },
     // The input method's composition: its start at the caret; the browser's updates, an input of
     // the composition (not cancelable) and the composed words at the caret with the caret after
     // them; then its end with the committed words.
     composition: (words) => {
-      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+      dispatch(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
       const update = { cancelable: false, data: words, inputType: "insertCompositionText", isComposing: true };
-      field.dispatchEvent(inputEvent("beforeinput", update));
+      dispatch(inputEvent("beforeinput", update));
       place(words);
-      field.dispatchEvent(inputEvent("input", update));
-      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: words }));
+      dispatch(inputEvent("input", update));
+      dispatch(new CompositionEvent("compositionend", { bubbles: true, data: words }));
     },
   };
   // The checkout's listener may read the window's globals, as a page's code does.
@@ -341,18 +524,50 @@ export async function openTyping(happyDomPath: string, helper: TypingHelper): Pr
   return {
     close: () => window.happyDOM.close(),
     listener,
+    press: (text, from, to, key) => {
+      if ((key === "Enter" ? helper.textareaListNewline : helper.textareaListKey) === undefined) return undefined;
+      return withGlobals(() => {
+        field.value = text;
+        field.setSelectionRange(from, to);
+        let taken = false;
+        const seen = watch(() => {
+          const uninstall = install();
+          try {
+            const event = new window.KeyboardEvent("keydown", {
+              bubbles: true,
+              cancelable: true,
+              key: key === "Enter" ? "Enter" : "Tab",
+              shiftKey: key === "Shift-Tab",
+            }) as KeyboardEvent;
+            taken = step(() => (key === "Enter" ? helper.textareaListNewline?.(event, box, "Enter") : helper.textareaListKey?.(event, box))) === true;
+            if (!taken && key === "Enter") input("insertLineBreak", null, "\n");
+          } finally {
+            uninstall();
+          }
+        });
+        return {
+          commands: seen.commands,
+          selection: [field.selectionStart, field.selectionEnd],
+          taken,
+          text: field.value,
+          ...conductOf(seen.errors, seen.breaches, seen.commands),
+        };
+      });
+    },
     type: (text, caret, words) =>
       withGlobals(() =>
         TYPING_PATHS.map((path) => {
           field.value = text;
           field.setSelectionRange(caret, caret);
-          const uninstall = install();
-          try {
-            paths[path](words);
-          } finally {
-            uninstall();
-          }
-          return { caret: field.selectionEnd, path, text: field.value };
+          const seen = watch(() => {
+            const uninstall = install();
+            try {
+              paths[path](words);
+            } finally {
+              uninstall();
+            }
+          });
+          return { caret: field.selectionEnd, path, text: field.value, ...conductOf(seen.errors, seen.breaches, seen.commands) };
         })
       ),
   };

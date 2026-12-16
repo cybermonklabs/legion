@@ -3,7 +3,8 @@
 // blocks differ as the first named difference here whose test it meets, else as an editor defect
 // where the editor's stored Markdown loses words or items the textarea keeps; any other such
 // comparison, and any comparison where only one box took the key, fails the gate. A key that
-// changes nothing under R2 or R7 is held to no editor result (`HELD_NO_OP`).
+// changes nothing under R2 or R7 is held where the editor's own command also left its document
+// unchanged, or, for a read-back refusal, where its witness holds (`HELD_NO_OP`, `judgedClass`).
 import {
   addressOf,
   asTasks,
@@ -32,8 +33,8 @@ import {
   withDocumentBoxes,
 } from "./items.ts";
 import { PLACEHOLDER } from "./cases.ts";
-import { type NoOpKind, widthOf } from "./noop.ts";
-import { shapesAt, type TypingPath } from "./typing.ts";
+import { type NoOpKind, READ_BACK_REASONS, type ReadBackRefusal, widthOf } from "./noop.ts";
+import { type BoxConduct, shapesAt, type TypingPath } from "./typing.ts";
 
 /** One comparison of the two boxes, as a named difference's test reads it. Items' words carry
  *  their marks (`serializeLeaves`), so items that read alike have the same marks. */
@@ -64,8 +65,8 @@ export interface Compared {
    *  of the stored Markdown's, the writer having lost what they hold. */
   readonly editorLeaves?: readonly (readonly Leaf[])[];
   /** A failed checked HTML-reading condition is not excused by a named difference. A key that
-   *  changes nothing under R2 or R7 (`noOp`) is held to no editor result, so this reading is not
-   *  read there. */
+   *  changes nothing under R2 or R7 (`noOp`) is judged by the editor's own document, not by this
+   *  reading (`judgedClass`), so it is not read there. */
   readonly htmlReading?: HtmlReading;
   /** Right after a Tab or Shift+Tab: the box changed neither text nor caret/selection, the model
    *  found no R2 no-op or read-back refusal, and the editor's document moved. */
@@ -1679,11 +1680,26 @@ function pastedWords(compared: Pick<Compared, "parse">, words: string): string {
 /** A box that changed its text or its caret or selection, or did not take the key, where R2's or
  *  R7's condition for a key that changes nothing holds on the text the key met (`Compared.noOp`). */
 export const NO_OP_CHANGED = "no-op-changed";
+/** A box that took the key and kept its text and caret or selection where R2's `first-item` or
+ *  `first-level` condition holds, while the editor's own command changed its document. */
+export const HELD_EDITOR_MOVED = "held-editor-moved";
+/** A box that took the key and kept its text and caret or selection where the model's
+ *  `read-back-refusal` holds, while the editor's own command changed its document and the
+ *  refusal's witness does not hold (`witnessHolds`). */
+export const HELD_UNWITNESSED = "held-unwitnessed";
+/** The box's own code threw during the key or an input: out of its key handler or a helper, or
+ *  in a listener, which the window reports (`BoxConduct.errors`). */
+export const BOX_THREW = "box-threw";
+/** The box changed its text otherwise than by exactly one native command that gives the change,
+ *  or issued one where its text did not change (`BoxConduct.breaches`, `nativeEditBreach`). */
+export const NATIVE_EDIT_BREACH = "native-edit-breach";
 /** The classes that fail the gate: `differs` (the items or blocks differ), `path-differs` (after
  *  typing, the textarea's paths disagree where the editor's agree: `pathsDiffering`),
  *  `taken-differs` (the items and blocks are the same, and one box took the key and the other did
- *  not), `no-op-changed` (`NO_OP_CHANGED`) and `render-error` (the writer refused the document). */
-export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGED, "render-error"];
+ *  not), `no-op-changed` (`NO_OP_CHANGED`), `held-editor-moved` and `held-unwitnessed` (a kept box
+ *  the editor's document does not hold to), `box-threw` and `native-edit-breach` (what the box's
+ *  own code did besides its text) and `render-error` (the writer refused the document). */
+export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGED, HELD_EDITOR_MOVED, HELD_UNWITNESSED, BOX_THREW, NATIVE_EDIT_BREACH, "render-error"];
 /** The editor's stored Markdown loses words or list items that the textarea keeps, where no named
  *  difference applies, right after the key or after typing: the textarea's items and blocks read
  *  as the editor's own document's (`editorItems`, `editorBlocks` of its document), and the stored
@@ -1692,12 +1708,47 @@ export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGE
  *  Counted apart; it does not fail the gate. */
 export const EDITOR_DEFECT = "editor-defect";
 /** A key that changes nothing under R2 or R7 (spec v65/v66): one of the three modelled kinds in
- *  `Compared.noOp`, with the box taking the key and keeping its text and caret/selection.
- *  Counted by kind and held to no editor result. A box refusal is not itself this condition. */
+ *  `Compared.noOp`, with the box taking the key and keeping its text and caret/selection, and the
+ *  editor's own command leaving its document unchanged, or for a read-back refusal its witness
+ *  holding (`judgedClass`). Counted by kind and reason. A box refusal is not itself this
+ *  condition. */
 export const HELD_NO_OP = "held-no-op";
 /** Every class: `same`, the named differences, `editor-defect`, `held-no-op`, then the failing
  *  classes. */
 export const CLASSES = ["same", ...NAMED.map((named) => named.id), EDITOR_DEFECT, HELD_NO_OP, ...FAILING];
+
+/** A read-back refusal's witness on the text the key met (`input`): the reason, unit and readings
+ *  `readBackRefusalAt` gives and the plain move `plainMoveAt` gives. */
+export type ReadBackWitness = ReadBackRefusal & { readonly input: string; readonly plainMove: string };
+
+/** Whether `witness` holds: it names a unit and one of the refusal's reasons, the plain move
+ *  changes the text, and the unit reads otherwise after it than the read-back needed. */
+export function witnessHolds(witness: ReadBackWitness | undefined): boolean {
+  return (
+    witness !== undefined &&
+    witness.unit !== "" &&
+    (READ_BACK_REASONS as readonly string[]).includes(witness.reason) &&
+    witness.plainMove !== witness.input &&
+    witness.expected !== witness.actual
+  );
+}
+
+/** A no-change condition (`Compared.noOp`) with the editor's side of its key: whether the
+ *  editor's own command changed its document, and for a read-back refusal its witness. */
+export type HeldKey = NonNullable<Compared["noOp"]> & { readonly editorChanged: boolean; readonly witness: ReadBackWitness | undefined };
+
+/** A comparison's class from `classify`'s (`classified`): `box-threw` where the box's own code
+ *  threw during the key or the input (`conduct`), else `native-edit-breach` where it broke one
+ *  native edit per change; else, where `classify` held the key (`held-no-op`), held only where the
+ *  editor's own command left its document unchanged, or for a read-back refusal where its witness
+ *  holds (`witnessHolds`), and else `held-editor-moved` or `held-unwitnessed`; else `classified`. */
+export function judgedClass(classified: string, conduct: BoxConduct | undefined, held: HeldKey | undefined): string {
+  if ((conduct?.errors?.length ?? 0) > 0) return BOX_THREW;
+  if ((conduct?.breaches?.length ?? 0) > 0) return NATIVE_EDIT_BREACH;
+  if (classified !== HELD_NO_OP || held === undefined || !held.editorChanged) return classified;
+  if (held.kind !== "read-back-refusal") return HELD_EDITOR_MOVED;
+  return witnessHolds(held.witness) ? HELD_NO_OP : HELD_UNWITNESSED;
+}
 
 /** A comparison as `classify` reads it: the editor's side comes apart, from its document. */
 type ClassifiedComparison = Omit<Compared, "editorItems" | "editorMarkdown" | "editorBlocks">;
@@ -1742,10 +1793,11 @@ export function htmlReadingOfBox(
   return raw;
 }
 
-/** A comparison's class. Right after a key where R2's or R7's condition for a key that changes
- *  nothing holds (`Compared.noOp`), `held-no-op` where the box took the key and kept its text and
- *  its caret or selection, else `no-op-changed`, the editor's result not compared, its checked
- *  HTML reading included. Else `differs` where that reading failed (`Compared.htmlReading`). Else
+/** A comparison's class on the box's side. Right after a key where R2's or R7's condition for a
+ *  key that changes nothing holds (`Compared.noOp`), `held-no-op` where the box took the key and
+ *  kept its text and its caret or selection, which `judgedClass` then holds to the editor's own
+ *  document, else `no-op-changed`, the editor's result not compared, its checked HTML reading
+ *  included. Else `differs` where that reading failed (`Compared.htmlReading`). Else
  *  `path-differs` where this path's textarea text differs from another path's where the editor
  *  results read alike (`Compared.typing`), whatever else holds. `render-error` where the writer
  *  refused the document. Where only one box took the key, `taken-differs` (items and blocks

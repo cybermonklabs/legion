@@ -1043,6 +1043,66 @@ export function thematicMarkerTexts(): TextSpec[] {
   }));
 }
 
+/** Pass-list seeds whose exact text no earlier group holds. Their ids name the list a person kept:
+ *  the tester's section-4 shapes, and the reviewer's fixture rows that section names. A source
+ *  caret not at a usual place is pressed as an exact caret, for the key the source names. */
+export function seedTexts(): TextSpec[] {
+  return [
+    { id: "seeds/tester/kept-task-box-line-numbered", kind: "numbered", shape: "seeds-tester", text: "9. [ ]\n   more\n   even", carets: [{ item: 0, offset: 0 }, { item: 0, offset: 7 }] },
+    { id: "seeds/tester/kept-task-box-line-quoted", kind: "task", shape: "seeds-tester", text: "> - [ ]\n>   more", carets: [{ item: 0, offset: 2 }, { item: 0, offset: 7 }] },
+    { id: "seeds/tester/two-markers", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n- - Bravo" },
+    { id: "seeds/tester/two-markers-kid", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n- - Bravo\n    - Kid" },
+    { id: "seeds/tester/two-markers-second", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n- - Bravo\n  - Second" },
+    { id: "seeds/tester/v197-fence-boundary", kind: "bullet", shape: "seeds-tester", text: "- ```\n- \n\n  - \n  ```\n- Charlie", carets: [{ item: 1, offset: 6 }, { item: 1, offset: 7 }, { item: 1, offset: 8 }] },
+    { id: "seeds/tester/v199-hard-break", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n  - Zed\\\n    \\\n    More\n\n    - Bravo\n\n    Para\n- Charlie\n", carets: [{ item: 1, offset: 23 }] },
+    { id: "seeds/tester/v202-empty-link", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n  - Zed\\\n    \\\n    []()\n  - More\n\n    - Bravo\n\n    Para\n- Charlie\n", carets: [{ item: 2, offset: 36 }] },
+    { id: "seeds/tester/v203-closing-fence-input", kind: "task", shape: "seeds-tester", text: "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n*\n* [x] ZedBravo\n", carets: [{ item: 3, offset: 55 }] },
+    { id: "seeds/tester/v203-closing-fence", kind: "task", shape: "seeds-tester", text: "* [ ] Zero\n  * [ ] Alpha\n  *\n  [x]   ```\n    x\n    ```\n  ```\n\n\n\n* [x] ZedBravo\n" },
+    { id: "seeds/tester/v204-fence-reduced", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n  ```\n-\n- Bravo\n\n# Protected\n\noutside\n", carets: [{ item: 1, offset: 14 }] },
+    { id: "seeds/tester/v204-fence-tilde", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n    ~~~~~lang\n    body\n-\n- Bravo\n", carets: [{ item: 1, offset: 31 }] },
+    { id: "seeds/tester/v204-fence-closed", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n  ```\n  ```\n-\n- Bravo\n", carets: [{ item: 1, offset: 20 }] },
+    { id: "seeds/tester/v212-witness", kind: "numbered", shape: "seeds-tester", text: "1. A\n   1. \n      1. \n      2. C\n         1. D", carets: [{ item: 0, offset: 33 }] },
+    { id: "seeds/tester/v217-div-split", kind: "bullet", shape: "seeds-tester", text: "- a<div> y", carets: [{ item: 0, offset: 3 }] },
+    {
+      id: "seeds/tester/v33-o4-inner-holds-nothing", kind: "bullet", shape: "seeds-tester", text: "- Alpha\n  - - \n    - Bravo",
+      carets: [8, 9, 10, 11, 12, 13, 14].map((offset) => ({ item: 1, keys: ["Enter", "Tab", "Shift-Tab"] as const, offset })),
+    },
+    { id: "seeds/tester/v35-box-words", kind: "task", shape: "seeds-tester", text: "- [x]\n  words", carets: [{ item: 0, offset: 0 }] },
+    { id: "seeds/tester/v37-line12-lazy-quote", kind: "mixed", shape: "seeds-tester", text: ">   1.\n> a\n  > - a\n    - -\n>   -" },
+    { id: "seeds/tester/v37-line12-quoted-cascade", kind: "bullet", shape: "seeds-tester", text: ">* a\n\t- 1.\n>     + a\n>         +" },
+    { id: "seeds/tester/v37-line27-held-code", kind: "bullet", shape: "seeds-tester", text: "- a\n  -\n\n      code\n  - > - \n    > - b", carets: [{ item: 2, offset: 35 }] },
+    { id: "seeds/tester/v37-line27-control", kind: "mixed", shape: "seeds-tester", text: "- A\n  1.\n  2. C\n\n  3. |", carets: [{ item: 1, offset: 23 }] },
+    { id: "seeds/tester/f3-outside-capture", kind: "bullet", shape: "seeds-tester", text: "-   a\n\n    - x\n\n  b", carets: [{ item: 0, offset: 5 }] },
+    { id: "seeds/tester/f3-lazy-outside", kind: "bullet", shape: "seeds-tester", text: "-   a\n\n    - x\n  b", carets: [{ item: 0, offset: 5 }] },
+    { id: "seeds/tester/f4-continuation-end", kind: "bullet", shape: "seeds-tester", text: "- a\n  b\n  c" },
+    { id: "seeds/tester/v37-line37-task-run", kind: "task", shape: "seeds-tester", text: "- Parent\n- First\n  - - [ ] \n  - Tail", carets: [{ item: 3, offset: 23 }] },
+    { id: "seeds/tester/v37-line37-chains", kind: "bullet", shape: "seeds-tester", text: "- a\n  - - \n  b\n  - - \n  b\n  - - \n  b" },
+    {
+      id: "seeds/tester/v37-line37-v1", kind: "mixed", shape: "seeds-tester",
+      text: "- a\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x", carets: [{ item: 2, offset: 11 }],
+    },
+    { id: "seeds/tester/v37-line37-chains-numbered", kind: "mixed", shape: "seeds-tester", text: "- a\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1." },
+    { id: "seeds/tester/v37-line54-numbered", kind: "mixed", shape: "seeds-tester", text: "9. a\n\n   - " },
+    { id: "seeds/tester/v37-line54-own-line", kind: "task", shape: "seeds-tester", text: "* a\n*  b\n\n\n     - \n         - [ ] t\n      <div>\n- [ ] t", carets: [{ item: 1, offset: 8 }] },
+    { id: "seeds/tester/v40-split-code", kind: "bullet", shape: "seeds-tester", text: "- a b\n\n      code", carets: [{ item: 0, offset: 3 }] },
+    { id: "seeds/tester/v40-p-lift-para", kind: "bullet", shape: "seeds-tester", text: "- P\n  - B\n  -\npara", carets: [{ item: 2, offset: 13 }] },
+    { id: "seeds/reviewer/t-new-task-tab", kind: "task", shape: "seeds-reviewer", text: "- [ ]\tb", carets: [{ item: 0, keys: ["Enter"], offset: 7 }] },
+    { id: "seeds/reviewer/t-new-task-tab-checked", kind: "task", shape: "seeds-reviewer", text: "- [x]\tb\n- c", carets: [{ item: 0, keys: ["Enter"], offset: 7 }] },
+    { id: "seeds/reviewer/h-quote-tab-pre", kind: "bullet", shape: "seeds-reviewer", text: "- z\n  - a\n    >\t<pre>\n    >\tx\n    >\t</pre>", carets: [{ item: 1, keys: ["Shift-Tab"], offset: 8 }] },
+    { id: "seeds/reviewer/h-quote-tab-div", kind: "bullet", shape: "seeds-reviewer", text: "- z\n  - a\n    >\t<div>\n    >\tx\n    >\t</div>", carets: [{ item: 1, keys: ["Shift-Tab"], offset: 8 }] },
+    { id: "seeds/reviewer/h-quote-tab-blank", kind: "bullet", shape: "seeds-reviewer", text: "- z\n  - a\n\n    >\t<pre>\n    >\tx\n    >\t</pre>", carets: [{ item: 1, keys: ["Shift-Tab"], offset: 8 }] },
+    { id: "seeds/reviewer/h-quote-tab-words", kind: "bullet", shape: "seeds-reviewer", text: "- z\n  - a\n    >\tb\n    >\n    >\t<pre>\n    >\tx\n    >\t</pre>", carets: [{ item: 1, keys: ["Shift-Tab"], offset: 8 }] },
+    { id: "seeds/reviewer/h-quote-tab-empty", kind: "bullet", shape: "seeds-reviewer", text: "- z\n  - a\n\n    >\t\n    >\t<pre>\n    >\tx\n    >\t</pre>", carets: [{ item: 1, keys: ["Shift-Tab"], offset: 8 }] },
+    { id: "seeds/reviewer/h-quote-tab-tab-control", kind: "bullet", shape: "seeds-reviewer", text: "- z\n- a\n  >\t<pre>\n  >\tx\n  >\t</pre>", carets: [{ item: 1, keys: ["Tab"], offset: 6 }] },
+    { id: "seeds/reviewer/t-task-start", kind: "task", shape: "seeds-reviewer", text: "- [x]\ta", carets: [{ item: 0, keys: ["Enter"], offset: 6 }] },
+    { id: "seeds/reviewer/t-task-start-spaces", kind: "task", shape: "seeds-reviewer", text: "- [ ]   a b", carets: [{ item: 0, keys: ["Enter"], offset: 8 }] },
+    { id: "seeds/reviewer/t-task-start-numbered", kind: "numbered", shape: "seeds-reviewer", text: "1. [x]\ta", carets: [{ item: 0, keys: ["Enter"], offset: 7 }] },
+    { id: "seeds/reviewer/t-task-start-quote", kind: "task", shape: "seeds-reviewer", text: "> - [x]\ta", carets: [{ item: 0, keys: ["Enter"], offset: 8 }] },
+    { id: "seeds/reviewer/t-task-start-space", kind: "task", shape: "seeds-reviewer", text: "- [x] a", carets: [{ item: 0, keys: ["Enter"], offset: 6 }] },
+    { id: "seeds/reviewer/t-lift-tab", kind: "task", shape: "seeds-reviewer", text: "- a\n  - [x] b\n  - [x]\t", carets: [{ item: 2, keys: ["Enter"], offset: 22 }] },
+  ];
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -1652,7 +1712,7 @@ export function generateTexts(): TextSpec[] {
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
-  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts());
+  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts());
   return texts;
 }
 
@@ -2136,8 +2196,9 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const newlineIntent = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/newline-intent/"));
   const thematicMarker = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/thematic-marker/"));
   const recursiveThematicMarker = plans.findIndex(({ spec }) => spec.id === "bullet/dimensions/thematic-marker/dash-recursive");
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, plans.length];
+  const seeds = plans.findIndex(({ spec }) => spec.id.startsWith("seeds/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {

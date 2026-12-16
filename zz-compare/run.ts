@@ -78,13 +78,13 @@ import {
   type EditorItem,
   editorItems,
   editorPlaceOf,
-  type Helper,
   loadEditor,
   type MarksEditor,
   type PmView,
 } from "./editor.ts";
 import {
   againstOwnDocument,
+  BOX_THREW,
   CLASSES,
   type Compared,
   blankBeforeMarkerOnlyLines,
@@ -93,17 +93,25 @@ import {
   classify,
   EDITOR_DEFECT,
   FAILING,
+  HELD_EDITOR_MOVED,
   HELD_NO_OP,
+  HELD_UNWITNESSED,
   htmlReadingOfBox,
+  judgedClass,
   NAMED,
+  NATIVE_EDIT_BREACH,
   NO_OP_CHANGED,
   pathsDiffering,
+  type ReadBackWitness,
 } from "./named.ts";
 import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
 import {
+  type BoxConduct,
   holdsShapesAndPaths,
+  type KeyPressed,
   openTyping,
   shapesAt,
+  textareaKey,
   TYPING_PATHS,
   type TypingListener,
   type TypingPath,
@@ -275,21 +283,8 @@ function htmlFirstOf(items: readonly EditorItem[]): number[] {
   return items.flatMap((each, index) => (each.htmlOnly ? [index] : []));
 }
 
-interface TextareaPress {
-  readonly range: readonly [number, number];
-  readonly taken: boolean;
-  /** The helper took the key with an edit that changes nothing: for Tab and Shift+Tab an empty
-   *  range and replacement, as `textareaListKey` reads one; for the newline key an edit that
-   *  leaves the text as it was. */
-  readonly noChange: boolean;
-  /** The text right after the key. */
-  readonly text: string;
-  /** For Enter and a caret Tab or Shift+Tab, the caret the key left, where the words are put in. */
-  readonly caretAfterKey: number | undefined;
-  /** The caret, or the ends of the selection, as the key left them: Enter's edit's caret, or the
-   *  one after the browser's newline; where the Tab edit maps them, or where they were where the
-   *  helper returns none. */
-  readonly selectionAfterKey: readonly [number, number];
+/** The textarea's key (`KeyPressed`) and the words typed after it. */
+interface TextareaPress extends KeyPressed {
   /** For Enter and a caret Tab or Shift+Tab whose key changed both the textarea's text and the
    *  editor's document (`typedStage`), `text` with the word shapes of that caret (`shapesAt`) put
    *  in there along each path (`TYPING_PATHS`), each from `text` and the caret afresh; undefined
@@ -298,52 +293,6 @@ interface TextareaPress {
   /** For Enter on a kept-box line, `Zed` typed at the end of the new item above the kept caret
    *  along each path (`newItemAbove`), a second typed stage; undefined for any other case. */
   readonly newItem?: { readonly caret: number; readonly typed: readonly TypedWords[] };
-}
-
-/** The textarea's key without the words typed after it. */
-type TextareaKey = Omit<TextareaPress, "typed">;
-
-/** The textarea's key, applying the helper's edit as the probes do: Enter's edit, or the browser's
- *  own newline where the helper returns none; Tab's and Shift+Tab's edit, or nothing. For Enter
- *  and a caret Tab or Shift+Tab, the caret the key left, where words typed after it go in: Enter's
- *  edit's caret, or the one after the browser's newline; the Tab edit's mapped caret, as
- *  `textareaListKey` puts the caret back, or the same place where the helper returns nothing. A
- *  selection is not typed after, since typing would replace it. */
-function textareaKey(helper: Helper, text: string, items: readonly ItemPlaces[], spec: CaseSpec): TextareaKey {
-  const from = offsetOf(items, spec.from);
-  if (spec.key === "Enter") {
-    const edit = helper.listNewlineEdit(text, from);
-    const after =
-      edit === undefined
-        ? `${text.slice(0, from)}\n${text.slice(from)}`
-        : text.slice(0, edit.start) + edit.text + text.slice(edit.end);
-    const caret = edit === undefined ? from + 1 : edit.caret;
-    return {
-      caretAfterKey: caret,
-      noChange: edit !== undefined && after === text,
-      range: [from, from],
-      selectionAfterKey: [caret, caret],
-      taken: edit !== undefined,
-      text: after,
-    };
-  }
-  const to = spec.to === undefined ? from : offsetOf(items, spec.to);
-  const outdent = spec.key === "Shift-Tab";
-  const edit =
-    spec.to === undefined
-      ? helper.listTabEdit(text, from, outdent)
-      : helper.listSelectionTabEdit(text, from, to, outdent);
-  const after =
-    edit === undefined ? text : text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
-  const selectionAfterKey = edit === undefined ? ([from, to] as const) : ([edit.map(from), edit.map(to)] as const);
-  return {
-    caretAfterKey: spec.to === undefined ? selectionAfterKey[0] : undefined,
-    noChange: edit !== undefined && edit.start === edit.end && edit.replacement === "",
-    range: [from, to],
-    selectionAfterKey,
-    taken: edit !== undefined,
-    text: after,
-  };
 }
 
 interface ValidationRecord {
@@ -681,7 +630,7 @@ async function collect(args: Args) {
     if (baseline?.current.baseline !== "ok") continue;
     for (const each of cases) {
       if (each.id % shards !== shard - 1) continue;
-      const key = textareaKey(helper, spec.text, items, each);
+      const key = textareaKey(helper, typing, spec.text, each.key, offsetOf(items, each.from), each.to === undefined ? undefined : offsetOf(items, each.to));
       const caret = key.caretAfterKey;
       const above = newItemAbove(spec.text, items, each, key, readers.parse);
       // The word shapes go in only where the key changed both the textarea's text and the
@@ -901,6 +850,9 @@ interface Comparison {
   readonly ownership?: readonly string[];
   /** For a failing comparison, whose it is under plan v248 (`Split`). */
   readonly split?: Split;
+  /** Where the box's own code threw or broke one native edit per change at this stage, what it
+   *  did (`BoxConduct`): the key's right after the key, the path's after typing. */
+  readonly box?: BoxConduct;
 }
 
 /** A case: its comparison right after the key (for Enter, at the key), and for Enter and a caret
@@ -1286,8 +1238,12 @@ async function compare(args: Args) {
       readonly personCaret?: Compared["personCaret"];
       readonly typing?: Compared["typing"];
       /** Right after the key: R2's or R7's condition for a key that changes nothing, where it
-       *  holds (`Compared.noOp`). */
+       *  holds (`Compared.noOp`), and for a read-back refusal its witness on the text the key met. */
       readonly noOp?: Compared["noOp"];
+      readonly witness?: ReadBackWitness;
+      /** What the box's own code did besides its text: during the key right after it, along this
+       *  path after typing. */
+      readonly conduct: BoxConduct;
       readonly refusedMove?: boolean;
       /** Right after a Tab: R2's sink column into a box-only empty item (`Compared.boxEmptySink`). */
       readonly boxEmptySink?: Compared["boxEmptySink"];
@@ -1317,7 +1273,10 @@ async function compare(args: Args) {
             editorMarkdown: editorAtKey.rendering.markdown,
             textareaText: record.textarea.text,
           };
-    const { pathDiffersAsParsed, typing, ...rest } = stage;
+    const { conduct, pathDiffersAsParsed, typing, witness, ...rest } = stage;
+    // A key the box held is held to the editor's own command (`judgedClass`).
+    const heldBy = (editor: EditorPress) =>
+      stage.noOp === undefined ? undefined : { ...stage.noOp, editorChanged: editor.doc !== editor.before, witness };
     // The comparison with `markdown` as the stored Markdown: the editor's checked HTML reading of
     // its document against the textarea, the document so read, and the ordinary classifier's class.
     const readAt = (markdown: string | undefined) => {
@@ -1346,7 +1305,7 @@ async function compare(args: Args) {
         shape: record.shape,
         textareaText,
       };
-      const classifiedOf = (editor: Parameters<typeof classify>[1], htmlReading = document.reading) => classify(
+      const classifiedOf = (editor: Parameters<typeof classify>[1], htmlReading = document.reading) => judgedClass(classify(
         {
           ...compared,
           htmlReading,
@@ -1360,7 +1319,7 @@ async function compare(args: Args) {
         editor,
         record.textarea.taken,
         record.editor.taken
-      );
+      ), conduct, heldBy(record.editor));
       const classified = classifiedOf({ blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: storedMarkdown });
       return { blocks, classified, classifiedOf, compared, docBlocks, docItems, document, items, storedMarkdown, typedBeforeHtml };
     };
@@ -1426,7 +1385,7 @@ async function compare(args: Args) {
     const beforeDocument = { blocks: asParsedTyped.blocks, items: normalize(asParsedTyped.items) };
     const classAsParsed = asParsedFailed.has(record.textId)
       ? "baseline-differs"
-      : classify(
+      : judgedClass(classify(
           {
             ...compared,
             htmlReading: asParsedDocument.reading,
@@ -1447,7 +1406,7 @@ async function compare(args: Args) {
             : { blocks: null, document: beforeDocument, items: null, markdown: undefined },
           record.textarea.taken,
           (record.editorAsParsed ?? record.editor).taken
-        );
+        ), conduct, heldBy(record.editorAsParsed ?? record.editor));
     const kept = current !== "same" || classAsParsed !== "same";
     const markdown = storedMarkdown;
     const carriedPaths: (readonly [carrier: string, writerPath: string])[] =
@@ -1532,6 +1491,7 @@ async function compare(args: Args) {
       personCaret: stage.personCaret,
       textarea: { text: textareaText, ...(kept ? { blocks: textareaBlocks, items: textareaItems } : {}) },
       ...(split === undefined ? {} : { split }),
+      ...(conduct.errors === undefined && conduct.breaches === undefined ? {} : { box: { breaches: conduct.breaches, errors: conduct.errors } }),
     };
   };
   /** A case's comparisons after typing: each word shape along each path, the textarea's text that
@@ -1565,7 +1525,7 @@ async function compare(args: Args) {
         reading.gfmItems,
         reading.plainBlocks
       );
-      return joined.map(({ asParsedAt, at, caret: pathCaret, path, text }) => {
+      return joined.map(({ asParsedAt, at, breaches, caret: pathCaret, errors, path, text }) => {
         // The typed `Zed` in this path's text, which every word shape holds once, at or after the
         // caret the words went in at: a text's own words can hold `Zed` before it.
         const zed = text.indexOf("Zed", caret) === -1 ? text.indexOf("Zed") : text.indexOf("Zed", caret);
@@ -1575,6 +1535,7 @@ async function compare(args: Args) {
           {
             afterTyping: true,
             beforeTyping,
+            conduct: { breaches, errors },
             movedEmptyMarkers,
             pathDiffersAsParsed: differingAsParsed.has(path),
             personCaret,
@@ -1610,6 +1571,9 @@ async function compare(args: Args) {
           });
     const readBack =
       plan === undefined || kind !== "read-back-refusal" ? undefined : readBackRefusalAt(record.text, readers.parse, plan.items, plan.spec);
+    const witness = readBack === undefined || plan === undefined
+      ? undefined
+      : { ...readBack, input: record.text, plainMove: plainMoveAt(record.text, readers.parse, plan.items, plan.spec) };
     // Held: the box took the key and left its text and its caret or selection as they were.
     const [start, end] = record.textarea.selectionAfterKey;
     const kept =
@@ -1631,7 +1595,9 @@ async function compare(args: Args) {
         {
           afterTyping: false,
           beforeTyping: undefined,
+          conduct: record.textarea,
           noOp: kind === undefined ? undefined : { kept, kind },
+          witness,
           refusedMove: kind === undefined && record.key !== "Enter" && kept && record.editor.doc !== record.editor.before,
           boxEmptySink: plan === undefined ? undefined : boxEmptySinkColumns(record.text, readers.parse, plan.items, plan.spec),
           newItemLine,
@@ -1654,12 +1620,7 @@ async function compare(args: Args) {
       noOp: kind === undefined ? undefined : {
         editorChanged: record.editor.doc !== record.editor.before,
         kind,
-        readBack: readBack === undefined || plan === undefined ? undefined : {
-          ...readBack,
-          input: record.text,
-          spec: plan.spec,
-          plainMove: plainMoveAt(record.text, readers.parse, plan.items, plan.spec),
-        },
+        readBack: witness === undefined || plan === undefined ? undefined : { ...witness, spec: plan.spec },
       },
       place: record.place,
       r7Edge: record.r7Edge,
@@ -1850,8 +1811,10 @@ async function compare(args: Args) {
   say(
     `${EDITOR_DEFECT} (counted apart, does not fail the gate): ${lost.length} (${lost.length - lostTyped} right after the key, ${lostTyped} after typing) comparisons where the editor's stored Markdown loses words or items the textarea keeps: the textarea reads as the editor's own document and the stored Markdown otherwise, or the textarea holds the typed \`Zed\` and the stored Markdown none`
   );
-  // The modelled no-change keys: held where the box kept text and caret, failing where it changed
-  // them. A box refusal where the model says act is compared with the editor instead.
+  // The modelled no-change keys: held where the box kept text and caret and the editor's own
+  // command left its document unchanged, or a read-back refusal's witness holds; failing where the
+  // box changed them, or where the editor moved without that witness. A box refusal where the
+  // model says act is compared with the editor instead.
   const byKind = (list: readonly Result[]) =>
     NO_OP_KINDS.map((kind) => `${list.filter((result) => result.noOp?.kind === kind).length} ${kind}`).join(", ");
   const byReason = (list: readonly Result[]) =>
@@ -1861,12 +1824,24 @@ async function compare(args: Args) {
   const held = results.filter((result) => result.afterKey.class === HELD_NO_OP);
   const heldMoved = held.filter((result) => result.noOp?.editorChanged === true);
   say(
-    `${HELD_NO_OP} (counted apart, does not fail the gate): ${held.length} cases right after the key (${byKind(held)}; read-back: ${byReason(held)}), where the model's no-change condition holds on the text the key met and the box took the key and kept its text and caret, nothing typed after; ${heldMoved.length} of them where the editor's document changed:`
+    `${HELD_NO_OP} (counted apart, does not fail the gate): ${held.length} cases right after the key (${byKind(held)}; read-back: ${byReason(held)}), where the model's no-change condition holds on the text the key met, the box took the key and kept its text and caret, nothing typed after, and the editor's own command left its document unchanged or the read-back refusal's witness holds; ${heldMoved.length} of them where the editor's document changed:`
   );
   for (const result of heldMoved)
     say(
       `  [${result.textId}] ${result.key} ${result.scope} at ${result.place} (${result.noOp?.kind}${result.noOp?.readBack === undefined ? "" : ` ${result.noOp.readBack.reason} ${result.noOp.readBack.unit}`}): text ${JSON.stringify(result.text)}, editor ${JSON.stringify(result.afterKey.editor.markdown ?? result.afterKey.editor.error)}`
     );
+  const heldEditorMoved = results.filter((result) => result.afterKey.class === HELD_EDITOR_MOVED);
+  const heldUnwitnessed = results.filter((result) => result.afterKey.class === HELD_UNWITNESSED);
+  for (const [verdict, list, where] of [
+    [HELD_EDITOR_MOVED, heldEditorMoved, "the first-item or first-level condition holds and the box kept its text and caret, but the editor's own command changed its document"],
+    [HELD_UNWITNESSED, heldUnwitnessed, "the read-back refusal holds and the box kept its text and caret, but the editor's own command changed its document and the refusal's witness does not hold"],
+  ] as const) {
+    say(`${verdict} (fails the gate): ${list.length} cases right after the key (${byKind(list)}; read-back: ${byReason(list)}), where ${where}:`);
+    for (const result of list.slice(0, args.list))
+      say(
+        `  [${result.textId}] ${result.key} ${result.scope} at ${result.place} (${result.noOp?.kind}${result.noOp?.readBack === undefined ? "" : ` ${result.noOp.readBack.reason} ${result.noOp.readBack.unit}`}): text ${JSON.stringify(result.text)}, editor ${JSON.stringify(result.afterKey.editor.markdown ?? result.afterKey.editor.error)}`
+      );
+  }
   const broken = results.filter((result) => result.afterKey.class === NO_OP_CHANGED);
   say(`${NO_OP_CHANGED} (fails the gate): ${broken.length} cases right after the key (${byKind(broken)}; read-back: ${byReason(broken)}), where that condition holds and the box changed its text or caret, or did not take the key`);
   const unjustified = results.filter((result) => result.noOp === undefined && result.boxKept);
@@ -1876,6 +1851,21 @@ async function compare(args: Args) {
   );
   for (const result of unjustifiedPassing)
     say(`  [${result.textId}] ${result.key} ${result.scope} at ${result.place}: ${result.afterKey.class}`);
+  for (const [verdict, where, what] of [
+    [BOX_THREW, "the box's own code threw during the key or the input", "errors"],
+    [NATIVE_EDIT_BREACH, "the box changed its text otherwise than by exactly one native command that gives the change, or issued one where its text did not change", "breaches"],
+  ] as const) {
+    const views = all.filter((view) => view.comparison.class === verdict);
+    const typed = views.filter((view) => view.comparison.typing !== undefined).length;
+    say(`${verdict} (fails the gate): ${views.length} comparisons (${views.length - typed} right after the key, ${typed} after typing) in ${casesOf(views)} cases, where ${where}:`);
+    for (const { comparison, result } of views.slice(0, args.list)) {
+      const { typing } = comparison;
+      const typedHere = typing === undefined
+        ? ""
+        : `, typed ${JSON.stringify(typing.words)} by ${typing.path} ${typing.target === "new-item" ? "at the new item above" : `at ${result.textarea.caretAfterKey}`}`;
+      say(`  [${result.textId}] ${result.key} ${result.scope} at ${result.place} (${result.textarea.range.join("..")})${typedHere}: text ${JSON.stringify(result.text)}, textarea ${JSON.stringify(comparison.textarea.text)}: ${(comparison.box?.[what] ?? []).join("; ")}`);
+    }
+  }
   say();
   // The typing: which listener of the checkout's the textarea ran, then the classes of the typed
   // comparisons per word shape and path, per word shape, and per path, counted in one pass.
@@ -2025,6 +2015,8 @@ async function compare(args: Args) {
           ]
         : []),
       `  as parsed       ${comparison.classAsParsed}${typing === undefined ? "" : `; right after the key: ${atKey.class}`}`,
+      ...(comparison.box?.errors ?? []).map((error) => `  box error       ${error}`),
+      ...(comparison.box?.breaches ?? []).map((breach) => `  native edit     ${breach}`),
     ];
   };
   const listedHere = (entry: Entry) =>
@@ -2077,7 +2069,7 @@ async function compare(args: Args) {
   say(covered.line);
   const modelled = results.filter((result) => result.noOp !== undefined);
   say(
-    `NO-OP: ${modelled.length} cases where the model says the key changes nothing (${byKind(modelled)}; read-back: ${byReason(modelled)}); ${held.length} ${HELD_NO_OP}, ${broken.length} ${NO_OP_CHANGED}; ${unjustified.length} box refusals where the model says act, ${unjustifiedPassing.length} of them not failing`
+    `NO-OP: ${modelled.length} cases where the model says the key changes nothing (${byKind(modelled)}; read-back: ${byReason(modelled)}); ${held.length} ${HELD_NO_OP}, ${heldEditorMoved.length} ${HELD_EDITOR_MOVED}, ${heldUnwitnessed.length} ${HELD_UNWITNESSED}, ${broken.length} ${NO_OP_CHANGED}; ${unjustified.length} box refusals where the model says act, ${unjustifiedPassing.length} of them not failing`
   );
   let gate: string;
   let status: number;

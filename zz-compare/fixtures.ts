@@ -60,7 +60,10 @@ import {
   classify,
   type Compared,
   FAILING,
+  HELD_EDITOR_MOVED,
   HELD_NO_OP,
+  HELD_UNWITNESSED,
+  judgedClass,
   htmlReadingOfBox,
   markerLinesUnderWords,
   NAMED,
@@ -106,38 +109,6 @@ import {
   WORD_SHAPES,
 } from "./typing.ts";
 
-const root = process.argv[2];
-if (root === undefined) throw new Error("usage: bun fixtures.ts <root>");
-const tests = `${root}/packages/dispatch/web/src/__tests__`;
-const parser = Bun.resolveSync("mdast-util-from-markdown", tests);
-const { fromMarkdown } = await import(parser);
-const { gfm } = await import(Bun.resolveSync("micromark-extension-gfm", tests));
-const { gfmFromMarkdown } = await import(Bun.resolveSync("mdast-util-gfm", tests));
-// The parser's own dependency, as run.ts resolves it: a checkout need not declare it itself.
-const { decodeNamedCharacterReference } = await import(
-  Bun.resolveSync("decode-named-character-reference", dirname(parser))
-);
-const isReference = (name: string) => decodeNamedCharacterReference(name) !== false;
-const parse = (text: string): MdNode => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
-const read = (text: string) => asTasks(listItems(text, parse(text)));
-const readBlocks = (text: string) => blocksAsTasks(listBlocks(text, parse(text)));
-/** The reader `checkedHtmlBlocks` reads stored Markdown again with, as `stored` was read. */
-const readStored = (markdown: string) => ({ blocks: readBlocks(markdown), items: read(markdown) });
-const leaves = (text: string): Leaf[][] => {
-  const tree = parse(text);
-  const definitions = definitionsOf(tree);
-  const out: Leaf[][] = [];
-  const visit = (node: MdNode) => {
-    if (node.type === "listItem") {
-      const first = node.children?.[0];
-      out.push(first?.type === "paragraph" ? markdownLeaves(text, first.children ?? [], definitions) : []);
-    }
-    for (const child of node.children ?? []) visit(child);
-  };
-  visit(tree);
-  return out;
-};
-
 interface Fixture {
   readonly key?: Compared["key"];
   readonly scope?: Compared["scope"];
@@ -176,6 +147,37 @@ interface Fixture {
   /** Both boxes read through the joined-link reading, as run.ts reads a link-split text. */
   readonly linkSplit?: boolean;
 }
+export async function fixtureHelpers(root: string) {
+const tests = `${root}/packages/dispatch/web/src/__tests__`;
+const parser = Bun.resolveSync("mdast-util-from-markdown", tests);
+const { fromMarkdown } = await import(parser);
+const { gfm } = await import(Bun.resolveSync("micromark-extension-gfm", tests));
+const { gfmFromMarkdown } = await import(Bun.resolveSync("mdast-util-gfm", tests));
+// The parser's own dependency, as run.ts resolves it: a checkout need not declare it itself.
+const { decodeNamedCharacterReference } = await import(
+  Bun.resolveSync("decode-named-character-reference", dirname(parser))
+);
+const isReference = (name: string) => decodeNamedCharacterReference(name) !== false;
+const parse = (text: string): MdNode => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+const read = (text: string) => asTasks(listItems(text, parse(text)));
+const readBlocks = (text: string) => blocksAsTasks(listBlocks(text, parse(text)));
+/** The reader `checkedHtmlBlocks` reads stored Markdown again with, as `stored` was read. */
+const readStored = (markdown: string) => ({ blocks: readBlocks(markdown), items: read(markdown) });
+const leaves = (text: string): Leaf[][] => {
+  const tree = parse(text);
+  const definitions = definitionsOf(tree);
+  const out: Leaf[][] = [];
+  const visit = (node: MdNode) => {
+    if (node.type === "listItem") {
+      const first = node.children?.[0];
+      out.push(first?.type === "paragraph" ? markdownLeaves(text, first.children ?? [], definitions) : []);
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(tree);
+  return out;
+};
+
 const classOf = (fixture: Fixture) => {
   const reader = fixture.linkSplit === true ? (text: string) => joinLinksSplitAtBreaks(read(text)) : read;
   const documentMarkdown = fixture.document ?? fixture.editor;
@@ -222,13 +224,175 @@ const classOf = (fixture: Fixture) => {
     fixture.editorTaken ?? true
   );
 };
+  return { classOf, isReference, leaves, parse, read, readBlocks, readStored };
+}
 
 let rows = 0;
-const want = (name: string, got: unknown, expected: unknown) => {
+export const want = (name: string, got: unknown, expected: unknown) => {
   assert.deepEqual(got, expected, `${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(expected)}`);
   rows++;
   console.log(`PASS ${name}: ${JSON.stringify(got)}`);
 };
+
+export interface FixtureReaders {
+  readonly read: (text: string) => GfmItem[];
+  readonly readBlocks: (text: string) => Block[];
+  readonly readStored: (text: string) => { readonly blocks: Block[]; readonly items: GfmItem[] };
+}
+
+// Each group is one writer loss: the editor's document and the Markdown its writer stored. A
+// carrier counts an editor defect apart, so its check must carry its own loss and nothing more:
+// not another path's shape, and not its own shape with a second word changed.
+export function writerCarrierControls({ read, readBlocks, readStored }: FixtureReaders) {
+const writerChecks: [string, (own: { items: GfmItem[]; blocks: Block[] }, stored: string) => boolean][] = [
+  ["A", (own, stored) => laterBlockReadAsLazyLine(own, readStored(stored))],
+  ["C", (own, stored) => leadingLineFeedsWritten(own, stored, readStored)],
+  ["D", (own, stored) => blankItemWrittenBare(own, stored, readStored)],
+  ["E", (own, stored) => leadingSpaceAsPadding(own, stored, readStored)],
+  ["G", (own, stored) => markEdgeDelimitersAsText(own, readStored(stored))],
+  ["H", (own, stored) => htmlStartAsBlock(own, stored, readStored)],
+  ["B", (own, stored) => linkEndSpaceDropped(own, readStored(stored))],
+  ["I", (own, stored) => linkEdgeNbspMoved(own, readStored(stored))],
+  ["J", (own, stored) => codeSpanAsFence(own, stored, readStored)],
+];
+for (const [group, carrier, items, blocks, stored] of [
+  ["A", "A", [["Alpha", null, 1, null], ["Bravo", "Alpha", 2, null], ["Charlie", "Alpha", 2, null], ["Delta", null, 1, null]], [["paragraph", "Zed", "Alpha", 1, 0, 2]], "* Alpha\n  * Bravo\n  Zed\n  * Charlie\n* Delta\n"],
+  ["B", "B", [["Alpha", null, 1, null], ["", null, 1, null], ["[Bold ](https://x.y)", null, 1, null], ["Charlie", null, 1, null]], [], "* Alpha\n*\n* [Bold](https://x.y) \n* Charlie\n"],
+  ["C1", "C", [["Alpha", null, 1, null], ["", null, 1, null], ["\n\nZed", null, 1, null], ["Bravo", "\n\nZed", 2, null], ["Charlie", null, 1, null]], [], "* Alpha\n*\n*\n\n  Zed\n  * Bravo\n* Charlie\n"],
+  ["C2", "C", [["Alpha", null, 1, null], ["\nZed", "Alpha", 2, null], ["Bravo", "\nZed", 3, null], ["Charlie", null, 1, null]], [], "* Alpha\n  *\n    Zed\n    * Bravo\n* Charlie\n"],
+  ["D", "D", [["Alpha", null, 1, null], [" ", "Alpha", 2, null], ["Zed", "Alpha", 2, null], ["Bravo", "Zed", 3, null], ["Charlie", null, 1, null]], [], "* Alpha\n  *  \n  * Zed\n    * Bravo\n* Charlie\n"],
+  ["E", "E", [["Alpha", null, 1, null], [" **Bold text**", null, 1, null], ["Bravo", " **Bold text**", 2, null], ["Charlie", null, 1, null]], [], "* Alpha\n*  **Bold text**\n  * Bravo\n* Charlie\n"],
+  ["F", "E", [["Alpha", null, 1, null], [" `js\nBravo`", null, 1, null], ["Charlie", null, 1, null]], [], "* Alpha\n*  `js\n  Bravo`\n* Charlie\n"],
+  ["G", "G", [["Alpha **Bold\u00a0**", null, 1, null], ["**Zedtext**", null, 1, null], ["Bravo", "**Zedtext**", 2, null], ["Charlie", null, 1, null]], [], "* Alpha **Bold\u00a0**\n* **Zedtext**\n  * Bravo\n* Charlie\n"],
+  ["H", "H", [["Alpha <kbd>Ctrl", null, 1, null], ["</kbd>", null, 1, null], ["Bravo", "</kbd>", 2, null], ["Charlie", null, 1, null]], [], "* Alpha <kbd>Ctrl\n* </kbd>\n  * Bravo\n* Charlie\n"],
+  ["I", "I", [["Alpha", null, 1, null], ["[Bold\u00a0](https://x.y)", null, 1, null], ["[ \u00a0more](https://x.y)", null, 1, null], ["Charlie", null, 1, null]], [], "* Alpha\n* [Bold\u00a0](https://x.y)\n*  \u00a0[more](https://x.y)\n* Charlie\n"],
+  ["J", "J", [["Alpha ", null, 1, null], ["`js\nBravo\n\\`b\\` \\`\\`c\\`\\` Delta`", null, 1, null], ["Charlie", null, 1, null]], [], "* Alpha \n* ```js\n  Bravo `b` ``c`` Delta```\n* Charlie\n"],
+] as [string, string, GfmItem[], Block[], string][]) {
+  const own = { blocks, items };
+  want(`B uncarried ${group}: the stored Markdown reads otherwise than the document, and only its own writer path's check carries it`, [
+    sameItems(read(stored), items) && sameBlocks(readBlocks(stored), blocks),
+    writerChecks.filter(([, carried]) => carried(own, stored)).map(([name]) => name),
+  ], [false, [carrier]]);
+  want(`B carrier ${group}: its real loss is carried, a second changed word is not`, [
+    writerChecks.find(([name]) => name === carrier)![1](own, stored),
+    writerChecks.filter(([, carried]) => carried(own, stored.replace("Charlie", "Charly"))).map(([name]) => name),
+  ], [true, []]);
+}
+}
+
+// A newline refusal and the prefix-loss retry each let a case pass without reading as the
+// editor's document, so each real case is paired with a neighbor that must not take the excuse:
+// a text whose key moves, or a stored Markdown with a loss beyond the located one.
+export async function excuseControls(root: string) {
+  const { classOf, isReference, parse, readBlocks, readStored } = await fixtureHelpers(root);
+  const { editor } = await loadEditor(root);
+  for (const [name, text, caret, reason, moving, movingCaret] of [
+    ["X1", "- Alpha\n- \n\n      code", 10, "outside-block-changed", "- Alpha\n- \n- Charlie", 10],
+    ["X2", "- a\n  - \n\n  para", 8, "outside-block-changed", "- a\n  - b\n  - ", 14],
+    ["X3", "- P\n  - B\n  -\npara", 13, "typed-word-changes-later-block", "- P\n  - B\n  -", 13],
+    ["X4", "- a\n\n      code\n  - b", 20, "empty-item-read-as-words", "- a\n\n  ```\n  code\n  ```\n  - b", 28],
+  ] as const) {
+    const probe = async (source: string, offset: number) => {
+      const places = itemPlaces(source, parse(source), isReference);
+      const spec: Pick<CaseSpec, "from" | "key" | "scope"> = {
+        from: { item: places.findLastIndex((item) => item.lineStart <= offset), name: `at-${offset}` },
+        key: "Enter", scope: "caret",
+      };
+      let before: GfmItem[] = [];
+      let after: GfmItem[] = [];
+      let blocks: Block[] = [];
+      let markdown = "";
+      let taken = false;
+      let editorChanged = false;
+      await editor.open(withPlaceholders(source, places), ({ view, handle }) => {
+        const own = editorItems(view.state.doc);
+        const at = editorPlaceOf(source, places, own, spec.from, spec.key, spec.scope, true);
+        editor.select(view, at, at);
+        before = own.map(({ item }) => item);
+        const document = JSON.stringify(view.state.doc.toJSON());
+        taken = editor.pressKey(view, "Enter").defaultPrevented;
+        editorChanged = JSON.stringify(view.state.doc.toJSON()) !== document;
+        after = editorItems(view.state.doc).map(({ item }) => item);
+        blocks = editorBlocks(view.state.doc);
+        markdown = handle.getMarkdown();
+      });
+      const refusal = readBackRefusalAt(source, parse, places, spec);
+      const kind = noOpOf(source, parse, places, spec, { before, after, taken });
+      const witness = refusal === undefined ? undefined : { ...refusal, input: source, plainMove: plainMoveAt(source, parse, places, spec) };
+      const keptClass = classOf({
+        beforeKey: source, box: source, editor: markdown, docItems: after, docBlocks: blocks,
+        editorTaken: taken, noOp: kind === undefined ? undefined : { kept: true, kind },
+      });
+      const heldKey = (proof: typeof witness) => (kind === undefined ? undefined : { editorChanged, kept: true, kind, witness: proof });
+      const changed = classOf({
+        beforeKey: source, box: `${source}x`, editor: markdown, docItems: after, docBlocks: blocks,
+        editorTaken: taken, noOp: kind === undefined ? undefined : { kept: false, kind },
+      });
+      return {
+        changed, held: judgedClass(keptClass, undefined, heldKey(witness)), kind, reason: refusal?.reason,
+        unwitnessed: judgedClass(keptClass, undefined, heldKey(undefined)),
+      };
+    };
+    const real = await probe(text, caret);
+    const neighbor = await probe(moving, movingCaret);
+    want(`Excuse ${name}: a real refusal is held; applying it to its moving neighbor fails`, [
+      real.reason, real.kind, real.held, real.unwitnessed, real.changed, neighbor.reason, neighbor.kind, neighbor.held,
+    ], [reason, "read-back-refusal", HELD_NO_OP, HELD_UNWITNESSED, NO_OP_CHANGED, undefined, undefined, "differs"]);
+  }
+  const box = "- Alpha\n- Para\n- Charlie\n\n  <pre>\n  literal\n  </pre>";
+  const stored = "* Alpha\n* Para\n* Charlie\n\n  <pre>\nliteral\n</pre>\n";
+  const items: GfmItem[] = [["Alpha", null, 1, null], ["", null, 1, null], ["Charlie", null, 1, null]];
+  const raw: Block[] = [["paragraph", "Para", "", 1, 0, 2], [HTML_PARAGRAPH, "<pre>\nliteral\n</pre>", "Charlie", 1, 0, 3]];
+  const retried = (textarea: string, markdown: string) => {
+    const at = (written: string) => {
+      const checked = checkedHtmlBlocks(raw, readBlocks(textarea), readBlocks(written), written, items, [], readStored);
+      return classOf({
+        box: textarea, docBlocks: checked.blocks, docItems: items, editor: checked.markdown ?? written,
+        editorBlocks: checked.stored ?? undefined, htmlReading: checked.reading,
+      });
+    };
+    const first = at(markdown);
+    const undo = FAILING.includes(first) ? restoreHtmlPrefixes(markdown, ["<pre>\nliteral\n</pre>"]) : undefined;
+    const next = undo === undefined ? undefined : at(undo.markdown);
+    const accepted = next !== undefined && !FAILING.includes(next);
+    return [first, accepted ? next : first, accepted ? undo?.restored : 0];
+  };
+  want("Excuse prefix-loss retry: only the located prefix loss is undone before ordinary classification", [
+    retried(box, stored),
+    retried(box, stored.replace("Charlie", "Charly")),
+    retried(box, stored.replace("literal", "other")),
+    retried(box.replace("Para", "Pare"), stored),
+  ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
+}
+
+// Seeds are appended after every earlier case so no recorded case id moves, and a seed that
+// repeats an earlier text would count one shape twice.
+export async function seedGroupControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  const set = planSet((text) => itemPlaces(text, parse(text), isReference));
+  const seedPlans = set.plans.filter(({ spec }) => spec.id.startsWith("seeds/"));
+  const lastEarlier = set.plans.filter(({ spec }) => !spec.id.startsWith("seeds/"))
+    .reduce((last, { cases }) => cases.reduce((max, { id }) => Math.max(max, id), last), -1);
+  const seedIds = seedPlans.flatMap(({ cases }) => cases.map(({ id }) => id)).sort((a, b) => a - b);
+  const lacking = seedPlans.flatMap(({ cases, items, spec }) => {
+    const families = new Set(cases.map(({ key, scope }) => `${key} ${scope}`));
+    const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
+    return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
+  });
+  want("seeds append both phases after every earlier case, each text with every key family", [
+    set.plans.slice(-seedPlans.length).every(({ spec }) => spec.id.startsWith("seeds/")),
+    seedIds.length > 0 && seedIds.every((id, index) => id === lastEarlier + 1 + index),
+    new Set(seedPlans.map(({ spec }) => spec.text)).size === seedPlans.length,
+    set.plans.filter(({ spec }) => !spec.id.startsWith("seeds/")).some(({ spec }) => seedPlans.some((seed) => seed.spec.text === spec.text)),
+    lacking,
+  ], [true, true, true, false, []]);
+  console.log(`planned set: ${set.plans.length} texts, ${set.total} cases; seeds ${seedPlans.length} texts, ${seedIds.length} cases`);
+}
+
+if (import.meta.main) {
+const root = process.argv[2];
+if (root === undefined) throw new Error("usage: bun fixtures.ts <root>");
+const { classOf, isReference, leaves, parse, read, readBlocks, readStored } = await fixtureHelpers(root);
 
 const fencedCodeValue = (value: string) => `- Zed\n\n  \`\`\`\n${value.split("\n").map((line) => `  ${line}`).join("\n")}\n  \`\`\``;
 for (const afterTyping of [false, true]) {
@@ -1746,7 +1910,7 @@ const set = planSet((text) => itemPlaces(text, parse(text), isReference));
 const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
 // These exact text/id boundary assertions describe the preserved group, before dimensions.
-const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/"));
+const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !plan.spec.id.startsWith("seeds/"));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
   for (const kind of ["bullet", "numbered", "task"]) {
@@ -3433,13 +3597,14 @@ want(
 );
 const flatBox = "- Alpha\n- Bravo\n- Charlie";
 const bravoNested = "* Alpha\n  * Bravo\n* Charlie\n";
+const firstItem = (editorChanged: boolean) => ({ editorChanged, kept: true, kind: "first-item" as const, witness: undefined });
 want(
-  "11 a condition holds and the box kept its text and caret: held, where the editor moved an item and where it changed nothing",
+  "11 a condition holds and the box kept its text and caret: held where the editor changed nothing, held-editor-moved where it moved an item",
   [
-    classOf({ box: flatBox, editor: bravoNested, key: "Tab", noOp: { kept: true, kind: "first-item" } }),
-    classOf({ box: flatBox, editor: `${flatBox}\n`, editorTaken: false, key: "Tab", noOp: { kept: true, kind: "first-item" } }),
+    judgedClass(classOf({ box: flatBox, editor: bravoNested, key: "Tab", noOp: firstItem(true) }), undefined, firstItem(true)),
+    judgedClass(classOf({ box: flatBox, editor: `${flatBox}\n`, editorTaken: false, key: "Tab", noOp: firstItem(false) }), undefined, firstItem(false)),
   ],
-  [HELD_NO_OP, HELD_NO_OP]
+  [HELD_EDITOR_MOVED, HELD_NO_OP]
 );
 want(
   "11 a condition holds and the box changed its text: no-op-changed, which fails the gate",
@@ -3505,7 +3670,7 @@ want(
   [undefined, undefined, true, "differs"]
 );
 want(
-  "11 v37: R2 first-item and first-level no-ops keep their treatment",
+  "11 v37: classify alone takes R2's first-item, first-level and read-back-refusal conditions before a refused move",
   ["first-item", "first-level", "read-back-refusal"].map((kind) =>
     classOf({ box: flatBox, editor: bravoNested, key: "Tab", refusedMove: true, noOp: { kept: true, kind: kind as "first-item" | "first-level" | "read-back-refusal" } })
   ),
@@ -7209,42 +7374,7 @@ await editor.open(starRunSeed.seed, ({ view }) => {
     editorPlaceOf(starRun, items, own, { item: 0, name: "at-13" }, "Enter", "mid-line", true, false, starRunMapped) - (own[2].paragraphStart ?? -1),
   ], [0, 0]);
 });
-// Plan v254 item 10: the uncarried editor defects of section B, each loss group carried by the
-// requirement whose words cover it (or by an issue's subject where its recorded shape names it):
-// A LINUX-3425 R5, B, I and J LINUX-3461 by its subject, C LINUX-3468, D LINUX-3425 R6, E and F
-// LINUX-3461 R4, G LINUX-3461 R3, H LINUX-3568 R1. Each group's example (the editor's own document
-// and its stored Markdown, sortB/uncarried) meets its own writer path's check and no other, so a
-// writer loss of another shape stays uncarried by it.
-const writerChecks: [string, (own: { items: GfmItem[]; blocks: Block[] }, stored: string) => boolean][] = [
-  ["A", (own, stored) => laterBlockReadAsLazyLine(own, readStored(stored))],
-  ["C", (own, stored) => leadingLineFeedsWritten(own, stored, readStored)],
-  ["D", (own, stored) => blankItemWrittenBare(own, stored, readStored)],
-  ["E", (own, stored) => leadingSpaceAsPadding(own, stored, readStored)],
-  ["G", (own, stored) => markEdgeDelimitersAsText(own, readStored(stored))],
-  ["H", (own, stored) => htmlStartAsBlock(own, stored, readStored)],
-  ["B", (own, stored) => linkEndSpaceDropped(own, readStored(stored))],
-  ["I", (own, stored) => linkEdgeNbspMoved(own, readStored(stored))],
-  ["J", (own, stored) => codeSpanAsFence(own, stored, readStored)],
-];
-for (const [group, carrier, items, blocks, stored] of [
-  ["A", "A", [["Alpha", null, 1, null], ["Bravo", "Alpha", 2, null], ["Charlie", "Alpha", 2, null], ["Delta", null, 1, null]], [["paragraph", "Zed", "Alpha", 1, 0, 2]], "* Alpha\n  * Bravo\n  Zed\n  * Charlie\n* Delta\n"],
-  ["B", "B", [["Alpha", null, 1, null], ["", null, 1, null], ["[Bold ](https://x.y)", null, 1, null], ["Charlie", null, 1, null]], [], "* Alpha\n*\n* [Bold](https://x.y) \n* Charlie\n"],
-  ["C1", "C", [["Alpha", null, 1, null], ["", null, 1, null], ["\n\nZed", null, 1, null], ["Bravo", "\n\nZed", 2, null], ["Charlie", null, 1, null]], [], "* Alpha\n*\n*\n\n  Zed\n  * Bravo\n* Charlie\n"],
-  ["C2", "C", [["Alpha", null, 1, null], ["\nZed", "Alpha", 2, null], ["Bravo", "\nZed", 3, null], ["Charlie", null, 1, null]], [], "* Alpha\n  *\n    Zed\n    * Bravo\n* Charlie\n"],
-  ["D", "D", [["Alpha", null, 1, null], [" ", "Alpha", 2, null], ["Zed", "Alpha", 2, null], ["Bravo", "Zed", 3, null], ["Charlie", null, 1, null]], [], "* Alpha\n  *  \n  * Zed\n    * Bravo\n* Charlie\n"],
-  ["E", "E", [["Alpha", null, 1, null], [" **Bold text**", null, 1, null], ["Bravo", " **Bold text**", 2, null], ["Charlie", null, 1, null]], [], "* Alpha\n*  **Bold text**\n  * Bravo\n* Charlie\n"],
-  ["F", "E", [["Alpha", null, 1, null], [" `js\nBravo`", null, 1, null], ["Charlie", null, 1, null]], [], "* Alpha\n*  `js\n  Bravo`\n* Charlie\n"],
-  ["G", "G", [["Alpha **Bold\u00a0**", null, 1, null], ["**Zedtext**", null, 1, null], ["Bravo", "**Zedtext**", 2, null], ["Charlie", null, 1, null]], [], "* Alpha **Bold\u00a0**\n* **Zedtext**\n  * Bravo\n* Charlie\n"],
-  ["H", "H", [["Alpha <kbd>Ctrl", null, 1, null], ["</kbd>", null, 1, null], ["Bravo", "</kbd>", 2, null], ["Charlie", null, 1, null]], [], "* Alpha <kbd>Ctrl\n* </kbd>\n  * Bravo\n* Charlie\n"],
-  ["I", "I", [["Alpha", null, 1, null], ["[Bold\u00a0](https://x.y)", null, 1, null], ["[ \u00a0more](https://x.y)", null, 1, null], ["Charlie", null, 1, null]], [], "* Alpha\n* [Bold\u00a0](https://x.y)\n*  \u00a0[more](https://x.y)\n* Charlie\n"],
-  ["J", "J", [["Alpha ", null, 1, null], ["`js\nBravo\n\\`b\\` \\`\\`c\\`\\` Delta`", null, 1, null], ["Charlie", null, 1, null]], [], "* Alpha \n* ```js\n  Bravo `b` ``c`` Delta```\n* Charlie\n"],
-] as [string, string, GfmItem[], Block[], string][]) {
-  const own = { blocks, items };
-  want(`B uncarried ${group}: the stored Markdown reads otherwise than the document, and only its own writer path's check carries it`, [
-    sameItems(read(stored), items) && sameBlocks(readBlocks(stored), blocks),
-    writerChecks.filter(([, carried]) => carried(own, stored)).map(([name]) => name),
-  ], [false, [carrier]]);
-}
+writerCarrierControls({ read, readBlocks, readStored });
 // Plan v255: an HTML-only paragraph that difference (2) leaves at another place in the textarea
 // (`top-bullet-html`, Tab: `- z` / `  - ` reads as a heading) faces no block of the textarea's, so
 // the prefix restore reads it at its own holder and place in the restored Markdown. Only the
@@ -7361,7 +7491,7 @@ const intentLastCase = allPlans.filter(({ spec }) => spec.id.includes("/dimensio
   .reduce((last, plan) => plan.specs.reduce((last, { id }) => Math.max(last, id), last), 0);
 want("thematic marker variants append both phases after every earlier intent case", [
   thematicPlans.map(({ spec }) => spec.id),
-  allPlans.slice(-4).map(({ spec }) => spec.id),
+  allPlans.filter(({ spec }) => !spec.id.startsWith("seeds/")).slice(-4).map(({ spec }) => spec.id),
   thematicCases.length > 0 && thematicCases.every((id, index) => id === intentLastCase + 1 + index),
   Math.max(...thematicPlans.slice(0, 2).flatMap(({ specs }) => specs.map(({ id }) => id))) <
     Math.min(...thematicPlans.slice(2).flatMap(({ specs }) => specs.map(({ id }) => id))),
@@ -7373,4 +7503,7 @@ want("thematic marker variants append both phases after every earlier intent cas
   true,
   true,
 ]);
+await seedGroupControls(root);
+await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
+}
