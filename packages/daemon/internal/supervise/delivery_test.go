@@ -1182,7 +1182,7 @@ func TestALateForeignTurnResendsTheTaskUnlessTheIssueLeftThePhase(t *testing.T) 
 
 			prompts := h.wantPrompts(tc.prompts)
 			if tc.holdsAfterRun {
-				if resent := prompts[1]; resent.DeliveryID != h.pending().ID || resent.Message != "the task" {
+				if resent := prompts[1]; resent.DeliveryID != h.pending().ID || resent.Message != sentAs("the task") {
 					t.Errorf("re-sent %+v, want the task under the pending id %s", resent, h.pending().ID)
 				}
 				return

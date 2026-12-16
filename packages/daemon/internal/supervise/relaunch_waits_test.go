@@ -475,7 +475,7 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		named(t, h, "the read", itsOwn)
 		// The record moves before the task's next send: the item that send renders changed.
 		answer.task, answer.news = text, []byte(narrowed)
-		sendsWhole(t, h, sentAgainTask+text, StreamTurnEnd{Claim: h.token})
+		sendsWhole(t, h, sentAs(sentAgainTask+text), StreamTurnEnd{Claim: h.token})
 		if h.pending().ID != was {
 			t.Fatalf("the rewrite moved the task to %s, want its own id %s", h.pending().ID, was)
 		}

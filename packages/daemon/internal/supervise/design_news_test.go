@@ -381,7 +381,7 @@ func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 			sent := h.wantPrompts(2)
-			if sent[1].Message != tc.movedTask || sent[1].DeliveryID != h.pending().ID {
+			if sent[1].Message != sentAs(tc.movedTask) || sent[1].DeliveryID != h.pending().ID {
 				t.Fatalf("the send at the turn's end = %+v, want the task as the record reads now, %q, under its pending id %s", sent[1], tc.movedTask, h.pending().ID)
 			}
 			if len(answer.asked) != 2 {

@@ -29,6 +29,15 @@ const makeLine = "Make this task's working copy before you change a file: `legio
 
 func sentAs(task string) string { return makeLine + "\n\n" + task }
 
+// phaseSent is text as deliver's send carries it: behind makeLine for a phase task, and as it is
+// for a task of no phase, which carries no working copy line.
+func phaseSent(deliver RequestDeliver, text string) string {
+	if deliver.Phase == "" {
+		return text
+	}
+	return sentAs(text)
+}
+
 // opensWith says whether sent's first line names command.
 func opensWith(sent, command string) bool {
 	opening, _, _ := strings.Cut(sent, "\n")

@@ -1398,7 +1398,7 @@ func toldInDoubt(h *harness, deliver RequestDeliver) (string, EndedWork) {
 		h.t.Fatalf("fixture: the death recorded %+v, want an untold record of the task's turn naming the subagent", ended)
 	}
 	resent := h.wantPrompts(2)[1]
-	if !strings.HasPrefix(resent.Message, relaunchSentence(ended, true)) {
+	if !strings.HasPrefix(resent.Message, phaseSent(deliver, relaunchSentence(ended, true))) {
 		h.t.Fatalf("fixture: the relaunched task went out as %q, want it behind the record's sentence", resent.Message)
 	}
 	h.must(StreamTurnStart{Claim: h.token})
@@ -1974,7 +1974,7 @@ func toldWhileTheSendWaits(h *harness, deliver RequestDeliver) (string, EndedWor
 	for range 4 {
 		gated.release <- struct{}{}
 	}
-	if resent := h.wantPrompts(2)[1]; resent.DeliveryID != doubt || !strings.HasPrefix(resent.Message, relaunchSentence(ended, true)) {
+	if resent := h.wantPrompts(2)[1]; resent.DeliveryID != doubt || !strings.HasPrefix(resent.Message, phaseSent(deliver, relaunchSentence(ended, true))) {
 		h.t.Fatalf("fixture: the relaunched task went out as %+v, want %s behind the record's sentence", resent, doubt)
 	}
 	if outstanding := h.outstanding(); !slices.Equal(outstanding, []string{doubt}) {
@@ -2199,8 +2199,8 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.wantPrompts(before)
 		h.must(returned)
-		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != returned.ID || sent.Message != returned.Task {
-			t.Fatalf("the return's task went out as %+v, want %s as its task alone", sent, returned.ID)
+		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != returned.ID || sent.Message != sentAs(returned.Task) {
+			t.Fatalf("the return's task went out as %+v, want %s as its task alone behind its working copy line", sent, returned.ID)
 		}
 	})
 
@@ -2291,7 +2291,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		h.must(next)
 		h.relaunched()
 
-		if sent, want := h.wantPrompts(before + 1)[before], relaunchSentence(ended.inFrontOf(Delivery{}), true)+"\n\n"+next.Task; sent.Message != want {
+		if sent, want := h.wantPrompts(before + 1)[before], sentAs(relaunchSentence(ended.inFrontOf(Delivery{}), true)+"\n\n"+next.Task); sent.Message != want {
 			t.Fatalf("the next task went out as %+v, want it behind the untold record's sentence: %q", sent, want)
 		}
 	})

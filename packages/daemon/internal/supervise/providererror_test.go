@@ -397,7 +397,7 @@ func TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept(t *testing.T) 
 	h.must(RequestDeliver{Claim: testToken, Task: "test the change", Phase: phase.Testing, Generation: 8, Entry: 2})
 
 	sent := h.wantPrompts(2)[1]
-	if sent.Message != "test the change" || sent.DeliveryID == owed.ID {
+	if sent.Message != sentAs("test the change") || sent.DeliveryID == owed.ID {
 		t.Fatalf("sent %+v, want the newer task at once under an id of its own", sent)
 	}
 	p := h.pending()
