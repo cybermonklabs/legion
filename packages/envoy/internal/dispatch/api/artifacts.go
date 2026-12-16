@@ -1342,12 +1342,27 @@ type artifactText struct {
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
 
-// getArtifactText answers GET /api/v1/artifacts/{id}/text. A document Dispatch does not hold is
-// 404 ARTIFACT_TEXT_NOT_FOUND here (textNotFound), where every other read of a document by its id
-// answers ARTIFACT_NOT_FOUND: a page of the release before the delete mark deletes every edit its
-// browser saved of a document whose by-id text read answers ARTIFACT_NOT_FOUND, and those edits can
-// be the only copy of what a person typed, so this read never answers that code.
+// getArtifactText answers the text read of a document by its owner and slug,
+// GET /api/v1/issues/{key}/artifacts/{slug}/text and GET /api/v1/projects/{key}/artifacts/{slug}/text.
+// A document it does not hold is 404 ARTIFACT_NOT_FOUND, which a first upload of a name reads as
+// "no base".
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
+	s.writeArtifactText(w, r, func(err error) error { return err })
+}
+
+// getArtifactTextByID answers GET /api/v1/artifacts/{id}/text. A document Dispatch does not hold is
+// 404 ARTIFACT_TEXT_NOT_FOUND here (textNotFound, and the route's NotFoundMessage for an id the
+// prefix layer finds no document for), where every other read of a document by its id answers
+// ARTIFACT_NOT_FOUND: a page of the release before the delete mark deletes every edit its browser
+// saved of a document whose by-id text read answers ARTIFACT_NOT_FOUND, and those edits can be the
+// only copy of what a person typed, so this read never answers that code.
+func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
+	s.writeArtifactText(w, r, textNotFound)
+}
+
+// writeArtifactText is the text read both routes answer, with notFound the refusal each gives an
+// error of a read of the document.
+func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFound func(error) error) {
 	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
 	// Dispatch hands a reader that sent it the answer written for one that did not.
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
@@ -1356,7 +1371,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
-		s.writeHandlerError(w, r, textNotFound(r, err))
+		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
 	if artifact.Kind != "doc" {
@@ -1365,12 +1380,12 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := s.artifactTextBody(r, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, textNotFound(r, err))
+		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
 	// The count is read after the text, so it is never older than the text the page admits by.
 	if answer.DeleteCount, err = s.documentDeleteCount(r.Context(), artifact.ID); err != nil {
-		s.writeHandlerError(w, r, textNotFound(r, err))
+		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
 	// The tree is built only for a caller that asked for one: the command line and the agent
@@ -1389,14 +1404,13 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// textNotFound is err, unless r is the by-id text read (its path names no slug) and err says the
-// document is not held: the 404 ARTIFACT_NOT_FOUND of the document's read, or pgx.ErrNoRows from a
-// read of its row after that one, which a removal that committed between the two leaves. It
+// textNotFound is the by-id text read's refusal of err (getArtifactTextByID): err, unless it says
+// the document is not held, the 404 ARTIFACT_NOT_FOUND of the document's read or pgx.ErrNoRows from
+// a read of its row after that one, which a removal that committed between the two leaves. It
 // answers those as 404 ARTIFACT_TEXT_NOT_FOUND, whose words say that the edits a browser saved of
-// the document are kept (getArtifactText). The read of a text by its owner and slug keeps
-// ARTIFACT_NOT_FOUND, which a first upload of a name reads as "no base".
-func textNotFound(r *http.Request, err error) error {
-	if r.PathValue("slug") != "" || (!isArtifactNotFound(err) && !errors.Is(err, pgx.ErrNoRows)) {
+// the document are kept.
+func textNotFound(err error) error {
+	if !isArtifactNotFound(err) && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	return errorf(apicode.ArtifactTextNotFound, "%s", textNotFoundMessage)

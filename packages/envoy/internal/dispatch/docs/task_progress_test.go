@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -241,24 +242,38 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	return service, logs
 }
 
-// taskProgressLoop is a reconciliation loop (runTaskProgressReconciliation) a test drives with
-// its tick. The test hooks' worker counts the rounds it has ended.
+// tracedTaskProgressService is a document service with the test hooks on a pool of database's
+// own, every statement of which the counter it answers counts, and on the fake clock it answers
+// (Deps.Clock), shut down when the test ends. Only the service is given that pool, so every
+// statement counted is the service's.
+func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.StatementCounter, *clocktest.Fake) {
+	t.Helper()
+	counter := &storetest.StatementCounter{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	_, logger := testLogger(slog.LevelInfo)
+	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	return service, counter, fake
+}
+
+// taskProgressLoop is a service's reconciliation (RunTaskProgressReconciliation), run as a server
+// runs it: its boot round, then its rest until its context ends. The test hooks' worker counts the
+// rounds it has ended.
 type taskProgressLoop struct {
 	service *Service
-	tick    chan time.Time
 	cancel  context.CancelFunc
 	done    chan struct{}
 }
 
-// runTaskProgressLoop starts service's loop and stops it when the test ends. Its tick is
-// unbuffered, so a send returns once the loop has taken it.
+// runTaskProgressLoop starts service's reconciliation and stops it when the test ends.
 func runTaskProgressLoop(t *testing.T, service *Service) *taskProgressLoop {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	loop := &taskProgressLoop{service: service, tick: make(chan time.Time), cancel: cancel, done: make(chan struct{})}
+	loop := &taskProgressLoop{service: service, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(loop.done)
-		service.runTaskProgressReconciliation(ctx, loop.tick)
+		service.RunTaskProgressReconciliation(ctx)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
@@ -274,20 +289,6 @@ func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 		rounds := readWorker(t, l.service).Rounds
 		return rounds, rounds >= n
 	})
-}
-
-// tickOnce sends the loop its maintenance tick, and waits until the loop has taken it.
-func (l *taskProgressLoop) tickOnce(t *testing.T) {
-	t.Helper()
-	taken := make(chan struct{})
-	go func() {
-		defer close(taken)
-		select {
-		case l.tick <- time.Now():
-		case <-l.done:
-		}
-	}()
-	testwait.Receive(t, "the loop to take its maintenance tick", taken)
 }
 
 // stop cancels the loop's context and waits for it to return.
@@ -362,55 +363,74 @@ func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 	}
 }
 
-// A count an earlier build writes late - of the latest version, after this build had counted and
-// stamped the version before it - leaves the stamp on that earlier version, so the count is
-// drift although it names the latest version. The loop, at rest, counts it again at its next
-// maintenance tick.
-func TestTaskProgressMaintenanceFindsALateOldCount(t *testing.T) {
+// perMinuteTaskProgressTick is the period of the round main ran every minute after the boot round
+// before this build, which does not run it: main's reconciliation ticked on a time.NewTicker of a
+// minute, created as it started, on the real clock and not on Deps.Clock.
+const perMinuteTaskProgressTick = time.Minute
+
+// The reconciliation runs its boot round and then no round, however much time passes. Once the
+// boot round has counted the issue there is, two counts are made drift that main's per-minute
+// round would count again and no writer of this build stamps: an earlier build's late count, of a
+// version 2 written with no count, which stamps nothing, so the stamp still names version 1; and
+// a second issue's count with no stamp, as an earlier build's boot pass or the offline seed on an
+// older schema writes one. The service's clock (Deps.Clock) then moves ten minutes on, past any
+// wait the reconciliation could arm on it, and the test holds the real clock past the first tick
+// main's ticker would make, a minute after the reconciliation started, and a margin. Over all of
+// that the reconciliation makes no statement and ends no second round, both counts stay drift as
+// they were written, and the worker names the boot round as its last and no maintenance period.
+//
+// Negative control: with RunTaskProgressReconciliation ticking every perMinuteTaskProgressTick
+// after its boot round, as main's did, the first tick's round counts both issues again inside the
+// span, and this test fails on its statements, its rounds and both counts.
+func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	key := seedUncountedIssue(t, database, 1, oneOfTwo)
-	service, _ := hookedTaskProgressService(t, database, Deps{})
+	late := seedUncountedIssue(t, database, 1, oneOfTwo)
+	service, counter, fake := tracedTaskProgressService(t, database)
+
+	started := time.Now()
 	loop := runTaskProgressLoop(t, service)
-	loop.awaitRounds(t, 1, "the loop to end its boot round")
-	requireCounted(t, database, key, 1, 2, 1)
+	loop.awaitRounds(t, 1, "the reconciliation to end its boot round")
+	requireCounted(t, database, late, 1, 2, 1)
 
-	// The earlier build writes version 2 with no count, and its boot pass counts it by its own
-	// reading, writing no stamp.
-	appendSpecVersion(t, database, key, 2, headingBox)
-	storeCount(t, database, key, 2, 3, 2)
-	if !taskDrift(t, database, key) {
-		t.Fatal("a count of the latest version whose stamp names the version before it is not drift")
+	appendSpecVersion(t, database, late, 2, headingBox)
+	storeCount(t, database, late, 2, 3, 2)
+	unstamped := seedUncountedIssue(t, database, 2, headingBox)
+	storeCount(t, database, unstamped, 2, 3, 1)
+	for _, key := range []string{late, unstamped} {
+		if !taskDrift(t, database, key) {
+			t.Fatalf("%s's count, which no stamp of this rule vouches for, is not drift", key)
+		}
 	}
-	if rounds := readWorker(t, service).Rounds; rounds != 1 {
-		t.Fatalf("the loop ended %d rounds with no tick, want one", rounds)
-	}
-	loop.tickOnce(t)
-	loop.awaitRounds(t, 2, "the loop to end the round its tick ran")
-	requireCounted(t, database, key, 1, 2, 2)
-}
 
-// A count no event announces - the boot pass of an earlier build, or the offline seed on an
-// older schema, writing a count of an issue with no stamp - is found by the loop's maintenance
-// tick.
-func TestTaskProgressMaintenanceFindsAnEventlessOldCount(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	counted := seedUncountedIssue(t, database, 1, oneOfTwo)
-	service, _ := hookedTaskProgressService(t, database, Deps{})
-	loop := runTaskProgressLoop(t, service)
-	loop.awaitRounds(t, 1, "the loop to end its boot round")
-	requireCounted(t, database, counted, 1, 2, 1)
-
-	eventless := seedUncountedIssue(t, database, 2, headingBox)
-	storeCount(t, database, eventless, 2, 3, 1)
-	if !taskDrift(t, database, eventless) {
-		t.Fatal("a count with no stamp is not drift")
+	before := counter.Count()
+	fake.Advance(10 * time.Minute)
+	testwait.Span(t, time.Until(started.Add(perMinuteTaskProgressTick+5*time.Second)),
+		"no round leaves a state to wait on; main's ticker ran on the real clock, which neither "+
+			"Deps.Clock nor synctest.Wait reaches, the reconciliation talking to Postgres; and no later "+
+			"action of the test shows a round that was not run")
+	if made := counter.Count() - before; made != 0 {
+		t.Errorf("the reconciliation made %d statements after its boot round, over ten minutes of its clock and %v of the real one, want none",
+			made, time.Since(started).Round(time.Second))
 	}
-	loop.tickOnce(t)
-	loop.awaitRounds(t, 2, "the loop to end the round its tick ran")
-	requireCounted(t, database, eventless, 1, 2, 1)
-	requireCounted(t, database, counted, 1, 2, 1)
+	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:no drift"; got != want {
+		t.Errorf("after the span the worker reads %s, want %s: a round ran after the boot round", got, want)
+	}
+	if maintenance := readWorker(t, service).Maintenance; maintenance != "" {
+		t.Errorf("the worker names maintenance period %q, want none", maintenance)
+	}
+	for _, count := range []struct {
+		key                  string
+		done, total, version int
+	}{{late, 2, 3, 2}, {unstamped, 2, 3, 1}} {
+		if done, total, version := taskCount(t, database, count.key); [3]int{done, total, version} != [3]int{count.done, count.total, count.version} {
+			t.Errorf("%s counted %d/%d at version %d after the span, want the drift as written, %d/%d at version %d",
+				count.key, done, total, version, count.done, count.total, count.version)
+		}
+		if !taskDrift(t, database, count.key) {
+			t.Errorf("%s is no longer drift after the span: a round counted it again", count.key)
+		}
+	}
 }
 
 // Every production writer of a count writes its stamp in the same statement, so the version, the
@@ -570,10 +590,10 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	}
 }
 
-// A row another writer holds through a round's first pass - that pass's own retries included - is
-// left to the round's retries after it, and the first of those after the writer lets go counts
-// it. The loop then comes to rest and runs on: it returns only when its context ends, since it
-// runs for the life of the service.
+// A row another writer holds through the boot round's first pass - that pass's own retries
+// included - is left to the round's retries after it, and the first of those after the writer
+// lets go counts it. The reconciliation then comes to rest: it returns only when its context ends,
+// since it runs for the life of the service.
 func TestTaskProgressLockedThroughTheBootPassIsCountedByARetry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -747,9 +767,9 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	}
 }
 
-// Every wait of the loop ends with its context, and none of them holds a transaction or an owner
-// lock: the wait for a round's retry, which a held issue starts - an hour here, past any bound of
-// the test - and the rest between a round and the next tick.
+// Every wait of the reconciliation ends with its context, and none of them holds a transaction or
+// an owner lock: the wait for the boot round's retry, which a held issue starts - an hour here,
+// past any bound of the test - and the rest after the boot round.
 func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests of this file hold both restore routes to refusing every restore, and the by-id text
@@ -155,27 +158,78 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 // A removal that commits after the by-id text read has read the document but before it reads the
 // document's count of deletes leaves that second read with no row (pgx.ErrNoRows). The by-id read
 // answers it 404 ARTIFACT_TEXT_NOT_FOUND with the words that the browser's saved edits are kept, as
-// it answers a document it never found, and not 404 NOT_FOUND. The read by owner and slug keeps the
-// error as it was, and an error that is no missing row stays what it was.
+// it answers a document it never found, and not 404 NOT_FOUND (textNotFound, which only
+// getArtifactTextByID applies; the read by owner and slug maps no error, and its 404
+// ARTIFACT_NOT_FOUND is TestByIdTextOfAMissingDocumentAnswersTextNotFound's). An error that is no
+// missing row stays what it was.
 func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) {
 	t.Parallel()
 	gone := fmt.Errorf("read the document's count of deletes: %w", pgx.ErrNoRows)
 	byID := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/text", nil)
 	response := httptest.NewRecorder()
-	(&server{}).writeHandlerError(response, byID, textNotFound(byID, gone))
+	(&server{}).writeHandlerError(response, byID, textNotFound(gone))
 	code, text := refusalOf(t, response)
 	const kept = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
 	if response.Code != http.StatusNotFound || code != "ARTIFACT_TEXT_NOT_FOUND" || text != kept {
 		t.Fatalf("the by-id read of a document whose row went mid-read answered %d %s, want 404 ARTIFACT_TEXT_NOT_FOUND %q",
 			response.Code, response.Body.String(), kept)
 	}
-	bySlug := httptest.NewRequest(http.MethodGet, "/api/v1/issues/CORE-1/artifacts/notes-md/text", nil)
-	bySlug.SetPathValue("slug", "notes-md")
-	if err := textNotFound(bySlug, gone); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("the slug read's missing row became %v, want the error as it was", err)
-	}
 	other := errors.New("the database went away")
-	if err := textNotFound(byID, other); err != other {
+	if err := textNotFound(other); err != other {
 		t.Fatalf("an error that is no missing row became %v, want it as it was", err)
+	}
+}
+
+// A restore is a lookup and holds no write path: it reads the document's row and answers, and
+// takes no owner's lock. While another transaction holds the issue's owner lock, a restore of
+// the issue's document, at /api/v1 and at /api/v2, still answers 409 RESTORE_NOT_AVAILABLE, and an
+// id Dispatch does not hold 404 ARTIFACT_NOT_FOUND. The control is a write that does take that
+// lock, the removal of an untouched document of the same issue, which waits until the lock goes.
+func TestARestoreIsAnsweredWhileTheDocumentsOwnerLockIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Restores beside a held lock", "# Spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	live := uploadDocument(t, handler, owner, "Live notes", "# Live\n\nWritten in.\n").Artifact
+	untouched := emptyDocument(t, handler, issue.Key, "Untouched notes")
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction holding the issue's owner lock: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
+		t.Fatalf("hold the issue's owner lock: %v", err)
+	}
+	removal := startRequest(func() *httptest.ResponseRecorder { return removeDocument(t, handler, untouched.ID) })
+
+	for _, version := range []string{"v1", "v2"} {
+		for _, restore := range []struct {
+			what, id, code string
+			status         int
+		}{
+			{what: "a live document", id: live.ID, status: http.StatusConflict, code: "RESTORE_NOT_AVAILABLE"},
+			{what: "an id Dispatch does not hold", id: "00000000-0000-4000-8000-000000000000", status: http.StatusNotFound, code: "ARTIFACT_NOT_FOUND"},
+		} {
+			pending := startRequest(func() *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+restore.id+"/restores", nil, "alice")
+			})
+			testwait.Receive(t, fmt.Sprintf("the restore of %s at /api/%s, while the issue's owner lock is held", restore.what, version), pending.done)
+			if code, _ := refusalOf(t, pending.response); pending.response.Code != restore.status || code != restore.code {
+				t.Fatalf("restore %s at /api/%s: status=%d body=%s, want %d %s", restore.what, version,
+					pending.response.Code, pending.response.Body.String(), restore.status, restore.code)
+			}
+		}
+	}
+	if removal.finished() {
+		t.Fatalf("the removal answered %s while the issue's owner lock was held, want it waiting on the lock", removal)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the issue's owner lock go: %v", err)
+	}
+	testwait.Receive(t, "the removal's answer, once the issue's owner lock went", removal.done)
+	if removal.response.Code != http.StatusNoContent {
+		t.Fatalf("the removal after the lock went: %s, want 204", removal)
 	}
 }
