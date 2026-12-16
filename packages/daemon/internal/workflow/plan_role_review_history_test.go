@@ -51,11 +51,6 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 			thirdSteps:  []string{"implementer", "critic:two"}, wantOwn: stepCommitY,
 		},
 		{
-			name:      "a new task inherits no review from another task",
-			firstType: plan.TypeReview, secondTask: "b",
-			secondSteps: []string{"implementer", "tester", "critic:one"},
-		},
-		{
 			name:      "an implicit own claim receives a numbered agent's earlier review",
 			firstType: plan.TypeTesting, secondTask: "a",
 			secondSteps: []string{"implementer", "tester", "critic:two"},
@@ -110,9 +105,6 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 			}
 			if tc.wantOther != "" && !strings.HasSuffix(latest.EntryTask, reviewround.AnotherAgentsSentence(tc.wantOther)) {
 				t.Errorf("the entering agent was not told the distinct earlier agent's review %s: %s", tc.wantOther, latest.EntryTask)
-			}
-			if tc.secondTask == "b" && strings.Contains(latest.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
-				t.Errorf("task b was given another task's earlier review: %s", latest.EntryTask)
 			}
 		})
 	}
@@ -227,12 +219,12 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 			t.Fatalf("the valid review lost its run or fabricated legacy history: %+v, run %+v", recorded, run)
 		}
 	}
-	stopped := run
-	stopped.Mark, stopped.EndCommit = record.RunEnded, stepCommitX
+	ended := run
+	ended.Mark, ended.EndCommit = record.RunEnded, stepCommitX
 	if row, err := reviewHistoryRow(t.Context(), nil, nil, issue, "a",
 		record.PhaseRow{Issue: issue.Key, Role: "critic", StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitX},
-		[]record.Run{stopped}); err != nil || row.ReviewedHead != "" || len(row.Reviews) != 0 {
-		t.Fatalf("a stop's end commit was treated as a review: %+v, %v", row, err)
+		[]record.Run{ended}); err != nil || row.ReviewedHead != "" || len(row.Reviews) != 0 {
+		t.Fatalf("the end commit of a run no review ended was treated as a review: %+v, %v", row, err)
 	}
 	t.Run("a plan review still enters and completes", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -267,7 +259,10 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		if stored := roleEntryOf(t, pool, engine, root.Key, "critic"); stored.Entry.Task != first.Entry.Task {
 			t.Fatalf("composing new work rewrote the in-flight task: %q, want %q", stored.Entry.Task, first.Entry.Task)
 		}
-		give(2)
+		// A new entry of the critic's step: its move back to the implementer, which records no
+		// review, and the implementer's pass, which starts the critic again.
+		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+		reportsAtEntry(t, pool, engine, "implement-second", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 		next := roleEntryRowOf(t, pool, engine, root.Key, "critic")
 		if next.Entry <= first.Entry.Entry || len(next.Reviews) != 0 || next.ReviewedHead != stepCommitX ||

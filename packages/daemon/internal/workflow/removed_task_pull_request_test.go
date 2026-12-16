@@ -207,10 +207,11 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 }
 
 // A version that replaces the one task of a plan of one task keeps the issue's open pull
-// request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, waits
-// again on legion/LEGION-208, the branch its start gave it as the one task of a plan of one
-// (record.Store.AssignTaskBranch), with its open pull request #42 there, and version 2 gives task
-// y in its place. No row closes #42, #42's row stands, y starts on legion/LEGION-208, and #42 is
+// request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, waits,
+// never started, on legion/LEGION-208, the branch a task of a plan of one takes
+// (record.Store.AssignTaskBranch), with its open pull request #42 there, and version 2, given before
+// the work starts (a running task is never removed: plan.RunningChange), gives task y in its place.
+// No row closes #42, #42's row stands, the gate's opening starts y on legion/LEGION-208, and #42 is
 // y's pull request and the issue's merge: the issue goes on on its branch and its pull request, as
 // an issue of one task does whose version replaces its task.
 //
@@ -221,7 +222,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Implementing)
+	root := stepRoot(t, pool, phase.Admitted)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskWaiting})
 	var branch string
@@ -242,6 +243,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	if rows := pullRequestRows(t, pool, 42); rows != 1 {
 		t.Fatalf("the record holds %d rows of #42 after version 2 replaced x, want its one row", rows)
 	}
+	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	if y, ok := tasks["y"]; len(tasks) != 1 || !ok || y.State != record.TaskRunning || y.Branch != branch {
 		t.Fatalf("the tasks of %s after version 2 = %+v, want y alone, running on %s", root.Key, tasks, branch)

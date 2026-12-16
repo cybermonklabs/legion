@@ -17,11 +17,11 @@ import (
 
 // twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c held at the tester's step 3 by its failed claim. The rows are written
-// through the record directly, so each task stands where the case puts it without driving its
-// moves, and then the copy of where they put key (standAsRows). It answers the issue as the store
-// reads it, whose running steps are the implementer's and the reviewer's: a held task's step is no
-// running step.
+// reviewer's step 2, and c passed at the tester's step 3, its steps run and its attestation owed.
+// The rows are written through the record directly, so each task stands where the case puts it
+// without driving its moves, and then the copy of where they put key (standAsRows). It answers the
+// issue as the store reads it, whose running steps are the implementer's and the reviewer's: a
+// passed task's step is no running step.
 func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -30,19 +30,19 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for i, task := range []string{"a", "b", "c"} {
+		state := record.TaskRunning
+		if task == "c" {
+			state = record.TaskPassed
+		}
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
+			State: state, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
 		for position, role := range []string{"implementer", "reviewer", "tester"} {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task, Position: position + 1, Role: role,
 				Type: roles[role].Type, Agent: claim.Agent(role + "-" + task)})
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		if err := store.PutPlan(t.Context(), tx, v, tasks, steps); err != nil {
-			return err
-		}
-		return store.HoldTask(t.Context(), tx, storedTaskID(t, tx, store, key, generation, "c"), "")
+		return record.NewStore().PutPlan(t.Context(), tx, v, tasks, steps)
 	})
 	standAsRows(t, pool, key)
 	read := issueRecord(t, pool, key)
@@ -60,7 +60,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 }
 
 // Each path that gives a claim work reaches each running step of an issue: with task a at the
-// implementer's step 1, task b at the reviewer's step 2 and task c held at the tester's step 3
+// implementer's step 1, task b at the reviewer's step 2 and task c passed at the tester's step 3
 // while the issue stands in implementing, each path reaches the claim of the implementer's step and
 // of the reviewer's, each once, and not the tester's, whose task runs no step. The paths are the
 // readers of the worker of an issue's open step:
