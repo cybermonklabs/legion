@@ -29,6 +29,14 @@ WORKER_IMAGE_CONTEXTS = {
     # -- pinned downloads (Part A Task 6)
 
     # -- package installs (Part A Task 7)
+    "bun-codegraph": "@worker_bun_codegraph//:context",
+    "bun-omp-plugins": "@worker_bun_omp_plugins//:context",
+    "bun-omp-plugins-github": "@worker_bun_omp_plugins_github//:context",
+    "bun-workspace": "@worker_bun_workspace//:context",
+    "bun-workspace-github": "@worker_bun_workspace_github//:context",
+    "fetch-playwright": "@worker_fetch_playwright//:context",
+    "npm-corepack": "@worker_npm_corepack//:context",
+    "npm-language-servers": "@worker_npm_language_servers//:context",
 
     # -- azure-cli wheels (Part A Task 8)
 

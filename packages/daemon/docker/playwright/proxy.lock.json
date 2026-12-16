@@ -1,0 +1,19 @@
+{
+  "responses": [
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/builds/ffmpeg/1013/ffmpeg-linux.zip",
+      "sha256": "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
+      "status": 200
+    },
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/builds/webkit/2370/webkit-debian-13.zip",
+      "sha256": "0e96b4bd92ea267910ae91f7c4840f0c7701dddbfd6bc3edb34607a2b7157fba",
+      "status": 200
+    }
+  ],
+  "upstream": "https://cdn.playwright.dev/dbazure/download/playwright"
+}

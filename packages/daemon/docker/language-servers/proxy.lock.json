@@ -1,0 +1,26 @@
+{
+  "responses": [
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/pyright/-/pyright-1.1.414.tgz",
+      "sha256": "bf5f473f6167c0d14175492c3263d783b4489a6956e1c06c18e15228e3a3fa42",
+      "status": 200
+    },
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/typescript-language-server/-/typescript-language-server-6.0.1.tgz",
+      "sha256": "85eabb9251d85d3798b247b2bc0895ca111d866bfbf59533f64b2461b0d8649f",
+      "status": 200
+    },
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/typescript/-/typescript-5.9.3.tgz",
+      "sha256": "10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3",
+      "status": 200
+    }
+  ],
+  "upstream": "https://registry.npmjs.org"
+}

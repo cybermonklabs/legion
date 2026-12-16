@@ -108,7 +108,7 @@ func mustJSON(t *testing.T, value any) string {
 	return string(data)
 }
 
-func TestOnlyVersionFixedSuccessfulModuleFilesCanOmitCommittedBodies(t *testing.T) {
+func TestOnlyVersionFixedSuccessfulFilesCanOmitCommittedBodies(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		path   string
@@ -130,6 +130,34 @@ func TestOnlyVersionFixedSuccessfulModuleFilesCanOmitCommittedBodies(t *testing.
 		{"/sumdb/sum.golang.org/tile/8/0/001", 200, false},
 		{"/sumdb/example/@v/v1.2.3.mod", 200, false},
 		{"/webkit/archive.zip", 200, false},
+		// npm registry tarballs, unscoped and scoped, with a prerelease and a name that holds '-'.
+		{"/typescript/-/typescript-5.9.3.tgz", 200, true},
+		{"/@biomejs/biome/-/biome-2.5.15.tgz", 200, true},
+		{"/@typescript/native-preview/-/native-preview-7.0.0-dev.20260707.2.tgz", 200, true},
+		{"/typescript-language-server/-/typescript-language-server-6.0.1.tgz", 200, true},
+		{"/typescript/-/typescript-5.9.3.tgz", 404, false},
+		{"/typescript/-/typescript-5.9.3.tgz?x=1", 200, false},
+		{"/typescript/-/other-5.9.3.tgz", 200, false},
+		{"/typescript/-/typescript-latest.tgz", 200, false},
+		{"/typescript/-/typescript-5.9.tgz", 200, false},
+		{"/@biomejs/biome/-/@biomejs/biome-2.5.15.tgz", 200, false},
+		{"/@biomejs%2fbiome/-/biome-2.5.15.tgz", 200, false},
+		// npm metadata answers change as versions are published, so their bytes are kept.
+		{"/pnpm/11.24.0", 200, false},
+		{"/pnpm", 200, false},
+		{"/-/npm/v1/keys", 200, false},
+		// Playwright's browser builds, each at its revision's path.
+		{"/builds/webkit/2370/webkit-debian-13.zip", 200, true},
+		{"/builds/ffmpeg/1013/ffmpeg-linux.zip", 200, true},
+		{"/builds/webkit/latest/webkit-debian-13.zip", 200, false},
+		{"/builds/webkit/2370/webkit-debian-13.json", 200, false},
+		// GitHub tarballs of one commit; a branch or a tag can move, so its answer is kept.
+		{"/repos/obra/superpowers/tarball/c62ffea", 200, true},
+		{"/repos/sjawhar/pi-codegraph/tarball/228954889c3fafdce1c1abeb317538ac8499e1d6", 200, true},
+		{"/repos/obra/superpowers/tarball/v7.0.2", 200, false},
+		{"/repos/obra/superpowers/tarball/main", 200, false},
+		{"/repos/obra/superpowers/tarball/c62ff", 200, false},
+		{"/repos/obra/superpowers/zipball/c62ffea", 200, false},
 	}
 	for _, test := range cases {
 		if got := versionFixed(Response{Path: test.path, Status: test.status}); got != test.fixed {
