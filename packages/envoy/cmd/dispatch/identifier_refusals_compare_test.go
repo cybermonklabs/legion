@@ -18331,7 +18331,7 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		messages := [3]string{lMsg, rMsg, "messages.id"}
 		if res := within(t, deleted(lWin, lMsg, "7", "7"), deleted(rWin, rMsg, "4", "4"), bindPairs(t, messages)); !res.Equal || rowUnpaired(res, "post_body_history") {
-			t.Fatalf("a history row whose id pair the repair row's table already bound must pair: %v", res.Differences)
+			t.Errorf("a history row whose id pair the repair row's table already bound must pair: %v", res.Differences)
 		}
 		queued := func(win identifierTimeWindow, id, item string) identifierObservedAnswer {
 			return oneRow(win, "search_term_queue", "id="+id, map[string]any{
@@ -18340,16 +18340,16 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		// The request's own event took B's number 461 too, bound to H's event 434.
 		if res := within(t, queued(lWin, "461", lMsg), queued(rWin, "452", rMsg), bindPairs(t, [3]string{"461", "434", "events.id"}, messages)); !res.Equal || rowUnpaired(res, "search_term_queue") {
-			t.Fatalf("a queue row whose left id an events.id pair holds must pair as its own table's: %v", res.Differences)
+			t.Errorf("a queue row whose left id an events.id pair holds must pair as its own table's: %v", res.Differences)
 		}
 		if res := within(t, deleted(lWin, lMsg, "7", "7", "8"), deleted(rWin, rMsg, "4", "4"), bindPairs(t, messages)); res.Equal || !rowUnpaired(res, "post_body_history") {
-			t.Fatalf("two alike left history rows must not share one right row: %v", res.Differences)
+			t.Errorf("two alike left history rows must not share one right row: %v", res.Differences)
 		}
 		if res := within(t, deleted(lWin, lMsg, "7", "7"), deleted(rWin, rMsg, "4", "4"), bindPairs(t, messages, [3]string{"7", "5", "post_body_history.id"})); res.Equal || !rowUnpaired(res, "post_body_history") {
-			t.Fatalf("a history id its own table's pair already binds to another must not pair again: %v", res.Differences)
+			t.Errorf("a history id its own table's pair already binds to another must not pair again: %v", res.Differences)
 		}
 		if res := within(t, deleted(lWin, lMsg, "7", "7"), deleted(rWin, xMsg, "4", "4"), bindPairs(t, messages)); res.Equal || !located(res, "table:post_body_history[id=7].after.message_id") {
-			t.Fatalf("a history row of another message than the bound one must fail at its message: %v", res.Differences)
+			t.Errorf("a history row of another message than the bound one must fail at its message: %v", res.Differences)
 		}
 		// An event row pairs by its own table's pair while another kind's pair holds its left number,
 		// and a column that names the event takes that pair: as a key part and as a value.
@@ -18366,10 +18366,10 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		queue := [3]string{"461", "9", "search_term_queue.id"}
 		if res := within(t, appended(lWin, "461", "461"), appended(rWin, "452", "452"), bindPairs(t, queue)); !res.Equal {
-			t.Fatalf("columns that name an event must take its row's own pair: %v", res.Differences)
+			t.Errorf("columns that name an event must take its row's own pair: %v", res.Differences)
 		}
 		if res := within(t, appended(lWin, "461", "461"), appended(rWin, "452", "453"), bindPairs(t, queue)); res.Equal || !rowUnpaired(res, "outbox_role_undelivered_notes") || !located(res, "table:search_text_versions[kind=issue,id=K-1,event_seq=2].after.event_id") {
-			t.Fatalf("columns that name another event than the bound one must fail: %v", res.Differences)
+			t.Errorf("columns that name another event than the bound one must fail: %v", res.Differences)
 		}
 	})
 
