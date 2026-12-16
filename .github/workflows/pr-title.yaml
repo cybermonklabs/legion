@@ -32,8 +32,9 @@ name: PR Title
 #     (114131780811 and 113923512090) — a skipped job is a suite all the same.
 # That costs a fork's pull request nothing: `.github/workflows/ci.yaml#pr-title` job runs on a fork's pull request
 # as on any other, and a job's check run needs no token scope, so the check lands on a fork's head
-# too. A fork's change reaches the merge queue only once a maintainer takes the branch into this
-# repository, where every event is same-repo again.
+# too. Once the owner approves a fork's head, the merge queue takes it as it takes any pull request,
+# and ci.yaml's merge-group `pr-title` checks its text there (CONTRIBUTING.md, "Pull requests from a
+# fork").
 #
 # `edited` is this workflow's for every head: ci.yaml does not run on it, so nothing else checks
 # the text an edit brings before the next push.

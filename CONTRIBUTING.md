@@ -55,3 +55,30 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 
 - Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.
+
+## Pull requests from a fork
+
+You can contribute without write access to this repository.
+Fork it, make your change on a branch of your fork, build and test it with the commands in `README.md`, and open a pull request against `main`.
+
+- GitHub holds each workflow run of a pull request from a fork until someone with write access approves it.
+  The project's Legion controller reads the whole diff of each new head and, within 24 hours of the push, approves the held runs or posts a comment that says what in the diff stops the approval.
+  Each new push gets a new decision.
+
+- A run from a fork gets no secret, no token that writes and no remote cache.
+  GitHub gives it a read-only token and none of the repository's secrets, so its Bazel jobs build and test without the shared Bazel remote cache and take longer than a run of a branch of this repository.
+  It can read GitHub's Actions cache of `main`, and it saves entries for its own pull request alone.
+
+- A change under `.github/` is never run from a fork.
+  A pull request's run uses the workflow files of that pull request, so such a change could change what the run does and where it runs.
+  The controller approves no run of it and says so in a comment.
+  If the project wants the change, a Legion implementer reads your change as text and makes it again on a branch of this repository, in a pull request that credits you and links yours.
+  That pull request gets the review and the approval below, and yours is closed once it merges.
+
+- A Legion reviewer reads each head whose runs pass, and posts its review as a comment, never as an approval.
+  Then the repository's owner, `sjawhar` on GitHub, approves that exact head or asks for changes.
+  No agent approves or merges your pull request before the owner approves its current head, and a merge also needs each approval that `.github/CODEOWNERS` asks for.
+  The controller then adds that head to the merge queue, whose merge group tests it as it tests every change, with this repository's secrets and caches.
+  A push after the owner's approval needs a new review and a new approval.
+
+- A pull request from a fork cannot take labels from its author: a maintainer adds any label that its review asks for.
