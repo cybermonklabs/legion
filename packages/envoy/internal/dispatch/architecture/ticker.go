@@ -11,18 +11,21 @@ import (
 )
 
 // SyncInterval is the longest the server waits between two passes over the enabled architecture
-// sources: each wait is more than 0.9 of it and at most it (duty.RunJittered). While delivery
-// settings are saved, a push of a source's branch imports that source at once (Importer.Pushed,
-// through the delivery intake, which runs only then), and the Refresh button and the `dispatch
-// architecture-sync` command are the impatient paths; this pass is the repair where a push event
-// never arrives (GitHub did not deliver it, or no process took it), and it keeps a model honest on
-// its own, reading each source once its last successful sync is syncCover old.
+// sources: each wait is more than 0.9 of it and at most it (duty.RunJittered). Where NATS is on,
+// the delivery intake hands each push of a source's branch to the importer, which imports that
+// source at once (Importer.Pushed), and the Refresh button and the `dispatch architecture-sync`
+// command are the impatient paths; this pass is the repair where a push event never arrives
+// (GitHub did not deliver it, or no process took it), and it keeps a model honest on its own,
+// reading each source once its last successful sync is syncCover old. Without NATS no push
+// reaches the importer, and every pass reads every enabled source.
 const SyncInterval = 5 * time.Minute
 
-// syncCover is how long a successful sync covers its source, whatever started it: the pass skips
-// a source whose latest sync succeeded less than syncCover ago (Importer.ListDue). A push of the
+// syncCover is how long a successful sync covers its source, whatever started it, in a process
+// whose delivery intake hands the importer pushes (Importer.ReceivePushes): the pass skips a
+// source whose latest sync succeeded less than syncCover ago (Importer.ListDue). A push of the
 // branch that never reached the importer is repaired by the first pass once syncCover has passed,
-// or sooner by Dispatch's webhook redelivery sweep where GitHub's delivery of it failed.
+// or sooner by Dispatch's webhook redelivery sweep where GitHub's delivery of it failed; a push
+// this process dropped as it stopped marks its source for the next pass (Importer.readAtNextPass).
 const syncCover = time.Hour
 
 // architectureImportLease names the lease one import pass runs under. Every pass reads each source
@@ -30,12 +33,11 @@ const syncCover = time.Hour
 // times those calls for one result.
 const architectureImportLease = "architecture-import"
 
-// Run imports the enabled architecture sources about every SyncInterval, one source at a time,
-// each whose last successful sync is syncCover old or that has none (Importer.ListDue), until ctx
-// is cancelled. The first tick is jittered within one interval so a restart does not stampede
-// GitHub, each later one comes at most SyncInterval after the pass before it ended, and a server
-// without App credentials logs once and stops: no sync can be signed. Shares its jittered-ticker
-// loop with delivery.Reconcile.Run via duty.RunJittered.
+// Run imports the enabled architecture sources Importer.ListDue names about every SyncInterval,
+// one source at a time, until ctx is cancelled. The first tick is jittered within one interval so
+// a restart does not stampede GitHub, each later one comes at most SyncInterval after the pass
+// before it ended, and a server without App credentials logs once and stops: no sync can be
+// signed. Shares its jittered-ticker loop with delivery.Reconcile.Run via duty.RunJittered.
 //
 // Each pass runs under architectureImportLease for one period of duty.LeasePeriod(SyncInterval),
 // so one process imports per period however many serve the database - the second process's tick,

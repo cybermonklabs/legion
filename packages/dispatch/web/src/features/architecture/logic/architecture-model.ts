@@ -9,7 +9,7 @@ import type {
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isIssueStatus, issueStatuses } from "../../project/board-model";
 
-/** The importer reads a source again an hour after its last successful sync, at its next
+/** The importer reads a source again at most an hour after its last successful sync, at its next
  *  five-minute pass; a source unchecked for that hour and two passes more is stale. */
 export const STALE_AFTER_MS = 70 * 60_000;
 

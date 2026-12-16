@@ -203,6 +203,35 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	pushWarning(t, logged, pushAfterCloseMessage, map[string]any{"repo": archRepo, "branch": "main"})
 }
 
+// A push that reaches an importer whose Close has begun leaves its source due at the next pass of
+// any process, although the source's last sync succeeded a moment before: GitHub saw the delivery
+// succeed and the intake acknowledges the envelope, so no redelivery brings the push back. The
+// source is imported by one process, whose importer then closes and is handed the push; a second
+// process, whose intake hands it pushes too, then reads the source at its pass. It fails where a
+// dropped push leaves the source covered for syncCover.
+func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	importer.ReceivePushes()
+	syncAll(ctx, importer)
+	importer.Close()
+	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+		t.Fatalf("Pushed after Close answered %v; want nil", err)
+	}
+
+	next := NewImporter(database, importer.github, events.NewBroker())
+	t.Cleanup(next.Close)
+	next.ReceivePushes()
+	installations, heads := fake.lookups()
+	syncAll(ctx, next)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
+		t.Fatalf("the next process's pass looked up %d installations and %d heads; want 1 of each: the push this importer dropped as it closed is not one the source's last sync covers",
+			moreInstallations-installations, moreHeads-heads)
+	}
+}
+
 // A push worker that Close stops says which pushes no import covered. Its push's import is held
 // after its head lookup, and Close cancels i.owner, which ends the held read and the worker's wait
 // on that import alike: syncAfter answers the worker the zero time it answers once its context is
@@ -211,14 +240,16 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 // short, which this test does not need, and which
 // TestCoverPushesLetsNoAnswerCloseMayHaveCutShortCoverAPush holds. The worker, returning on the
 // process's stop, logs one WARN line naming the source, its branch and the one push, which the
-// five-minute import repairs, and no line of a failed import
-// (importAfterPushFailedMessage), since the error syncAfter answered it is the stop's own. Close
-// waits for the worker, so the lines are logged once Close has returned. It fails where
-// importPushes logs the failure line of an import the stop cut short.
+// next process's five-minute import repairs, since the worker marks the source for it
+// (readAtNextPass), and no line of a failed import (importAfterPushFailedMessage), since the error
+// syncAfter answered it is the stop's own. Close waits for the worker, so the lines are logged
+// and the mark written once Close has returned. It fails where importPushes logs the failure line
+// of an import the stop cut short, or leaves the source covered by its last sync.
 func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
 	// capturePushLogs).
 	fake, importer, database, before := movedSource(t)
+	importer.ReceivePushes()
 	logged := capturePushLogs(t)
 
 	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
@@ -248,6 +279,9 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	}
 	pushWarning(t, logged, pushesUncoveredMessage,
 		map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "pushes": float64(1)})
+	if due, err := importer.ListDue(context.Background()); err != nil || len(due) != 1 {
+		t.Fatalf("after Close the sources due at the next pass are %v (err %v); want the pushed source, which its last sync does not cover", due, err)
+	}
 	if imported := logged.Lines(importedAfterPushMessage); imported != "" {
 		t.Fatalf("the log names an import after the push; want none, since Close cut it short:\n%s", imported)
 	}

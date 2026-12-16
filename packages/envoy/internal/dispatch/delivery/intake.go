@@ -16,9 +16,10 @@
 // authority transaction retries without a cap (errGitHubAuthorityNotApplied). Intake.deliver
 // explains why it keeps an in-flight slot and logs at ERROR past the head-write cap. The intake
 // also hands a push of a branch to the architecture importer (PushImports), so a component
-// source's branch is imported when it moves rather than at the importer's next five-minute pass; a
-// hand-off that fails is logged and the message acked too, and that five-minute pass is its
-// catch-up.
+// source's branch is imported when it moves, and the importer's five-minute pass then leaves the
+// source unread for an hour (architecture.Importer.ListDue); a hand-off that fails is logged and
+// the message acked too, and its catch-up is that pass, once the hour since the source's last
+// successful sync has passed.
 package delivery
 
 import (
@@ -311,7 +312,8 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 // delivery timeline. A failure of the head rows' write is logged and costs the push nothing more:
 // the row then waits for the pull request's next event (ListStalePullRequestHeads). The importer's
 // failure is its answer, which deliver logs before it acknowledges the envelope: the importer's
-// five-minute pass imports the source all the same.
+// five-minute pass imports the source all the same, once an hour has passed since its last
+// successful sync.
 //
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of

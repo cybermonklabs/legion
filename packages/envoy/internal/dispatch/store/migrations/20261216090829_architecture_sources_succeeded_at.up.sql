@@ -1,7 +1,8 @@
 -- When the importer last recorded a successful sync of the source, whatever started it. Each
 -- successful sync writes it in the same statement as last_sync_at, so the two are equal while that
 -- sync is the source's latest; a failed import and a save of the source write last_sync_at alone
--- and so move it away. The leased import pass skips a source whose two are equal and under an hour
+-- and so move it away, and a push the importer drops as its process stops sets it to null. The
+-- leased import pass of a process with NATS skips a source whose two are equal and under an hour
 -- old (architecture.Importer.ListDue).
 -- A nullable timestamptz with no default and no constraint is a catalog change that rewrites no
 -- row. The release before neither reads nor writes it, and each of its writes of a sync or a save

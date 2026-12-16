@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -109,6 +110,11 @@ type Importer struct {
 	// clock.
 	Clock clock.Clock
 
+	// pushesArrive is set once a delivery intake hands this importer each push of a branch
+	// (ReceivePushes). Only then does a pass leave out a source a recent successful sync covers
+	// (ListDue): with no intake, the pass is the only way a push reaches the model.
+	pushesArrive atomic.Bool
+
 	// owner outlives every caller: the process stopping (Close) is the only
 	// thing that cancels a flight, since a flight runs on behalf of callers
 	// that have since left.
@@ -201,25 +207,40 @@ func (i *Importer) HasApp() bool {
 	return i != nil && i.github != nil
 }
 
+// ReceivePushes records that a delivery intake hands this importer each push of a branch (Pushed),
+// so its pass leaves out a source whose latest sync succeeded less than syncCover ago (ListDue).
+// cmd/dispatch calls it once it has started the intakes with the importer. A process with no NATS
+// starts no intake, and its pass reads every enabled source.
+func (i *Importer) ReceivePushes() {
+	i.pushesArrive.Store(true)
+}
+
 type EnabledSource struct {
 	Project string
 	Repo    string
 }
 
 // ListDue names the enabled architecture sources the leased pass imports, ordered by project and
-// then by the source's id: every enabled source but one whose latest sync succeeded less than
-// syncCover ago, whatever started it. A push of the branch imports the source at once (Pushed), so
-// the pass is the repair for a push that never reached the importer, and it reads such a source
+// then by the source's id. In a process whose delivery intake hands the importer pushes
+// (ReceivePushes), that is every enabled source but one whose latest sync succeeded less than
+// syncCover ago, whatever started it: a push of the branch imports the source at once (Pushed),
+// so the pass is the repair for a push that never reached the importer, and it reads such a source
 // again once syncCover has passed. A successful sync writes succeeded_at in the statement that
 // writes last_sync_at, so the two are equal while that sync is the latest; a failed import and a
-// settings save write last_sync_at alone, and the pass reads such a source at its next pass.
+// settings save write last_sync_at alone, and the pass reads such a source at its next pass. In a
+// process with no intake no push reaches the importer, and ListDue names every enabled source: a
+// cover of 0 leaves none out, since no sync succeeded later than now().
 func (i *Importer) ListDue(ctx context.Context) ([]EnabledSource, error) {
+	var cover time.Duration
+	if i.pushesArrive.Load() {
+		cover = syncCover
+	}
 	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo from architecture_sources
 		where enabled
 		  and not coalesce(succeeded_at = last_sync_at and succeeded_at > now() - make_interval(secs => $1), false)
 		order by project_key, id
-	`, syncCover.Seconds())
+	`, cover.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("list the architecture sources due an import: %w", err)
 	}

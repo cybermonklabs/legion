@@ -77,11 +77,11 @@ var transactionStatement = regexp.MustCompile(`(?is)^\s*(begin|commit|rollback)\
 // touchStatement is the unchanged-head short-circuit's one write (Importer.touch).
 var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\s+set\s+last_sync_at\s*=\s*now\(\),\s*last_commit\s*=\s*\$5\b`)
 
-// The import timer stays, because it repairs a push that never arrived, and most of the sources it
-// reads, each an hour after its last successful sync, have heads that have not moved, so such a
-// pass must stay cheap: it fetches no tree and no blob, appends no event, and writes each source's
-// freshness stamp once (touch) and nothing else - here over three sources of two projects whose
-// syncs are made an hour old, read through a pool of its own whose every statement is recorded.
+// The import timer stays, because it repairs a push that never arrived, and most of its passes
+// find heads that have not moved, so such a pass must stay cheap: it fetches no tree and no blob,
+// appends no event, and writes each source's freshness stamp once (touch) and nothing else - here
+// over three sources of two projects, read through a pool of its own whose every statement is
+// recorded.
 func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -103,7 +103,6 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	if err := database.Pool.QueryRow(ctx, `select count(*) from architecture_sources where last_commit is not null and last_error is null`).Scan(&imported); err != nil || imported != 3 {
 		t.Fatalf("%d of 3 sources imported by the first pass (err %v); the pass under test needs every source current", imported, err)
 	}
-	ageSync(t, database, "61 minutes")
 	trees, blobs := fake.reads()
 	eventsBefore := projectEvents(t, database)
 	var lastSync time.Time
@@ -165,16 +164,20 @@ func ageSync(t *testing.T, database *store.Store, age string) {
 	}
 }
 
-// A pass sends GitHub nothing for a source whose last sync succeeded 10 minutes ago, whatever
-// started it - the pass itself, a Refresh that found the head unchanged, or a push - since a push
-// of the branch would have imported it since. It reads as before a source synced 61 minutes ago,
-// one whose latest import failed, one a person saved again since its sync, and one never synced.
-// Each row has a database and a fake GitHub of its own, and counts the pass's requests at the
-// fake's installation and head lookups, the two a sync sends first.
+// A pass of a process whose delivery intake hands the importer pushes sends GitHub nothing for a
+// source whose last sync succeeded 10 minutes ago, whatever started it - the pass itself, a
+// Refresh that found the head unchanged, or a push - since a push of the branch would have
+// imported it since. It reads as before a source synced 61 minutes ago, one whose latest import
+// failed, one a person saved again since its sync, and one never synced, and, in a process with no
+// intake, which no push reaches, a source synced 10 minutes ago. Each row has a database and a
+// fake GitHub of its own, and counts the pass's requests at the fake's installation and head
+// lookups, the two a sync sends first.
 func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
+		// withoutIntake leaves the importer as a process with no delivery intake does.
+		withoutIntake bool
 		// arrange leaves CORE's source as the row names it.
 		arrange func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store)
 		read    bool
@@ -228,11 +231,22 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 		name:    "a source never synced",
 		arrange: func(*testing.T, *fakeSource, *Importer, *store.Store) {},
 		read:    true,
+	}, {
+		name:          "a source the pass imported 10 minutes ago, in a process with no push intake",
+		withoutIntake: true,
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+		},
+		read: true,
 	}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := &fakeSource{t: t, files: validFiles()}
 			importer, database := newImporterFixture(t, fake)
+			if !row.withoutIntake {
+				importer.ReceivePushes()
+			}
 			row.arrange(t, fake, importer, database)
 			installations, heads := fake.lookups()
 
