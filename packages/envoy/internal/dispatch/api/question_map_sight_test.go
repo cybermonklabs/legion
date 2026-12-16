@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -17,7 +18,11 @@ import (
 //
 //   - A restricted member listed on the project polls the map, is answered a tag, and polls again
 //     with it: 304. Its member kind is then written full, which moves what it sees - a full member
-//     sees every row while no project is private - and its tag answers 200.
+//     sees every row while no project is private - and its tag answers 200 once this process has
+//     read that write. Until then its memory (AnswerNames, which the rig runs) still holds the
+//     member's restricted viewer, under which the tag opens: the one window questionMapSightAAD
+//     documents. So the poll is repeated until a notification drops that viewer, and fails if
+//     none ever does.
 //   - A full member's tag binds no sight, so it is the tag this route answered before any of this,
 //     and its 304 reads one statement over the revision tables alone (requireOnlyRevisionTablesSQL).
 //     It still answers 304 after the other person's member kind is written, since nothing its own
@@ -65,6 +70,10 @@ func TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor(t *testing.T) {
 	seedExec(t, database, "write the member's kind full",
 		`update people set member_kind = 'full' where email = $1`, listed)
 	answered, _ := srv.poll(t, listed, "artifact", specID, memberTag)
+	for attempt := 1; answered.Code == http.StatusNotModified && attempt < 50; attempt++ {
+		time.Sleep(20 * time.Millisecond)
+		answered, _ = srv.poll(t, listed, "artifact", specID, memberTag)
+	}
 	if answered.Code != http.StatusOK {
 		t.Fatalf("once the member's kind is written full its tag answers %d %s, want 200: the map is read again for the sight it has now",
 			answered.Code, answered.Body.String())
@@ -86,9 +95,6 @@ func TestAQuestionMapConditionalReadCostsNoStatementOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const listed = "costed-member@example.com"
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
-	names, stop := runningAnswerNames(t, srv.database)
-	defer stop()
-	srv.served.deps.AnswerNames = names
 	issue := createInteractionIssue(t, srv.handler, "QMC", "A map read for its cost", "# Spec\n\n"+questionBlockText("q1", "First question?"))
 	specID := issue.PrimaryArtifactID
 	awaitIndexedAskBlock(t, srv.handler, specID, "q1", "First question?")
