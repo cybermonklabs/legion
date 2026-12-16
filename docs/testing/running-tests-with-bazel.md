@@ -45,8 +45,6 @@ Tools and checks compose with services; `services` defaults to empty.
 A `go_test_part` inherits its base's services unless it selects its own.
 
 The wrapper drops the target's `no-sandbox`, `requires-network` and `local` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
-One exception (`bazel/go/services.bzl`'s `service_test_tags`): an owner tagged `no-sandbox` keeps it and stays external, cacheable or not.
-Its one user is `//packages/daemon/internal/daemon:daemon_step_models_chain_test`, whose chain builds `cmd/legion` with the host's go from the checkout and runs the host's Claude Code; the unit that converts the daemon's live tests gives it a prebuilt `//packages/daemon/cmd/legion` (`LEGION_TEST_BUILD_LEGION`) and removes its checkout read, after which it runs in the sandbox and the exception is deleted.
 `.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server or another network input needs `requires-network`.
 This requires a sandbox implementation that isolates the network, such as CI's linux-sandbox; processwrapper-sandbox does not enforce it.
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.

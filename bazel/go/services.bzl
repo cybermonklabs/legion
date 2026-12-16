@@ -180,21 +180,8 @@ def service_test_tags(tags, job_services):
     no job's server runs under block-network, so its tests reach nothing but the servers it
     starts. One that also reads a job's server (job_services) needs requires-network to reach it,
     and that server's state is an input of no key, so it stays external: cacheable does not lift
-    it. Such an owner also carries a JOB_SERVICE_TAG tag for each.
-
-    One exception: an owner tagged no-sandbox keeps it, and stays external whatever cacheable
-    says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
-    assigned until the server binds it (bazel/patches' rules_itest-hold-service-ports.patch), so its
-    servers on the host's loopback collide with no other test's. Its one user is
-    //packages/daemon/internal/daemon:daemon_step_models_chain_test, whose chain builds cmd/legion
-    with the host's go from the checkout (live_agent_proof_test.go) and runs the host's Claude Code
-    under the runner's HOME. The unit that converts the daemon's live tests removes it: a prebuilt
-    //packages/daemon/cmd/legion named in LEGION_TEST_BUILD_LEGION, then the checkout read and the
-    go that reaches the network, after which the test runs in the sandbox and this exception goes."""
+    it. Such an owner also carries a JOB_SERVICE_TAG tag for each."""
     kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
-    if "no-sandbox" in tags:
-        kept = kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
-        return kept + ((["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]) if job_services else [])
     if job_services:
         return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]
     return kept + ["block-network"]
