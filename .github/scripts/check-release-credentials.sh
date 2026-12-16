@@ -16,10 +16,12 @@
 #    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
 #    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
 #    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    (the dot form) in the step-level `env:` of a step whose `run:` calls the one push command
-#    (PUSH_COMMAND), `release-push.sh push-tag`, as a command and through the checkout's own copy
-#    (behind `$GITHUB_WORKSPACE/`, as below), and nothing else; the workflow's `env:` reaches every
-#    job, so the key there is never allowed.
+#    (the dot form) in the step-level `env:` of a step whose `run:` calls the tag push
+#    (PUSH_COMMAND), `release-push.sh push-tag`, and runs no command but DEPLOY_KEY_COMMANDS:
+#    `release-push.sh tag`, `push-tag` and `push-pin` (which moves the branch release-pin to the
+#    release just tagged), each as a command and through the checkout's own copy (behind
+#    `$GITHUB_WORKSPACE/`, as below); the workflow's `env:` reaches every job, so the key there is
+#    never allowed.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -212,9 +214,13 @@ NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK)
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-# The one release-push.sh command a step holding the deploy key may run: a release pushes its
-# tag, and nothing else pushes.
+# The release-push.sh command a step holding the deploy key must run: the key is there to push the
+# release's tag.
 PUSH_COMMAND = "release-push.sh push-tag"
+# The only commands that step may run, each the checkout's release-push.sh: the tag it writes, the
+# tag push, and push-pin's force push of the one branch release-pin. Nothing else pushes with the
+# key, so a raw `git push` there is refused.
+DEPLOY_KEY_COMMANDS = ("tag", "push-tag", "push-pin")
 # The workflows this check reads, in this order: a workflow joins the check here.
 WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
@@ -504,18 +510,21 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
 
 
 def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs PUSH_COMMAND,
-    the checkout's release-push.sh (from_checkout) with `push-tag`, and nothing else: the dot form,
-    exactly, as the one value of that key."""
+    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs PUSH_COMMAND
+    and no command but DEPLOY_KEY_COMMANDS, each the checkout's release-push.sh (from_checkout):
+    the dot form, exactly, as the one value of that key."""
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
     run = steps[path[1]].get("run")
-    return isinstance(run, str) and any(
-        from_checkout(words[0]) and is_release_push(words[0]) and words[1:2] == ["push-tag"]
-        for words in commands_of(run)
-    )
+    if not isinstance(run, str):
+        return False
+    commands = commands_of(run)
+    return all(
+        from_checkout(words[0]) and is_release_push(words[0]) and words[1:2] in [[c] for c in DEPLOY_KEY_COMMANDS]
+        for words in commands
+    ) and any(words[1:2] == ["push-tag"] for words in commands)
 
 
 def describe(step: Mapping, index: int) -> str:
@@ -647,14 +656,15 @@ def check_job(
                 f"job '{name}' holds a credential, so it must set 'cache-mode: none' to restore "
                 f"no cache ({found})",
             )
-        # 1d. The deploy key reaches only the steps that run the push command.
+        # 1d. The deploy key reaches only the step that pushes the tag, which runs nothing else.
         for key_path, line, text in key_sites:
             if not deploy_key_allowed(steps, key_path, text):
                 problem(
                     path, line,
                     f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
                     f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
-                    f"in the env of a step whose run calls {PUSH_COMMAND}",
+                    f"in the env of a step whose run calls {PUSH_COMMAND} and no command but "
+                    f"release-push.sh {', '.join(DEPLOY_KEY_COMMANDS)}",
                 )
 
     # A names job holds the deployment's term list: only the allow-listed actions run beside it, so

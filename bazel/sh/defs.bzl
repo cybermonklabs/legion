@@ -178,6 +178,69 @@ def service_deadline_test(name, service, deadline, args, tags, data = [], timeou
         **kwargs
     )
 
+def services_test(name, runner, services, owner, data = [], args = [], env = {}, env_inherit = [], tags = [], sandboxed = True, deadline = None, **kwargs):
+    """runner, as the inner sh_test of a service_test that starts services first, under deadline.
+
+    The one construction of a shell test with servers, which harness_test and Dispatch's
+    dispatch_build_test (packages/envoy/scripts/defs.bzl) share: the manual inner sh_test, the
+    service_test that starts the servers and passes their addresses (service_env), and, with a
+    deadline, service_deadline_test around it all.
+
+    Args:
+      name: the public test.
+      runner: the inner sh_test's src.
+      services: the servers it starts (bazel/go/services.bzl).
+      owner: how service_env's refusals name the target ("harness_test //pkg:name").
+      data: every file the runner reads or runs; the services' data is added.
+      args: the runner's arguments.
+      env: the runner's environment; service_env adds the servers' addresses.
+      env_inherit: variables the runner reads from the leg.
+      tags: the public test's tags, test_tags already applied.
+      sandboxed: the target runs in the sandbox under block-network, so its sandbox exits are
+        dropped; False keeps them, for a target that reads outside the sandbox (its tags then
+        keep their external).
+      deadline: the hard outer deadline of the whole run, in seconds, or None.
+      **kwargs: passed to the inner sh_test; the service_test and the deadline take its
+        _RUN_ATTRS, visibility and target_compatible_with.
+    """
+    given = service_env(owner, services, env)
+    data = {native.package_relative_label(label): label for label in [runner] + service_data(services, data)}.values()
+    run_kwargs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
+    sh_test(
+        name = name + "_inner",
+        srcs = [runner],
+        data = data,
+        tags = ["manual", "ci-service-inner"],
+        **kwargs
+    )
+
+    # A sandboxed owner runs under block-network, without the sandbox exits. test_tags came first,
+    # so a target tagged with one keeps its external (bazel/go/defs.bzl's service_test_tags says
+    # why).
+    public_tags = without(tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"] if sandboxed else tags
+    service_name = name + "_service" if deadline != None else name
+    service_test(
+        name = service_name,
+        test = ":" + name + "_inner",
+        services = [SERVICES[service].label for service in services],
+        env = env | given,
+        data = data,
+        args = args,
+        env_inherit = env_inherit,
+        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
+        **run_kwargs
+    )
+    if deadline != None:
+        service_deadline_test(
+            name = name,
+            service = ":" + service_name,
+            deadline = deadline,
+            args = args,
+            data = data,
+            tags = public_tags,
+            **run_kwargs
+        )
+
 def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], cacheable = False, services = [], env = {}, **kwargs):
     """The harness src.
 
@@ -246,42 +309,19 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             **kwargs
         )
         return
-    given = service_env("harness_test //%s:%s" % (package, name), services, env)
-    data = {native.package_relative_label(label): label for label in [src, runner, "//:bazel_pins"] + service_data(services, data)}.values()
-    env_inherit = kwargs.pop("env_inherit", [])
-    sh_test(
-        name = name + "_inner",
-        srcs = [runner],
-        data = data,
-        tags = ["manual", "ci-service-inner"],
+    services_test(
+        name = name,
+        runner = runner,
+        services = services,
+        owner = "harness_test //%s:%s" % (package, name),
+        data = [src, "//:bazel_pins"] + data,
+        args = runner_args + args,
+        env = env,
+        env_inherit = kwargs.pop("env_inherit", []),
+        tags = test_tags(tags, cacheable = cacheable),
+        deadline = deadline,
         **kwargs
     )
-    # The owner runs in the sandbox under block-network, without the sandbox exits. test_tags
-    # comes first, so a target tagged with one keeps its external (bazel/go/defs.bzl's
-    # service_test_tags says why).
-    public_tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + ["block-network"]
-    service_name = name + "_service" if deadline != None else name
-    service_test(
-        name = service_name,
-        test = ":" + name + "_inner",
-        services = [SERVICES[service].label for service in services],
-        env = env | given,
-        data = data,
-        args = runner_args + args,
-        env_inherit = env_inherit,
-        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
-        **{attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
-    )
-    if deadline != None:
-        service_deadline_test(
-            name = name,
-            service = ":" + service_name,
-            deadline = deadline,
-            args = runner_args + args,
-            data = data,
-            tags = public_tags,
-            **{attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
-        )
 
 def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.

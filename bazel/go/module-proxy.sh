@@ -49,9 +49,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 # Go's module cache holds directories without their write bit, which rm needs.
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
-# The sums as they stand, before any download: their paths and their bytes.
+# The module files as they stand, before any download: the paths and bytes of each go.sum,
+# go.work.sum, go.mod and go.work, so a download that rewrites a go.mod or go.work is seen as well
+# as one that writes a sum.
 sums_of() {
-  (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
+  (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum -o -name go.mod -o -name go.work \) -print0 |
     LC_ALL=C sort -z | xargs -0 -r sha256sum)
 }
 sums_of > "$work/sums-before"
@@ -76,12 +78,12 @@ done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort
 sums_of > "$work/sums-after"
 if ! diff "$work/sums-before" "$work/sums-after" >&2; then
   if [ "$mode" = workspace ]; then
-    echo "$who: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so run go mod tidy and commit them" >&2
+    echo "$who: go mod download added or changed the module files above; the tree holds only modules the checked-in go.mod, go.work, go.sum and go.work.sum files name and pin, so run go mod tidy and commit them" >&2
     exit 1
   fi
-  # A released commit: the sums it carries are what they are, and the check below holds every kept
-  # zip to them as they stood before this download.
-  echo "$who: go mod download wrote the sums above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
+  # A released commit: the files it carries are what they are, and the check below holds every
+  # kept zip to its sums as they stood before this download.
+  echo "$who: go mod download rewrote the module files above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
 fi
 
 download=$GOMODCACHE/cache/download

@@ -1717,7 +1717,8 @@ echo "Case: push-pin pushes release-pin, which moves the two-build tests' previo
 # PREVIOUS_RELEASE_COMMIT to R and changes nothing else, and the clone's HEAD, index and work tree
 # stay as they were. The push goes with the deploy key, as the tag push does: the origin's
 # pre-receive hook lists what lies under TMPDIR while it runs, so the case reads that the key was
-# there owner-only and is gone after.
+# there owner-only and is gone after. A move that fails, for any cause, is an ::error:: and then
+# a ::warning:: naming the branch and the release, and push-pin exits 0, so the release goes on.
 pp="$work/pp"
 mkdir -p "$pp/tmp" "$pp/a/packages/envoy/scripts"
 git init -q --bare "$pp/origin.git"
@@ -1726,7 +1727,9 @@ git init -q -b main "$pp/a"
 # git wrapper that guards branch names.
 git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
-old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
+# The release before R, which R's pins file names: a commit R descends from, as on main.
+git -C "$pp/a" commit -q --allow-empty -m "the release before"
+old_pin=$(git -C "$pp/a" rev-parse HEAD)
 printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
   > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" add -A
@@ -1739,10 +1742,17 @@ push_pin() {
   shift
   deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
 }
+# missed <commit>: the move failed and the release goes on: exit 0, with the warning naming the
+# branch and the release by its commit (never by the tag, which the leak guard may have refused).
+missed() {
+  [ "$rc" = 0 ] && grep -q -- "^::warning::release-push.sh push-pin: release-pin was not moved to the release at $1, " <<<"$out"
+}
+branch_head() { git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none; }
 push_pin legion-envoy-v9.9.9
 pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) || pinned=
 [ "$rc" = 0 ] || printf '%s\n' "$out" | sed 's/^/    push-pin: /'
-check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
+check "pushes: exits 0 with no warning, and origin holds release-pin" \
+  "$([ "$rc" = 0 ] && [ -n "$pinned" ] && ! grep -q '^::warning::' <<<"$out" && echo true || echo false)"
 check "pushes: the branch's commit is on the release commit" \
   "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
 check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
@@ -1756,33 +1766,48 @@ check "pushes: the key and the pinned host keys were owner-only while the push r
 check "pushes: nothing is left in TMPDIR, so the key is gone" "$(is "$left" 0)"
 push_pin legion-envoy-v9.9.9
 check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
-  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pinned")"
-pin_head=$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)
+  "$(is "$rc|$(branch_head)" "0|$pinned")"
+pin_head=$(branch_head)
 push_pin legion-envoy-v0.0.0
-check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing and writing no key" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
+check "a tag the clone lacks: an ::error:: naming it and the warning, pushing nothing and writing no key" \
+  "$(missed "$release" && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(branch_head)" "true||0|$pin_head" || echo false)"
 git -C "$pp/a" commit -q --allow-empty -m "after the release"
 git -C "$pp/a" tag legion-envoy-v9.9.10
 push_pin legion-envoy-v9.9.10
-check "a tag on another commit than the run's: exits non-zero with an ::error::, pushing nothing" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: the tag legion-envoy-v9.9.10 names ")|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+check "a tag on another commit than the run's: an ::error:: and the warning, pushing nothing" \
+  "$(missed "$release" && is "$(contains "$out" "^::error::release-push.sh push-pin: the tag legion-envoy-v9.9.10 names ")|$seen|$(branch_head)" "true||$pin_head" || echo false)"
 printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" commit -q -am "two pins"
 twice=$(git -C "$pp/a" rev-parse HEAD)
 git -C "$pp/a" tag legion-envoy-v9.9.11
 deploy_run "$pp/a" GITHUB_SHA="$twice" -- push-pin legion-envoy-v9.9.11
-check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::, pushing nothing" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$seen" 'true|' || echo false)"
+check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: an ::error:: and the warning, pushing nothing" \
+  "$(missed "$twice" && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$seen" 'true|' || echo false)"
 push_pin legion-envoy-v9.9.9 DEPLOY_KEY=
-check "no DEPLOY_KEY: exits non-zero, with an ::error:: naming the command and the variable, pushing nothing" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: DEPLOY_KEY')|$seen" 'true|' || echo false)"
+check "no DEPLOY_KEY: an ::error:: naming the command and the variable, and the warning, pushing nothing" \
+  "$(missed "$release" && is "$(contains "$out" '^::error::release-push.sh push-pin: DEPLOY_KEY')|$seen" 'true|' || echo false)"
+deploy_run "$pp/a" GITHUB_SHA="$release" -- push-pin
+check "no tag at all: the usage as an ::error::, and the warning, pushing nothing" \
+  "$(missed "$release" && is "$(contains "$out" '^::error::release-push.sh push-pin: usage: release-push.sh push-pin <tag>')|$seen" 'true|' || echo false)"
 # A refusal reaches the push only where the branch holds another commit: git sends nothing for a
 # branch already at the commit, so the origin's hook never runs and the push exits 0 (the re-run
-# case above).
+# case above). R itself pins the release before, which R descends from, so the push goes ahead.
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$release"
 PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
-check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
+check "a refused push: an ::error:: naming the head the branch still holds, and the warning" \
+  "$(missed "$release" && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(branch_head)" "true|$release" || echo false)"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# The branch only moves forward. A newer release N, on R, moves it to N; a re-run of R's job after
+# that must leave it at N, though R's own move would succeed on its own.
+newer=$(git -C "$pp/a" commit-tree "$release^{tree}" -p "$release" -m "the next release")
+git -C "$pp/a" tag legion-envoy-v9.9.20 "$newer"
+push_pin legion-envoy-v9.9.20 GITHUB_SHA="$newer"
+newer_head=$(branch_head)
+check "a newer release moves the branch on from R's pin: exits 0, its commit on N" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse "$newer_head^")" "0|$newer")"
+push_pin legion-envoy-v9.9.9
+check "a re-run of the older release's job: an ::error:: naming the newer pin, and the warning, leaving the branch at N" \
+  "$(missed "$release" && is "$(contains "$out" "^::error::release-push.sh push-pin: release-pin pins $newer, which is no ancestor of this release's commit $release")|$seen|$left|$(branch_head)" "true||0|$newer_head" || echo false)"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
 
 echo
@@ -1936,8 +1961,8 @@ leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
 git -C "$pp/a" tag "$leak_pin_tag" "$release"
 pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
 push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
-check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
-  "$(is "$rc|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1||$pin_head_before")"
+check "the pin push, refused over the branch name and message: no push ran, release-pin is where it was, and the release goes on with a warning that does not carry the tag" \
+  "$(missed "$release" && is "$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)|$(grep -c -- "$leak_host" <<<"$(grep '^::warning::' <<<"$out")")" "|$pin_head_before|0" || echo false)"
 push_pin "$leak_pin_tag"
 check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"

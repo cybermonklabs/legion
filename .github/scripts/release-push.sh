@@ -216,14 +216,23 @@
 #            updates the one pull request from it (INFRA-7803's spec, "Who
 #            moves the pins"), and no workflow does, since GitHub starts no
 #            workflow for a pull request GITHUB_TOKEN opened, which could then
-#            never pass its checks. A file with no single
+#            never pass its checks. The branch only moves forward: where it
+#            already holds a pin that $GITHUB_SHA does not descend from (a
+#            re-run of an older release's job, after a newer release moved
+#            it), nothing is pushed. A file with no single
 #            PREVIOUS_RELEASE_COMMIT line, a tag this clone lacks, a tag on
-#            another commit, a refused push, and a branch that after the push
-#            holds another commit, are each an ::error::, with nothing pushed
-#            or the branch head named. The commit's author is
-#            github-actions[bot], its dates the release commit's, so the commit
-#            for a release is one value a reader can check for; its message
-#            names the release, with a type that bumps no version.
+#            another commit, a branch whose pin is newer, a refused push, and a
+#            branch that after the push holds another commit, are each an
+#            ::error::, with nothing pushed or the branch head named. The pin
+#            only chooses the release one test pairs with, and the next release
+#            moves it again, so none of these stops a release: the move runs
+#            in a process of its own (move-pin, with errexit as every command
+#            has), and push-pin turns its failure, of any cause, into a
+#            ::warning:: naming the branch and the release, and exits 0. The
+#            commit's author is github-actions[bot], its dates the release
+#            commit's, so the commit for a release is one value a reader can
+#            check for; its message names the release, with a type that bumps
+#            no version.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -1651,6 +1660,18 @@ case "$command" in
     git push "$remote" "refs/tags/$tag"
     ;;
   push-pin)
+    # The pin only chooses the release one test pairs with, and the next release moves it again,
+    # so its failure never stops a release: move-pin, the move itself, runs in a process of its
+    # own, where errexit holds as in every command (inside a tested subshell it would not), and a
+    # failure of any cause is a warning here, after move-pin's own ::error::. The warning names the
+    # release by its commit, not by the tag, which the leak guard may be what refused.
+    if ! bash "${BASH_SOURCE[0]}" move-pin "${@:2}"; then
+      echo "::warning::release-push.sh push-pin: $pin_branch was not moved to the release at ${GITHUB_SHA:-the commit of this run}, so the two-build tests' previous release stays where it was; the next release moves it, or re-run this job"
+    fi
+    ;;
+  move-pin)
+    # push-pin's body, which no workflow runs by itself (check-release-credentials.sh rule 1).
+    command=push-pin
     [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
     tag=$2
     run_commit_sha
@@ -1687,6 +1708,17 @@ case "$command" in
       git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
       commit-tree "$tree" -p "$GITHUB_SHA" -m "$message") || fail_error "writing the commit failed"
     deploy_key_env
+    # The branch only moves forward: a re-run of an older release's job, after a newer release
+    # moved it, leaves it where it is.
+    held=$(git ls-remote "$remote" "refs/heads/$pin_branch") || fail_error "reading $pin_branch failed"
+    if [ -n "$held" ]; then
+      git fetch -q --no-tags "$remote" "refs/heads/$pin_branch" || fail_error "fetching $pin_branch failed"
+      # A head with no such file, or no single pin in it, holds no pin to keep: this job writes one.
+      held_pin=$(git cat-file blob "FETCH_HEAD:$pins" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || held_pin=
+      if is_commit_sha "$held_pin" && ! git merge-base --is-ancestor "$held_pin" "$GITHUB_SHA" 2> /dev/null; then
+        fail_error "$pin_branch pins $held_pin, which is no ancestor of this release's commit $GITHUB_SHA here: a newer release moved it, so this job leaves it"
+      fi
+    fi
     # One branch for every release, moved to each, so no release leaves a branch nobody merges:
     # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
     # moves the pins").

@@ -38,6 +38,20 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
+# module-proxy.sh over a stand-in go: a tidy download kept, a rewritten go.mod, go.work, go.sum or
+# go.work.sum and an unpinned zip refused in workspace mode, the same reported and dropped in
+# released mode, and a mode it does not have.
+harness_test(
+    name = "module_proxy_test",
+    size = "small",
+    src = "module-proxy.test.sh",
+    data = [
+        "module-proxy.sh",
+        "//bazel/tools:go-module-pinned.sh",
+    ],
+    tags = ["block-network"],
+)
+
 # wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
 # inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
 # that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the

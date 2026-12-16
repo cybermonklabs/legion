@@ -972,7 +972,8 @@ jobs:
       # A lightweight tag has no tagger, so no git user is configured. push-pin then force-moves
       # the branch release-pin, which moves the cacheable two-build tests' previous release to this
       # release, with the same key, and reads the branch back; INFRA's controller opens or updates
-      # the one pull request from it.
+      # the one pull request from it. A pin that is not moved is a warning of push-pin's own, and
+      # the release goes on.
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch
       - name: Tag release
         if: steps.confirm.outputs.release == 'true'

@@ -474,16 +474,27 @@ it to the branch release-pin with the same deploy key, and reads the branch back
 One branch for every release, moved to each: a branch for each tag would leave a branch behind for
 every release nobody merged in time, and the pull requests from them would conflict with each
 other. INFRA's controller opens or updates the one pull request from release-pin (INFRA-7803's
-spec, "Who moves the pins"); no workflow opens it, because GitHub starts no workflow run for a pull
-request opened with GITHUB_TOKEN, so such a pull request could never pass its own checks. The
-commit is written with the release commit's own dates and a fixed author, so the commit for a
-release is one value a reader can check the branch against, and a refused push is an ::error::
-naming the head the branch holds instead. The title's type is `ci`, which release-bump.sh does not
-count, so merging that pull request cuts no release of its own.
+spec, "Who moves the pins"; theorem-labs/agent-infra#12755); no workflow opens it, because GitHub
+starts no workflow run for a pull request opened with GITHUB_TOKEN, so such a pull request could
+never pass its own checks. The commit is written with the release commit's own dates and a fixed
+author, so the commit for a release is one value a reader can check the branch against. The title's
+type is `ci`, which release-bump.sh does not count, so merging that pull request cuts no release of
+its own.
 
-The pin push shares the one step that holds the deploy key (check-release-credentials.sh rule 1),
-so it adds no step with a credential. Its merge reruns the tests that read the pin once; the merge
-group keeps no guard that refuses a stale pin. Until it merges, the scheduled run's
+The branch only moves forward: push-pin reads the pin release-pin holds and pushes nothing when this
+release's commit does not descend from it, as on a re-run of an older release's job after a newer
+release moved the branch. A refused pin push warns and leaves the release whole: the pin only
+chooses the release one test pairs with, and the next release moves it again, so push-pin turns
+any failure of the move into a `::warning::` after its own `::error::`, and every later step of
+release_publish still runs. One race the branch does not heal by itself: a release whose commit
+reached main before the last pin pull request merged, but whose job pushes after that merge, writes
+a pin commit that conflicts with main's pins file; the next release whose commit comes after the
+merge moves the branch clean again.
+
+The pin push shares the one step that holds the deploy key, which check-release-credentials.sh rule
+1 allows to run `release-push.sh tag`, `push-tag` and `push-pin` and nothing else, so it adds no
+step with a credential. Its merge reruns the tests that read the pin once; the merge group keeps no
+guard that refuses a stale pin. Until it merges, the scheduled run's
 dispatch_twobuild_newest_release_test still compares main with the newest release in its history,
 uncached, and the release dispatch below compares the release with the one before it.
 

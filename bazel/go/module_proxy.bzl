@@ -19,9 +19,10 @@ the root and, with GOWORK=off, in each directory holding a go.mod: the modules a
 workspace reads, and those a build of one module alone reads. go verifies every module zip and
 go.mod it downloads against the go.sum entries of those files, or against sum.golang.org where they
 hold none; the downloader takes the sums as the tree held them before the download, fails where the
-download changed one, and fails where a module zip it kept has no `h1:` line of its module and
-version in them (go in module mode verifies such a zip against sum.golang.org and writes no sum),
-so the tree holds no module source the checked-in sums do not pin. A .mod file is held to its sum
+download changed any of the module files (a go.mod or go.work as well as a sum), and fails where a
+module zip it kept has no `h1:` line of its module and version in them (go in module mode verifies
+such a zip against sum.golang.org and writes no sum), so the tree holds no module source the
+checked-in sums do not pin. A .mod file is held to its sum
 line, or to sum.golang.org where the sums hold none, by go alone. It keeps the .mod and .zip files
 of the download cache, the form a GOPROXY serves, and writes each .info as {"Version":"<version>"}
 alone: the proxy's .info also carries a time and the module's VCS origin, which no checksum covers

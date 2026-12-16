@@ -2008,14 +2008,17 @@ The install runs no lifecycle hook; the later commands generate and build their 
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --repo <git-dir> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
+packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
 `git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
 builds the current branch the same way.
-Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
+Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
@@ -2031,14 +2034,18 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
-`--repo <git-dir>` reads `--commit` from that repository instead of this checkout, and makes neither
-check that reads this checkout's history (an ancestor of `HEAD`, the floor release). Its caller pins
-the commit and fetches it alone into a scratch repository first: `packages/dispatch/web_build.bzl`
-for a web app, and `dispatch_release_source` (`defs.bzl`) for a full build. `--node-modules <tar>`
-extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
-into the archive in place of `bun install`, so the build reads no package registry
-(`dispatch_release_source` makes the tar). `go build` takes `GOTOOLCHAIN` from the caller, `auto`
-where it sets none. `--repo` or `--node-modules` with `--resolve` is a usage error.
+`--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this
+checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
+floor release), for a caller that pins the commit and fetches it alone into a scratch repository
+first (`packages/dispatch/web_build.bzl`). `--archive <tar>` reads the commit's tree from that tar
+(`git archive`'s output) instead of a repository, for a build with no git at all: `--commit` then
+gives the sha `COMMIT` records, and the two history checks are skipped as with `--repo`
+(`dispatch_release_source` in `defs.bzl` makes the tar, from a commit it has checked is on `main`).
+`--node-modules <tar>` extracts that tar of the commit's install, every `node_modules` directory at
+its path from the root, into the archive in place of `bun install`, so the build reads no package
+registry (`dispatch_release_source` makes the tar). `go build` takes `GOTOOLCHAIN` from the caller,
+`auto` where it sets none. `--repo` without `--web-only`, `--archive` with `--repo`, and `--repo`,
+`--archive` or `--node-modules` with `--resolve` are usage errors.
 
 The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
 The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.

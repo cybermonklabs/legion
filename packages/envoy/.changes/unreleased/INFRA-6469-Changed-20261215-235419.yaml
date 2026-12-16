@@ -4,7 +4,8 @@ body: |-
     tagged: one commit on the release's commit that sets `PREVIOUS_RELEASE_COMMIT` in
     `packages/envoy/scripts/dispatch-build-pins.txt` to that commit. INFRA's controller opens or
     updates the one pull request from that branch. The release job pushes it with the deploy key, in the step that
-    pushes the tag, and reads the branch back; a re-run writes the same commit. Until that pull request
+    pushes the tag, and reads the branch back; a re-run writes the same commit, a re-run of an older
+    release leaves a newer pin where it is, and a move that fails warns while the release goes on. Until that pull request
     merges, `dispatch_twobuild_previous_test` runs beside the release before; the scheduled run's
     `dispatch_twobuild_newest_release_test` compares main with the newest release. The two-build
     tests `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` now hold every build

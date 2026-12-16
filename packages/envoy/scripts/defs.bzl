@@ -68,10 +68,7 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
-load("@rules_itest//:itest.bzl", "service_test")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
-load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_deadline_test", "test_tags")
+load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "services_test", "test_tags")
 
 # The builds the runner prepares from git history (dispatch-build-prepare.sh).
 _PREPARED = ["previous", "first-rollout", "base", "retry-rollback", "same"]
@@ -87,9 +84,6 @@ _WRAPPER = "//bazel/go:wrapper.sh"
 # The Bun the rows run each build's `dispatch` command with (`bun dispatch.js`), first on the
 # inner's PATH.
 _BUN = "@bun//:bun"
-
-# How long and how a test runs, which the service_test takes from the inner test.
-_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 def _is_label(value):
     return value.startswith("//") or value.startswith(":") or value.startswith("@")
@@ -215,41 +209,20 @@ def dispatch_build_test(
     # The servers start inside the sandbox under block-network, as harness_test's do: the target
     # reads no job's server, so a sandbox exit stays only where it prepares a build, and keeps its
     # external.
-    given = service_env("dispatch_build_test //%s:%s" % (native.package_name(), name), services, env)
-    files = service_data(services, files)
-    run_kwargs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
-    sh_test(
-        name = name + "_inner",
-        srcs = [_RUNNER],
-        data = files,
-        tags = ["manual", "ci-service-inner"],
-        **kwargs
-    )
-    public_tags = test_tags(tags)
-    if not prepared and not base:
-        public_tags = without(public_tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"]
-    service_name = name + "_service" if deadline != None else name
-    service_test(
-        name = service_name,
-        test = ":" + name + "_inner",
-        services = [SERVICES[service].label for service in services],
-        env = env | given,
+    services_test(
+        name = name,
+        runner = _RUNNER,
+        services = services,
+        owner = "dispatch_build_test //%s:%s" % (native.package_name(), name),
         data = files,
         args = runner_args,
+        env = env,
         env_inherit = inherited,
-        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
-        **run_kwargs
+        tags = test_tags(tags),
+        sandboxed = not prepared and not base,
+        deadline = deadline,
+        **kwargs
     )
-    if deadline != None:
-        service_deadline_test(
-            name = name,
-            service = ":" + service_name,
-            deadline = deadline,
-            args = runner_args,
-            data = files,
-            tags = public_tags,
-            **run_kwargs
-        )
 
 def _inner_data(inner):
     """The data of the inner test inner, a label of this package written before the scenario,
