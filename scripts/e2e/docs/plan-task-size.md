@@ -72,7 +72,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATCH_CLI=<wrapper>` to the run, where `<wrapper>` is an executable script holding `exec bun <the release's dist/dispatch.js> "$@"`.
 
 The driver first boots the version-16 build on an empty disposable store, which that build migrates, and stores plans through its document API.
-It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 17; from then on every read and write goes through this source's builds.
+It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 18; from then on every read and write goes through this source's builds.
 Later it stops that process, raises the disposable store's block-type versions to 19 and starts the candidate on the same database.
 It asserts that the candidate actually serves 19: an embedded-only raise is insufficient because `pmdoc.Install` reads the store schema.
 No creation bypass, test-only production setting or mutation control is part of the driver.
@@ -122,7 +122,9 @@ The driver then attempts each refused value on the candidate in a replacement up
 
 - `1h30m`, `90m`, `0`, `-1`, `+5`, `10001`, `1.5` and `30s`.
 
-Each attempt must be refused 400 with a code, naming `size` and saying it must be a whole number of minutes from 1 to 10000.
+Each attempt must be refused 400 with a code, naming `size`.
+A replacement and a creation, and an edit giving `0` or `10001`, counts a document can hold, must say the size must be a whole number of minutes from 1 to 10000.
+An edit giving any other, a JSON string or a negative or fractional JSON number, gives a value no document can hold, which the check of each tree the edit writes refuses first: that refusal must say the size must be a non-negative safe whole number of minutes.
 Refused replacements and edits must leave the live text, its token and version, the stored version rows and every read's attributes unchanged; refused creations must leave no document.
 The ordinary build then reads every version the candidate stored, at its own version over the raised store.
 It cannot create `size`, so each version read writes a size the candidate stored as `size="<n>"` in the stored form `size="<n>m"`, and the version read, `/api/v2`'s version read and the daemon's plan read give the same number `<n>`.
@@ -157,8 +159,9 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
-- Make size creatable at version 16, below this build's 17: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
-  The ordinary build's refusal of the edit that adds `size="90"` must fail.
+- Make size creatable at version 16, below this build's 18: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+  The ordinary build then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.
+  The text of its edit that adds `size` 90, which must hold `size="90m"`, must fail: it holds `size="90"`.
 
 - Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.
   This control is a read, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -e 'as its `size`' -- packages/daemon/internal/prompts/roles/architect.md packages/daemon/internal/prompts/roles/planner.md`` must find the request, where it finds nothing at the head.
@@ -176,8 +179,8 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Decode value as a string in the daemon's plan read, as `main` did before the daemon's decoder: in `packages/daemon/internal/dispatch/wire.go`, make `versionBlockAnswer`'s attribute `Value` a `string`.
   The daemon's plan read of `stored-plan.md`'s version 1, which holds the stored size 90, must fail.
 
-- Refuse only a size that the held document lacks, as the store's own rule does: in `refuseSetMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema_minutes.go`, the step of `refuseUncreatable` that judges each `minutes` value on its own block, pass every value this build cannot create, so only the element check refuses it, and only where the document the write starts from holds no `size` at all.
-  The refusal of the whole-document upload changing `a`'s size to 45 must fail, and those of the other writes on `a` and `b` after it.
+- Refuse a size the document a write starts from lacks, as the element check refuses each other element this build reads but cannot create yet: in `refuseUncreatableIn` in `packages/envoy/internal/dispatch/pmdoc/manifest.go`, drop `!manifest.minutesAttribute(element)` from the test of each element a write makes, so that check judges `size` too.
+  The ordinary build's edit that adds `size` 90 to a task of a document that holds none, which must be taken, must fail: the build refuses it 400 with `INVALID_OP`, saying it reads `size` but cannot write it yet.
 
 - Judge the scratch copy of a whole-document upload against an empty document instead of the tree it writes: in `ReplaceText` in `packages/envoy/internal/dispatch/docs/mutation.go`, write the target into the scratch document with `pmdoc.Update(txn, scratchFragment, target)` in place of `writeJudged(txn, scratchFragment, target)`.
   The first upload of `stored-anchored.md` over its open comment, repeating `a`'s size as `90m`, must fail; no write before it writes a scratch copy, since none is a whole-document upload over an open anchor.
