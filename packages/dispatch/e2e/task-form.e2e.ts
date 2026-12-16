@@ -129,10 +129,16 @@ for (const entry of entries) {
           getArtifactVersionBlocks(id, seeded.version.number, trees)
         );
         record.reads.version_blocks = blocks;
+        // Every near fixture but those whose block HTML Go takes, as taskFormNearRefusesHTML
+        // (pmdoc/task_form_test.go) names them.
         const refusedBlocks =
           nearNames.has(entry.name) &&
-          stagedTypes.length === 0 &&
-          !["inline-escaped-box", "inline-two-spaces"].includes(entry.name);
+          ![
+            "inline-escaped-box",
+            "inline-two-spaces",
+            "task-form-typed-plan_role",
+            "plan-role-outside-task",
+          ].includes(entry.name);
         if ("refused" in blocks) {
           expect(refusedBlocks).toBe(true);
           expect(blocks.code).toBe("DOC_SCHEMA");

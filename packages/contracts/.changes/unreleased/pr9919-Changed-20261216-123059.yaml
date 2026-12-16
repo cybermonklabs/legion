@@ -22,4 +22,4 @@ body: |-
   The help of `dispatch read` lists every attribute of `check` and `plan_task` blocks.
 time: 2026-12-16T12:30:59Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr9919

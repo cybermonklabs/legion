@@ -89,6 +89,25 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	})
 }
 
+// This build creates plan_task's issue (pmdoc/schema/blocks.json), so under its own manifest, with
+// no other manifest swapped in, a new version of a plan whose task names no issue puts issue into
+// it, a write into a document that holds none, and the write is taken; the version it wrote lists
+// the task's issue as the issue scalar it names.
+func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createPlainIssue(t, handler, "ACME")
+	if child := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": "Build the parser"}, "alice"); child.Code != http.StatusCreated {
+		t.Fatalf("create %s's child: status=%d body=%s", issue, child.Code, child.Body.String())
+	}
+	plan := createIssueDocument(t, handler, issue, "plan.md", ":::plan_task{#child steps=\"implementer\"}\nBuild the parser.\n:::\n")
+	if written := issueDocumentUpload(t, handler, issue, "plan.md", qualifiedIssuePlan); written.Code != http.StatusCreated {
+		t.Fatalf("this build putting issue into a plan that holds none: status=%d body=%s, want 201", written.Code, written.Body.String())
+	}
+	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
+	requireTaskAttribute(t, "version 2 of the plan", version, "issue", pmdoc.BlockAttributeIssue, map[string]string{"child": "dispatch://ACME-2"})
+}
+
 // A later unrelated schema raise must defer the writers this build stages, in stored nodes as
 // well as the file. The store here is raised one version above this build's, with plan_task's
 // issue and plan_role staged one version further, as that release's migration would leave them.

@@ -8,4 +8,4 @@ body: |-
   and that `ci_repo` limits any check, not only a CI check, to that repository's heads.
 time: 2026-12-16T13:41:02Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr9919

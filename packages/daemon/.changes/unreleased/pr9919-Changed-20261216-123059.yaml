@@ -10,4 +10,4 @@ body: |-
   document that holds none needs Dispatch at block schema 19 or later.
 time: 2026-12-16T12:30:59Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr9919
