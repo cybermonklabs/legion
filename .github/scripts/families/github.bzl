@@ -16,10 +16,13 @@ def github_targets():
         name = "gh_read_test",
         src = "gh-read.test.sh",
         data = native.glob(["testdata/gh-read/**"]) + [
+            "check-pr-text.sh",
             "gh-read-pages-stand-in.py",
+            "gh-read-rate-cases.sh",
             "gh-read-response-cases.sh",
             "gh-read-stand-in.py",
             "gh-read.sh",
+            "post-check-run.sh",
             "test-lib.sh",
         ],
         tags = [
