@@ -1288,6 +1288,19 @@ func (r *rig) logged(text string) {
 	r.waitFor("the log line "+strconv.Quote(text), func() bool { return strings.Contains(r.log.String(), text) })
 }
 
+// queued waits until the delivery id waits for the next step and can be that step. The bridge
+// hands a line over under a native UUID, the one it derives for a line that names none included,
+// only once a read of the native transcript has loaded a snapshot (sendable), and the first read
+// starts when such a delivery arrives. A step that ends before then ends its turn, and the
+// delivery runs as a turn of its own once the read lands, so a test that orders a step's end after
+// a delivery queued mid-turn waits for both (TestASendQueuedBeforeTheFirstReadLoadsRunsOnceAsATurnOfItsOwn
+// pins the other order).
+func (r *rig) queued(id string) {
+	r.t.Helper()
+	r.logged("Envoy delivery " + id + " waits for the next step")
+	r.logged("bytes of the native transcript in")
+}
+
 // release lets the fake's "held <name>" or "wait <name>" go on, once it has taken the release.
 func (r *rig) release(name string) {
 	r.t.Helper()
