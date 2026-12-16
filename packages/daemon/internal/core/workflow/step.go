@@ -470,6 +470,18 @@ func (st *stepping) freshStart(owed int, id string) {
 	}
 }
 
+// oweFresh marks the last owe_task or await_agent of task id among the effects from owed on as a
+// start that begins a new session, and nothing else: the copy's oweFreshFrom, which agentAvailable
+// calls for the start it makes from a fresh stored wait (design row 4 of INFRA-3570).
+func (st *stepping) oweFresh(owed int, id string) {
+	for i := len(st.effects) - 1; i >= owed; i-- {
+		if e := &st.effects[i]; e.Owe.Task == id && (e.Kind == EffectOweTask || e.Kind == EffectAwaitAgent) {
+			e.Owe.Fresh = true
+			return
+		}
+	}
+}
+
 // recordDefect records d once (LEGION, 22:33Z): while a defect of the same Task, Place and Why waits
 // for its next change to start (OpenDefects), a failure that would record it again records nothing
 // new; otherwise record_defect names d, and d joins OpenDefects.

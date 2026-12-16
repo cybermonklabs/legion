@@ -270,7 +270,7 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		owed := len(st.effects)
 		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
 		if w.Start.Fresh {
-			st.freshStart(owed, t.ID)
+			st.oweFresh(owed, t.ID)
 		}
 	}
 	return st.s, st.effects
