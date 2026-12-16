@@ -658,10 +658,12 @@ func unknownBeside(doc *Node, err error) error {
 // reading a stored tree or stored markdown never refuses one. held is the document the write
 // starts from, nil for a write that starts from nothing: an element held already holds is not
 // created by the write, which keeps what a newer build wrote and edits beside it. A `minutes`
-// value is judged first, on the block it stands on (refuseSetMinutes): one the block may keep
-// (heldMinutes) is kept, and any other is refused where this build cannot create the attribute
-// yet, or lies outside the bound where it can. That judgement runs in a test process told to
-// create what the manifest stages (CreateStagedForTest), which refuses no other element. held is
+// attribute this build reads but cannot create yet is no such element: a write sets and changes it
+// as the version-16 build that stored its `m` form does, and every rendering writes it in that form
+// (refuseSetMinutes). A `minutes` value is judged first, on the block it stands on
+// (refuseSetMinutes): where this build creates the attribute, one the block may keep (heldMinutes)
+// is kept, and any other outside the bound is refused. That judgement runs in a test process told
+// to create what the manifest stages (CreateStagedForTest), which refuses no other element. held is
 // called only when nodes hold an element or a value to compare; the one that reads a document
 // (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
@@ -689,7 +691,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	var made []Element
 	seen := make(map[Element]bool)
 	manifest.eachElement(nodes, func(element Element) bool {
-		if manifest.uncreatable[element] && !seen[element] {
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -721,4 +723,11 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 // create yet.
 func uncreatableRefusal(element Element) error {
 	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
+}
+
+// minutesAttribute reports whether element is an attribute of a typed block whose kind is
+// `minutes`, which a write sets before this build creates it (refuseUncreatableIn).
+func (m *compiledManifest) minutesAttribute(element Element) bool {
+	typ, typed := m.types[element.Block]
+	return element.Kind == AttributeElement && typed && typ.Attributes.Get(element.Name).Kind == BlockAttributeMinutes
 }

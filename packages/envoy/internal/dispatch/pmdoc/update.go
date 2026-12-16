@@ -76,8 +76,8 @@ func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, h
 
 // heldInFragment is the document frag holds, read inside the write's transaction: what a write
 // into frag starts from. refuseUncreatable calls it only where the write makes an element this
-// build may not create yet, or holds a `minutes` value that is not both one this build may create
-// and within the bound, and the document is read once at most (sync.OnceValue), so the read costs
+// build may not create yet, or holds a `minutes` value of an attribute this build creates outside
+// the bound, and the document is read once at most (sync.OnceValue), so the read costs
 // nothing on every other write.
 func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	return sync.OnceValue(func() *Node {

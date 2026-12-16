@@ -516,10 +516,9 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 // parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The
 // version-16 build that stored the form wrote a size as its total minutes followed by one `m`,
 // any whole count from 0, and the documents it stored still exist: the read of `<n>m`, and of a
-// count outside 1..contracts.MinutesAttributeMax, is theirs. A write reads the form only for an
-// attribute this build cannot create yet, as a value it may keep but never set
-// (typedDirectiveRefusal, refuseSetMinutes), and writes a value back in it only there
-// (encodeTypedAttribute).
+// count outside 1..contracts.MinutesAttributeMax, is theirs. A write reads a value of an attribute
+// this build cannot create yet in that build's write grammar instead (parseUncreatedMinutesAttribute),
+// and writes it back in this form (encodeTypedAttribute).
 func parseStoredTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
 	if text, ok := raw.(string); ok && attr.Kind == BlockAttributeMinutes {
 		raw = strings.TrimSuffix(text, "m")
@@ -748,12 +747,12 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 		}
 		// Every rendering of a document re-encodes each value a typed block holds here, a value an
 		// edit leaves unchanged among them. Where this build creates the attribute, it writes the
-		// plain decimal integer, as the parse reads it back. Where it cannot create it yet, no API
-		// or markdown write of this build sets or changes a value (refuseSetMinutes), but the room
-		// takes a browser's Yjs update unchecked, and a page of the version-16 build that stored
-		// the form sets and changes values until it reloads. So every value a document holds is
-		// one that build stored or one such a page sent, and it is written in the stored form, its
-		// count followed by one `m`, the one that build reads (parseStoredTypedAttributeValue).
+		// plain decimal integer, as the parse reads it back. Where it cannot create it yet, it
+		// writes the stored form, the count followed by one `m`, the one the version-16 build that
+		// stored the form reads (parseStoredTypedAttributeValue): an API or markdown write of this
+		// build sets and changes a value as that build does (refuseSetMinutes), and a page of that
+		// build sets and changes values through the room, so the two builds, serving one store,
+		// each read every value the other wrote.
 		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
 		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
 		if !createsElement(Element{Kind: AttributeElement, Block: blockType, Name: name}) {
