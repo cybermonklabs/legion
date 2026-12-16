@@ -35,6 +35,19 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
   export "$variable=${file%/*}"
 done
 
+if [ -n "${LEGION_GO_PROXY:-}" ]; then
+  # The go tool's one module source, the declared tree of bazel/go/module_proxy.bzl, whose bytes
+  # are the ones go.sum pins (so no checksum database is asked), and caches of this test's own:
+  # a host GOMODCACHE, GOCACHE, GOPATH, GOPROXY, GOFLAGS, GOWORK or go env file, and a go.mod that
+  # asks for another toolchain, reach nothing. GOWORK is reset to finding the go.work above the
+  # working directory, which a test may still name itself.
+  tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
+  export GOPROXY="file://$LEGION_GO_PROXY" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
+    GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
+    GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
+  mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
+fi
+
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
   # The checkout this test reads: runfiles link its files, .bazelversion among them. The same
   # publisher a workflow step runs as `bazel run //bazel/tools:publish_bun_checkout` publishes
