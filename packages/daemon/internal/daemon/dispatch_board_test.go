@@ -17,6 +17,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -257,11 +258,11 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
 // whether it is handed to Legion, which its labels say, its priorities, nil for an issue the
-// test gave none, the sequence the listing reports for its event log, 0 where the listing reports
-// the sequence every other read of the issue reports (issueBody): retainIssueUpdate sets it to the
-// event it retains, trackStatusWrites sets it, retainCue advances it, and every status write the
-// board takes (takeStatusWrite) and every message posted on the issue (record) move it past the
-// issue's newest event (lastSeq), as Dispatch appends an event for each, while place leaves it;
+// test gave none, the sequence of the newest event a test retained or the board appended, 0 for
+// none, which every reader takes into the issue's one sequence (lastSeq): retainIssueUpdate sets
+// it to the event it retains, trackStatusWrites sets it, retainCue advances it, and every status
+// write the board takes (takeStatusWrite) and every message posted on the issue (record) move it
+// past the issue's newest event (appendEvent), as Dispatch appends an event for each, while place leaves it;
 // its board rank and event sequence, "" and 0 for an issue the test gave none (sequence), which
 // the board answers as rank U at sequence 1; and the keys its blocked_by links name, nil for an
 // issue the test linked to none (block), whose answer then carries no such key.
@@ -666,8 +667,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 // listIssues answers Dispatch's project listing: every issue the board holds when it lists, each
-// at its listed sequence (liveDispatchIssue's listedSeq) where it has one, and an empty list
-// otherwise; and, where the board serves its parked listing (parkedListing), a listing filtered by
+// as its reads answer it (issueBody), at the sequence of its newest event (lastSeq), and an empty
+// list otherwise; and, where the board serves its parked listing (parkedListing), a listing filtered by
 // status answers every root handed to Legion at one of those statuses, as Dispatch's filter by
 // project, label and status does.
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
@@ -682,11 +683,7 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 				listed = append(listed, b.issueBody(key))
 			}
 		case b.lists:
-			body := b.issueBody(key)
-			if issue.listedSeq > 0 {
-				body["last_seq"] = issue.listedSeq
-			}
-			listed = append(listed, body)
+			listed = append(listed, b.issueBody(key))
 		}
 	}
 	if err := json.NewEncoder(w).Encode(listed); err != nil && !clientGone(req, err) {
@@ -943,8 +940,10 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	return body
 }
 
-// lastSeq is the sequence of key's newest event as the board answers it: the newest of its board
-// sequence, its listed sequence and its fed sequence. The caller holds the lock.
+// lastSeq is the sequence of key's newest event, the one fact of it every reader of the board
+// answers: an issue's reads (issueBody), the listing (listIssues) and the delivery rank's read set
+// (rankIssue). It is the newest of its board sequence, its listed sequence and its fed sequence.
+// The caller holds the lock.
 func (b *liveDispatch) lastSeq(key string) int64 {
 	issue := b.issues[key]
 	_, seq := issue.boardRank()
@@ -953,6 +952,43 @@ func (b *liveDispatch) lastSeq(key string) int64 {
 		seq = max(seq, fed)
 	}
 	return seq
+}
+
+// appendEvent is Dispatch's append of one event of kind by actor to key, which the board holds: a
+// status write it takes or a message posted on it. The issue moves to the sequence after its newest
+// (lastSeq), which every reader answers from then on, and each event log the board serves of key
+// keeps the event there, its payload built after the move: the retained log (serveEvents), where
+// the board retains key's history or its status writes, and the fed log (logAfter), where it feeds
+// key's. A log reader, such as the settling of the daemon's own writes (intake.SettleOwnWrites),
+// then finds the event at the sequence the issue's read answers. An issue whose log the board
+// serves neither way answers the empty log, as before. It answers the event the retained log kept,
+// the zero event where it keeps none. The caller holds the lock.
+func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() map[string]any) liveDispatchEvent {
+	issue := b.issues[key]
+	issue.listedSeq = b.lastSeq(key) + 1
+	b.issues[key] = issue
+	retained := len(b.retained[key]) > 0 || b.retainedWrites[key]
+	_, fed := b.fed[key]
+	if !retained && !fed {
+		return liveDispatchEvent{}
+	}
+	body := payload()
+	var kept liveDispatchEvent
+	if retained {
+		kept = b.keepEvent(key, issue.listedSeq, kind, actor, body)
+	}
+	if fed {
+		id := b.nextEventIDLocked()
+		raw, err := json.Marshal(map[string]any{
+			"id": id, "issue_key": key, "project": b.project, "seq": issue.listedSeq, "type": kind,
+			"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": body,
+		})
+		if err != nil {
+			b.t.Fatalf("encode the Dispatch event of %s at %d: %v", key, issue.listedSeq, err)
+		}
+		b.putEvent(key, id, raw)
+	}
+	return kept
 }
 
 // boardRank is the issue's board rank and sequence as the board answers them: U at sequence 1
@@ -1212,22 +1248,15 @@ func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 
 // record takes a message the daemon posted on write.Issue: the board keeps it among the daemon's
 // writes (writes) and, where it holds the issue, moves the issue past the message's event, as
-// Dispatch appends a comment.created at the issue's next sequence. The fence the daemon posts on a
-// status write that has not settled (intake.FenceOwnWrite) clears that write's reading only so.
-// Where the board serves the issue's event log (retainIssueUpdate, serveEvents), the message's own
-// event is kept in it too: a reader of that log, such as the settling of the daemon's own writes
-// (intake.SettleOwnWrites), judges a write by the events past its reading, and a sequence that
-// moved with no event of it would leave that reader nothing to read.
+// Dispatch appends a comment.created at the issue's next sequence (appendEvent). The fence the
+// daemon posts on a status write that has not settled (intake.FenceOwnWrite) clears that write's
+// reading only so.
 func (b *liveDispatch) record(write liveDispatchWrite, w http.ResponseWriter) {
 	b.mu.Lock()
 	b.posted = append(b.posted, write)
-	if issue, held := b.issues[write.Issue]; held {
-		issue.listedSeq = b.lastSeq(write.Issue) + 1
-		b.issues[write.Issue] = issue
-		if len(b.retained[write.Issue]) > 0 {
-			b.keepEvent(write.Issue, issue.listedSeq, "comment.created",
-				map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)}, map[string]any{"body": write.Body})
-		}
+	if _, held := b.issues[write.Issue]; held {
+		b.appendEvent(write.Issue, "comment.created", map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)},
+			func() map[string]any { return map[string]any{"body": write.Body} })
 	}
 	b.mu.Unlock()
 	_, _ = io.WriteString(w, `{}`)

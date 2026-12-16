@@ -116,8 +116,9 @@ func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchE
 // takeStatusWrite takes the actual status request. A marked write always retains its event and
 // UUID; other writes retain history only for an issue trackStatusWrites opted in. That mode also
 // checks the request's real sequence fence and returns the whole written issue, as Dispatch does.
-// Every write it takes moves the issue past its event, kept or not, as Dispatch appends one for
-// every write it takes, so the issue's next read answers a newer sequence (lastSeq).
+// Every write it takes is one event of the issue (appendEvent): every reader of the issue answers
+// the sequence after it, and each event log the board serves of the issue keeps it, as Dispatch
+// appends one for every write it takes.
 func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Request, w http.ResponseWriter) {
 	var write struct {
 		Status           string         `json:"status"`
@@ -143,15 +144,13 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 		answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the issue changed after the status request's reading")
 		return
 	}
-	var event liveDispatchEvent
 	changed := issue.status != write.Status
 	issue.status = write.Status
-	issue.listedSeq = b.lastSeq(key) + 1
 	b.issues[key] = issue
 	if marked {
 		b.retainedWrites[key] = true
 	}
-	if retain {
+	event := b.appendEvent(key, "issue.updated", map[string]string{"kind": write.Actor.Kind, "id": write.Actor.ID}, func() map[string]any {
 		payload := b.issueBody(key)
 		if changed {
 			payload["changed"] = []string{"status"}
@@ -159,8 +158,8 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 		if marked {
 			payload["write_id"] = write.WriteID
 		}
-		event = b.keepEvent(key, issue.listedSeq, "issue.updated", map[string]string{"kind": write.Actor.Kind, "id": write.Actor.ID}, payload)
-	}
+		return payload
+	})
 	b.posted = append(b.posted, liveDispatchWrite{Issue: key, Status: write.Status})
 	var answer map[string]any
 	if retain {
@@ -255,6 +254,67 @@ func TestTheLiveBoardMovesAnIssuePastEachStatusWriteAndMessage(t *testing.T) {
 		t.Fatalf("post a message on ABC-1: %v", err)
 	}
 	read("the message", 3)
+}
+
+// Every reader of the board answers an issue's one sequence (lastSeq), as every Dispatch read
+// answers an issue at its newest event: the issue's row, the project listing, the delivery rank's
+// read set and, where the board feeds it, the issue's event log, whose newest event is the one the
+// row answers. A status write and a message each move all four to the same new sequence, and a
+// test's later move of the board sequence moves the row, the listing and the rank together. A
+// reader left behind (a rank or a listing at the older sequence, a log with no event there) would
+// tell the daemon two sequences of one issue.
+func TestTheLiveBoardsReadersAgreeOnAnIssuesSequence(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "ABC")
+	board.show("ABC-1", "todo")
+	board.sequence("ABC-1", "M", 5)
+	board.feed("ABC-1", 5)
+	board.listing()
+	client := dispatch.New(board.url, nil)
+	agree := func(after string, want int64, withLog bool) dispatch.Issue {
+		t.Helper()
+		row, err := client.IssueRow(t.Context(), "ABC-1")
+		if err != nil {
+			t.Fatalf("read ABC-1 after %s: %v", after, err)
+		}
+		listed, err := client.ListIssues(t.Context(), "ABC", nil)
+		if err != nil {
+			t.Fatalf("list ABC after %s: %v", after, err)
+		}
+		got := map[string]int64{"row": row.LastSeq, "listing": -1, "rank": board.rankIssue("ABC-1").LastSeq}
+		for _, summary := range listed {
+			if summary.Key == "ABC-1" {
+				got["listing"] = summary.LastSeq
+			}
+		}
+		if withLog {
+			page, err := client.EventsPage(t.Context(), "ABC-1", 0)
+			if err != nil {
+				t.Fatalf("read ABC-1's event log after %s: %v", after, err)
+			}
+			got["event log"] = page.Last
+		}
+		for reader, seq := range got {
+			if seq != want {
+				t.Errorf("after %s the %s answers sequence %d of ABC-1, want %d: every reader answers one sequence, and they answered %v", after, reader, seq, want, got)
+			}
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+		return row
+	}
+	row := agree("the seeding", 5, false)
+	if _, err := client.SetStatusAt(t.Context(), row, "in_progress"); err != nil {
+		t.Fatalf("write ABC-1's status: %v", err)
+	}
+	agree("the status write", 6, true)
+	if err := client.PostMessage(t.Context(), "ABC-1", "a message", ""); err != nil {
+		t.Fatalf("post a message on ABC-1: %v", err)
+	}
+	agree("the message", 7, true)
+	board.sequence("ABC-1", "M", 9)
+	agree("a later move of the board sequence", 9, false)
 }
 
 // The outbox's status writes of one issue each go fenced on the sequence the board answers, and
