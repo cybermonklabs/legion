@@ -256,7 +256,7 @@ No profile reads a native report's race setting or tags from this declared comma
 `binding` requires `consumer` and `population`, a description of the complete reviewed population.
 It optionally records `checkout_sha`, `original_base_sha`, `measurement_commit`, `sole_parent_sha`, `runner_jobs`, `seeds`, `counts` and bound `evidence` references.
 A measurement declaration requires the original base, checkout and that base as sole parent.
-The provider retains these declarations; it does not approve a measurement overlay or establish its source closure, but it does classify the measurement's diff, below.
+The provider retains these declarations; it does not approve a measurement commit or establish its source closure, but it does classify the measurement's diff, below.
 A head report's source head must equal `head_sha`.
 A base report's source head must equal `base_sha`, or the bound `measurement_commit`.
 For a base report from the measurement commit, the provider requires `original_base_sha` to equal `base_sha` and reads the commit itself: its only parent must be `base_sha`.
@@ -270,8 +270,6 @@ Both files print whole, without buildifier's rewrite, which sorts lists and shor
 The provider also lists every comment of each file in source order, read from every node of the parsed tree and from the file itself before anything is taken out of the head.
 The head's list must be the base's plus the trailing markers of the additions, at most one for each, so a comment on any part of an addition that is taken out, such as one after the `tags` name, on the line of its `=` or inside a new list, is `other` too, with a reason that names the comments.
 The tag on a rule that is not a test, a tag that replaces another, an addition with another comment or a second marker, and any other change are `other`, with a reason that names the first rule or statement that differs.
-A workflow file under `.github/workflows/`, parsed with `gopkg.in/yaml.v3`, is `upload-overlay` only when one job's `steps` list gains exactly one step and every other key and step stays the same; comments and layout are not keys.
-The added step must equal a `go-test-events-upload` step that some workflow at `base_sha` declares, with the same keys and values.
 Every other file is `other`.
 Any `other` file refuses a base report from the measurement commit before any comparison, and fails a runs-recorded measurement row, naming each such file and why.
 `runner_jobs` cannot exceed 98.
@@ -337,7 +335,7 @@ With no test target at the base, the package stays in `--packages` and has no ba
 The provider invents no base events and drops no package.
 
 Besides the manifest's commit, the provider reads the base, head, measurement, checked-out and run-creation commits a profile names with native Git from the public repository, with no token.
-It fetches each such commit's trees alone, and only the files it reads (`BUILD` files, `ci.yaml`, a measurement's changed files and the base's workflows), into a repository in its private temporary directory; a measurement's blobs and the base's workflows come in one fetch each.
+It fetches each such commit's trees alone, and only the files it reads (`BUILD` files, a measurement's changed ones among them, and `ci.yaml`), into a repository in its private temporary directory; a measurement's blobs come in one fetch.
 
 ### Individual BEP result binding
 
