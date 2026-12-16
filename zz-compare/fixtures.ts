@@ -7505,6 +7505,7 @@ want("thematic marker variants append both phases after every earlier intent cas
 ]);
 await seedGroupControls(root);
 await heldBlockControls(root);
+await ruling6Controls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7516,24 +7517,84 @@ console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 // (2) names, so in `top-numbered-numbered-list-from-2` every moving Tab still moves. In
 // `seeds/tester/v203-closing-fence`, a Tab selection that sinks the empty `*` under `Alpha` and
 // `ZedBravo` under `Zero` leaves `ZedBravo` inside the fence Dispatch opens in `Zero`, so that key
-// changes nothing either.
+// changes nothing either. A Tab that sinks the empty `*` alone has Dispatch read the `[y]`
+// paragraph of `Zero`, which it read as the box does before the key, as more of `Alpha`'s words,
+// so it changes nothing too, while the `Bravo` that `- Bravo` / `    - ` reads as a heading over
+// the sunk empty item is the loss difference (2) names, and that Tab still moves.
 export async function heldBlockControls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   const set = planSet((text) => itemPlaces(text, parse(text), isReference));
-  const tabs = (id: string, moves: (result: string, text: string) => boolean) => {
+  const tabs = (id: string, moves: (result: string, text: string) => boolean, key: "Tab" | "Shift-Tab" = "Tab") => {
     const plan = set.plans.find(({ spec }) => spec.id === id);
     assert.ok(plan !== undefined, `${id} generated`);
     return plan.cases
-      .filter((spec) => spec.key === "Tab" && moves(plainMoveAt(plan.spec.text, parse, plan.items, spec), plan.spec.text))
+      .filter((spec) => spec.key === key && moves(plainMoveAt(plan.spec.text, parse, plan.items, spec), plan.spec.text))
       .map((spec) => readBackRefusalAt(plan.spec.text, parse, plan.items, spec));
   };
   const changes = (result: string, text: string) => result !== text;
   const code = tabs("numbered/dimensions/empty-first-block/top-numbered-indented-code", changes);
   const kid = tabs("numbered/dimensions/empty-first-block/top-numbered-numbered-list-from-2", changes);
   const fence = tabs("seeds/tester/v203-closing-fence", (result) => result === "* [ ] Zero\n  * [ ] Alpha\n    * \n  [y]   ```\n    x\n    ```\n  ```\n\n\n\n  * [x] ZedBravo\n");
-  want("held block: Tab never leaves the code an empty item holds read as z's words, nor ZedBravo in a fence, and still moves 2. kid", [
+  const words = tabs("seeds/tester/v203-closing-fence", (result) => result === "* [ ] Zero\n  * [ ] Alpha\n    * \n  [y]   ```\n    x\n    ```\n  ```\n\n\n\n* [x] ZedBravo\n");
+  const heading = tabs("bullet/empty-child-middle", (result) => result === "- Alpha\n  - Bravo\n    - \n  - Charlie\n- Delta");
+  // Shift+Tab splits the first chain, and the second chain's item then reads its inner `-` as
+  // words that take the next `b` in as a lazy line: a paragraph taken into a chain item's words.
+  const lazy = tabs("seeds/tester/v37-line37-chains", (result) => result === "- a\n  -\n  - \n  b\n  - - \n  b\n  - - \n  b", "Shift-Tab");
+  want("held block: Tab never leaves the code an empty item holds read as z's words, nor ZedBravo, an item, in a fence, nor Zero's paragraph in Alpha's words, which no chain item starts, and still moves 2. kid, the empty item under Bravo, and a b that a chain item's words take in", [
     code.length, code.filter((refusal) => refusal?.reason !== "moved-item-not-preserved" || refusal.unit !== "2:leaf:0"),
     fence.length, fence.filter((refusal) => refusal?.reason !== "moved-item-not-preserved"),
+    words.length, words.filter((refusal) => refusal?.reason !== "outside-block-changed" || refusal.unit !== "3:leaf:0"),
     kid.length, kid.filter((refusal) => refusal !== undefined),
-  ], [12, [], 20, [], 42, []]);
+    heading.length, heading.filter((refusal) => refusal !== undefined),
+    lazy.length, lazy.filter((refusal) => refusal !== undefined),
+  ], [12, [], 20, [], 48, [], 42, [], 60, [], 1, []]);
+}
+
+// Ruling 6, narrowed (dispatch://LINUX-2760/comment/d650fe13-be5a-4dad-be84-2ed204bb9989): a
+// lifted item joins the parent's list with its marker, the next number or `1` where Dispatch reads
+// no item at the parent's line; an item adopted right after an empty one under the lifted words
+// takes `1`; a numbered item that Tab puts into a numbered sublist takes its delimiter and next
+// number, into a sublist of bullets it counts from 1, and a bullet keeps its bullet, as the
+// application does; Shift+Tab over several chains puts the parent's block after each chain into
+// the item lifted from that chain. The lift and join values fail at the model before the ruling.
+export async function ruling6Controls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  const at = (text: string, item: number, key: "Tab" | "Shift-Tab" | "Enter", to?: number) => {
+    const items = itemPlaces(text, parse(text), isReference);
+    const spec = to === undefined
+      ? { from: { item, name: "line-end" }, key, scope: "caret" } as const
+      : { from: { item, name: "line-start" }, key, scope: "selection", to: { item: to, name: "line-end" } } as const;
+    return key === "Enter" ? plainNewlineAt(text, parse, items, spec)?.text : plainMoveAt(text, parse, items, spec);
+  };
+  want("ruling 6: lifted, adopted and joined items take the list's marker", [
+    at("9. a\n\n   - ", 1, "Shift-Tab"),
+    at("9. a\n\n   - ", 1, "Enter"),
+    at("1. Alpha\n   1. 1. Bravo\n   2. Charlie", 2, "Shift-Tab"),
+    at("1. Parent\n   1. First\n   2. \n   3. Tail", 1, "Shift-Tab"),
+    at("1. a\n   1) b\n2. c", 2, "Tab"),
+    at("1. a\n   - b\n2. c", 2, "Tab"),
+    at("- a\n  1. b\n- c", 2, "Tab"),
+    at("1. a\n   1. b\n   2.\n      1. kid\n2. c", 4, "Tab"),
+    at("- a\n  * b\n- c", 2, "Tab"),
+    at("1. Alpha\n   1. Bravo\n   2. \n   3. Charlie\n2. Delta", 2, "Tab", 3),
+  ], [
+    "9. a\n\n10. ",
+    "9. a\n\n10. ",
+    "1. Alpha\n   1.\n   1. Bravo\n   2. Charlie",
+    "1. Parent\n2. First\n   1. \n   1. Tail",
+    "1. a\n   1) b\n   2) c",
+    "1. a\n   - b\n   1. c",
+    "- a\n  1. b\n  - c",
+    "1. a\n   1. b\n   2.\n      1. kid\n   2. c",
+    "- a\n  * b\n  * c",
+    "1. Alpha\n   1. Bravo\n      1. \n      1. Charlie\n2. Delta",
+  ]);
+  const set = planSet((text) => itemPlaces(text, parse(text), isReference));
+  const chains = set.plans.find(({ spec }) => spec.id === "seeds/tester/v37-line37-chains");
+  assert.ok(chains !== undefined, "seeds/tester/v37-line37-chains generated");
+  const selections = chains.cases.filter((spec) => spec.key === "Shift-Tab" && spec.scope === "selection");
+  want("ruling 6: Shift+Tab over several chains moves each chain's later block into the item lifted from it", [
+    selections.length,
+    selections.filter((spec) => readBackRefusalAt(chains.spec.text, parse, chains.items, spec) !== undefined).map(({ id }) => id),
+  ], [118, []]);
 }

@@ -103,10 +103,11 @@ export interface Compared {
    *  another path's where the editor results read alike (`pathsDiffering`). */
   readonly typing?: { readonly words: string; readonly path: TypingPath; readonly pathDiffers: boolean };
   /** Right after the key, the independently modelled `first-item`, `first-level` or
-   *  `read-back-refusal` condition (`noOpOf` in noop.ts), and whether the box took the key and kept
+   *  `read-back-refusal` condition (`noOpDecision` in noop.ts), whether the box's reading of the
+   *  input decided `first-item` or `first-level` (`byBox`), and whether the box took the key and kept
    *  its text and caret/selection. Undefined after typing and where the model says act: a box's
    *  refusal there must still be compared with the editor, not excused as `held-no-op`. */
-  readonly noOp?: { readonly kind: NoOpKind; readonly kept: boolean };
+  readonly noOp?: { readonly kind: NoOpKind; readonly kept: boolean; readonly byBox?: boolean };
   /** Right after a Tab that sinks items under an empty item only the box reads (difference (2)):
    *  the independent model's plain-move line count, and each sunk item's line and marker column
    *  there (`boxEmptySinkColumns`), R2's byte rule from the input, never the box's output. */
@@ -132,6 +133,13 @@ export interface Compared {
    *  with the independent model's bytes there, whether GFM reads it as part of a link reference
    *  definition, and how many lines that text has (`movedLinesAt`). */
   readonly movedLines?: { readonly lines: number; readonly at: readonly { readonly line: number; readonly text: string; readonly definition?: boolean }[] };
+  /** Where difference (2)'s lines of the text the key met interlock (`interlockedChains`): the
+   *  independent model's own result of the key there, in the box's reading (`plainMoveAt` for Tab
+   *  and Shift+Tab, `plainNewlineAt` with its caret for the newline key), from the text the key met
+   *  and the key, never the box's output. */
+  readonly plainResult?: { readonly text: string; readonly caret: number | undefined };
+  /** Right after the key: the textarea's caret, where it took the key. */
+  readonly textareaCaret?: number;
   /** Reads Markdown as both boxes' items are read here, and their blocks. */
   read(markdown: string): readonly GfmItem[];
   readBlocks(markdown: string): readonly Block[];
@@ -434,6 +442,126 @@ export function boxMarkerLines(text: string, parse: (text: string) => MdNode): R
   return found;
 }
 
+/** A difference (2) line as `ownMarkerReadings` reads it: its offsets, its first marker and how
+ *  many markers it holds, the words it stands under, and how many items GFM's reading starts on it;
+ *  and its line and the first and last line of the paragraph it stands under in the box's reading,
+ *  where the box's reading finds it. */
+type ChainLine = Omit<OwnMarkerLine, "own"> & {
+  readonly started: number;
+  readonly line: number;
+  readonly holder?: readonly [first: number, last: number];
+};
+
+/** Difference (2)'s lines of `text`: those GFM's reading shows under an item's first paragraph
+ *  (`markerLinesUnderWords`), and those that only the box's reading finds (`boxMarkerLines`),
+ *  under an item's later paragraph or under words that a lazy line ends, each with the words of
+ *  the paragraph it stands under in the box's reading, the blank line the box reads before it
+ *  ending that paragraph. Read once per text: every comparison of a case meets the same text. */
+function chainLines(text: string, parse: (text: string) => MdNode): readonly ChainLine[] {
+  const known = chainsOf.get(text);
+  if (known !== undefined) return known.lines;
+  const lines = readChainLines(text, parse);
+  chainsOf.set(text, { interlocked: interlockedIn(text, parse, lines), lines });
+  return lines;
+}
+
+/** `chainLines` and `interlockedChains` of each text read so far. */
+const chainsOf = new Map<string, { readonly lines: readonly ChainLine[]; readonly interlocked: boolean }>();
+
+function readChainLines(text: string, parse: (text: string) => MdNode): ChainLine[] {
+  const gfm = markerLinesUnderWords(text, parse);
+  const found = boxMarkerLines(text, parse);
+  const lines = text.split("\n");
+  const starts: number[] = [];
+  const box: string[] = [];
+  const sources: (number | undefined)[] = [];
+  const boxLine: number[] = [];
+  for (const [index, line] of lines.entries()) {
+    starts.push(index === 0 ? 0 : starts[index - 1] + lines[index - 1].length + 1);
+    if (found.has(index)) {
+      box.push(quotePrefix(line).trimEnd());
+      sources.push(undefined);
+    }
+    boxLine.push(box.length);
+    box.push(line);
+    sources.push(index);
+  }
+  const boxText = box.join("\n");
+  const boxStarts: number[] = [];
+  for (let at = 0, index = 0; index < box.length; at += box[index].length + 1, index++) boxStarts.push(at);
+  const boxLineOf = (offset: number) => boxStarts.findLastIndex((start) => start <= offset);
+  // An item's paragraphs in the box's reading, from their first word: GFM starts a task's words
+  // after its box.
+  const paragraphs: [start: number, end: number][] = [];
+  const visit = (node: MdNode, parent: MdNode | undefined) => {
+    const start = node.children?.[0]?.position?.start.offset ?? node.position?.start.offset;
+    const end = node.position?.end?.offset;
+    if (node.type === "paragraph" && parent?.type === "listItem" && start !== undefined && end !== undefined && start < end) paragraphs.push([start, end]);
+    for (const child of node.children ?? []) visit(child, node);
+  };
+  visit(parse(boxText), undefined);
+  const itemStarts = itemStartsOf(parse(text));
+  // The paragraph each line the box finds stands under: the one that ends on the line above the
+  // blank line the box's reading puts before it.
+  const under = (index: number) => {
+    const above = boxLine[index] - 2;
+    return paragraphs.find(([, end]) => end > boxStarts[above] && end <= boxStarts[above] + box[above].length);
+  };
+  const chains = [...found.keys()].flatMap((index): ChainLine[] => {
+    const from = starts[index];
+    const paragraph = under(index);
+    const first = paragraph === undefined ? undefined : sources[boxLineOf(paragraph[0])];
+    const last = paragraph === undefined ? undefined : sources[boxLineOf(paragraph[1] - 1)];
+    const holder = first === undefined || last === undefined ? undefined : ([first, last] as const);
+    const known = gfm.find((line) => line.from === from);
+    if (known !== undefined) return [{ ...known, line: index, ...(holder === undefined ? {} : { holder }) }];
+    if (paragraph === undefined || holder === undefined) return [];
+    const words = boxText.slice(...paragraph).split("\n").map((each, at) => (at === 0 ? each : each.slice(quotePrefix(each).length).trimStart())).join("\n");
+    const markers = (markerRun.exec(lines[index].slice(quotePrefix(lines[index]).length))?.[1] ?? "").split(/[ \t]+/);
+    const to = from + lines[index].length;
+    return [{ from, holder, line: index, marker: markers[0], markers: markers.length, started: itemStarts.filter((at) => at >= from && at <= to).length, to, words }];
+  });
+  const unread = gfm.flatMap((line) => (chains.some((each) => each.from === line.from) ? [] : [{ ...line, line: starts.indexOf(line.from) }]));
+  return [...chains, ...unread].sort((left, right) => left.from - right.from);
+}
+
+/** Whether two of difference (2)'s lines of `text` (`chainLines`) interlock: a line of one line's
+ *  run, that line and the lines of list markers alone right under it, whose empty items the run's
+ *  items hold in the box's reading, stands in a paragraph or heading of GFM's that also holds a
+ *  line of the paragraph the box reads another line under. Markdown then reads the words the box's
+ *  second chain stands under as more words of the first chain's run, so neither line's two
+ *  readings are apart from the other's: `- a` / `  - - ` / `  b` / `  - - ` / `  b`, where Markdown
+ *  reads the first `b` as words of the item on the first chain's line and the box as `a`'s
+ *  paragraph over the second chain; and V1's `  - - ` / `    1. 1.` / `  b`, where Markdown reads
+ *  `b` as words of the inner `1.` under the chain. */
+export function interlockedChains(text: string, parse: (text: string) => MdNode): boolean {
+  chainLines(text, parse);
+  return chainsOf.get(text)?.interlocked === true;
+}
+
+function interlockedIn(text: string, parse: (text: string) => MdNode, chains: readonly ChainLine[]): boolean {
+  if (chains.length < 2) return false;
+  const lines = text.split("\n");
+  const starts = lineStartsOf(text);
+  const lineOf = (offset: number) => starts.findLastIndex((start) => start <= offset);
+  const prose: [first: number, last: number][] = [];
+  const visit = (node: MdNode) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end?.offset;
+    if ((node.type === "paragraph" || node.type === "heading") && start !== undefined && end !== undefined) prose.push([lineOf(start), lineOf(end - 1)]);
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(parse(text));
+  const chainAt = new Set(chains.map((each) => each.line));
+  return chains.some((one) => {
+    let last = one.line;
+    while (last + 1 < lines.length && !chainAt.has(last + 1) && markerRun.test(lines[last + 1].slice(quotePrefix(lines[last + 1]).length))) last++;
+    const runs = prose.filter(([first, end]) => first <= last && one.line <= end);
+    return chains.some(({ holder, line }) => line !== one.line && holder !== undefined &&
+      runs.some(([first, end]) => holder[0] <= end && first <= holder[1]));
+  });
+}
+
 /** The first of `ownMarkersUnderWords`, undefined where the text holds none. */
 export function ownMarkerUnderWords(text: string, tree: MdNode): OwnMarkerLine | undefined {
   return ownMarkersUnderWords(text, tree)[0];
@@ -529,11 +657,11 @@ export function boxReadingSeed(
   return { filled, offsetIn, seed };
 }
 
-/** How many lines of `text` hold `marker` as a list marker: after the line's quotes and indent, the
- *  marker, then a blank or the line's end. */
-function markerLineCount(text: string, marker: string): number {
-  const holds = new RegExp(`^[ \\t]*${escapeRegExp(marker)}(?:[ \\t]|$)`);
-  return text.split("\n").filter((line) => holds.test(line.slice(quotePrefix(line).length))).length;
+/** How many lines of `text` open with a list marker, of any kind: after the line's quotes and
+ *  indent, a marker, then a blank or the line's end. A key that moves an empty item writes the
+ *  marker of the list it joins (ruling 6), so the spelling of the marker is not counted. */
+function markerLineCount(text: string): number {
+  return text.split("\n").filter((line) => listMarkerLine.test(line.slice(quotePrefix(line).length))).length;
 }
 
 /** The words of `text`: each run of letters and digits that starts with a letter, so a marker
@@ -558,11 +686,38 @@ function inBothBoxes(compared: Compared, words: readonly string[], without: read
   return words.every((word) => box.includes(word) && editor.includes(word));
 }
 
+/** The last item at `depth` among the first `before` items: the item that holds a block of that
+ *  depth with `before` items ahead of it; -1 where there is none. */
+const holderAt = (items: readonly GfmItem[], depth: number, before: number) =>
+  items.findLastIndex(([, , itemDepth], index) => index < before && itemDepth === depth);
+
+/** The words a comparison must keep in both boxes (`keptWords`): those of the text the key met,
+ *  the typed ones, and whether both boxes hold them all. */
+export interface KeptWords {
+  readonly words: readonly string[];
+  readonly typed: readonly string[];
+  readonly kept: boolean;
+}
+
+/** The words a comparison must keep under difference (2) (triage G2): every word of the text the
+ *  key met, as the newline key left it where it split one (`Cha`, `rlie`: the box's text right
+ *  after the key then holds every letter of the text the key met, in order), and every typed word;
+ *  and whether both boxes' items or blocks hold them all. */
+export function keptWords(compared: Compared): KeptWords {
+  const { beforeKey, read, readBlocks } = compared;
+  const typed = typedWords(compared);
+  const afterKey = compared.afterTyping ? compared.beforeTyping?.text ?? compared.atKey?.textareaText : compared.textareaText;
+  const letters = (text: string) => (text.match(/\p{L}/gu) ?? []).join("");
+  const source = compared.key === "Enter" && afterKey !== undefined && letters(afterKey) === letters(beforeKey) ? afterKey : beforeKey;
+  const words = letterWords([...read(source).map(([own]) => own), ...readBlocks(source).map(([, own]) => own)].join("\n"));
+  return { kept: inBothBoxes(compared, typed) && inBothBoxes(compared, words, typed), typed, words };
+}
+
 /** Difference (2), spec v72: the marker chain and the holder's words may split, join or nest
  *  differently under the two readings. All pre-key words and all typed words stay in both.
  *  Collapse only that run; every other item's words, parent place, depth and task state, and
  *  every other block, must still match. Triage G2–G8 name the individual boundaries below. */
-function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly started: number }): boolean {
+function ownMarkerReadings(compared: Compared, line: ChainLine): boolean {
   const { beforeKey, textareaText, editorItems, editorBlocks, read, readBlocks, parse } = compared;
   const typed = typedWords(compared);
   const beforeItems = read(beforeKey);
@@ -570,15 +725,7 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
   const afterKey = compared.afterTyping
     ? compared.beforeTyping?.text ?? compared.atKey?.textareaText
     : textareaText;
-  const wordsOf = (items: readonly GfmItem[], blocks: readonly Block[]) => [...items.map(([own]) => own), ...blocks.map(([, own]) => own)].join("\n");
-  const letters = (text: string) => (text.match(/\p{L}/gu) ?? []).join("");
-  // G2: every word of the text the key met stays in both boxes, as the newline key left it: a
-  // split inside a word leaves its two pieces (`Cha`, `rlie`), where the box's text right after
-  // the key holds every letter of the text the key met, in order.
-  const keyWords = compared.key === "Enter" && afterKey !== undefined && letters(afterKey) === letters(beforeKey)
-    ? wordsOf(read(afterKey), readBlocks(afterKey))
-    : wordsOf(beforeItems, beforeBlocks);
-  if (!inBothBoxes(compared, typed) || !inBothBoxes(compared, letterWords(keyWords), typed)) return false;
+  if (!keptWords(compared).kept) return false;
   // The marker line's markers as the editor holds them. The first that CommonMark reads as a word
   // is the line's own marker, or, where CommonMark already starts items on the line, the first
   // marker after them, a word of the item it finds there (plan v250: `- -` and `1. -`).
@@ -591,7 +738,7 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
   const nonblank = (text: string) => text.split("\n").filter((each) => each.slice(quotePrefix(each).length).trim() !== "").join("\n");
   const removed = compared.key === "Enter" && line.markers === 1 && afterKey !== undefined &&
     nonblank(afterKey) === nonblank(`${beforeKey.slice(0, line.from)}${beforeKey.slice(line.to)}`);
-  if (markerLineCount(textareaText, line.marker) < markerLineCount(beforeKey, line.marker) - Number(removed)) return false;
+  if (markerLineCount(textareaText) < markerLineCount(beforeKey) - Number(removed)) return false;
   const starts = itemStartsOf(parse(beforeKey));
   const lineItem = line.started === 0 ? -1 : starts.findLastIndex((at) => at >= line.from && at <= line.to);
   const holderBefore = starts.findLastIndex((at) => at < line.from);
@@ -617,8 +764,6 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
   // and `ChaZedrlie` stay Charlie's own item, outside the run.
   const inRun = (words: string) => holderWords.some((word) => words.includes(word)) ||
     (typed.some((word) => words.includes(word)) && onlyWords(words, runWords));
-  const holderAt = (items: readonly GfmItem[], depth: number, before: number) =>
-    items.findLastIndex(([, , itemDepth], index) => index < before && itemDepth === depth);
   // G7': a lifted empty item may adopt its holder's later paragraph as its first words.
   // Count that adjacent item as the very same paragraph, not as unrelated new item words.
   const adopted = compared.key !== "Shift-Tab" ? [] : beforeBlocks.filter(([kind, , , depth, , count]) =>
@@ -769,24 +914,105 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
     beforeLines.every((each, index) => index === markerLine || each === keyLines[index]);
   const step = compared.key === "Shift-Tab" ? -1 : compared.key === "Tab" ? 1 : 0;
   // Where the key changed the marker line, it moved the run's own items, and what each holds
-  // moved with it (`nested`); where it left that line as it was, a later item keeps its depth.
-  const lineMoved = keyLines !== undefined && keyLines[markerLine] !== beforeLines[markerLine];
+  // moved with it (`nested`); so where a Tab sank later items of the list the box reads the empty
+  // item in under that item, each at the column the model's plain move pins (`boxEmptySink`): the
+  // editor holds the first of them as the first item of its list and changes nothing (R7 (2)).
+  // Where the key left that line and sank nothing under it, a later item keeps its depth.
+  const runMoved = (keyLines !== undefined && keyLines[markerLine] !== beforeLines[markerLine]) || compared.boxEmptySink !== undefined;
+  const held = codeHeldLines(beforeKey, parse);
   const readsAsEditor = (text: string) => {
-    const boxText = blankBeforeMarkerOnlyLines(text, parse);
-    const box = withRun(read(boxText), readBlocks(boxText), false);
-    if (box === undefined || box.text !== editor.text || box.checked !== editor.checked) return false;
-    const spare = [...editor.markers];
-    const allowed = [...readAsWords];
-    if (!box.markers.every((word) => take(spare, word)) || !spare.every((word) => take(allowed, word))) return false;
-    if (onMarkerLine && step !== 0 && box.depth === beforeItems[holderBefore]?.[2] && editor.depth === box.depth + step)
-      box.items[box.from] = ["<run>", null, editor.depth, null];
-    return (sameItems(box.items, editor.items) && sameBlocks(box.blocks, editor.blocks)) ||
-      (lineMoved && sameItems(box.nested.items, editor.nested.items) && sameBlocks(box.nested.blocks, editor.nested.blocks));
+    const spaced = blankBeforeMarkerOnlyLines(text, parse);
+    const edited = codeHeldEdit(held, spaced, parse);
+    return [spaced, ...(edited === undefined ? [] : [edited])].some((boxText) => {
+      const box = withRun(read(boxText), readBlocks(boxText), false);
+      if (box === undefined || box.text !== editor.text || box.checked !== editor.checked) return false;
+      const spare = [...editor.markers];
+      const allowed = [...readAsWords];
+      if (!box.markers.every((word) => take(spare, word)) || !spare.every((word) => take(allowed, word))) return false;
+      if (onMarkerLine && step !== 0 && box.depth === beforeItems[holderBefore]?.[2] && editor.depth === box.depth + step)
+        box.items[box.from] = ["<run>", null, editor.depth, null];
+      return (sameItems(box.items, editor.items) && sameBlocks(box.blocks, editor.blocks)) ||
+        (runMoved && sameItems(box.nested.items, editor.nested.items) && sameBlocks(box.nested.blocks, editor.nested.blocks));
+    });
   };
   // Typed words that also join later content of their item, which difference (3) lets the box's
-  // paragraph take in, read with its one edit as well (`typedJoinedEdit`).
+  // paragraph take in, read with its one edit as well (`typedJoinedEdit`). Either is also read
+  // with each empty item that Dispatch read as words before the key, where it held indented code
+  // open, as those words again (`codeHeldEdit`).
   const joined = typedJoinedEdit(compared);
   return readsAsEditor(textareaText) || (joined !== undefined && readsAsEditor(joined));
+}
+
+/** A line's list markers and quotes, without the blanks between them. */
+const structureTokens = (line: string) => (LINE_STRUCTURE.exec(line)?.[0] ?? "").replace(/[ \t]/g, "");
+
+/** The offset in `line` of the marker that ends a line of quotes and list markers alone, after
+ *  which only blanks stand; undefined for any other line. */
+const emptyMarkerAt = (line: string) => {
+  const end = MARKER_LINE_END.exec(line);
+  return end === null ? undefined : end[1].length;
+};
+
+/** The offset at which each line of `text` starts. */
+function lineStartsOf(text: string): number[] {
+  const starts = [0];
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
+  return starts;
+}
+
+/** The lines of the text the key met, by their list markers and quotes (`structureTokens`), that
+ *  end in an empty item's marker which Dispatch read as words, because the line follows indented
+ *  code, with only blank lines between, that its readers still held open there. Read once per
+ *  text. */
+function codeHeldLines(text: string, parse: (text: string) => MdNode): readonly string[] {
+  const known = codeHeldOf.get(text);
+  if (known !== undefined) return known;
+  const lines = text.split("\n");
+  const starts = lineStartsOf(text);
+  const tree = parse(text);
+  const items = itemStartsOf(tree);
+  const codeEnds: number[] = [];
+  const visit = (node: MdNode) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end?.offset;
+    if (node.type === "code" && start !== undefined && end !== undefined && !/^[ \t>]*(?:```|~~~)/.test(text.slice(starts.findLastIndex((at) => at <= start), start + 3)))
+      codeEnds.push(starts.findLastIndex((at) => at <= end - 1));
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(tree);
+  const held = lines.flatMap((line, index) => {
+    const marker = emptyMarkerAt(line);
+    if (marker === undefined || items.includes(starts[index] + marker)) return [];
+    let above = index - 1;
+    while (above >= 0 && lines[above].slice(quotePrefix(lines[above]).length).trim() === "") above--;
+    return codeEnds.includes(above) ? [structureTokens(line)] : [];
+  });
+  codeHeldOf.set(text, held);
+  return held;
+}
+
+/** `codeHeldLines` of each text read so far. */
+const codeHeldOf = new Map<string, readonly string[]>();
+
+/** `text`, the box's reading after the key, with the marker of each of `held`'s lines escaped
+ *  where that reading starts an item at it: Dispatch read that marker as words before the key,
+ *  where its readers held indented code open, the key brought Dispatch to the box's reading, and
+ *  the editor keeps the words it read. The line is found by its list markers and quotes, once;
+ *  undefined where no line takes the edit. A line that Dispatch read before the key as the box
+ *  does is no line of `held`, so it takes none. */
+function codeHeldEdit(held: readonly string[], text: string, parse: (text: string) => MdNode): string | undefined {
+  if (held.length === 0) return undefined;
+  const lines = text.split("\n");
+  const starts = lineStartsOf(text);
+  const items = itemStartsOf(parse(text));
+  const edited = [...lines];
+  for (const tokens of held) {
+    const at = lines.flatMap((line, index) => (structureTokens(line) === tokens && emptyMarkerAt(line) !== undefined ? [index] : []));
+    const marker = at.length === 1 ? emptyMarkerAt(lines[at[0]]) : undefined;
+    if (marker !== undefined && items.includes(starts[at[0]] + marker)) edited[at[0]] = `${lines[at[0]].slice(0, marker)}\\${lines[at[0]].slice(marker)}`;
+  }
+  const result = edited.join("\n");
+  return result === text ? undefined : result;
 }
 
 /** `text` with one blank line, holding the typed line's quotes, right after the line that holds
@@ -911,9 +1137,10 @@ export const NAMED: readonly NamedDifference[] = [
           return true;
       }
       // Lines of one or more list markers stood directly under an item's words in the text the
-      // key met, their markers alone a chain of empty items (S1, S2; `markerLinesUnderWords`,
-      // triage G1): the two readings of any of them, every word kept.
-      return markerLinesUnderWords(beforeKey, parse).some((line) => ownMarkerReadings(compared, line));
+      // key met, their markers alone a chain of empty items (S1, S2, triage G1), as GFM's reading
+      // shows them or as only the box reads them (`chainLines`): the two readings of any of them,
+      // every word kept.
+      return chainLines(beforeKey, parse).some((line) => ownMarkerReadings(compared, line));
     },
   },
   {
@@ -1050,7 +1277,8 @@ export const NAMED: readonly NamedDifference[] = [
     number: 8,
     id: "typed-in-delimiters",
     reason:
-      "Tab and Shift+Tab keep the person's caret inside a mark's delimiters, at the edge of a delimiter run whose opening or closing the typed characters change, or inside a construct the editor holds as one unit, so words typed there change the syntax itself or stand inside the unit; only the items, their depths and their boxes are compared",
+      "Tab and Shift+Tab keep the person's caret inside a mark's delimiters, at the edge of a delimiter run whose opening or closing the typed characters change, or inside a construct the editor holds as one unit, so words typed there change the syntax itself or stand inside the unit; only the items, their depths and their boxes are compared, and every other block with its holder taken by its place",
+    comparesBlocks: true,
     test: (compared) => {
       if (compared.key === "Enter" || compared.scope !== "caret" || !compared.afterTyping) return false;
       if (compared.personCaret?.kept !== true) return false;
@@ -1059,7 +1287,13 @@ export const NAMED: readonly NamedDifference[] = [
       const where = compared.personCaret.where;
       if (where !== "inside" && where !== "unit" && !runTurned(compared)) return false;
       const shape = (items: readonly GfmItem[]) => items.map(([, , depth, checked]) => [depth, checked]);
-      return JSON.stringify(shape(compared.textareaItems)) === JSON.stringify(shape(compared.editorItems));
+      if (JSON.stringify(shape(compared.textareaItems)) !== JSON.stringify(shape(compared.editorItems))) return false;
+      // A block names its holder by the holder's words, which the typed characters change; with
+      // the items' depths alike, the holder's place is the same item in both.
+      const byPlace = (items: readonly GfmItem[], blocks: readonly Block[]) =>
+        blocks.map(([kind, own, parent, depth, quotes, count]): Block =>
+          [kind, own, parent === null ? null : String(holderAt(items, depth, count)), depth, quotes, count]);
+      return sameBlocks(byPlace(compared.textareaItems, compared.textareaBlocks), byPlace(compared.editorItems, compared.editorBlocks));
     },
   },
   {
@@ -1713,9 +1947,29 @@ export const EDITOR_DEFECT = "editor-defect";
  *  holding (`judgedClass`). Counted by kind and reason. A box refusal is not itself this
  *  condition. */
 export const HELD_NO_OP = "held-no-op";
-/** Every class: `same`, the named differences, `editor-defect`, `held-no-op`, then the failing
- *  classes. */
-export const CLASSES = ["same", ...NAMED.map((named) => named.id), EDITOR_DEFECT, HELD_NO_OP, ...FAILING];
+/** Where two or more of difference (2)'s lines of the text the key met interlock
+ *  (`interlockedChains`), so that no one line's two readings stand apart for the editor's document
+ *  to be compared with: the box's text right after the key is the independent model's own result
+ *  of the key in the box's reading (`Compared.plainResult`, with its caret for the newline key),
+ *  and every word of the text the key met and every typed word stands in both boxes (`keptWords`).
+ *  R7 (2): the keys act on the two readings, every word the person typed kept in both. Counted
+ *  apart; it does not fail the gate. */
+export const INTERLOCKED_CHAINS = "interlocked-chains";
+/** Every class: `same`, the named differences, `editor-defect`, `held-no-op`,
+ *  `interlocked-chains`, then the failing classes. */
+export const CLASSES = ["same", ...NAMED.map((named) => named.id), EDITOR_DEFECT, HELD_NO_OP, INTERLOCKED_CHAINS, ...FAILING];
+
+/** `INTERLOCKED_CHAINS`' test: the text the key met holds interlocking difference (2) lines, the
+ *  box's text right after the key (at the typed stage, right before typing) is the model's own
+ *  result, at the model's caret for the newline key, and both boxes keep every word. */
+function chainsJudged(compared: Compared): boolean {
+  const { afterTyping, beforeTyping, key, plainResult } = compared;
+  if (plainResult === undefined || !interlockedChains(compared.beforeKey, compared.parse)) return false;
+  const afterKey = afterTyping ? beforeTyping : { caret: compared.textareaCaret, text: compared.textareaText };
+  if (afterKey === undefined || afterKey.text !== plainResult.text) return false;
+  if (!afterTyping && key === "Enter" && afterKey.caret !== plainResult.caret) return false;
+  return keptWords(compared).kept;
+}
 
 /** A read-back refusal's witness on the text the key met (`input`): the reason, unit and readings
  *  `readBackRefusalAt` gives and the plain move `plainMoveAt` gives. */
@@ -1739,14 +1993,16 @@ export type HeldKey = NonNullable<Compared["noOp"]> & { readonly editorChanged: 
 
 /** A comparison's class from `classify`'s (`classified`): `box-threw` where the box's own code
  *  threw during the key or the input (`conduct`), else `native-edit-breach` where it broke one
- *  native edit per change; else, where `classify` held the key (`held-no-op`), held only where the
- *  editor's own command left its document unchanged, or for a read-back refusal where its witness
- *  holds (`witnessHolds`), and else `held-editor-moved` or `held-unwitnessed`; else `classified`. */
+ *  native edit per change; else, where `classify` held the key (`held-no-op`), held where the
+ *  editor's own command left its document unchanged, where the box's reading of the input decided
+ *  `first-item` or `first-level` (R7 holds such a key to no editor result), or for a read-back
+ *  refusal where its witness holds (`witnessHolds`), and else `held-editor-moved` or
+ *  `held-unwitnessed`; else `classified`. */
 export function judgedClass(classified: string, conduct: BoxConduct | undefined, held: HeldKey | undefined): string {
   if ((conduct?.errors?.length ?? 0) > 0) return BOX_THREW;
   if ((conduct?.breaches?.length ?? 0) > 0) return NATIVE_EDIT_BREACH;
   if (classified !== HELD_NO_OP || held === undefined || !held.editorChanged) return classified;
-  if (held.kind !== "read-back-refusal") return HELD_EDITOR_MOVED;
+  if (held.kind !== "read-back-refusal") return held.byBox === true ? HELD_NO_OP : HELD_EDITOR_MOVED;
   return witnessHolds(held.witness) ? HELD_NO_OP : HELD_UNWITNESSED;
 }
 
@@ -1804,8 +2060,9 @@ export function htmlReadingOfBox(
  *  alike) or `differs`: no named difference excuses a different key-taken outcome. Else `same`
  *  where the items and the blocks read alike; else the first named difference, in R7's order,
  *  whose test it meets, with the blocks alike unless that difference compares them itself
- *  (`comparesBlocks`); else `editor-defect` where the stored Markdown loses what the textarea
- *  keeps (`EDITOR_DEFECT`); else `differs`. */
+ *  (`comparesBlocks`); else `interlocked-chains` where difference (2)'s lines interlock and the
+ *  box wrote the model's own result, every word kept (`INTERLOCKED_CHAINS`); else `editor-defect`
+ *  where the stored Markdown loses what the textarea keeps (`EDITOR_DEFECT`); else `differs`. */
 export function classify(
   compared: ClassifiedComparison,
   editor: {
@@ -1946,6 +2203,7 @@ export function classify(
     !(difference.number === 3 && (compared.htmlReading?.carried ?? 0) + (compared.htmlReading?.leadingBreaks ?? 0) > 0) &&
     difference.test(difference.number === 1 ? stored : full));
   if (named !== undefined) return named.id;
+  if (chainsJudged(full)) return INTERLOCKED_CHAINS;
   // The textarea reads as the editor's document, so only the stored Markdown reads otherwise; or
   // it reads so under difference (3)'s key-stage state, and the writer wrote that item's marker
   // alone before its later paragraph (`blankParagraphCarried`).

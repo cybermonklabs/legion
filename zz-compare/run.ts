@@ -97,14 +97,18 @@ import {
   HELD_NO_OP,
   HELD_UNWITNESSED,
   htmlReadingOfBox,
+  INTERLOCKED_CHAINS,
+  interlockedChains,
   judgedClass,
+  keptWords,
+  type KeptWords,
   NAMED,
   NATIVE_EDIT_BREACH,
   NO_OP_CHANGED,
   pathsDiffering,
   type ReadBackWitness,
 } from "./named.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpDecision, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
 import {
   type BoxConduct,
   holdsShapesAndPaths,
@@ -853,6 +857,8 @@ interface Comparison {
   /** Where the box's own code threw or broke one native edit per change at this stage, what it
    *  did (`BoxConduct`): the key's right after the key, the path's after typing. */
   readonly box?: BoxConduct;
+  /** For an `interlocked-chains` comparison, the words both boxes had to keep (`keptWords`). */
+  readonly words?: KeptWords;
 }
 
 /** A case: its comparison right after the key (for Enter, at the key), and for Enter and a caret
@@ -874,7 +880,7 @@ interface Result {
   /** Enter's caret or a selection end stood inside a construct the editor holds as one unit (R7;
    *  `CaseRecord`). */
   readonly r7Edge: boolean;
-  /** Where the modelled no-change condition holds on the text the key met (`noOpOf`): its kind,
+  /** Where the modelled no-change condition holds on the text the key met (`noOpDecision`): its kind,
    *  whether the editor's document changed, and for a read-back refusal its plain-move evidence. */
   readonly noOp:
     | { readonly kind: NoOpKind; readonly editorChanged: boolean; readonly readBack: (ReadBackRefusal & { readonly input: string; readonly spec: CaseSpec; readonly plainMove: string }) | undefined }
@@ -882,6 +888,9 @@ interface Result {
   /** The box took the key and kept its text and caret or selection. Where the model says act,
    *  such a refusal is compared with the editor, never held. */
   readonly boxKept: boolean;
+  /** Where difference (2)'s lines of the text interlock, the model's own result of the key
+   *  (`Compared.plainResult`). */
+  readonly plain?: Compared["plainResult"];
 }
 
 /** A case record with each document it names read (`EditorAt`): right before the key and right
@@ -1252,6 +1261,8 @@ async function compare(args: Args) {
       readonly movedQuoteLines?: Compared["movedQuoteLines"];
       readonly movedEmptyMarkers?: Compared["movedEmptyMarkers"];
       readonly movedLines?: Compared["movedLines"];
+      readonly plainResult?: Compared["plainResult"];
+      readonly textareaCaret?: Compared["textareaCaret"];
       /** Whether this path differs as the editor over the text as it parses it reads it. */
       readonly pathDiffersAsParsed?: boolean;
     },
@@ -1492,13 +1503,29 @@ async function compare(args: Args) {
       textarea: { text: textareaText, ...(kept ? { blocks: textareaBlocks, items: textareaItems } : {}) },
       ...(split === undefined ? {} : { split }),
       ...(conduct.errors === undefined && conduct.breaches === undefined ? {} : { box: { breaches: conduct.breaches, errors: conduct.errors } }),
+      ...(current === INTERLOCKED_CHAINS
+        ? {
+            words: keptWords({
+              ...written.compared,
+              atKey: atKeyOf(record.at),
+              editorBlocks: written.blocks ?? [],
+              editorItems: written.items ?? [],
+              editorMarkdown: written.storedMarkdown ?? "",
+              read: readItems,
+              readBlocks: readOwnBlocks,
+              textareaBlocks,
+              textareaItems,
+              typing,
+            }),
+          }
+        : {}),
     };
   };
   /** A case's comparisons after typing: each word shape along each path, the textarea's text that
    *  path gave beside the editor's document that path gave. Where textarea paths disagree but the
    *  editor results read alike, both paths are `path-differs` (`pathsDiffering`). A path the editor
    *  has no document for is not compared; the coverage counts it. */
-  const typedOf = (record: ReadCase, reading: Reading, target: TypingTarget, movedEmptyMarkers: Compared["movedEmptyMarkers"]): Comparison[] => {
+  const typedOf = (record: ReadCase, reading: Reading, target: TypingTarget, movedEmptyMarkers: Compared["movedEmptyMarkers"], plainResult: Compared["plainResult"]): Comparison[] => {
     const stage =
       target === "key-caret"
         ? { asParsed: record.asParsedTyped, caret: record.textarea.caretAfterKey, editor: record.editorTyped, typed: record.textarea.typed }
@@ -1539,6 +1566,7 @@ async function compare(args: Args) {
             movedEmptyMarkers,
             pathDiffersAsParsed: differingAsParsed.has(path),
             personCaret,
+            plainResult,
             typedAt: zed === -1 ? undefined : zed,
             typing: { path, pathDiffers: differing.has(path), words },
           },
@@ -1551,24 +1579,34 @@ async function compare(args: Args) {
     });
   };
   // Each case's places in the set, read again with the checkout's parser, for R2's and R7's
-  // conditions for a key that changes nothing (`noOpOf`): from the editor's own items right before
+  // conditions for a key that changes nothing (`noOpDecision`): from the editor's own items right before
   // and right after its key, and from the text the key met.
   const planned = new Map(
     planSet((text) => itemPlaces(text, readers.parse(text), readers.isReference)).plans.flatMap((plan) =>
       plan.cases.map((each) => [each.id, { items: plan.items, spec: each }] as const)
     )
   );
+  // Whether each text's difference (2) lines interlock, read once per text: there the model's own
+  // result of each key judges the box (`INTERLOCKED_CHAINS`).
+  const interlocked = new Map<string, boolean>();
   const results: Result[] = cases.map((record) => {
     const reading = readingOf(linkSplitTexts.has(record.textId));
     const plan = planned.get(record.id);
-    const kind =
+    if (!interlocked.has(record.text)) interlocked.set(record.text, interlockedChains(record.text, readers.parse));
+    const plain = plan === undefined || interlocked.get(record.text) !== true
+      ? undefined
+      : record.key === "Enter"
+        ? plainNewlineAt(record.text, readers.parse, plan.items, plan.spec)
+        : { caret: undefined, text: plainMoveAt(record.text, readers.parse, plan.items, plan.spec) };
+    const decision =
       plan === undefined
         ? undefined
-        : noOpOf(record.text, readers.parse, plan.items, plan.spec, {
+        : noOpDecision(record.text, readers.parse, plan.items, plan.spec, {
             after: record.at.state.docItems,
             before: record.before.state.docItems,
             taken: record.editor.taken,
           });
+    const kind = decision?.kind;
     const readBack =
       plan === undefined || kind !== "read-back-refusal" ? undefined : readBackRefusalAt(record.text, readers.parse, plan.items, plan.spec);
     const witness = readBack === undefined || plan === undefined
@@ -1596,7 +1634,7 @@ async function compare(args: Args) {
           afterTyping: false,
           beforeTyping: undefined,
           conduct: record.textarea,
-          noOp: kind === undefined ? undefined : { kept, kind },
+          noOp: decision === undefined ? undefined : { byBox: decision.byBox, kept, kind: decision.kind },
           witness,
           refusedMove: kind === undefined && record.key !== "Enter" && kept && record.editor.doc !== record.editor.before,
           boxEmptySink: plan === undefined ? undefined : boxEmptySinkColumns(record.text, readers.parse, plan.items, plan.spec),
@@ -1605,6 +1643,8 @@ async function compare(args: Args) {
           movedQuoteLines: plan === undefined ? undefined : movedQuoteLinesAt(record.text, readers.parse, plan.items, plan.spec),
           movedEmptyMarkers,
           movedLines: plan === undefined ? undefined : movedLinesAt(record.text, readers.parse, plan.items, plan.spec),
+          plainResult: plain,
+          textareaCaret: caret,
           typedAt: undefined,
         },
         record.textarea.text,
@@ -1612,6 +1652,7 @@ async function compare(args: Args) {
         record.asParsedAt
       ),
       boxKept: kept,
+      ...(plain === undefined ? {} : { plain }),
       editor: { selection: record.editor.selection, taken: record.editor.taken },
       editorAsParsed: record.editorAsParsed === undefined ? undefined : { taken: record.editorAsParsed.taken },
       id: record.id,
@@ -1634,7 +1675,7 @@ async function compare(args: Args) {
         taken: record.textarea.taken,
       },
       textId: record.textId,
-      typed: [...typedOf(record, reading, "key-caret", movedEmptyMarkers), ...typedOf(record, reading, "new-item", movedEmptyMarkers)],
+      typed: [...typedOf(record, reading, "key-caret", movedEmptyMarkers, plain), ...typedOf(record, reading, "new-item", movedEmptyMarkers, plain)],
     };
   });
   const dir = join(args.out, `compare-${args.mode}`);
@@ -1666,6 +1707,37 @@ async function compare(args: Args) {
     join(dir, "read-back-witnesses.jsonl"),
     results
       .flatMap((result) => (result.noOp?.readBack === undefined ? [] : [JSON.stringify({ id: result.id, place: result.place, textId: result.textId, ...result.noOp.readBack })]))
+      .map((line) => `${line}\n`)
+      .join("")
+  );
+  // Each case one of whose comparisons the model's own result judges (`INTERLOCKED_CHAINS`), with
+  // what a person needs to judge it by hand: the box's text and caret right after the key, the
+  // model's own result, the editor's Markdown, and each such comparison's word check.
+  const interlockedCases = results.filter((result) =>
+    result.afterKey.class === INTERLOCKED_CHAINS || result.typed.some((comparison) => comparison.class === INTERLOCKED_CHAINS));
+  writeFileSync(
+    join(dir, "interlocked-chains.jsonl"),
+    interlockedCases
+      .map((result) => JSON.stringify({
+        box: { caret: result.textarea.caretAfterKey, text: result.afterKey.textarea.text },
+        editor: result.afterKey.editor.markdown,
+        id: result.id,
+        key: result.key,
+        keyStage: { class: result.afterKey.class, words: result.afterKey.words },
+        place: result.place,
+        plain: result.plain,
+        scope: result.scope,
+        text: result.text,
+        textId: result.textId,
+        typed: result.typed.filter((comparison) => comparison.class === INTERLOCKED_CHAINS).map((comparison) => ({
+          box: comparison.textarea.text,
+          editor: comparison.editor.markdown,
+          path: comparison.typing?.path,
+          target: comparison.typing?.target,
+          words: comparison.words,
+          shape: comparison.typing?.words,
+        })),
+      }))
       .map((line) => `${line}\n`)
       .join("")
   );
@@ -1810,6 +1882,13 @@ async function compare(args: Args) {
   const lostTyped = lost.filter((view) => view.comparison.typing !== undefined).length;
   say(
     `${EDITOR_DEFECT} (counted apart, does not fail the gate): ${lost.length} (${lost.length - lostTyped} right after the key, ${lostTyped} after typing) comparisons where the editor's stored Markdown loses words or items the textarea keeps: the textarea reads as the editor's own document and the stored Markdown otherwise, or the textarea holds the typed \`Zed\` and the stored Markdown none`
+  );
+  // Where difference (2)'s lines interlock, the model's own result judges the box's structure and
+  // both boxes must keep every word; each such case is in `interlocked-chains.jsonl`.
+  const chained = all.filter((view) => view.comparison.class === INTERLOCKED_CHAINS);
+  const chainedTyped = chained.filter((view) => view.comparison.typing !== undefined).length;
+  say(
+    `${INTERLOCKED_CHAINS} (judged by the model's plain result and words, R7 (2)): ${interlockedCases.length} cases (${chained.length - chainedTyped} right after the key, ${chainedTyped} comparisons after typing), each in interlocked-chains.jsonl`
   );
   // The modelled no-change keys: held where the box kept text and caret and the editor's own
   // command left its document unchanged, or a read-back refusal's witness holds; failing where the

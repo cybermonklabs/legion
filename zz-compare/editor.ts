@@ -331,7 +331,12 @@ export function editorPlaceOf(
     }
   }
   const start = own.paragraphStart ?? 0;
-  const at = editorPlace(item, start, laterEdge(item.leaves), emptyTasks);
+  // GFM starts a task's words right after the one blank that ends its box, so further blanks open
+  // the words; for the newline key a caret anywhere in those blanks is at the start of the words
+  // (table v45, T-task-start-spaces), where the editor's Enter keeps them in the split item.
+  const first = item.leaves[0];
+  const opening = key === "Enter" && first?.kind === "text" && first.start === item.wordsStart ? (/^[ \t]*/.exec(first.source)?.[0].length ?? 0) : 0;
+  const at = editorPlace(item, start, offset <= item.wordsStart + opening ? item.wordsStart : laterEdge(item.leaves), emptyTasks);
   return end && item.paragraphSize === 0 && own.paragraphStart !== undefined && at === start ? start + own.paragraphSize : at;
 }
 

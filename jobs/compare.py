@@ -15,15 +15,17 @@ the first step that does not answer as it must ends the run:
    can run at the same time as this one;
 6. the tool's fixtures and classifier controls (zz-compare/fixtures.ts), which must exit 0;
 7. the editor-oracle and native-edit controls (zz-compare/fixtures-oracle.ts), which must exit 0;
-8. each negative control: a checkout of the control commit, its install, the tool's run on the
+8. the classifier's controls of the readings the seed triage found missing
+   (zz-compare/fixtures-classifier.ts), which must exit 0;
+9. each negative control: a checkout of the control commit, its install, the tool's run on the
    control's texts with SHARDS=1, which must exit 1 (its observed exit is kept in run-job-exit
    beside its output), and the control's proof (lib/compare_proofs.py), which must find that
    exit, a failing gate with unnamed differing cases, and the failures the control is for;
-9. the comparison of the checkout under test with SHARDS=JOB_SHARDS: over the whole generated set
-   it must exit 0 (GATE: PASS); with JOB_TEXTS, over those texts alone, it must exit 3
-   (GATE: PARTIAL with no failing case).
+10. the comparison of the checkout under test with SHARDS=JOB_SHARDS: over the whole generated set
+    it must exit 0 (GATE: PASS); with JOB_TEXTS, over those texts alone, it must exit 3
+    (GATE: PARTIAL with no failing case).
 
-Each run's output is under /work/out/compare/<name>/ (head for step 9). lib/job.py says what else
+Each run's output is under /work/out/compare/<name>/ (head for step 10). lib/job.py says what else
 the run writes and how it exits.
 """
 
@@ -93,6 +95,7 @@ def body(job):
     job.run('reader-steps', ['bun', TOOL / 'reader-steps.ts', src, results / 'reader-steps.json'], src / 'packages/proof-editor')
     job.run('fixtures', ['bun', TOOL / 'fixtures.ts', src], src / 'packages/proof-editor')
     job.run('fixtures-oracle', ['bun', TOOL / 'fixtures-oracle.ts', src], src / 'packages/proof-editor')
+    job.run('fixtures-classifier', ['bun', TOOL / 'fixtures-classifier.ts', src], src / 'packages/proof-editor')
     controls = {}
     job.state.setdefault('verdicts', {})['controls'] = controls
     for name, stem, commit, texts in CONTROLS:
