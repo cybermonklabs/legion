@@ -260,7 +260,7 @@ func TestHandoffCompleteRefusesASummaryWithNULAndRecordsNothing(t *testing.T) {
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 
 	wantRefusal(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass\x00 at the head", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusBadRequest,
+		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusBadRequest,
 		"invalid request body: "+nulError("summary", 11))
 
 	assertIssuePhase(t, h, phase.Testing)
@@ -286,7 +286,7 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 		t.Fatalf("no machine for %s", tester.token)
 	}
 	c := machine.Claim()
-	handoff := tester.writeHandoff("test", 1)
+	handoff := tester.report("test", 1)
 	const want = "tests pass\uFFFD at the head"
 
 	fact := intake.HandoffComplete{Generation: c.ServingRun(), Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester.token,

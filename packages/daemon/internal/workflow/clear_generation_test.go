@@ -144,18 +144,18 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
 	seedAt(t, pool, issue, issue.Phase)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", Verdict: "pass"})
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1, LastHandoff: "implement-record", Rounds: 1,
-		BackwardMoves: map[string]int{"testing-implementing": 1}, CapTold: 3})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2,
+		HandoffReport: `{"verdict":"pass"}`, HandoffSession: "ses-tester", Verdict: "pass"})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1,
+		HandoffReport: `{"head":"head"}`, HandoffSession: "ses-implementer", Rounds: 1, BackwardMoves: map[string]int{"testing-implementing": 1}, CapTold: 3})
 	clearIssueGeneration(t, pool, issue)
 	rows := issuePhases(t, pool, issue.Key)
-	want := map[claim.Role]string{claim.RoleImplementer: "implement-record", claim.RoleTester: "test-record"}
-	if len(rows) != len(want) {
+	if len(rows) != 2 {
 		t.Fatalf("phases after ClearGeneration = %#v, want both rows kept", rows)
 	}
 	for _, row := range rows {
-		if row.Completed() || row.HandoffVersion != 0 || row.LastHandoff != want[row.Role] {
-			t.Fatalf("the %s row after ClearGeneration = %#v, want no commit, record or version, and %q kept as the record it last named", row.Role, row, want[row.Role])
+		if row.Completed() || row.HandoffVersion != 0 || row.HandoffReport != "" || row.HandoffSession != "" {
+			t.Fatalf("the %s row after ClearGeneration = %#v, want no commit, record, version, report or session", row.Role, row)
 		}
 		if len(row.BackwardMoves) != 0 || row.CapTold != 0 {
 			t.Fatalf("the %s row after ClearGeneration counts %#v moves back and told cap %d, want no count and no cap told", row.Role, row.BackwardMoves, row.CapTold)

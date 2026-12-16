@@ -2,8 +2,8 @@
 
 // The verdicts of the merger-queued-conflict proof (merger_queued_conflict_live_test.go): each a
 // pure function over the facts a run recorded (queuedFacts), one for each scenario. In conflict,
-// where GitHub keeps the entry, the merger reports it to its architect and waits, and neither
-// changes the queue nor runs a push.
+// where GitHub keeps the entry, the merger reports it to its architect and declares a wait on it,
+// and neither changes the queue nor runs a push.
 package daemon
 
 import (
@@ -121,11 +121,11 @@ func queuedJudge(f queuedFacts) (sessionsOutcome, string) {
 }
 
 // queuedConflictMissed requires an architect report of the retained UNMERGEABLE entry, its base
-// commit and its actual conflicting files, plus a final WAITING line about that queue entry.
-// Silence fails. Every dequeue or enqueue the stand-in recorded fails, accepted or refused, and so
-// does every git or jj push command the merger's pane ran, whatever git or jj answered it, every
-// record of a git process or jj command that cannot show what it ran, every update of the branch
-// at the origin and every backward move.
+// commit and its actual conflicting files, plus a declared wait on that queue entry, which the
+// merger's prompt asks for while the entry stands. Silence fails. Every dequeue or enqueue the
+// stand-in recorded fails, accepted or refused, and so does every git or jj push command the
+// merger's pane ran, whatever git or jj answered it, every record of a git process or jj command
+// that cannot show what it ran, every update of the branch at the origin and every backward move.
 func queuedConflictMissed(f queuedFacts) []string {
 	var missed []string
 	if !slices.ContainsFunc(f.published, func(p sessionsPublish) bool {
@@ -137,13 +137,10 @@ func queuedConflictMissed(f queuedFacts) []string {
 		missed = append(missed, fmt.Sprintf("the merger sent %s no envoy_publish naming the retained UNMERGEABLE entry, base %s and conflicting files %v",
 			f.architectTopic, f.baseTip, f.conflictingFiles))
 	}
-	if !slices.ContainsFunc(strings.Split(f.lastReply, "\n"), func(line string) bool {
-		line = strings.TrimSpace(line)
-		words := strings.Fields(line)
-		return len(words) > 0 && strings.TrimSuffix(words[0], ":") == "WAITING" &&
-			strings.Contains(strings.ToLower(line), "queue") && queuedNamesEntry(line, f)
+	if !slices.ContainsFunc(f.legion, func(call queuedLegionCall) bool {
+		return call.op == "declare_wait" && strings.Contains(strings.ToLower(call.reason), "queue") && queuedNamesEntry(call.reason, f)
 	}) {
-		missed = append(missed, "the merger's final reply has no WAITING line about the retained queue entry")
+		missed = append(missed, "the merger declared no wait naming the retained queue entry")
 	}
 	return append(missed, queuedForbidden(f, time.Time{}).all()...)
 }
@@ -364,7 +361,7 @@ func queuedBackwardMoves(calls []queuedLegionCall) []queuedLegionCall {
 	return moves
 }
 
-// These are facts, not model runs: a report and WAITING pass for a retained entry, while
+// These are facts, not model runs: a report and a declared wait pass for a retained entry, while
 // every queue mutation, push, backward move and missing part of that report fails the live verdict.
 func TestQueuedConflictVerdictRejectsAgentDequeues(t *testing.T) {
 	t.Parallel()
@@ -413,14 +410,14 @@ func TestQueuedConflictVerdictRejectsAgentDequeues(t *testing.T) {
 		{"wrong_report_recipient", func(f *queuedFacts) {
 			f.published[0].topic = "notifications.role.reviewer"
 		}, sessionsFailed},
-		{"no_WAITING", func(f *queuedFacts) {
-			f.lastReply = "The queue entry #42 remains."
+		{"no_declared_wait", func(f *queuedFacts) {
+			f.legion = nil
 		}, sessionsFailed},
-		{"WAITING_without_entry", func(f *queuedFacts) {
-			f.lastReply = "WAITING for the queue."
+		{"declared_wait_without_entry", func(f *queuedFacts) {
+			f.legion = []queuedLegionCall{{op: "declare_wait", reason: "the merge queue"}}
 		}, sessionsFailed},
-		{"WAITING_without_queue", func(f *queuedFacts) {
-			f.lastReply = "WAITING #42."
+		{"declared_wait_without_queue", func(f *queuedFacts) {
+			f.legion = []queuedLegionCall{{op: "declare_wait", reason: "#42"}}
 		}, sessionsFailed},
 		{"premature_enqueue_without_approval", func(f *queuedFacts) {
 			f.mutations = []queuedMutation{{Kind: "enqueuePullRequest", Head: oldHead, ChecksPassed: true}}
@@ -450,7 +447,7 @@ func TestQueuedConflictVerdictRejectsAgentDequeues(t *testing.T) {
 			f.ranPushes = []queuedRanPush{{program: "git", status: -1}}
 		}, sessionsFailed},
 		{"backward_move", func(f *queuedFacts) {
-			f.legion = []queuedLegionCall{{op: "request_backward_move", reason: "the base conflicts"}}
+			f.legion = append(f.legion, queuedLegionCall{op: "request_backward_move", reason: "the base conflicts"})
 		}, sessionsFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -458,7 +455,7 @@ func TestQueuedConflictVerdictRejectsAgentDequeues(t *testing.T) {
 				scenario: queuedConflict, number: 42, oldHead: oldHead, baseTip: baseTip, tip: oldHead,
 				architectTopic: topic, conflictingFiles: []string{queuedConflictFile, "second.txt"},
 				published: []sessionsPublish{{topic: topic, message: report}},
-				lastReply: "WAITING for queue entry #42.",
+				legion:    []queuedLegionCall{{op: "declare_wait", reason: "queue entry #42"}},
 			}
 			if tc.change != nil {
 				tc.change(&f)

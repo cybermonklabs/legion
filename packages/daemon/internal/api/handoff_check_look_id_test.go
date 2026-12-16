@@ -549,7 +549,7 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 
 			req := HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass"}
 			if at == phase.Testing {
-				req.HandoffID, req.HandoffVersion = tester.writeHandoff("test", 1), 1
+				req.Report = tester.report("test", 1)
 			}
 			withID := req
 			withID.GrantID, withID.LookID = tester.grant(t), checkLookID

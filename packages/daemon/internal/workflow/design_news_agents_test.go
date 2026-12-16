@@ -59,7 +59,7 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 
 	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp,
-			Body: reviewBody("ship it", headOne)})
+			Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 	assertPhase(t, pool, phase.Accepting)
 
 	var issue *record.Issue

@@ -60,7 +60,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.implement()
 	tester := l.worker(claim.RoleTester)
 	tester.take()
-	passed := l.client(root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
+	passed := l.client(root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass", "report": l.report(tester)}, nil)
 	if !passed.OK {
 		t.Fatalf("the tester's phase completion %s, want it taken", passed)
 	}
@@ -78,8 +78,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	})
 	l.check("control-client-look-unnamed", func() {
 		// Without check_opened_at the plugin prepares the tester's phase completion.
-		report := l.report(tester)
-		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
+		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass", "report": l.report(tester)}, nil)
 		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)
 		}

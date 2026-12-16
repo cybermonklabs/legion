@@ -91,10 +91,10 @@ func TestARatingOutsideTheRetroIsRefused(t *testing.T) {
 		request func(c liveClaim) HandoffCompleteRequest
 	}{
 		{name: "the tester in testing", at: phase.Testing, role: claim.RoleTester, request: func(c liveClaim) HandoffCompleteRequest {
-			return HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass", HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}
+			return HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass", Report: c.report("test", 1)}
 		}},
 		{name: "the implementer in implementing", at: phase.Implementing, role: claim.RoleImplementer, request: func(c liveClaim) HandoffCompleteRequest {
-			return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, HandoffID: c.writeHandoff("implement", 1), HandoffVersion: 1}
+			return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: c.report("implement", 1)}
 		}},
 		{name: "the merger in merging", at: phase.Merging, role: claim.RoleMerger, request: func(liveClaim) HandoffCompleteRequest {
 			return HandoffCompleteRequest{Summary: "merged", Commit: "c0ffee"}
@@ -467,15 +467,12 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 }
 
 // The retro's completion the workflow takes moves the issue on to merging (TriggerRetroCompleted)
-// and writes its rating on the retro's record. The same completion sent again from there is still
-// the retro's, the late retro's (record.Run.Phase, the phase of the retro's run that ended),
-// so the workflow decides it: the implementer's retro already stands, so the first retry, rated
-// otherwise, is refused HANDOFF_NOT_CURRENT_PHASE, and
-// that refusal is recorded under the completion's key. The rating is left out of the key, as the
-// summary is, so each later retry at the same commit, with the first rating and reason, another
-// rating or another reason, is that same completion and is answered HANDOFF_ALREADY_RECORDED. The
-// retro's record keeps the first rating alone: the step records stand as the first completion
-// wrote them, its reason in one of them and no retry's reason in any.
+// and writes its rating on the retro's record. The same completion sent again from there is of
+// retro, the phase its key names, and the rating is left out of the key, as the summary is, so
+// each retry at the same commit, with another rating, the first rating and reason, another rating
+// or another reason, is that same completion and is answered HANDOFF_ALREADY_RECORDED. The retro's
+// record keeps the first rating alone: the step records stand as the first completion wrote them,
+// its reason in one of them and no retry's reason in any.
 func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
@@ -494,7 +491,7 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	}
 
 	const refusedFirst = "The plan fit the work."
-	refused(t, retro(5, refusedFirst), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+	refused(t, retro(5, refusedFirst), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	again := []struct {
 		name   string
 		rating int
@@ -752,7 +749,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 		return HandoffCompleteRequest{Summary: "retro done", Commit: "c0ffee"}
 	}
 	implemented := func(c liveClaim) HandoffCompleteRequest {
-		return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, HandoffID: c.writeHandoff("implement", 1), HandoffVersion: 1}
+		return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: c.report("implement", 1)}
 	}
 	retry := unholding{}
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, retry)
@@ -863,22 +860,22 @@ func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	if got := pluginContractOf(t, h, reviewer.token); got < PlanRatingContract {
 		t.Fatalf("the reviewer's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 	}
-	own := reviewer.writeHandoff("review", 1)
-	late := HandoffCompleteRequest{Summary: "approved", HandoffID: own, HandoffVersion: 1}
+	own := reviewer.report("review", 1)
+	late := HandoffCompleteRequest{Summary: "approved", Report: own}
 
 	rated := late
 	rated.GrantID, rated.PlanRating, rated.PlanReason = reviewer.grant(t), new(4), new("The plan fit the work.")
 	if message := refused(t, h.complete(rated), http.StatusBadRequest, "PLAN_RATING_UNEXPECTED"); !strings.Contains(message, "this completion of phase reviewing of LEGION-208") {
 		t.Fatalf("the refusal = %q, want it to name the reviewing the reviewer left", message)
 	}
-	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row != nil && row.HandoffRecord == own {
-		t.Fatalf("the reviewer's row after the refusal = %+v, want its record not recorded", *row)
+	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row != nil && row.HandoffReport == own {
+		t.Fatalf("the reviewer's row after the refusal = %+v, want its report not recorded", *row)
 	}
 
 	late.GrantID = reviewer.grant(t)
 	completion(t, h.complete(late))
-	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != own {
-		t.Fatalf("the reviewer's row after its late completion = %+v, want it naming %s", row, own)
+	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != h.writtenRecord(own).ID || row.HandoffReport != own {
+		t.Fatalf("the reviewer's row after its late completion = %+v, want it naming the record of %s", row, own)
 	}
 	assertIssuePhase(t, h, phase.Retro)
 	if got := ratedStepRecords(t, h, "LEGION-208"); got != 0 {

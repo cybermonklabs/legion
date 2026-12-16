@@ -4631,6 +4631,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The workflow's engine queues the task of the entry a phase is on to a claim whose completion
+	// the route refuses as of a stale entry; a daemon without one leaves it the nil interface.
+	var staleEntry api.StaleEntrySender
 	// The working copy a completion's remedy names is the one the engine's task text names
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
@@ -4654,7 +4657,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		giveUps = replays
 		stateRun = workflow.stateRun
-		acceptance, issueLocks = workflow.engine, workflow.issueLocks
+		acceptance, issueLocks, staleEntry = workflow.engine, workflow.issueLocks, workflow.engine
 		workingCopyArg = workflow.engine.WorkingCopyArg
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
@@ -4738,6 +4741,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
+		StaleEntry:              staleEntry,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
@@ -5570,6 +5574,22 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
+	// The reviews the daemon submitted for each shown issue's claims (record.SubmittedReview), one
+	// statement for them all, so an issue's entry here equals its record (Record).
+	keys := make([]string, 0, len(state.Issues))
+	for key := range state.Issues {
+		keys = append(keys, key)
+	}
+	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, keys)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	for key, reviews := range submitted {
+		if view, shown := state.Issues[key]; shown {
+			view.SubmittedReviews = api.SubmittedReviewViewsOf(reviews)
+			state.Issues[key] = view
+		}
+	}
 	var noInstall func(context.Context, supervise.Claim) (bool, error)
 	if s.noPluginInstall != nil {
 		noInstall = func(ctx context.Context, c supervise.Claim) (bool, error) { return s.noPluginInstall(ctx, tx, c) }
@@ -5711,6 +5731,11 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
 		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
 	}
+	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, []string{key})
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	view.SubmittedReviews = api.SubmittedReviewViewsOf(submitted[key])
 	state.Issues[key] = view
 	placing, err := s.placingClaims(ctx, tx, caller)
 	if err != nil {

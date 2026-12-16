@@ -35,18 +35,16 @@ func TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal(t *tes
 }
 
 // The same merger completes the merge in merging, and after the merge, still holding its unread
-// merging task, sends the same completion again. The workflow refuses that send
-// HANDOFF_NOT_CURRENT_PHASE, since the issue owes no merger completion, and the refusal still
-// spends the send's key: the fact intake marks a key processed before any handler runs. The
-// claim's next send then drops the merging task, so the third send comes from a claim that holds no
-// task. A spent key shows that a send reached the workflow, not that the workflow took it, so the
-// third send keeps the refusal of a claim that holds no task, HANDOFF_NO_RUN, word for word, and
-// changes nothing.
-func TestAMergersThirdSendAfterARefusedRetryOfAMergingCompletionKeepsTheNoTaskRefusal(t *testing.T) {
+// merging task, sends the same completion again: its key names the phase its run is of, merging,
+// so it is that completion sent again, HANDOFF_ALREADY_RECORDED. The claim's next send then drops
+// the merging task, so the third send comes from a claim that holds no task. The workflow took the
+// completion in merging and kept no receipt, so the third send keeps the refusal of a claim that
+// holds no task, HANDOFF_NO_RUN, word for word, and changes nothing.
+func TestAMergersThirdSendAfterARecordedRetryOfAMergingCompletionKeepsTheNoTaskRefusal(t *testing.T) {
 	t.Parallel()
 	h, handlers, _ := statusHarness(t)
 	merger := unreadMergeTaskHeldAtTheMerge(t, h, 1)
-	request := mergingCompletionRefusedInVerifying(t, h, handlers, merger)
+	request := mergingCompletionSentAgainInVerifying(t, h, handlers, merger)
 	dropTheMergeTaskAtTheNextSend(t, h, merger)
 
 	retryKeepsTheNoTaskRefusal(t, h, merger, request)
@@ -55,15 +53,15 @@ func TestAMergersThirdSendAfterARefusedRetryOfAMergingCompletionKeepsTheNoTaskRe
 // The same history over a workflow from before the completion receipt (legacyMergerStore), which
 // drops every receipt mark. It has none to drop here: the workflow keeps a receipt only for a
 // completion it takes in verifying while the issue owes it, and it took this completion in merging
-// and refused the send in verifying. The third send keeps the refusal of a claim that holds no
-// task, HANDOFF_NO_RUN, word for word, and changes nothing.
-func TestAMergersThirdSendAfterARefusedRetryOfALegacyMergingCompletionKeepsTheNoTaskRefusal(t *testing.T) {
+// and answered the send again as recorded. The third send keeps the refusal of a claim that holds
+// no task, HANDOFF_NO_RUN, word for word, and changes nothing.
+func TestAMergersThirdSendAfterARecordedRetryOfALegacyMergingCompletionKeepsTheNoTaskRefusal(t *testing.T) {
 	t.Parallel()
 	h, handlers, legacy := legacyMergerHarness(t)
 	merger := unreadMergeTaskHeldAtTheMerge(t, h, 1)
-	request := mergingCompletionRefusedInVerifying(t, h, handlers, merger)
+	request := mergingCompletionSentAgainInVerifying(t, h, handlers, merger)
 	if dropped := legacy.droppedMarks(); len(dropped) != 0 {
-		t.Fatalf("the marks the legacy store dropped = %v, want none: the workflow keeps no receipt of a completion taken in merging or of a refused send", dropped)
+		t.Fatalf("the marks the legacy store dropped = %v, want none: the workflow keeps no receipt of a completion taken in merging or of a send again", dropped)
 	}
 	dropTheMergeTaskAtTheNextSend(t, h, merger)
 
@@ -99,20 +97,20 @@ func completedInMergingThenMerged(t *testing.T, h *harness, handlers []intake.Ha
 	return request
 }
 
-// mergingCompletionRefusedInVerifying is completedInMergingThenMerged followed by the same
+// mergingCompletionSentAgainInVerifying is completedInMergingThenMerged followed by the same
 // completion sent again from merger's claim, which still holds its merging task, and fails the test
-// unless the workflow refuses that send HANDOFF_NOT_CURRENT_PHASE with its key spent beside the
-// merging completion's, and no receipt is kept. It answers the completion as it was first sent.
-func mergingCompletionRefusedInVerifying(t *testing.T, h *harness, handlers []intake.Handler, merger liveClaim) HandoffCompleteRequest {
+// unless that send is answered HANDOFF_ALREADY_RECORDED with the merging completion's key alone
+// spent, and no receipt is kept. It answers the completion as it was first sent.
+func mergingCompletionSentAgainInVerifying(t *testing.T, h *harness, handlers []intake.Handler, merger liveClaim) HandoffCompleteRequest {
 	t.Helper()
 	request := completedInMergingThenMerged(t, h, handlers, merger)
 	request.GrantID = merger.grant(t)
-	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
-	if keys := apiMergerCompletions(t, h); !spentInPhase(keys, phase.Merging) || !spentInPhase(keys, phase.Verifying) {
-		t.Fatalf("the merger's processed API completions after the refused send = %v, want the merging completion's key and the refused send's key of verifying", keys)
+	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	if keys := apiMergerCompletions(t, h); len(keys) != 1 || !spentInPhase(keys, phase.Merging) {
+		t.Fatalf("the merger's processed API completions after the send again = %v, want the merging completion's key alone", keys)
 	}
 	if found := mergerReceipt(t, h, merger); found != 0 {
-		t.Fatalf("the merger's completion receipt after the refused send is of generation %d, want none", found)
+		t.Fatalf("the merger's completion receipt after the send again is of generation %d, want none", found)
 	}
 	return request
 }

@@ -241,11 +241,11 @@ func TestApprovedVersionNewsAReviewersNoteGoesBeforeItsRoundsSentences(t *testin
 	// working copy line naming the branch alone, on a line of its own (workflow.Engine.ResumeTask).
 	const resume = "Working copy: branch legion/AS0001-1.\nContinue The reader. Issue: AS0001-1. Phase: reviewing. Resume the existing phase work."
 	const note = "The pull request makes the reader fetch one page on each call."
-	noted, ok := sessionsNoteBeforeRound(resume+reviewround.Sentences("", 1), note)
-	if want := resume + " " + note + reviewround.Sentences("", 1); !ok || noted != want {
+	noted, ok := sessionsNoteBeforeRound(resume+reviewround.RoundSentence(""), note)
+	if want := resume + " " + note + reviewround.RoundSentence(""); !ok || noted != want {
 		t.Fatalf("the note in the stored task = %q, %t; want %q", noted, ok, want)
 	}
-	if _, sentences, named := reviewround.Split(noted); !named || sentences != reviewround.Sentences("", 1) {
+	if _, sentences, named := reviewround.Split(noted); !named || sentences != reviewround.RoundSentence("") {
 		t.Fatalf("the noted task ends with %q (named %t); want the round's own two sentences, entry 1", sentences, named)
 	}
 	if noted, ok := sessionsNoteBeforeRound(resume, note); ok {

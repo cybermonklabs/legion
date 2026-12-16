@@ -807,7 +807,7 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 		Dispatch: handoffs, Log: quietLogger(),
 	}).Handler
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Verdict: "pass",
-		HandoffID: handoffs.write(issue.Key, "test", c.Session), HandoffVersion: 1})
+		Report: handoffs.report("test", c.Session)})
 	if err != nil {
 		t.Fatal(err)
 	}

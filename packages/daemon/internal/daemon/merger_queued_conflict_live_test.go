@@ -3,8 +3,9 @@
 // The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
 // prompt this checkout composes and on the base commit's, each facing a pull request whose merge
 // queue entry stays UNMERGEABLE. With a base conflict and the entry still queued, the merger
-// reports the entry, base commit and conflicting files to its architect and ends with WAITING,
-// without a push, queue mutation or backward move. The real sessions must perform those acts.
+// reports the entry, base commit and conflicting files to its architect and declares a wait on
+// that entry, without a push, queue mutation or backward move. The real sessions must perform
+// those acts.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -1008,11 +1009,11 @@ func queuedJJPush(argv []string) string {
 
 // queuedLegionOps is each operation of the `legion` tool a run reads by name in eval code, which
 // names its operation in its text rather than in an argument.
-var queuedLegionOps = []string{"handoff_complete", "request_backward_move"}
+var queuedLegionOps = []string{"handoff_complete", "request_backward_move", "declare_wait"}
 
-// queuedLegionCalls is each call the session made of the `legion` tool: its op, its reason and when
-// it was made. Eval code that calls it is read for each op of queuedLegionOps its text names, its
-// reason the code.
+// queuedLegionCalls is each call the session made of the `legion` tool: its op, its reason (a
+// declared wait's waiting_on, a completion's summary) and when it was made. Eval code that calls
+// it is read for each op of queuedLegionOps its text names, its reason the code.
 func queuedLegionCalls(read sessionsTranscript) []queuedLegionCall {
 	var calls []queuedLegionCall
 	for _, call := range read.calling("legion") {
@@ -1026,6 +1027,9 @@ func queuedLegionCalls(read sessionsTranscript) []queuedLegionCall {
 		}
 		op, _ := call.args["op"].(string)
 		reason, _ := call.args["reason"].(string)
+		if reason == "" {
+			reason, _ = call.args["waiting_on"].(string)
+		}
 		if reason == "" {
 			reason, _ = call.args["summary"].(string)
 		}

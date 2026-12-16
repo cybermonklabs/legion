@@ -553,7 +553,7 @@ func (d *pilotDispatch) ProjectEvent(_ context.Context, project string, id int64
 func (d *pilotDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *pilotDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *pilotDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *pilotDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -647,7 +647,7 @@ func (d *filteringDispatch) ProjectEvent(_ context.Context, project string, id i
 func (d *filteringDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *filteringDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *filteringDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *filteringDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {

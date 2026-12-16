@@ -38,10 +38,9 @@ func TestHandoffCompleteNamesAKeptReviewThatHeldBackItsPullRequest(t *testing.T)
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, keptReviewHolds{})
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 1)
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written,
-		HandoffVersion: 1}), http.StatusInternalServerError, "FACT_APPLY_FAILED")
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
+		Report: implementer.report("implement", 1)}), http.StatusInternalServerError, "FACT_APPLY_FAILED")
 	for _, want := range []string{"github/review-901", "acme/widgets#42", "GitHub answered 502 Bad Gateway", "this completion changed nothing"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal is %q, want it to name %q", message, want)

@@ -374,7 +374,7 @@ const layoutPodCaptureRoot = "/legion/scratch/claude-plugin-layout"
 const layoutLogLimit = 32 << 20
 const layoutStallTimer = "7200000"
 
-var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS", "LEGION_STALL_WAITING_MS"}
+var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS"}
 
 type layoutLaunchCapture struct {
 	Name              string                `json:"name"`

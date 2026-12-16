@@ -480,6 +480,10 @@ func valueStripCases() map[string]valueStripCase {
 					// 133 is below it, so no member is served the priority that placed it.
 					want := maps.Clone(member)
 					delete(want, "priority")
+					// The band of declaredWaitLineContract follows the pod's highest contract as
+					// well, and 133 is below it, so no member is served the text its worker's
+					// declared wait gave.
+					delete(want, "waitingOn")
 					// This pod predates deliveryRankContract and is still served the root's board place.
 					if line := fixture.Issues[key].WaitingLine; line != nil && line.LegacyRootRank != "" {
 						want["rootRank"] = strconv.Quote(line.LegacyRootRank)

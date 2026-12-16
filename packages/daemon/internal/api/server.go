@@ -353,6 +353,11 @@ type Options struct {
 	// or a close the workflow refuses writes nothing there. Nil, a server built with no workflow,
 	// judges nothing before the write, and the fact's own handlers decide.
 	Acceptance AcceptanceJudge
+	// StaleEntry queues the task of the entry a phase is on to the claim whose completion the
+	// completion route refuses HANDOFF_STALE_ENTRY on its own read (workflow.Engine's
+	// SendStaleEntry), in a transaction that holds the fact lock, so that refusal leaves its worker
+	// waiting on no sweep. Nil, a server built with no workflow, queues nothing.
+	StaleEntry StaleEntrySender
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
 	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
@@ -424,6 +429,13 @@ type ClaimActivityStore interface {
 type AcceptanceJudge interface {
 	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
 	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
+}
+
+// StaleEntrySender is the workflow's send of the task of the entry a phase is on to the claim of
+// fact, a completion refused HANDOFF_STALE_ENTRY (workflow.Engine's SendStaleEntry), written in
+// the transaction it is handed, which holds the fact lock (intake.SerializeFacts).
+type StaleEntrySender interface {
+	SendStaleEntry(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) error
 }
 
 type server struct {
@@ -521,8 +533,13 @@ type server struct {
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.
 	acceptance AcceptanceJudge
+	// staleEntry is Options.StaleEntry, nil for a server built with no workflow.
+	staleEntry StaleEntrySender
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
 	issueLocks *issuelock.Locks
+	// reviewSubmissions serializes all submissions to one repository and pull request. Requests
+	// with different keys must not race while identifying a lost create.
+	reviewSubmissions issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
@@ -633,6 +650,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
+		staleEntry:               opts.StaleEntry,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
 		p0BoundConfigured:        opts.P0BoundConfigured,
@@ -752,6 +770,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
+		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},

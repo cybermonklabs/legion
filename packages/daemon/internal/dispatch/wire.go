@@ -304,14 +304,18 @@ type askReadResponse struct {
 	} `json:"ask"`
 }
 
-// handoffResponse is a handoff record as Dispatch answers it, its body left undecoded: Handoff's
-// callers hold a completion to who wrote which record, never to what it says.
+// handoffResponse is a handoff record as Dispatch answers its write or a read of it. Body is the
+// record's text, which a read of one record answers (the latest and the by-id routes) and a write's
+// answer leaves empty: what it says is the next role's to read, and the daemon reads it for one
+// thing only, to tell its own record from another of the same phase and session
+// (HTTPClient.WriteHandoff's recovery of a lost answer).
 type handoffResponse struct {
 	ID       string `json:"id"`
 	IssueKey string `json:"issue_key"`
 	Phase    string `json:"phase"`
 	Version  int    `json:"version"`
 	Author   actor  `json:"author"`
+	Body     string `json:"body"`
 }
 
 func (r handoffResponse) handoff() Handoff {
@@ -322,6 +326,13 @@ func (r handoffResponse) handoff() Handoff {
 		Version:  r.Version,
 		Author:   HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
 	}
+}
+
+// handoffWriteBody is the body of a handoff write (HTTPClient.WriteHandoff): the session the record
+// is written for, and the record's body, one JSON object as text.
+type handoffWriteBody struct {
+	Actor actor  `json:"actor"`
+	Body  string `json:"body"`
 }
 
 type actor struct {

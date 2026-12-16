@@ -188,7 +188,7 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 	}
 }
 
-const layoutCheckerPrompt = "You are the configured checker. Read the task and end your turn with WAITING on the capture driver. Call no tool.\n"
+const layoutCheckerPrompt = "You are the configured checker. Read the task and end your turn with one line saying you wait on the capture driver. Call no tool.\n"
 const layoutCaptureRoot = "/legion/scratch/claude-plugin-layout"
 
 // A generation-local explicit debug file keeps startup and resumed-session logging together
@@ -218,7 +218,7 @@ const path = require('path');
 const [capture, realClaude] = process.argv.slice(2);
 const env = {};
 for (const name of ['LEGION_ROLE', 'LEGION_GENERATION', 'LEGION_CLAUDE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'XDG_STATE_HOME',
-  'LEGION_STALL_RESUME_MS', 'LEGION_STALL_REMINDER_MS', 'LEGION_STALL_WAITING_MS',
+  'LEGION_STALL_RESUME_MS', 'LEGION_STALL_REMINDER_MS',
   'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'DISABLE_AUTOUPDATER', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING']) {
   if (process.env[name] !== undefined) env[name] = process.env[name];
 }

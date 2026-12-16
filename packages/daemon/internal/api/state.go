@@ -1164,6 +1164,13 @@ type Issue struct {
 	CompletionRetroReport *bool `json:"completionRetroReport,omitempty"`
 	// Waits are the standing declarations, each naming its exact stored run and claim.
 	Waits []*WaitView `json:"waits,omitempty"`
+	// SubmittedReviews are the reviews the daemon submitted as the review App for a claim of the
+	// issue that GitHub took (SubmittedReviewView, record.SubmittedReview), newest first: whose each
+	// is, at which head and entry. It is what says an approval of the review App is the reviewer's
+	// own, a side pull request's included; nothing a review's body says does. Absent where the
+	// issue has none, and from every issue of the body served a caller below the review-submission
+	// entry (withoutSubmittedReviews).
+	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
 	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
@@ -2186,6 +2193,11 @@ type WaitingLineView struct {
 	// for the slot it waits for. A member the last decision does not rank is told it waits for
 	// the next decision, and where no decision ranks the line, why nothing starts from it.
 	Reason string `json:"reason,omitempty"`
+	// WaitingOn is what the member's worker declared it waits on, for a member of kind
+	// `waiting_on_issue` whose slot that declared wait gave back (record.LineEntry.WaitingOn),
+	// and absent for every other member, so a program tells a worker's wait from a wait on an
+	// issue, which the kind's word names alone (declaredWaitLineContract).
+	WaitingOn string `json:"waitingOn,omitempty"`
 
 	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.
 	LegacyRootRank string `json:"-"`

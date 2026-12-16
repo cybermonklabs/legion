@@ -77,9 +77,9 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // merging as in its retro and attaches `@-`), is taken too: the fact carries no commit, no phases
 // row and no outbox row records it, and the retro ends with its rating as before. The retro goes on
 // while the merger's failed claim holds the issue from merging, and its report is taken there in the
-// same way, with no commit, or with the commit and the implement handoff record a plugin of the
-// release before attaches there (it reads the implementer held from merging as in implementing),
-// neither of which is recorded. The retro goes on, too, once the pull request's merge, applied
+// same way, with no commit. A report that carries a handoff report, as a plugin of the release
+// before attaches there (it reads the implementer held from merging as in implementing), is refused
+// HANDOFF_REPORT_UNEXPECTED, since no retro ends with a handoff, with nothing applied. The retro goes on, too, once the pull request's merge, applied
 // through the workflow, stands the issue in verifying to wait for its close, and its report is
 // taken there in the same way, with no commit, or with the commit a plugin of the release before
 // attaches there (it reads the implementer in verifying as in its retro, as in merging), which is
@@ -99,7 +99,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		{name: "the rating and no commit"},
 		{name: "the rating and the commit a plugin of the release before sends", commit: headSHA},
 		{name: "held from merging after the merger's claim failed: the rating and no commit", held: true},
-		{name: "held from merging after the merger's claim failed: the rating, the commit and the handoff record a plugin of the release before sends",
+		{name: "held from merging after the merger's claim failed: the rating, the commit and a report, refused",
 			held: true, commit: headSHA, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
 		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
@@ -133,7 +133,15 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			req := retroReportBy(implementer.grant(t))
 			req.Commit = tc.commit
 			if tc.handoff {
-				req.HandoffID, req.HandoffVersion = handoffID, 1
+				req.Report = handoffID
+				refused(t, h.complete(req), http.StatusBadRequest, "HANDOFF_REPORT_UNEXPECTED")
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("facts = %#v, want none: the refused report applies nothing", got)
+				}
+				if retro := runRetroRow(t, h, key, run); retro.EndedAt != nil {
+					t.Fatalf("the record of %s run %d after the refused report = %+v, want the retro still open", key, run, retro)
+				}
+				return
 			}
 			completion(t, h.complete(req))
 			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,

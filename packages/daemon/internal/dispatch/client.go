@@ -1339,14 +1339,43 @@ func documentNotFound(err error) error {
 	return fmt.Errorf("%w: %w", ErrDocumentNotFound, err)
 }
 
-// Handoff reads GET /api/v1/handoffs/{id}: one handoff record with its issue, phase, version and
-// author. A record Dispatch does not have is its 404 HANDOFF_NOT_FOUND (Missing).
-func (c *HTTPClient) Handoff(ctx context.Context, id string) (Handoff, error) {
-	var response handoffResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/handoffs/"+url.PathEscape(id), nil, &response); err != nil {
+// WriteHandoff writes write's record through POST /api/v1/issues/{key}/handoffs/{phase}, with
+// the body {actor, body}, the actor the session the write names, under write.Key
+// (IdempotencyKeyHeader), and answers the record Dispatch answered with. Dispatch's keyed layer
+// replays the first answer for a retry of the same key and body, so a completion sent again
+// writes no second record, and refuses the same key with another body (422 KEY_REUSED), which
+// the error carries. A 409 KEY_COMMITTED is a write that landed and whose answer was lost: the
+// phase's newest record (GET /api/v1/issues/{key}/handoffs/{phase}/latest) is answered where it is
+// this write's own — write's session wrote it and its body is write's, byte for byte — and the
+// refusal is answered otherwise. The body is compared because the session alone does not name the
+// record: one session writes a record of the same phase in each round, so a retry that arrives
+// after the session's next round would otherwise take that round's record, and the completion
+// would name a record holding another report (api's answerCompletion puts the id and the version
+// in the fact). A refusal here leaves the completion unapplied, which its next retry answers.
+func (c *HTTPClient) WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error) {
+	path := "/api/v1/issues/" + url.PathEscape(write.Issue) + "/handoffs/" + url.PathEscape(write.Phase)
+	var written handoffResponse
+	err := c.requestKeyed(ctx, http.MethodPost, path, write.Key, handoffWriteBody{Actor: actor{Kind: "session", ID: write.Session}, Body: write.Body}, &written)
+	if err == nil {
+		return written.handoff(), nil
+	}
+	if VerdictOf(err) != Committed {
 		return Handoff{}, err
 	}
-	return response.handoff(), nil
+	var newest handoffResponse
+	if readErr := c.request(ctx, http.MethodGet, path+"/latest", nil, &newest); readErr != nil {
+		return Handoff{}, fmt.Errorf("%w; read the newest %s handoff of %s: %w", err, write.Phase, write.Issue, readErr)
+	}
+	recorded := newest.handoff()
+	switch {
+	case !recorded.Author.IsSession(write.Session):
+		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is %s %s's, not %s's", err, write.Phase, write.Issue,
+			newest.Version, newest.Author.Kind, newest.Author.ID, write.Session)
+	case newest.Body != write.Body:
+		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is %s's and holds another report (%d bytes, not this write's %d)",
+			err, write.Phase, write.Issue, newest.Version, write.Session, len(newest.Body), len(write.Body))
+	}
+	return recorded, nil
 }
 
 // Whoami reads GET /api/v1/whoami: who Dispatch takes this client's credential for. The boot reads

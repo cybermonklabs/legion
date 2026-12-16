@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -71,12 +70,12 @@ func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 
 // The release before this one stores the reviewer's task with neither sentence of the review round,
 // and this release sends a stored task as it was stored (record.SuperviseRequest.RoundNamed), so
-// the migration that adds the reviewed commit appends the round's two sentences to each task a
-// reviewer's row stores: the commit `none`, since the new column is empty on every row, and the
-// row's entry. Its text is the one namingTheReviewRound writes for that row, so the two cannot
-// drift. A reviewer's row that stores no task and a row of another role are left as they were.
-// The owed entry sent after the upgrade (SendOwedEntry) delivers the stored task word for word,
-// ending with the two sentences, from the run the step runs' upgrade fills from that row.
+// the migration that adds the reviewed commit appends the round's two sentences of that release to
+// each task a reviewer's row stores: the commit `none`, since the new column is empty on every row,
+// and the row's entry. A reviewer's row that stores no task and a row of another role are left as
+// they were. The owed entry sent after the upgrade (SendOwedEntry) delivers the stored task word
+// for word, ending with those two sentences, from the run the step runs' upgrade fills from that
+// row.
 func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -107,11 +106,10 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 	}
 
 	reviewer := reviewerRow(t, pool)
-	want := namingTheReviewRound(reviewerTask, claim.RoleReviewer, phase.Reviewing, nil,
-		record.PhaseRow{Role: claim.RoleReviewer, Entry: 2, EntryTask: reviewerTask}, "")
-	if reviewer.EntryTask != want || want != reviewerTask+reviewedPartOf("none")+reviewEntryPartOf(2) {
+	want := reviewerTask + reviewedPartOf("none") + " Review entry: 2."
+	if reviewer.EntryTask != want {
 		t.Errorf("the reviewer's stored task after the upgrade = %q, want %q: the task the release before stored, "+
-			"then the two sentences namingTheReviewRound writes for its row", reviewer.EntryTask, want)
+			"then the two sentences the migration writes for its row", reviewer.EntryTask, want)
 	}
 	if got := roleRow(t, pool, claim.RoleTester).EntryTask; got != testerTask {
 		t.Fatalf("the tester's stored task after the upgrade = %q, want %q as the release before stored it", got, testerTask)

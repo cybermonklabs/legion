@@ -116,7 +116,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 	namesBoth := func(t *testing.T, reason, head string) {
 		t.Helper()
 		for _, want := range []string{"implementer completed at " + handoff, "is open at " + head,
-			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`), write its handoff record with `head` set to " + head,
+			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`) and complete again with a report whose `head` is " + head,
 			"if " + handoff + " is newer, GitHub did not move the pull request onto the push", "-m 'LEGION-208: carry the pull request to the pushed commit'"} {
 			if !strings.Contains(reason, want) {
 				t.Fatalf("the pull-request-missing notice says %q, want it to say %q", reason, want)

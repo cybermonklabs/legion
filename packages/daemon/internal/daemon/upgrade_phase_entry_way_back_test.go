@@ -25,6 +25,12 @@ import (
 // of the migrations it goes past newest first.
 const reviewedHeadMigration = 20261116234034
 
+// handoffReportMigration is the version of 20261215183025_phase_handoff_report. Its way back
+// re-adds phases.last_handoff and drops the two report columns, so the release before reads the
+// record it left. A rollback past the phase entry runs the ways back of the newer migrations first
+// (newest first), so this fixture runs handoffReportMigration's before the older ones.
+const handoffReportMigration = 20261215183025
+
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
 // header's last paragraph, the one transaction an operator runs, read from the embedded migration,
 // which is that file's bytes as the binary ships them. A header that carries none stops the test by
@@ -117,6 +123,9 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	allMigrations, err := migrations.All()
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
+	}
+	if _, err := pool.Exec(ctx, headerWayBack(t, handoffReportMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", handoffReportMigration, err)
 	}
 	for _, suffix := range []string{"_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
 		var found string
@@ -270,11 +279,11 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// Each of step_runs, task_held, claim_session_agent, reviewed_head and phase_entry deletes
-	// its own version, so the roll-forward must apply all five again.
-	if recorded != len(allMigrations)-5 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the five ways back each delete one version",
-			recorded, len(allMigrations)-5)
+	// Each of handoff_report, step_runs, task_held, claim_session_agent, reviewed_head and
+	// phase_entry deletes its own version, so the roll-forward must apply all six again.
+	if recorded != len(allMigrations)-6 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the six ways back each delete one version",
+			recorded, len(allMigrations)-6)
 	}
 }
 
@@ -362,8 +371,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 5 {
-		t.Fatalf("the roll-forward applied %d migrations, want the five rolled-back migrations run a second time: each way back deletes its version row",
+	if applied != 6 {
+		t.Fatalf("the roll-forward applied %d migrations, want the six rolled-back migrations run a second time: each way back deletes its version row",
 			applied)
 	}
 	var entry int64

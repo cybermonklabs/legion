@@ -117,9 +117,9 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// review-read-fails: the review App's review, whose body the listener truncated, is kept; the
-	// stand-in for GitHub fails the read of its body (reviewBody) when the link read would record
-	// the pull request, and a synchronize stored after the read's point comes in. The recorder
+	// review-read-fails: a person's review is kept; the stand-in for GitHub fails the read of its
+	// author's permission (resolveKeptReview) when the link read would record the pull request, and
+	// a synchronize stored after the read's point comes in. The recorder
 	// commits nothing while the read fails: the pull request's row stays absent, the review stays
 	// kept, and the synchronize is kept behind it, not applied. Once the stand-in answers the read,
 	// the outbox runs the read again, at a point the synchronize is stored before, and GitHub shows
@@ -132,20 +132,20 @@ func replayNamedSubtests(t *testing.T) {
 	t.Run("review-read-fails", func(t *testing.T) {
 		r := rows["review-read-fails"]
 		r.runs(t)
-		r.awaitMark("github", r.publishKind("review-truncated", ""))
+		r.awaitMark("github", r.publishKind("review", ""))
 		if got := r.kept(); !slices.Equal(got, []string{"review"}) {
 			t.Fatalf("kept facts of #%d = %v, want the review", r.number, got)
 		}
-		r.pull.failBodies(http.StatusInternalServerError)
+		r.pull.failPermission(http.StatusInternalServerError)
 		end := r.triggerRead("link read")
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the recorder's read of the kept review's body", func() bool {
-			body, _ := r.pull.reads()
-			return body > 0
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the recorder's read of the kept review's author's permission", func() bool {
+			_, permission := r.pull.reads()
+			return permission > 0
 		})
 		r.awaitMark("github", r.publishKind("synchronize", ""))
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "a second failed read of the kept review's body, or a recording", func() bool {
-			body, _ := r.pull.reads()
-			return body > 1 || r.recorded()
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "a second failed read of the kept review's author's permission, or a recording", func() bool {
+			_, permission := r.pull.reads()
+			return permission > 1 || r.recorded()
 		})
 		if r.recorded() {
 			t.Fatalf("#%d is recorded while its kept review's read fails, want no row", r.number)
@@ -157,7 +157,7 @@ func replayNamedSubtests(t *testing.T) {
 			t.Fatalf("facts applied while the kept review's read fails = %q, want none", got)
 		}
 		r.pull.arm()
-		r.pull.failBodies(0)
+		r.pull.failPermission(0)
 		end()
 		r.settle()
 		if got := r.record(); len(got.Kept) != 0 || got.Head != "moved" {
@@ -170,33 +170,33 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 
-	// review-gone: the review App's review, whose body the listener truncated, is kept, and the
-	// recorder is the opened fact from the stream. While the stand-in for GitHub answers the kept
-	// review's body read with a 500, the opened records nothing at each delivery: the pull request's
-	// row stays absent and the review stays kept. Once the stand-in answers the read 404, the review
-	// is gone: the opened's next delivery gives it up into the intake's give-up records, whole (the
-	// subject and the payload the stream stored) and replayable (its fact's mark forgotten, as on
-	// main a review given up was never marked), with the give-up line naming its event id and the
-	// answer, and records the pull request. The replay of that give-up reads GitHub again: a second
-	// 404 fails the replay and records nothing new, and once GitHub answers the read, a replay
-	// applies the review.
+	// review-gone: a person's review is kept, and the recorder is the opened fact from the stream.
+	// While the stand-in for GitHub answers the read of the kept review's author's permission with a
+	// 500, the opened records nothing at each delivery: the pull request's row stays absent and the
+	// review stays kept. Once the stand-in answers that read 410, the review is gone
+	// (resolveKeptReview; a 404 there is no write access, which decides nothing and applies): the
+	// opened's next delivery gives it up into the intake's give-up records, whole (the subject and
+	// the payload the stream stored) and replayable (its fact's mark forgotten, as on main a review
+	// given up was never marked), with the give-up line naming its event id and the answer, and
+	// records the pull request. The replay of that give-up reads GitHub again: a second 410 fails the
+	// replay and records nothing new, and once GitHub answers the read, a replay applies the review.
 	//
-	// Control: treat a 404 as any other failed read, and no recording commits: the opened is naked
+	// Control: treat a 410 as any other failed read, and no recording commits: the opened is naked
 	// until it is given up and the pull request stays unrecorded. Keep the review's mark at the
 	// give-up, and the last replay answers the review already applied and applies nothing.
 	t.Run("review-gone", func(t *testing.T) {
 		r := rows["review-gone"]
 		r.runs(t)
-		review := r.publishKind("review-truncated", "")
+		review := r.publishKind("review", "")
 		r.awaitMark("github", review)
 		if got := r.kept(); !slices.Equal(got, []string{"review"}) {
 			t.Fatalf("kept facts of #%d = %v, want the review", r.number, got)
 		}
-		r.pull.failBodies(http.StatusInternalServerError)
+		r.pull.failPermission(http.StatusInternalServerError)
 		opened := r.publishKind("opened", "")
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review's body, or a recording", func() bool {
-			body, _ := r.pull.reads()
-			return body > 1 || r.recorded()
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review's author's permission, or a recording", func() bool {
+			_, permission := r.pull.reads()
+			return permission > 1 || r.recorded()
 		})
 		if r.recorded() {
 			t.Fatalf("#%d is recorded while its kept review's read answers 500, want no row", r.number)
@@ -205,15 +205,15 @@ func replayNamedSubtests(t *testing.T) {
 			t.Fatalf("kept facts of #%d while the review's read answers 500 = %v, want the review", r.number, got)
 		}
 
-		r.pull.failBodies(http.StatusNotFound)
+		r.pull.failPermission(http.StatusGone)
 		r.awaitRecorded("#" + r.key + " recorded by its opened once GitHub reports the kept review gone")
 		r.awaitMark("github", opened)
 		if got := r.kept(); len(got) != 0 {
 			t.Fatalf("kept facts of #%d after its recording = %v, want none: the gone review is given up", r.number, got)
 		}
 		given := r.giveUpOf(review)
-		if given.reason != string(record.GiveUpGone) || !given.open || !strings.Contains(given.lastError, "404") {
-			t.Fatalf("the give-up of %s = %+v, want it open, given up as gone with GitHub's 404 as its error", review, given)
+		if given.reason != string(record.GiveUpGone) || !given.open || !strings.Contains(given.lastError, "410") {
+			t.Fatalf("the give-up of %s = %+v, want it open, given up as gone with GitHub's 410 as its error", review, given)
 		}
 		stored := r.storedMessage(review)
 		if given.subject != stored.Subject || string(given.payload) != string(stored.Data) || given.seq != stored.Sequence {
@@ -223,26 +223,26 @@ func replayNamedSubtests(t *testing.T) {
 		if r.b.marked(t, "github", review) {
 			t.Fatalf("the mark of %s stands after its give-up, want it forgotten so its replay applies it", review)
 		}
-		if lines := r.b.giveUpLines(review); len(lines) != 1 || lines[0]["reason"] != string(record.GiveUpGone) || lines[0]["answer"] != float64(http.StatusNotFound) {
-			t.Fatalf("the give-up lines of %s = %v, want one naming it gone with GitHub's answer 404", review, lines)
+		if lines := r.b.giveUpLines(review); len(lines) != 1 || lines[0]["reason"] != string(record.GiveUpGone) || lines[0]["answer"] != float64(http.StatusGone) {
+			t.Fatalf("the give-up lines of %s = %v, want one naming it gone with GitHub's answer 410", review, lines)
 		}
 		if slices.Contains(r.applies(), "review") {
 			t.Fatalf("the facts applied %q, want no review: GitHub reports it gone", r.applies())
 		}
 
-		before, _ := r.pull.reads()
-		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayFailed || !strings.Contains(replayed.Error, "404") {
-			t.Fatalf("the replay of the gone review's give-up = %+v, want it failed on GitHub's 404", replayed)
+		_, before := r.pull.reads()
+		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayFailed || !strings.Contains(replayed.Error, "410") {
+			t.Fatalf("the replay of the gone review's give-up = %+v, want it failed on GitHub's 410", replayed)
 		}
-		if after, _ := r.pull.reads(); after != before+1 {
-			t.Fatalf("the replay read the review's body %d times, want once: it reads GitHub again", after-before)
+		if _, after := r.pull.reads(); after != before+1 {
+			t.Fatalf("the replay read the review's author's permission %d times, want once: it reads GitHub again", after-before)
 		}
 		if again := r.giveUpOf(review); !again.open || r.b.marked(t, "github", review) || len(r.kept()) != 0 || slices.Contains(r.applies(), "review") {
 			t.Fatalf("after the failed replay: the give-up %+v, the review marked %v, kept %v, applied %q; want it open, unmarked, nothing kept and no review applied",
 				again, r.b.marked(t, "github", review), r.kept(), r.applies())
 		}
 
-		r.pull.failBodies(0)
+		r.pull.failPermission(0)
 		if replayed := r.b.replayGiveUp(t, given.id); replayed.Outcome != intake.ReplayApplied {
 			t.Fatalf("the replay of the gone review's give-up once GitHub answers = %+v, want it applied", replayed)
 		}

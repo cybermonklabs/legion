@@ -74,7 +74,7 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 		ReviewRoundCap: 3, ReviewAppLogin: reviewApp}, quietLogger())
 	if result, err := intake.ApplyFact(ctx, pool, "github", "review:round-3", intake.PullRequestReview{Repo: "acme/widgets", Number: 118,
 		State: "CHANGES_REQUESTED", CommitID: capPromptHead, HeadSHA: capPromptHead, Author: reviewApp,
-		Body: "the round 3 findings" + legionFooter("ses-reviewer", capPromptHead)}, engine); err != nil || result.Refusal != nil {
+		Body: "the round 3 findings", Submitted: submittedFor(mustClaimToken(t, "LEGION-208", claim.RoleReviewer), capPromptHead, 0)}, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the third request for changes = %+v, %v", result.Refusal, err)
 	}
 	// keyOf is the key each role's cap_prompt row publishes under (record.OutboxKey), so each topic's

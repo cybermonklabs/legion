@@ -129,11 +129,12 @@ func testerReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, verdic
 }
 
 // reviewerDecides is the reviewer's own review of pull request #42 at head in state
-// ("approved" or "changes_requested"), saying said, as the review App submits it.
+// ("approved" or "changes_requested"), saying said, as the review App submits it for the reviewer:
+// the daemon's record of its submission names the reviewer's claim (reviewerSubmitted).
 func reviewerDecides(t *testing.T, pool *pgxpool.Pool, engine *Engine, state, head, said string) {
 	t.Helper()
 	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: state, CommitID: head,
-		HeadSHA: head, Author: testReviewApp, Body: reviewBody(said, head)})
+		HeadSHA: head, Author: testReviewApp, Body: said, Submitted: reviewerSubmitted(head)})
 }
 
 // runningRoles is the role of each running step of key at p, in the order the record reads them.
@@ -171,28 +172,33 @@ func joinStepStarts(t *testing.T, pool *pgxpool.Pool, key string) map[int]string
 	return starts
 }
 
-// seedJoinedReviewerHistory records the prior reviewer run and its decision together, so the
-// legacy head is attributable to the claim that starts the joined review.
+// seedJoinedReviewerHistory records the prior reviewer run and the history its review left on the
+// reviewer's row (record.RecordReview: the claim's head and entry), so the commit it read is the
+// claim's that starts the joined review. A built-in reviewer's legacy head alone is attributed to
+// no one (reviewHistoryRow): no review body carries a footer that proves whose it was.
 func seedJoinedReviewerHistory(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, place int) {
 	t.Helper()
 	const entry = 1
-	const session = "ses-reviewer"
-	prior := seedRunAt(t, pool, key, generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: place},
+	seedRunAt(t, pool, key, generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: place},
 		reviewClaim, record.RunEntry{Entry: entry, Task: "Review the earlier head."}, stepClock, true)
-	prior = seedLegacyReviewEnd(t, pool, prior, headEarlier, session)
 	row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: task, StepPlace: place,
-		Claim: reviewClaim, ReviewedHead: headEarlier, Decision: &record.ReviewDecision{
-			State: "changes_requested", Head: headEarlier, Body: reviewBodyOfEntry("Review the earlier head.", session, headEarlier, entry),
+		Claim: reviewClaim, Entry: entry, Decision: &record.ReviewDecision{
+			State: "changes_requested", Head: headEarlier, Body: "Review the earlier head.",
 		}}
 	issue := record.Issue{Key: key, Generation: generation, Project: "LEGION"}
-	unproven, err := reviewHistoryRow(t.Context(), nil, nil, issue, task, row, nil)
-	if err != nil || unproven.ReviewedHead != "" || len(unproven.Reviews) != 0 {
+	legacy := row
+	legacy.ReviewedHead = headEarlier
+	if unproven, err := reviewHistoryRow(t.Context(), nil, nil, issue, task, legacy, nil); err != nil || unproven.ReviewedHead != "" || len(unproven.Reviews) != 0 {
 		t.Fatalf("the unproven legacy head was attributed: row=%+v err=%v", unproven, err)
 	}
-	proven, err := reviewHistoryRow(t.Context(), nil, nil, issue, task, row, []record.Run{prior})
-	if err != nil || proven.Reviews[reviewClaim].Head != headEarlier || proven.Reviews[reviewClaim].Entry != entry {
-		t.Fatalf("the prior reviewer run did not prove its head and entry: row=%+v err=%v", proven, err)
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := record.RecordReview(project, &row, headEarlier); err != nil || row.Reviews[reviewClaim].Head != headEarlier || row.Reviews[reviewClaim].Entry != entry {
+		t.Fatalf("the prior reviewer's review did not record its head and entry: row=%+v err=%v", row, err)
+	}
+	row.ReviewedHead = headEarlier
 	seedPhase(t, pool, row)
 }
 
@@ -900,10 +906,10 @@ func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
 	}
 }
 
-// roundSentencesOf counts the commit sentences and the entry sentences of the daemon's review round
-// task holds (reviewround.CommitLabel, reviewround.EntryLabel), each with the space before it.
-func roundSentencesOf(task string) (commits, entries int) {
-	return strings.Count(task, " "+reviewround.CommitLabel+": "), strings.Count(task, " "+reviewround.EntryLabel+": ")
+// roundSentencesOf counts the commit sentences of the daemon's review round a task holds
+// (reviewround.CommitLabel), each with the space before it.
+func roundSentencesOf(task string) (commits int) {
+	return strings.Count(task, " "+reviewround.CommitLabel+": ")
 }
 
 // On stored `planner implementer tester+reviewer critic acceptance:owner` steps, critic a role of
@@ -911,7 +917,7 @@ func roundSentencesOf(task string) (commits, entries int) {
 // its round once, by both facts a start carries (namingTheReviewRound): the start says its task
 // names its round (record.SuperviseRequest.RoundNamed), and its task holds each of the round's
 // sentences once. The reviewer of the join starts with the implementer's pass, at the join's phase
-// and as its own step's agent, its task ending with the round's two sentences; the critic starts
+// and as its own step's agent, its task ending with the round's sentence; the critic starts
 // once the join passed, at the step's phase and as its step's agent, with no sentence in its first
 // round, and, after its fail returned the work to the implementer and the join passed again, with
 // the one sentence that names the commit its fail read. The critic's fail moves the task
@@ -951,11 +957,11 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 	reviewerNamesItsRound := func(round string, entry int64) {
 		t.Helper()
 		start := startAt(round, claim.RoleReviewer, phase.Testing, reviewerAgent, entry)
-		if commits, entries := roundSentencesOf(start.Task); commits != 1 || entries != 1 {
-			t.Fatalf("%s: the reviewer's task holds %d commit and %d entry sentences, want each once: %q", round, commits, entries, start.Task)
+		if commits := roundSentencesOf(start.Task); commits != 1 {
+			t.Fatalf("%s: the reviewer's task holds %d commit sentences, want one: %q", round, commits, start.Task)
 		}
 		if _, _, named := reviewround.Split(start.Task); !named {
-			t.Fatalf("%s: the reviewer's task does not end with the round's two sentences: %q", round, start.Task)
+			t.Fatalf("%s: the reviewer's task does not end with the round's sentence: %q", round, start.Task)
 		}
 	}
 
@@ -964,8 +970,8 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 	testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
 	reviewerDecides(t, pool, engine, "approved", headOne, "Looks right.")
 	first := startAt("round 1", "critic", phase.Step, criticAgent, 1)
-	if commits, entries := roundSentencesOf(first.Task); commits != 0 || entries != 0 {
-		t.Fatalf("round 1: the critic's first task holds %d commit and %d entry sentences, want none: %q", commits, entries, first.Task)
+	if commits := roundSentencesOf(first.Task); commits != 0 {
+		t.Fatalf("round 1: the critic's first task holds %d commit sentences, want none: %q", commits, first.Task)
 	}
 
 	reportsAtEntry(t, pool, engine, "critic-fail-1", root.Key, root.Generation, "critic", "fail", headOne, entryOf(t, pool, root.Key, "critic").Entry.Entry)
@@ -976,7 +982,7 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 	testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
 	reviewerDecides(t, pool, engine, "approved", headTwo, "Still right.")
 	second := startAt("round 2", "critic", phase.Step, criticAgent, 2)
-	if commits, entries := roundSentencesOf(second.Task); commits != 1 || entries != 0 || strings.Count(second.Task, reviewedPartOf(headOne)) != 1 {
-		t.Fatalf("round 2: the critic's task holds %d commit and %d entry sentences, want the one naming %s and no entry: %q", commits, entries, headOne, second.Task)
+	if commits := roundSentencesOf(second.Task); commits != 1 || strings.Count(second.Task, reviewedPartOf(headOne)) != 1 {
+		t.Fatalf("round 2: the critic's task holds %d commit sentences, want the one naming %s: %q", commits, headOne, second.Task)
 	}
 }

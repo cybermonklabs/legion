@@ -72,19 +72,19 @@ func seedJoin(t *testing.T, h *harness, key string) {
 
 // The reviewer of `tester+reviewer` completes its review while its issue stands in testing, the
 // phase of the join's first step, where its own step runs beside the tester's. The completion
-// route takes it as the completion of a running step: one naming no review record is refused
-// HANDOFF_RECORD_REQUIRED before any fact, naming the command that writes the record, as a
-// reviewer's in reviewing is; one naming its record is keyed by the reviewer and the phase the
-// issue stands in, and the workflow records it on the reviewer's row as its completion of the
-// round that runs. With the tester's pass and the reviewer's approval of one head, the pull
+// route takes it as the completion of a running step: one carrying no review report is refused
+// HANDOFF_REPORT_REQUIRED before any fact, as a reviewer's in reviewing is; one carrying its report
+// is keyed by the reviewer and the phase its run is of, reviewing, and the workflow records it on
+// the reviewer's row as its completion of the round that runs, naming the record the daemon wrote
+// of that report. With the tester's pass and the reviewer's approval of one head, the pull
 // request's, on the record, that completion settles the round and the join moves the issue to the
 // owner's acceptance.
 //
 // The fault it catches is a reviewer's completion at a join read as one of a phase the role has
-// left (its controls: the route's record check without the running step's term, under which the
-// completion naming no record reaches the workflow and is answered 409 there; and the workflow's
-// handoff reading the join's reviewer as past its phase, under which the completion naming its
-// record is refused HANDOFF_NOT_CURRENT_PHASE).
+// left (its controls: the route's report check without the running step's term, runsJoinedAt in
+// answerCompletion's required, under which the completion carrying no report reaches the workflow
+// and is answered there; and the workflow's handoff reading the join's reviewer as past its phase,
+// under which the completion carrying its report is refused HANDOFF_NOT_CURRENT_PHASE).
 func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	const key = "LEGION-231"
@@ -99,15 +99,15 @@ func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
 
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA,
-		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		Report: tester.report("test", 1)}))
 	if at := readIssue(t, h, key); at == nil || at.Phase != phase.Testing || !at.RunsAt(phase.Testing, claim.RoleReviewer) || at.RunsAt(phase.Testing, claim.RoleTester) {
 		t.Fatalf("%s after the tester's pass = %+v, want testing with the reviewer's step alone", key, at)
 	}
 
 	reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Commit: headSHA}), http.StatusBadRequest, "HANDOFF_RECORD_REQUIRED")
-	if !strings.Contains(message, "dispatch handoff-write --issue "+key+" --phase review") {
-		t.Fatalf("the reviewer's completion naming no record was refused with %q, want the command that writes the review record", message)
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Commit: headSHA}), http.StatusBadRequest, "HANDOFF_REPORT_REQUIRED")
+	if !strings.Contains(message, "phase reviewing of "+key+" ends with its review handoff") {
+		t.Fatalf("the reviewer's completion carrying no report was refused with %q, want it to name the review handoff of reviewing", message)
 	}
 	if row := phaseRowOf(t, h, key, claim.RoleReviewer); row != nil && row.Completed() {
 		t.Fatalf("the reviewer's row after the refused completion = %+v, want nothing recorded", row)
@@ -120,15 +120,16 @@ func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record the reviewer's approval of %s: %v", headSHA, err)
 	}
-	written := reviewer.writeHandoff("review", 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
+	report := reviewer.report("review", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Commit: headSHA, Report: report}))
 
 	keys := completionKeys(t, h, key)
-	if want := "handoff:" + key + ":1:1:1:reviewer:testing:a:0:" + written + ":"; len(keys) != 2 || keys[0] != want {
+	if want := "handoff:" + key + ":1:1:1:reviewer:reviewing:a:0:0:" + headSHA + ":"; len(keys) != 2 || keys[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want the reviewer's %q beside the tester's", key, keys, want)
 	}
-	if row := phaseRowOf(t, h, key, claim.RoleReviewer); row == nil || row.HandoffRecord != written || row.HandoffCommit != headSHA || row.CompletedAt.IsZero() {
-		t.Fatalf("the reviewer's row = %+v, want its completion naming %s at %s", row, written, headSHA)
+	written := h.writtenRecord(report)
+	if row := phaseRowOf(t, h, key, claim.RoleReviewer); row == nil || row.HandoffRecord != written.ID || row.HandoffReport != report || row.HandoffCommit != headSHA || row.CompletedAt.IsZero() {
+		t.Fatalf("the reviewer's row = %+v, want its completion naming the record the daemon wrote, %+v, at %s", row, written, headSHA)
 	}
 	if at := readIssue(t, h, key); at == nil || at.Phase != phase.Accepting {
 		t.Fatalf("%s after the reviewer's completion = %+v, want accepting: the tester passed and the reviewer approved %s", key, at, headSHA)

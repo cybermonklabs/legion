@@ -770,8 +770,9 @@ func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *te
 	ctx := context.Background()
 	pool := migratedPool(t)
 	const key, reviewed = "LEGION-860", "2222222222222222222222222222222222222222"
+	// The pair migration 20261116234034 appended, spelled as that migration's own text spells it.
 	sentences := func(commit string) string {
-		return " " + reviewround.CommitLabel + ": " + commit + ". " + reviewround.EntryLabel + ": 2."
+		return " " + reviewround.CommitLabel + ": " + commit + ". Review entry: 2."
 	}
 	base := "Continue " + key + ". Issue: " + key + ". Phase: reviewing."
 	held := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer-claim", Entry: 2,

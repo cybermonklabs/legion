@@ -103,7 +103,7 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 
 	mustSpend(t, "reviewer approves #42", apply("approve-42", intake.PullRequestReview{
 		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, HeadSHA: headOne,
-		Author: testReviewApp, Body: reviewBody("ship it", headOne), SubmittedAt: linkedAt.Add(4 * time.Minute)}))
+		Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: linkedAt.Add(4 * time.Minute)}))
 	stillOpen(t, pool, root.Key, phase.Accepting, "reviewer approval of #42")
 	mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 		By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))

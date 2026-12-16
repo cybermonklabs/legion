@@ -510,12 +510,11 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		place     int
 		entry     int64
 		entryTask string
-		last      string
 		completed bool
 	}
 	seeded := []record.PhaseRow{
-		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne, LastHandoff: "implement-t"},
-		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo, LastHandoff: "retro-t"},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 3, Entry: 3, EntryTask: "Accept the first step."},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 5, Entry: 5, EntryTask: "Accept the last step."},
 	}
@@ -528,7 +527,7 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		{record.StepPlace{Task: "t", Kind: record.PlaceStep, Place: 1}, record.RunEntry{Entry: 2, Task: "Implement the change."}},
 		{record.StepPlace{Task: "t", Kind: record.PlaceRetro}, record.RunEntry{Entry: 4, Task: "Write the retro."}},
 	}
-	implementer := kept{claim.RoleImplementer, "", 0, 0, "", "retro-t", false}
+	implementer := kept{claim.RoleImplementer, "", 0, 0, "", false}
 	for _, tc := range []struct {
 		name   string
 		issue  string
@@ -537,9 +536,9 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		want   []kept
 	}{
 		{name: "a child", issue: waitChild, merged: mergedChild, merge: waitChildMerge,
-			want: []kept{{claim.RoleArchitect, "", 0, 5, "", "", false}, implementer}},
+			want: []kept{{claim.RoleArchitect, "", 0, 5, "", false}, implementer}},
 		{name: "a tree root", issue: waitRoot, merged: mergedRoot, merge: waitRootMerge,
-			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", "", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", "", false}, implementer}},
+			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", false}, implementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -572,7 +571,7 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 			var got []kept
 			for _, row := range rows {
 				if row.Role == claim.RoleImplementer || row.Role == claim.RoleArchitect {
-					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.LastHandoff, row.Completed()})
+					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.Completed()})
 				}
 			}
 			if !reflect.DeepEqual(got, tc.want) {

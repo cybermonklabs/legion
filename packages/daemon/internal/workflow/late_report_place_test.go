@@ -74,7 +74,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	t.Run("a: the checker's report of the run the stop ended is refused", func(t *testing.T) {
 		before := reportedOf(t, pool, engine, root.Key, "checker", true)
 		assertLateReport(t, pool, engine, "checker", apply("checker-late", reportOf("checker", checker, "check-1")), "TASK_STOPPED",
-			"task a of LEGION-208 was stopped by its owner. Step 3 (checker) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended."+usedTail,
+			"task a of LEGION-208 was stopped by its owner. Step 3 (checker) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended.",
 			"check-1", before)
 	})
 
@@ -119,8 +119,8 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 			})
 			return refusal
 		}
-		// Both runs are unreported here (the checker's refused report kept its handoff record as the
-		// last one alone, record.PhaseRow.LastHandoff), so only the place tells the two apart.
+		// Both runs are unreported here (the checker's refused report wrote nothing), so only the
+		// place tells the two apart.
 		if row := roleRowOf(t, pool, engine, root.Key, "checker"); row.Completed() {
 			t.Fatalf("premise: the checker's row = %+v, want its run unreported", row)
 		}

@@ -28,7 +28,7 @@ func cleanMergeState(t *testing.T, pool *pgxpool.Pool, repo string, number int) 
 
 func reviewerReview(repo string, number int, head, state string, id int64) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: state, CommitID: head, HeadSHA: head,
-		Author: testReviewApp, Body: reviewBody("review "+state, head),
+		Author: testReviewApp, Body: "review " + state, Submitted: reviewerSubmitted(head),
 		SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 }
 
@@ -289,7 +289,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			Branch: "legion/LEGION-208", Base: "legion/LEGION-208-ci-base", HeadSHA: "head-43", Failing: []string{}})
 		refused := func(repo string, number int, head string, id int64) intake.PullRequestReview {
 			return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: "approved", CommitID: head, Author: testReviewApp,
-				Body: reviewBody("ship it", headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
+				Body: "ship it", Submitted: reviewerSubmitted(headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 		}
 		mustSpend(t, "the refused review of sjawhar/legion#43", apply("refused-43", refused("sjawhar/legion", 43, "head-43", 5)))
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.ReviewDecision != nil {
@@ -297,7 +297,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		}
 		mustSpend(t, "the refused review of "+linkedPR, apply("refused-linked", refused(deployLink.Repo, deployLink.Number, reviewLinkedHead, 6)))
 		if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
-			!strings.Contains(pr.ReviewDecision.Refused, "footer names "+headTwo) {
+			!strings.Contains(pr.ReviewDecision.Refused, "it was submitted at "+headTwo) {
 			t.Fatalf("after the refused review of %s it is %+v, want no decision and the refusal kept for the stuck notice", linkedPR, pr)
 		}
 	})
