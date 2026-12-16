@@ -26,10 +26,13 @@ CHECKOUT_BUILDS = [
 
 # The whole-process staging proof (merge_bot_runtime_test.go): it builds the server and the merge
 # window worker with -overlay in the checkout, stamps the server with the checkout's HEAD, and runs
-# the checkout's dispatch command under bun and its merge-group script.
-# dispatch_merge_bot_runtime_test runs it.
+# the checkout's dispatch command under bun and its merge-group script; its next-poll recovery case
+# runs the same harness alone (not parallel). dispatch_merge_bot_runtime_test runs both.
 # keep
-MERGE_BOT_RUNTIME = ["TestMergeBotStagingRuntime"]
+MERGE_BOT_RUNTIME = [
+    "TestMergeBotStagingRuntime",
+    "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
+]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
 # its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
