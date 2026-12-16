@@ -1457,5 +1457,5 @@ func shownApprovalQuestion(question string) string {
 	if lonecr.HoldsALoneCR(question) {
 		return loneCRApprovalQuestionWords
 	}
-	return question
+	return loneCRApprovalQuestionWords
 }
