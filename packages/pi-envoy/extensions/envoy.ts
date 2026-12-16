@@ -2492,7 +2492,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
         tag: turn.messageId,
         // No `origin`: the person's own turn ends no cooldown of the session's. A fallback's
-        // cooldown, the host's cyber-policy hold among them, ends by its time alone.
+        // cooldown ends by its time alone.
       });
     void underWay(replySessionID, () =>
       send()

@@ -97,7 +97,12 @@ go_library(
         "fill_record_read.go",
         "forward_merges.go",
         "gate_results.go",
+        "github_account.go",
         "github_app_installation.go",
+        "github_snippet.go",
+        "github_snippet_authority.go",
+        "github_snippet_eviction.go",
+        "github_test_hooks.go",
         "going.go",
         "going_catalogue.go",
         "going_items.go",
@@ -343,6 +348,8 @@ go_library(
         "route_api_v1_deploys+post.go",
         "route_api_v1_events_log+get.go",
         "route_api_v1_github_app-installation_{owner}_{repo}+get.go",
+        "route_api_v1_github_~test_age+post.go",
+        "route_api_v1_github_~test_authority+get.go",
         "route_api_v1_going_capability+get.go",
         "route_api_v1_going_catalogue+get.go",
         "route_api_v1_going_requests+post.go",
@@ -643,6 +650,8 @@ go_library(
         "route_api_v2_me_asks_by-session+get.go",
         "route_api_v2_me_asks_waiting-count+get.go",
         "route_api_v2_me_definitions+get.go",
+        "route_api_v2_me_github-account+delete.go",
+        "route_api_v2_me_github-account+get.go",
         "route_api_v2_me_marks+get.go",
         "route_api_v2_me_marks+patch.go",
         "route_api_v2_me_marks_{kind}_{id}+get.go",
@@ -698,6 +707,7 @@ go_library(
         "route_api_v2_related-check-stats+get.go",
         "route_api_v2_repositories_{owner}_{repo}_app-installation+get.go",
         "route_api_v2_repositories_{owner}_{repo}_forward-merge+get.go",
+        "route_api_v2_repositories_{owner}_{repo}_snippet+get.go",
         "route_api_v2_results_{id}_state+put.go",
         "route_api_v2_search-coverage+get.go",
         "route_api_v2_search-records+get.go",
@@ -817,6 +827,7 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -837,6 +848,8 @@ go_library(
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/itemblocks",
@@ -909,8 +922,8 @@ REPOSITORY_WALKS = [
 
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
-# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone,
-# and every part that may hold it by its group skips it.
+# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
+# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
@@ -1264,7 +1277,12 @@ go_test(
         "forward_merges_test.go",
         "gate_acceptance_test.go",
         "gate_results_test.go",
+        "github_account_test.go",
         "github_app_installation_test.go",
+        "github_authority_event_test.go",
+        "github_snippet_authority_test.go",
+        "github_snippet_test.go",
+        "github_test_hooks_test.go",
         "going_answer_test.go",
         "going_catalogue_description_test.go",
         "going_catalogue_test.go",
@@ -1735,6 +1753,7 @@ go_test(
         "routes_v2_tour_asks_test.go",
         "routes_v2_tour_documents_test.go",
         "routes_v2_tour_fixtures_test.go",
+        "routes_v2_tour_github_account_test.go",
         "routes_v2_tour_index_test.go",
         "routes_v2_tour_issues_test.go",
         "routes_v2_tour_lenses_test.go",
@@ -1747,6 +1766,7 @@ go_test(
         "routes_v2_tour_refusals_test.go",
         "routes_v2_tour_rewrite_define_test.go",
         "routes_v2_tour_role_holders_test.go",
+        "routes_v2_tour_snippets_test.go",
         "routes_v2_tour_status_writes_test.go",
         "routes_v2_tour_steps_test.go",
         "routes_v2_tour_test.go",
@@ -2100,6 +2120,8 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -2199,19 +2221,19 @@ go_test(
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each takes the database-skip count over its own run (check), and skips the dispatch command's
-# test wherever its group puts it. Pairing and tools belong to each target, so the two paired parts
-# give daily-compare explicitly. Both run above 600 s uncached (.github/ci/test-times.json), so
-# both are slow.
+# Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
+# test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
+# one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
+# -test.run makes it compile the group's whole pattern again for every test and subtest it
+# matches. Pairing and tools belong to each target, so the two paired parts give daily-compare
+# explicitly. Both are slow: .github/ci/test-times.json measures them above 600 s uncached.
 # keep
 go_test_part(
     name = "api_group1_test",
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[0]),
-        "-test.skip",
-        anchored(DISPATCH_CLI),
+        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 4200,
@@ -2230,9 +2252,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(GROUPS[1]),
-        "-test.skip",
-        anchored(DISPATCH_CLI),
+        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 4200,

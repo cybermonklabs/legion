@@ -454,14 +454,15 @@ FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 # `no CI job runs it`: the devbox live proofs and their libraries, single-node Compose,
 # the walkthrough recorder, and documentation.
 # `a CI job runs it, and it fetches nothing`: a script a CI job runs whose mirror.gcr.io text no
-# job ever hands to a registry — dev-postgres.test.sh, which the envoy-go-checks job runs,
-# installs a fake `docker` on PATH; the load test's cluster copy (packages/envoy/loadtest/cluster/),
-# whose cluster.test.sh the envoy-go-checks job runs with a fake `kubectl` on PATH, sources
+# job ever hands to a registry — dev-postgres.test.sh, which a test-x86_64 leg runs
+# (//packages/envoy/scripts:dev_postgres_test), installs a fake `docker` on PATH; the load test's
+# cluster copy (packages/envoy/loadtest/cluster/), whose cluster.test.sh a test-x86_64 leg runs
+# (//packages/envoy/loadtest:cluster_test) with a fake `kubectl` on PATH, sources
 # cluster.sh, templates nats.yaml and runs render-nats.sh --pin-from, which takes each digest from
 # the committed nats.yaml; the images are pulled only by a cluster an operator points cluster.sh at;
 # and the legacy-subjects gate (packages/envoy/scripts/legacy-subjects-gate.sh) and its purge
 # driver (legacy-subjects-purge.sh), whose legacy-subjects-gate.test.sh and
-# legacy-subjects-purge.test.sh the envoy-go-checks job runs with a fake `kubectl` on PATH, so the
+# legacy-subjects-purge.test.sh a test-x86_64 leg runs with a fake `kubectl` on PATH, so the
 # nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled only by
 # the cluster an operator runs the gate against.
 EXCEPTIONS = {
