@@ -54,6 +54,9 @@ type replacementRecord struct {
 	Why     string      `json:"why,omitempty"`
 	Role    claim.Role  `json:"role,omitempty"`
 	At      time.Time   `json:"at"`
+	// Quiet is a quiet replacement's record (podquiet.go), which holds its issue's walk while it
+	// stands (finishReplacements).
+	Quiet bool `json:"quiet,omitempty"`
 	heldRead
 }
 
@@ -114,7 +117,7 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty())
 	held.Confirmed = read.confirmed
 	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
-		Role: read.role, At: read.at.UTC(), heldRead: held})
+		Role: read.role, At: read.at.UTC(), Quiet: read.quiet, heldRead: held})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -153,7 +156,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed, quiet: r.Quiet}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
@@ -573,8 +576,10 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 		}
 		ofRound := rec.Round != ""
 		// holds is whether the record holds its issue's rounds at this sweep while it stands: a
-		// record whose round is over holds nothing, since no round is left to decide (roundOver).
-		holds := ofRound && !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round)
+		// record whose round is over holds nothing, since no round is left to decide (roundOver),
+		// but a quiet replacement's, whose round no claim records, holds its issue while it stands,
+		// so the walk opens no round over the pod that replacement is taking.
+		holds := ofRound && (rec.Quiet || !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round))
 		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", rec.Round}
 		if went[r.Operation] {
 			s.log.Info("supervise: the finish of a record decided at this sweep took this record of a replacement of the issue's pod with it", attrs...)
@@ -598,7 +603,14 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 				continue
 			}
 		}
-		state, err := s.readAct(ctx, r)
+		// A quiet replacement's call runs on its own goroutine (runQuietReplacements): its record
+		// can stand before the call takes the pod's launch turn, and is read as held then.
+		var state runtime.ActState
+		if rec.Quiet && s.quietCallRuns(r.Issue, false, false) {
+			err = runtime.ErrTurnBusy
+		} else {
+			state, err = s.readAct(ctx, r)
+		}
 		switch {
 		case errors.Is(err, runtime.ErrTurnBusy):
 			s.log.Info("supervise: an act on the issue's pod holds its launch turn; the record of a replacement of the pod stands for a later sweep", attrs...)

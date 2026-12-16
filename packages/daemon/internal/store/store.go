@@ -70,6 +70,9 @@ type Store struct {
 	// leftSessionsQueued is ReleaseLeftSessionClaims' wake, read at each claim write. It is nil
 	// until the daemon turns the release on, and while it is nil no claim write queues one.
 	leftSessionsQueued atomic.Pointer[func(issue string)]
+	// claimEvents is TrackClaimEvents' callback, run on the commit of each write of a claim of an
+	// issue and of each report of a claim's session. It is nil until the daemon sets it.
+	claimEvents atomic.Pointer[func(issue string)]
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued atomic.Pointer[statePublication]

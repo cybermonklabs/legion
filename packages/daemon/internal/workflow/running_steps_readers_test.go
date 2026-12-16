@@ -189,7 +189,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			s := aSilentImplementer()
 			s.issue.Running, s.role = stored.Running, role
 			step, _ := readyStep(s.issue, s.role)
-			if got, want := unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run), slices.Contains(reached, role); got != want {
+			if got, want := unpromptedPhaseWorker(s.issue, s.root, s.role, step.Phase, s.run), slices.Contains(reached, role); got != want {
 				t.Errorf("the %s, up between turns with no task, is named the unprompted worker of a running step %t, want %t", role, got, want)
 			}
 		}

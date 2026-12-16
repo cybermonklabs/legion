@@ -1452,13 +1452,18 @@ The claim is up and the state shows the tree at work.
 The daemon finds such a worker by itself and writes one `worker-silent` notice to the architect that owns the issue.
 The project's controller reads the same issue in the `silent` list of its periodic tick.
 
-The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
+The rule is this: the claim is the worker of an open step of the issue, a step of a running task that is not held and is no owner's acceptance, whatever phase the issue's record names; its process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
 That bound is 30 minutes by default, and the configuration refuses a value under 16 minutes when it loads.
+So in a plan of several tasks, a worker of one task's retro or merge is found silent while another task stands at its owner's acceptance.
+
+The daemon judges it at one deadline for each claim between turns, and reads no list of every claim: a write of the claim, a report of its session, or the clearing of its issue's wait mark sets that claim's deadline due at once, and one timer wakes at the earliest deadline of the project.
+A claim whose next turn starts holds no deadline at all.
+Where the daemon cannot read an issue's claims, or where the store refuses what a silence asks for, the deadline moves one minute on and the daemon tries again there.
 
 An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
 Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
-At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
+The clearing of that record sets each of the issue's deadlines due at once, so a worker quiet past `worker_silence_minutes` gets its task as soon as the issue takes a slot again.
 
 The daemon sends the worker its work again, chosen by the phase entry of the open run of the role's step: the work of that entry where the worker's claim was never given it, and the phase's task again where the claim is on that entry already.
 The notice says what the daemon wrote, which is that start row, so the worker is coming back and there is nothing to do.
@@ -1496,7 +1501,7 @@ So the daemon tells the step again, with one more `owner-step`, while the run of
 
 - after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
 
-- at the periodic pass, where the architect is up and silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not);
+- at the periodic pass, where the architect is up and silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not), for each acceptance of its that is open, whichever task of the plan the issue's phase names;
 
 - at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed.
   The daemon runs that repair at every boot and tries it again until it lands; a later boot finds nothing more to repair.

@@ -126,6 +126,42 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return owedStep{}, false, err
 	}
+	return e.owedOwnersStepOn(ctx, tx, issue, s)
+}
+
+// owedOwnersSteps is each owner's acceptance of issue that owedOwnersStepOn answers owed, one for
+// each task of its run that stands at the owner's acceptance, in task id order, whatever task the
+// issue's own standing names: the silence pass tells each (ownerSilent).
+func (e *Engine) owedOwnersSteps(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]owedStep, error) {
+	if !record.InWorkflow(issue) {
+		return nil, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	var owed []owedStep
+	for _, s := range scopesOn(issue, stored) {
+		if s.taskID.String() != "" {
+			s.attachRun(runs)
+		}
+		step, ok, err := e.owedOwnersStepOn(ctx, tx, issue, s)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			owed = append(owed, step)
+		}
+	}
+	return owed, nil
+}
+
+// owedOwnersStepOn is owedOwnersStep on s, the scope of one task of issue's run.
+func (e *Engine) owedOwnersStepOn(ctx context.Context, tx pgx.Tx, issue record.Issue, s TaskScope) (owedStep, bool, error) {
 	step, ok := ownersAcceptance(s)
 	if !ok {
 		return owedStep{}, false, nil
@@ -263,16 +299,17 @@ func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
 // ownerSilent applies one intake.WorkerSilent of an architect's claim (the daemon's
 // tellSilentPhaseWorkers mints one for an architect idle past the silence bound since
 // OwnerSilentSince of the open run of its issue, keyed on that run and that moment): the owner of
-// an acceptance that started and has not ended (owedOwnersStep) is told that acceptance again,
-// once for each such silence. It decides on the record read inside the fact's own transaction, as
-// workerSilent does. The claim is the issue's own architect (record.OwnerClaim), the one the
-// notice goes to: up and between turns, in no update round, with no step after the one the sweep
-// read and no report of its own session explaining its quiet, which leaves the fact unspent as
-// workerSilent leaves it. An owner-step of the run still queued tells nothing (owedOwnersStep), and
-// its end starts the next silence. A silence within SilenceBound over the fact's bound leaves the
-// fact unspent too: the bound of an issue waiting on another is WaitSilenceBound, longer than the
-// one the sweep judged, and a later sweep mints the same fact again, which tells the owner once
-// that bound has passed.
+// each acceptance that started and has not ended (owedOwnersSteps), whatever task the issue's own
+// standing names, is told that acceptance again, once for each such silence. It decides on the
+// record read inside the fact's own transaction, as workerSilent does. The claim is the issue's own
+// architect (record.OwnerClaim), the one the notice goes to: up and between turns, in no update
+// round, with no step after the one the sweep read and no report of its own session explaining its
+// quiet, which leaves the fact unspent as workerSilent leaves it. An owner-step of the run still
+// queued tells nothing (owedOwnersStepOn), and its end starts the next silence. A silence within
+// SilenceBound over the fact's bound leaves the fact unspent too: the bound of an issue waiting on
+// another is WaitSilenceBound, longer than the one the sweep judged, and a later sweep mints the
+// same fact again, which tells the owner once that bound has passed; an acceptance told meanwhile
+// holds its queued owner-step, so it is not told twice.
 func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -295,14 +332,21 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now) {
 		return intake.Result{Unspent: true}, nil
 	}
-	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
-	if err != nil || !ok {
+	owed, err := e.owedOwnersSteps(ctx, tx, *issue)
+	if err != nil {
 		return intake.Result{}, err
 	}
-	if !OwnerSilentPast(OwnerSilentSince(fact.LastStep, owed.run), SilenceBound(*issue, fact.Bound), now) {
-		return intake.Result{Unspent: true}, nil
+	var result intake.Result
+	for _, step := range owed {
+		if !OwnerSilentPast(OwnerSilentSince(fact.LastStep, step.run), SilenceBound(*issue, fact.Bound), now) {
+			result.Unspent = true
+			continue
+		}
+		if err := e.tellOwedStep(ctx, tx, *issue, step, toldByPass); err != nil {
+			return intake.Result{}, err
+		}
 	}
-	return intake.Result{}, e.tellOwedStep(ctx, tx, *issue, owed, toldByPass)
+	return result, nil
 }
 
 // ownerRestart is what restartFailedOwner did for the owner of an issue's acceptance.

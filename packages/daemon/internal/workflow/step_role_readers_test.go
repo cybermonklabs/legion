@@ -144,7 +144,7 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 		s := aSilentImplementer()
 		s.issue.Phase, s.role = phase.Step, deploymentChecker
 		s.issue.Running = checkerRunning(s.issue)
-		if !unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, phase.Step, s.run) || !s.answer() {
+		if !unpromptedPhaseWorker(s.issue, s.root, s.role, phase.Step, s.run) || !s.answer() {
 			t.Fatalf("the checker of an issue at step, up between turns with no task and silent past its bound, is not named its unprompted phase worker")
 		}
 	})

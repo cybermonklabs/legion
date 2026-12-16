@@ -29,8 +29,9 @@ import (
 // pod's disk with everything unpushed on it. A pod whose drift is only of kinds its roles keep
 // working under (runtime.DriftKind's Drains: the image, the reservation, the operator's volumes and
 // mounts, the disk, the sandbox, a role's overlays, the leak check digest, an owner newly served,
-// the roles of the deployment it was built without) keeps working, however old, until a release of
-// it (dispatch://INFRA-4754). For a kind that breaks it — the account, the enrollment, the
+// the roles of the deployment it was built without) keeps working until it is next made; a pod on
+// an older image is next made at a quiet moment, with no round and no save
+// (replaceQuietPod, podquiet.go). For a kind that breaks it — the account, the enrollment, the
 // exchange identity, the session store, a gh layout from before contract 152, an unreadable shape
 // record, a contract below the floor, a pod made below the workspace-merged-heads entry whose
 // issue's record names a merged head (mergedHeadsDrift) — and for a start or a claim of a role
@@ -308,7 +309,8 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 // Then the drift, which is also what says the pod is not there: a round open over a pod the
 // runtime no longer has ends at that reading, and a pod whose drift is only of kinds its roles keep
 // working under and that no start waits on (runtime.DriftReasons.OpensRound false), with no round
-// open over it, needs no replacement and keeps working, however old (dispatch://INFRA-4754). A
+// open over it, opens none: a pod on an older image is replaced at a quiet moment, on the events
+// of its claims (podquiet.go), and every other such pod waits until it is next made. A
 // round open over the pod the claims still record goes on, drift or no drift, once this daemon has
 // read that pod's drift since its boot: once opened, such a round ends only by replacing its pod,
 // by keeping it for the work on its disk (keepPodForRound), or because that pod is gone. The one
@@ -518,7 +520,8 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.takeBootRound(open)
 	}
 	if open == "" && !drift.reasons.OpensRound() {
-		// Ordinary draining drift does not open a round.
+		// Drift that drains opens no round: its roles keep working in the pod. A pod on an older
+		// image is replaced at a quiet moment, on the events of its claims (podquiet.go).
 		return nil
 	}
 	if open == "" && !drift.reasons.Breaks() {
@@ -1198,6 +1201,9 @@ type podReplacement struct {
 	// value, asks it through a process (replacePodForRound). A launch makes its own replacement
 	// (viaLaunch, endRoundALaunchReplaced), and the sweep hands none on.
 	by roundReplacer
+	// quiet is the replacement of a pod on an older image whose drift breaks nothing, made at a
+	// quiet moment with no round on any claim and no ask (replaceQuietPod).
+	quiet bool
 }
 
 // replacePodForRound makes one replacement the sweep's walk over the issues decided on, after
@@ -1488,7 +1494,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at)
-	read.origin = roundRepository(told, round)
+	read.origin, read.quiet = roundRepository(told, round), replace.quiet
 	// A read that found no path of the pod that can read it keeps the pod as any read that is
 	// not clean does, unless a person's confirmation of that pod holds now (roundConfirmed): the
 	// replacement then goes on, and its last word records, under the pod's launch turn, that the
@@ -1675,6 +1681,16 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 		s.log.Info("supervise: the record of this update round's replacement was taken by the finish of another act on its pod, which ends the round as that act",
 			"issue", issue, "round", round, "pod", pod)
 		return finish, false
+	case read.quiet:
+		// A quiet replacement records no round on any claim (podquiet.go), so it has no round to
+		// end; its line names the pod, the drift it was made for and the read made before it, and
+		// says whether the call found the pod gone before it asked its last word (yield).
+		quietLine := quietReplacedLine
+		if yield {
+			quietLine = quietGoneLine
+		}
+		s.log.Info(quietLine, append(append(line, "reasons", reasons), read.attrs()...)...)
+		return finish, true
 	case finish.Yielded:
 		s.log.Info("supervise: a launch's delete of the issue's Sandbox and its kept volume took the pod of this update round before the round's call; the call took nothing, and the round is over with no notice of its own, since the launch's finish tells the architect from the read of this record and its own",
 			"issue", issue, "round", round, "pod", pod)
@@ -1715,6 +1731,9 @@ type workspaceRead struct {
 	origin    ghrepo.Repository
 	confirmed *heldConfirmation
 	operation string
+	// quiet is the read of a quiet replacement (replaceQuietPod), which no round on any claim
+	// records: its keep and its finish say so (keepPodForRound, roundReplaced).
+	quiet bool
 }
 
 // clean is whether the read was made and found nothing that origin does not hold: the one read a

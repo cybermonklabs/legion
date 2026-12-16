@@ -67,12 +67,17 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep); err == nil {
 			line, why := "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; the round ends with no replacement, and the pod and its roles keep working on the old image and settings",
 				[]any{"told", told}
-			if noReaderOf(read.err) != nil {
+			switch {
+			case noReaderOf(read.err) != nil:
 				line = "supervise: no path of this update round's pod can read its workspace, and no person's confirmation of the pod holds; the round ends with no replacement, and the pod stays on the old image and settings with no timer to read it again"
+			case read.quiet:
+				line = quietKeptLine
 			}
 			attrs := append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons}, why...)
 			s.log.Info(line, append(attrs, read.attrs()...)...)
-			s.endPodUpdates(issue, group, round)
+			if !read.quiet {
+				s.endPodUpdates(issue, group, round)
+			}
 			return
 		}
 	}
@@ -528,7 +533,11 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		return false, err
 	}
 	if live && read.err == nil {
-		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
+		kept := podKeptMessage(issue, pod, reasons, read.work)
+		if read.quiet {
+			kept = quietKeptWorkerMessage(issue, pod, read.work)
+		}
+		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: kept}, at)
 		if err != nil {
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 		}
@@ -541,7 +550,11 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 	if err != nil {
 		return false, err
 	}
-	decline, err := keptNoticeDecline(issue, pod, at, read.work, read.err, roundKeptMessage(issue, pod, reasons, claims, read.work, read.err))
+	message := roundKeptMessage(issue, pod, reasons, claims, read.work, read.err)
+	if read.quiet {
+		message = quietKeptMessage(issue, pod, claims, read.err)
+	}
+	decline, err := keptNoticeDecline(issue, pod, at, read.work, read.err, message)
 	if err != nil {
 		return false, err
 	}

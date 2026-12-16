@@ -1133,7 +1133,7 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	if err != nil {
 		return tickReading{}, err
 	}
-	silent, err := a.silentWorkers(ctx, tx, judged.issues, judged.facts)
+	silent, err := a.silentWorkers(ctx, tx, judged.issues)
 	if err != nil {
 		return tickReading{}, err
 	}
@@ -1235,8 +1235,12 @@ type phaseWorker struct {
 	step  record.RunningStep
 }
 
-func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts record.LineFacts) (record.Issue, bool) {
-	if len(workflow.OpenStepsOf(issue)) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
+// phaseWorkerRoot is the tree root of issue where issue holds an open step (workflow.OpenStepsOf),
+// whatever phase its record names, and its tree does not linger: the issues whose workers the
+// silence rule judges, as the silence handler selects them (workflow's phaseWorkerRecord). The
+// slot repair (readSlotHolders) also asks record.AtWork of each candidate it gives here.
+func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue) (record.Issue, bool) {
+	if len(workflow.OpenStepsOf(issue)) == 0 {
 		return record.Issue{}, false
 	}
 	root, rooted := byKey[issue.Tree]
@@ -1299,8 +1303,7 @@ func stepRow(rows []record.PhaseRow, step record.RunningStep) record.PhaseRow {
 }
 
 // phaseWorkers reads all candidates' open runs and claims in batches.
-func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []record.Issue,
-	byKey map[string]record.Issue, facts record.LineFacts,
+func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []record.Issue, byKey map[string]record.Issue,
 ) ([]phaseWorker, map[claim.Token]record.RoleRun, error) {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
@@ -1310,7 +1313,7 @@ func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []re
 	var chosen []selected
 	var issues []string
 	for _, issue := range candidates {
-		if root, ok := phaseWorkerRoot(issue, byKey, facts); ok {
+		if root, ok := phaseWorkerRoot(issue, byKey); ok {
 			chosen = append(chosen, selected{issue: issue, root: root})
 			issues = append(issues, issue.Key)
 		}
@@ -1389,20 +1392,20 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 // It is the cost every notice field and every notice kind of this record has, and the
 // deployment's roll-forward is the answer to it.
 //
-// The candidates are the project's live issues, each selected as the repair of a slot selects
-// its own (phaseWorkerRoot, phaseWorkersOf) and read in one batch (phaseWorkers): one worker for
+// The candidates are the project's live issues, each selected by every open step it holds
+// (phaseWorkerRoot, phaseWorkersOf) and read in one batch (phaseWorkers): one worker for
 // each step that takes work. The last step and the report come from the claim the record holds
 // (record.RoleClaim), because admission holds no claim of the supervisor at all, where the sweep
 // reads the live one.
 //
 // The list is in issue order, and the steps of one issue in task id order, so that two ticks over
 // one record name the silent issues in one order, whatever order the live read answered in.
-func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) ([]record.SilentIssue, error) {
+func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue) ([]record.SilentIssue, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, issues, byKey, facts)
+	workers, runs, err := a.phaseWorkers(ctx, tx, issues, byKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1413,11 +1416,10 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 	rowsOf := map[string][]record.PhaseRow{}
 	for _, held := range workers {
 		run := runs[held.token]
-		gate := facts.Gates[held.issue.Tree]
 		// The two rules never both hold: SilentPhaseWorker refuses the claim whose report
 		// names background work, and BackgroundStalledWorker is about that claim alone.
-		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
-		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerBackground, now)
+		stepped := workflow.SilentPhaseWorker(held.issue, held.root, held.role, held.step.Phase, run, a.workerSilence, now)
+		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, held.role, held.step.Phase, run, a.workerBackground, now)
 		if !stepped && !background {
 			continue
 		}
@@ -4904,11 +4906,11 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // Each selected worker is weighed against its own stored run's entry and work.
 // The root architect retains its own phase-row entry.
 //
-// The per-issue tests of the shared selection (phaseWorkerRoot) bound the phase workers it names,
-// and they are what keeps it from starting a worker the cap has not admitted:
-// workflow.OpenStepsOf answers no step of the architect, whose accepting is the own phase of the
-// architect that owns the issue, so the selection passes over it, and record.AtWork is false for
-// accepting. So the widening reaches the worker of a retro and of a merging, where the merger's
+// The per-issue tests of the selection (phaseWorkerRoot, and record.AtWork beside it) bound the
+// phase workers it names, and they are what keeps it from starting a worker the cap has not
+// admitted: workflow.OpenStepsOf answers no step of the architect, whose accepting is the own
+// phase of the architect that owns the issue, so the selection passes over it, and record.AtWork
+// is false for accepting. So the widening reaches the worker of a retro and of a merging, where the merger's
 // own work ends the phase, and no other phase worker. An issue at work that holds no row because
 // it waits in the line is not reached, which is the cap bypass this repair must never be.
 //
@@ -4985,10 +4987,10 @@ type slotReading struct {
 // Which role of a candidate the rule reaches is two questions, because two roles can stand on
 // one issue. The phase's own worker is held where a worker of that issue has work where it
 // stands: a slot no longer says one has — an issue keeps its row through phases no worker of it
-// works (record.KeepsSlot) — so a candidate record.AtWork answers false for is passed over, at
-// the skip the shared selection states (phaseWorkerRoot). The caller hands that selection the
-// facts of its own pass, so the gate AtWork is asked with is the issue's real one and the call
-// stays honest against its contract, at one map lookup a candidate.
+// works (record.KeepsSlot) — so a candidate record.AtWork answers false for is passed over, beside
+// the selection the silence readers share (phaseWorkerRoot). The caller hands it the facts of its
+// own pass, so the gate AtWork is asked with is the issue's real one and the call stays honest
+// against its contract, at one map lookup a candidate.
 //
 // A root released for a wait (record.Issue.ReleasedForWaitAt, releaseSlotsForWaits) holds no row
 // and goes on working, and its architect alone is held: a root at admitted whose design gate has
@@ -5095,7 +5097,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	}
 	for _, c := range candidates {
 		if !c.architectOnly && architectOf == "" {
-			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
+			if root, ok := phaseWorkerRoot(c.issue, byKey); ok && record.AtWork(c.issue, facts.Gates[c.issue.Tree]) {
 				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
 					hold(worker, c.admittedAt)
 				}

@@ -2470,6 +2470,13 @@ func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghre
 	return read.Repo, read.DefaultBranch, nil
 }
 
+// restoresSavedWork is whether a launch of issue's current generation restores the work a save
+// pushed (runtime.SpawnSpec.RestoreSavedWork): the generation the record marks is this one
+// (record.Issue.SavedWorkGeneration).
+func restoresSavedWork(issue record.Issue) bool {
+	return issue.SavedWorkGeneration != 0 && issue.SavedWorkGeneration == issue.Generation
+}
+
 // repositoryOf is issueRepository, and issueLaunchRepository with launch set.
 func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch bool) (launchRepository, error) {
 	issue, left, err := w.recordWithLeftPullRequests(ctx, key, launch)
@@ -2484,8 +2491,7 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	if err != nil {
 		return launchRepository{}, err
 	}
-	read := launchRepository{Repo: repo, DefaultBranch: issue.DefaultBranch,
-		RestoreSavedWork: issue.SavedWorkGeneration != 0 && issue.SavedWorkGeneration == issue.Generation}
+	read := launchRepository{Repo: repo, DefaultBranch: issue.DefaultBranch, RestoreSavedWork: restoresSavedWork(*issue)}
 	if !launch {
 		return read, nil
 	}

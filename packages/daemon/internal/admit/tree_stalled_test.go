@@ -719,7 +719,7 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 		if err != nil {
 			t.Fatalf("read the claims of the project: %v", err)
 		}
-		working, err := admission.workingTrees(ctx, tx, issues, facts, claims, now)
+		working, err := admission.workingTrees(ctx, tx, issues, claims, now)
 		if err != nil {
 			t.Fatalf("read the trees at work: %v", err)
 		}

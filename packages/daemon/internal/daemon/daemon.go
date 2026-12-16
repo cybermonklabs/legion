@@ -2984,13 +2984,26 @@ type supervision struct {
 	// ids it minted can be read against what this daemon has applied in one query rather than one
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
-	applySweepFacts func(ctx context.Context, facts []sweptFact) error
-	// openRuns reads, for each of issues, the latest run of a step that started and has not ended
+	applySweepFacts func(ctx context.Context, facts []sweptFact) (map[string]bool, error)
+	// openRuns reads, for each of issues, every run of a step that started and has not ended
 	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
 	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
-	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
-	// a run that starts later is a new fact, and a run that has not started mints none.
-	openRuns func(ctx context.Context, issues []string) (map[string]record.Run, error)
+	// fact it mints for such an owner is keyed on each run of the owner's it is silent over
+	// (ownerSilentEventID): a run that starts later is a new fact, and a run that has not started
+	// mints none.
+	openRuns func(ctx context.Context, issues []string) (map[string][]record.Run, error)
+	// silenceWoken and quietWoken wake the two deadline timers at each claim event (claimEvent):
+	// the silence deadlines' (runSilenceDeadlines) and the quiet replacements' (runQuietReplacements).
+	// Each runs on a goroutine of its own, so a quiet replacement that takes minutes holds no
+	// judgment of a silence. nil wakes nothing, and a nil quietWoken runs no quiet replacement.
+	silenceWoken chan struct{}
+	quietWoken   chan struct{}
+	// quietOpenings is the quiet replacements made in the window of the last opening
+	// (podUpdateOpenedAt), zero where the walk opened that window, and quietCalls the issues whose
+	// quiet replacement's call runs now, whose records finishReplacements leaves standing. Both are
+	// guarded by podUpdateMu (takeQuietOpening, quietCallRuns).
+	quietOpenings int
+	quietCalls    map[string]bool
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -3620,7 +3633,11 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	s.wg.Add(3)
+	// The quiet replacements and the silence deadlines are woken by the claim events the store hands
+	// on as each write of a claim commits (claimEvent), each on a goroutine of its own.
+	s.quietWoken, s.silenceWoken = make(chan struct{}, 1), make(chan struct{}, 1)
+	s.supervisor.store.TrackClaimEvents(s.claimEvent)
+	s.wg.Add(5)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
@@ -3636,6 +3653,14 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		// The sweep runs on a goroutine of its own beside the machines for supervision's life, so
 		// it takes a hold mark of its own.
 		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.runQuietReplacements(store.ForConcurrentWorker(s.supervisor.ctx))
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.runSilenceDeadlines(store.ForConcurrentWorker(s.supervisor.ctx))
 	}()
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
@@ -4047,12 +4072,12 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // pod replacement put on a claim's process whose act the runtime reads as not made
 // (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
 // without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
-// needs — carries every update round a step (reconcilePodUpdates), ends the turn of every claim
-// whose agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase
-// worker that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is
+// needs — carries every update round a step (reconcilePodUpdates), and ends the turn of every claim
+// whose agent has stopped stepping (backstopStalledTurns). All four ride the sweep because it is
 // the one periodic pass that already reads the claims, rather than running a timer of their own;
-// its minute is far below the smallest backstop bound a configuration can hold, and far below the
-// floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// its minute is far below the smallest backstop bound a configuration can hold. Every one of them
+// takes the one list sweepClaims reads. A worker's silence is no part of it: each claim between
+// turns holds a deadline the daemon wakes at (runSilenceDeadlines).
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -4076,7 +4101,6 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
 		s.backstopStalledTurns(ctx, claims)
-		s.tellSilentPhaseWorkers(ctx, claims)
 	}
 }
 
@@ -4662,6 +4686,9 @@ type projectRecords struct {
 	project string
 	wake    func(issue string, kind record.OutboxKind)
 	live    func()
+	// deadlines is the store whose silence deadlines a cleared wait mark makes due at once
+	// (ClearReleasedForWait, ReleaseTreeSlots); nil pulls none.
+	deadlines *store.Store
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -4718,8 +4745,26 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 	if err != nil {
 		return nil, err
 	}
+	if s.deadlines != nil {
+		if err := s.deadlines.PullTreeSilences(ctx, tx, tree); err != nil {
+			return nil, err
+		}
+	}
 	s.liveOnCommit(ctx)
 	return released, nil
+}
+
+// ClearReleasedForWait clears issue's wait mark and makes the silence deadlines of its claims due
+// at once (store.Store.PullIssueSilences): their bound shrinks from workflow.WaitSilenceBound to the
+// deployment's, and no claim write says so.
+func (s projectRecords) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error {
+	if err := s.Store.ClearReleasedForWait(ctx, tx, issue); err != nil {
+		return err
+	}
+	if s.deadlines == nil {
+		return nil
+	}
+	return s.deadlines.PullIssueSilences(ctx, tx, issue)
 }
 
 // liveOnCommit asks for a read of the live records once the transaction that wrote one commits
