@@ -105,7 +105,6 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-claude-code",
 	"Run ./.github/actions/install-crane",
 	"Run ./.github/actions/install-docker-plugin",
-	"Run ./.github/actions/install-elan",
 	"Run ./.github/actions/install-gotestsum",
 	"Run ./.github/actions/install-helm",
 	"Run ./.github/actions/install-jj",

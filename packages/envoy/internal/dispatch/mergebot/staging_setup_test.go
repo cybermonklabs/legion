@@ -240,7 +240,7 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Restore the first-rollout build", true},
 		{"Set up Bazel for the selector harnesses", true},
 		{"Install pinned Quint for model replay", true},
-		{"Run ./.github/actions/install-elan", true},
+		{"Run ./.github/actions/install-model-tools", true},
 		{"Check the cache setup contract", false},
 		{"Set up job diagnostics", false},
 		{mergebot.FailedTargetsStep, false},
