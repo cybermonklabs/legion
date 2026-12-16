@@ -108,6 +108,9 @@ type relay struct {
 	refs       map[string]string
 	commits    map[string]map[string]any
 	seq        int
+	// queue holds the deliveries the listener has not taken, in the order they were first posted,
+	// to post again at the start of each cycle (postQueue).
+	queue []pending
 
 	// readFailed says a read of this cycle failed, and commitMissed the commits whose read failed
 	// in it, so a push and a synchronize of one cycle name the same sender (pusherOf).
@@ -181,6 +184,7 @@ type relayEntry struct {
 	Remaining *int           `json:"remaining,omitempty"`
 	Reset     string         `json:"reset,omitempty"`
 	Expires   string         `json:"expires_at,omitempty"`
+	Retry     bool           `json:"retry,omitempty"`
 }
 
 // runRelay runs cycles cfg.interval apart until ctx ends, which ends it with no error; with
@@ -262,12 +266,14 @@ func (r *relay) tokenRan(id int64, expires time.Time, err error) {
 	r.entry(e)
 }
 
-// cycle reads what GitHub holds of the repository and posts a delivery for each change since the
-// last cycle. The first cycle whose every read succeeds is the baseline: it records what it read
-// and posts nothing, since everything it read happened before the run's listener could hear it.
+// cycle posts the deliveries earlier cycles could not deliver (postQueue), then reads what GitHub
+// holds of the repository and posts a delivery for each change since the last cycle. The first
+// cycle whose every read succeeds is the baseline: it records what it read and posts nothing, since
+// everything it read happened before the run's listener could hear it.
 func (r *relay) cycle(ctx context.Context) {
 	r.readFailed = false
 	r.commitMissed = map[string]bool{}
+	r.postQueue(ctx)
 	if !r.readRepository(ctx) {
 		return
 	}
@@ -899,7 +905,9 @@ func (r *relay) envelope(sender map[string]any) map[string]any {
 }
 
 // deliver posts one delivery under a fresh delivery id, writes its body to the bodies directory,
-// and logs it once with its final status and attempts.
+// and logs it once with its final status and attempts. A delivery the listener did not take, but
+// for a 401, is queued to post again (postQueue): the relay has recorded the change it reports, so
+// no later cycle would deliver it.
 func (r *relay) deliver(ctx context.Context, d delivery) {
 	entry := relayEntry{Kind: "delivery", Event: d.event, Action: d.action, Object: d.object}
 	id, err := newDeliveryID()
@@ -922,6 +930,9 @@ func (r *relay) deliver(ctx context.Context, d delivery) {
 		written = os.WriteFile(filepath.Join(r.cfg.bodies, name), body, 0o600)
 	}
 	entry.Status, entry.Attempts, err = r.post(ctx, id, d.event, body)
+	if err != nil && entry.Status != http.StatusUnauthorized {
+		r.queue = append(r.queue, pending{id: id, event: d.event, action: d.action, object: d.object, body: body})
+	}
 	switch {
 	case err != nil:
 		entry.Error = err.Error()
@@ -929,6 +940,40 @@ func (r *relay) deliver(ctx context.Context, d delivery) {
 		entry.Error = "write the body: " + written.Error()
 	}
 	r.entry(entry)
+}
+
+// pending is a delivery the listener has not taken: its delivery id and body as first posted, so
+// the listener's dedupe key (github.<delivery>) folds a copy it did publish before it failed to
+// answer.
+type pending struct {
+	id, event, action, object string
+	body                      []byte
+}
+
+// postQueue posts each queued delivery once, in the order they were first posted, ahead of the
+// cycle's new deliveries; the cycle's interval spaces the posts, so a listener that is down holds
+// no cycle for long. A delivery leaves the queue on a 2xx, or on a 401, which another post cannot
+// change; any other answer keeps it for the next cycle. Each post is logged as a delivery with its
+// delivery id and retry true.
+func (r *relay) postQueue(ctx context.Context) {
+	var kept []pending
+	for i, queued := range r.queue {
+		if ctx.Err() != nil {
+			kept = append(kept, r.queue[i:]...)
+			break
+		}
+		status, err := r.postOnce(ctx, queued.id, queued.event, queued.body)
+		entry := relayEntry{Kind: "delivery", Delivery: queued.id, Event: queued.event, Action: queued.action, Object: queued.object,
+			Status: status, Attempts: 1, Retry: true}
+		if err != nil {
+			entry.Error = err.Error()
+			if status != http.StatusUnauthorized {
+				kept = append(kept, queued)
+			}
+		}
+		r.entry(entry)
+	}
+	r.queue = kept
 }
 
 // post posts body to the listener, again up to hookAttempts in all, retryDelay apart, while the

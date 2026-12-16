@@ -10,7 +10,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/githubrelay",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/verify"],
+    deps = [
+        "//packages/envoy/internal/githubappjwt",
+        "//packages/envoy/internal/verify",
+    ],
 )
 
 go_binary(
@@ -25,6 +28,7 @@ go_test(
     embed = [":githubrelay_lib"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/verify",
     ],
 )

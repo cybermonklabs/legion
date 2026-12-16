@@ -5,7 +5,7 @@
 //		--token-command SH --log FILE [--interval 15s] [--api URL] [--target-id ID] \
 //		[--bodies DIR] [--min-remaining 2000] [--once]
 //	githubrelay front --port-file FILE --repo OWNER/NAME --token-command SH --app-id N \
-//		--app-slug SLUG [--listen 127.0.0.1:0] [--upstream URL] [--log FILE]
+//		--app-slug SLUG --app-key FILE [--listen 127.0.0.1:0] [--upstream URL] [--log FILE]
 //
 // relay reads the repository through GitHub's REST API every few seconds and posts each change it
 // sees to the listener's GitHub webhook route as the delivery GitHub would send for it, since
@@ -43,7 +43,7 @@ func main() {
 }
 
 const usage = "usage: githubrelay relay --repo OWNER/NAME --head-prefix PREFIX --listener URL --secret-file FILE --token-command SH --log FILE [flags], " +
-	"or githubrelay front --port-file FILE --repo OWNER/NAME --token-command SH --app-id N --app-slug SLUG [flags]"
+	"or githubrelay front --port-file FILE --repo OWNER/NAME --token-command SH --app-id N --app-slug SLUG --app-key FILE [flags]"
 
 // run runs the subcommand args name until it ends, or until ctx ends (SIGINT or SIGTERM), which ends
 // it with no error. stderr takes the flag errors and the token command's own standard error.
@@ -137,7 +137,7 @@ func parseRelayFlags(args []string, stderr io.Writer) (relayConfig, error) {
 }
 
 // parseFrontFlags reads the front's flags into its configuration, with a token source for the
-// repository's owner.
+// repository's owner and the public key of --app-key, read once here.
 func parseFrontFlags(args []string, stderr io.Writer) (frontConfig, error) {
 	flags := flag.NewFlagSet("githubrelay front", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -147,6 +147,7 @@ func parseFrontFlags(args []string, stderr io.Writer) (frontConfig, error) {
 	command := flags.String("token-command", "", "the shell text whose output is the token release")
 	appID := flags.Int64("app-id", 0, "the numeric id of the App the front answers for")
 	appSlug := flags.String("app-slug", "", "the slug of the App the front answers for")
+	appKey := flags.String("app-key", "", "the PEM private key the run's Dispatch signs its App JWT with (PKCS#8 or PKCS#1): the App routes answer only a JWT its public key verifies")
 	upstream := flags.String("upstream", "https://api.github.com", "GitHub's REST API, which every read is forwarded to")
 	logPath := flags.String("log", "", "the JSON-lines log of the requests the front serves (standard error when not given)")
 	if err := flags.Parse(args); err != nil {
@@ -157,7 +158,7 @@ func parseFrontFlags(args []string, stderr io.Writer) (frontConfig, error) {
 	}
 	if err := missingFlags(
 		requiredFlag{"port-file", *portFile}, requiredFlag{"repo", *repo}, requiredFlag{"token-command", *command},
-		requiredFlag{"app-slug", *appSlug},
+		requiredFlag{"app-slug", *appSlug}, requiredFlag{"app-key", *appKey},
 	); err != nil {
 		return frontConfig{}, err
 	}
@@ -172,6 +173,10 @@ func parseFrontFlags(args []string, stderr io.Writer) (frontConfig, error) {
 	if err != nil {
 		return frontConfig{}, err
 	}
+	publicKey, err := readAppKey(*appKey)
+	if err != nil {
+		return frontConfig{}, err
+	}
 	return frontConfig{
 		listen:   *listen,
 		portFile: *portFile,
@@ -180,6 +185,7 @@ func parseFrontFlags(args []string, stderr io.Writer) (frontConfig, error) {
 		tokens:   newTokenSource(*command, owner, stderr),
 		appID:    *appID,
 		appSlug:  *appSlug,
+		appKey:   publicKey,
 		upstream: strings.TrimSuffix(upstreamURL, "/"),
 		logPath:  *logPath,
 	}, nil

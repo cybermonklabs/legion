@@ -405,10 +405,14 @@ start_listener() {
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
 }
+# The front answers the App's own routes only for a JWT signed with the throwaway key Dispatch signs
+# with, so no other local process can have it mint the review App's real token; it reads the key
+# once at its start, before the teardown removes $work/app-key.
 start_front() {
   start_process front env XDG_STATE_HOME="$operator_xdg_state" "$work/githubrelay" front --listen 127.0.0.1:0 \
     --port-file "$work/front.port" --repo "$repo" --token-command "$(relay_token_command "$review_app_profile")" \
-    --app-id "$review_app_id" --app-slug "$review_app_slug" --log "$evidence/logs/github-front.jsonl"
+    --app-id "$review_app_id" --app-slug "$review_app_slug" --app-key "$work/app-key/dispatch-throwaway.pem" \
+    --log "$evidence/logs/github-front.jsonl"
   await_start front "$front_pid" 120 "the GitHub front to write its port" test -s "$work/front.port"
   port_front=$(<"$work/front.port")
 }
@@ -700,10 +704,14 @@ greet_go=$(timeout 60 gh api "repos/$repo/contents/fixture/greet.go?ref=$default
   fail "$repo has no fixture/greet.go on $default_branch, which the issue changes"
 greet_py=$(timeout 60 gh api "repos/$repo/contents/fixture_py/greet.py?ref=$default_branch" --jq .content | base64 -d) ||
   fail "$repo has no fixture_py/greet.py on $default_branch, which the issue changes"
+# The rig stage creates no issue, so it only notes a default branch that already holds the change.
 case "$greet_go$greet_py" in
-  *world*|*strip*) fail "$repo's $default_branch already holds the issue's change (fixture/greet.go or fixture_py/greet.py names world or strip): the issue would have no work" ;;
+  *world*|*strip*)
+    [ "$stage" = rig ] || fail "$repo's $default_branch already holds the issue's change (fixture/greet.go or fixture_py/greet.py names world or strip): the issue would have no work"
+    note "$repo's $default_branch already holds the issue's change: a full run here would have no work"
+    ;;
+  *) note "$repo's $default_branch is at $(timeout 60 gh api "repos/$repo/commits/$default_branch" --jq .sha); its fixture/greet.go and fixture_py/greet.py do not hold the issue's change" ;;
 esac
-note "$repo's $default_branch is at $(timeout 60 gh api "repos/$repo/commits/$default_branch" --jq .sha); its fixture/greet.go and fixture_py/greet.py do not hold the issue's change"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"

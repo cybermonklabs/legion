@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -21,6 +27,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
@@ -343,12 +350,14 @@ func reviewObject(id int, state string) map[string]any {
 // (packages/envoy/internal/webhook/github.go): it refuses a body its secret does not verify with
 // 401, as the route does (verify.Github), answers status to a body it takes (200 when zero), and
 // feeds each body it takes to what the route feeds it to: GithubCIObservations, then
-// GithubEnvelopes for a body with no CI observation, each envelope validated.
+// GithubEnvelopes for a body with no CI observation, each envelope validated. It records the
+// delivery id of every signed post, whatever it answered.
 type hookSink struct {
 	secret string
 	status int
 	mu     sync.Mutex
 	posts  int
+	ids    []string
 	got    []hook
 }
 
@@ -372,6 +381,7 @@ func (s *hookSink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid signature", http.StatusUnauthorized)
 		return
 	}
+	s.ids = append(s.ids, r.Header.Get("X-GitHub-Delivery"))
 	if s.status != 0 {
 		w.WriteHeader(s.status)
 		return
@@ -417,6 +427,22 @@ func (s *hookSink) postCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.posts
+}
+
+// answer makes the sink answer status to every signed post from now on (200 when zero).
+func (s *hookSink) answer(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status = status
+}
+
+// takeIDs is the delivery ids of the signed posts since the last takeIDs, in the order posted.
+func (s *hookSink) takeIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := s.ids
+	s.ids = nil
+	return ids
 }
 
 // newTestRelay is a relay of o/r reading api and posting to listener, logging to a file of the
@@ -718,16 +744,18 @@ func TestRelayDeliversEachChangeAsGitHubsWebhook(t *testing.T) {
 
 // A delivery the listener refuses is logged once, with its final status and attempts: a 401 (the
 // listener holds another secret) after one attempt, since another post cannot change it, and any
-// other refusal after hookAttempts.
+// other refusal after hookAttempts. The next cycle posts the second kind again, once each, and the
+// first never.
 func TestRelayLogsEachDeliveryOnceWithItsAttempts(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		sink         *hookSink
 		wantStatus   int
 		wantAttempts int
+		wantReposted int
 	}{
-		{name: "a listener holding another secret", sink: &hookSink{secret: "another-secret"}, wantStatus: http.StatusUnauthorized, wantAttempts: 1},
-		{name: "a listener that fails", sink: &hookSink{secret: testSecret, status: http.StatusServiceUnavailable}, wantStatus: http.StatusServiceUnavailable, wantAttempts: hookAttempts},
+		{name: "a listener holding another secret", sink: &hookSink{secret: "another-secret"}, wantStatus: http.StatusUnauthorized, wantAttempts: 1, wantReposted: 0},
+		{name: "a listener that fails", sink: &hookSink{secret: testSecret, status: http.StatusServiceUnavailable}, wantStatus: http.StatusServiceUnavailable, wantAttempts: hookAttempts, wantReposted: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github, api := newFakeGitHub(t)
@@ -745,14 +773,81 @@ func TestRelayLogsEachDeliveryOnceWithItsAttempts(t *testing.T) {
 				t.Fatalf("the log holds %d delivery lines, want 2 (the push and the opened)", len(deliveries))
 			}
 			for _, line := range deliveries {
-				if line["status"] != float64(tc.wantStatus) || line["attempts"] != float64(tc.wantAttempts) || line["error"] == nil {
+				if line["status"] != float64(tc.wantStatus) || line["attempts"] != float64(tc.wantAttempts) || line["error"] == nil || line["retry"] != nil {
 					t.Errorf("the delivery line %v, want status %d after %d attempts, with its error", line, tc.wantStatus, tc.wantAttempts)
 				}
 			}
-			if posts := tc.sink.postCount(); posts != 2*tc.wantAttempts {
+			posts := tc.sink.postCount()
+			if posts != 2*tc.wantAttempts {
 				t.Errorf("the listener was posted %d times, want %d", posts, 2*tc.wantAttempts)
 			}
+			r.cycle(t.Context())
+			if reposted := tc.sink.postCount() - posts; reposted != tc.wantReposted {
+				t.Errorf("the next cycle posted %d deliveries again, want %d", reposted, tc.wantReposted)
+			}
 		})
+	}
+}
+
+// A delivery the listener did not take is posted again, under its own delivery id and ahead of
+// the cycle's new deliveries, at the start of each later cycle until the listener takes it; the log
+// shows it failed, then delivered on a retry.
+func TestRelayPostsADeliveryTheListenerDidNotTakeInTheNextCycle(t *testing.T) {
+	github, api := newFakeGitHub(t)
+	sink := &hookSink{secret: testSecret}
+	hooks := httptest.NewServer(sink)
+	t.Cleanup(hooks.Close)
+	r, logPath := newTestRelay(t, api.URL, hooks.URL)
+	r.cycle(t.Context())
+
+	sink.answer(http.StatusServiceUnavailable)
+	github.change(func(s *repoState) {
+		s.refs[testRef] = "h1"
+		s.pulls = []map[string]any{pullObject(7, "h1")}
+	})
+	r.cycle(t.Context())
+	failed := slices.Compact(sink.takeIDs())
+	if len(failed) != 2 {
+		t.Fatalf("the failing listener was posted the deliveries %v, want the push's and the opened's, each %d times", failed, hookAttempts)
+	}
+
+	sink.answer(0)
+	github.change(func(s *repoState) {
+		s.refs[testRef] = "h2"
+		setPull(s, 7, func(pull map[string]any) { pull["head"].(map[string]any)["sha"] = "h2" })
+	})
+	r.cycle(t.Context())
+	ids := sink.takeIDs()
+	if len(ids) != 4 || !slices.Equal(ids[:2], failed) {
+		t.Fatalf("the next cycle posted the deliveries %v, want %v again first, then that cycle's push and synchronize", ids, failed)
+	}
+	if got := kinds(sink.take()); !slices.Equal(got, []string{"push/", "pull_request/opened", "push/", "pull_request/synchronize"}) {
+		t.Errorf("the listener took %v, want the queued push and opened, then the new push and synchronize", got)
+	}
+	lines := entriesOf(t, logPath, "delivery")
+	for _, id := range failed {
+		var seen []string
+		for _, line := range lines {
+			if line["delivery"] != id {
+				continue
+			}
+			switch {
+			case line["status"] == float64(http.StatusServiceUnavailable) && line["attempts"] == float64(hookAttempts) && line["retry"] == nil:
+				seen = append(seen, "failed")
+			case line["status"] == float64(http.StatusOK) && line["attempts"] == float64(1) && line["retry"] == true && line["error"] == nil:
+				seen = append(seen, "delivered on a retry")
+			default:
+				seen = append(seen, fmt.Sprint(line))
+			}
+		}
+		if !slices.Equal(seen, []string{"failed", "delivered on a retry"}) {
+			t.Errorf("the log of delivery %s shows %v, want it failed, then delivered on a retry", id, seen)
+		}
+	}
+
+	r.cycle(t.Context())
+	if ids := sink.takeIDs(); len(ids) != 0 {
+		t.Errorf("a cycle after the queue drained posted %v, want nothing", ids)
 	}
 }
 
@@ -894,9 +989,10 @@ func TestRelayEndsWithoutErrorWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// The front answers the App routes as the githubapp client reads them, minting the token command's
-// token with the permissions asked for; forwards reads to GitHub with their Authorization unchanged;
-// and refuses every write, which never reaches GitHub.
+// The front answers the App routes as the githubapp client reads them, for the run's App JWT alone,
+// minting the token command's token with the permissions asked for; refuses every other caller of
+// them 401 before it runs the token command; forwards reads to GitHub with their Authorization
+// unchanged; and refuses every write, which never reaches GitHub.
 func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 	appPermissions := map[string]string{"actions": "read", "checks": "write", "contents": "read", "metadata": "read", "pull_requests": "write"}
 	var mu sync.Mutex
@@ -930,11 +1026,25 @@ func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 		return len(reached)
 	}
 
+	appKey, otherKey := appKeys(t)
+	now := time.Now()
+	appAuth := appJWT(t, appKey, now)
+	otherAuth := appJWT(t, otherKey, now)
+	expiredAuth := appJWT(t, appKey, now.Add(-20*time.Minute))
+	futureAuth := appJWT(t, appKey, now.Add(5*time.Minute))
+
 	dir := t.TempDir()
-	portFile, logPath := filepath.Join(dir, "port"), filepath.Join(dir, "front.log")
+	portFile, logPath, runs := filepath.Join(dir, "port"), filepath.Join(dir, "front.log"), filepath.Join(dir, "runs")
+	// The token has five minutes left, less than tokenRefreshMargin, so every route that takes the
+	// installation runs the command, and the runs file counts them.
+	tokenRuns := func() int {
+		raw, _ := os.ReadFile(runs)
+		return strings.Count(string(raw), "run\n")
+	}
 	args := []string{
 		"front", "--port-file", portFile, "--repo", testOwner + "/" + testName,
-		"--token-command", tokenCommand(t, testOwner, fakeToken), "--app-id", "5", "--app-slug", "legion-smoke",
+		"--token-command", "echo run >> '" + runs + "'; " + releaseCommand(t, testOwner, fakeToken, 5*time.Minute),
+		"--app-id", "5", "--app-slug", "legion-smoke", "--app-key", writeKey(t, appKey, true),
 		"--upstream", upstream.URL, "--log", logPath,
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -951,13 +1061,14 @@ func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 		body          string
 		wantStatus    int
 		wantForwarded bool
+		wantTokenRun  bool
 		check         func(t *testing.T, header http.Header, body []byte)
 	}{
 		{
 			name:          "the App",
 			method:        http.MethodGet,
 			path:          "/app",
-			authorization: "Bearer app-jwt",
+			authorization: appAuth,
 			wantStatus:    http.StatusOK,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				var app struct {
@@ -973,9 +1084,10 @@ func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 			name:          "a token mint asking for reads",
 			method:        http.MethodPost,
 			path:          "/app/installations/77/access_tokens",
-			authorization: "Bearer app-jwt",
+			authorization: appAuth,
 			body:          `{"permissions":{"contents":"read","pull_requests":"read"}}`,
 			wantStatus:    http.StatusCreated,
+			wantTokenRun:  true,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				checkMint(t, body, map[string]string{"contents": "read", "pull_requests": "read"})
 			},
@@ -984,18 +1096,26 @@ func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 			name:          "a token mint asking for nothing",
 			method:        http.MethodPost,
 			path:          "/app/installations/77/access_tokens",
-			authorization: "Bearer app-jwt",
+			authorization: appAuth,
 			wantStatus:    http.StatusCreated,
+			wantTokenRun:  true,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				checkMint(t, body, appPermissions)
 			},
 		},
-		{name: "a token mint of another installation", method: http.MethodPost, path: "/app/installations/78/access_tokens", wantStatus: http.StatusNotFound},
+		{name: "a token mint of another installation", method: http.MethodPost, path: "/app/installations/78/access_tokens", authorization: appAuth, wantStatus: http.StatusNotFound, wantTokenRun: true},
+		{name: "a token mint with no Authorization", method: http.MethodPost, path: "/app/installations/77/access_tokens", wantStatus: http.StatusUnauthorized},
+		{name: "a token mint with a JWT another key signed", method: http.MethodPost, path: "/app/installations/77/access_tokens", authorization: otherAuth, wantStatus: http.StatusUnauthorized},
+		{name: "a token mint with an expired JWT", method: http.MethodPost, path: "/app/installations/77/access_tokens", authorization: expiredAuth, wantStatus: http.StatusUnauthorized},
+		{name: "a grant read with a JWT issued in the future", method: http.MethodGet, path: "/app/installations/77", authorization: futureAuth, wantStatus: http.StatusUnauthorized},
+		{name: "the installations with an installation token", method: http.MethodGet, path: "/app/installations", authorization: "token ghs-forwarded", wantStatus: http.StatusUnauthorized},
 		{
-			name:       "the installations",
-			method:     http.MethodGet,
-			path:       "/app/installations?per_page=100&page=1",
-			wantStatus: http.StatusOK,
+			name:          "the installations",
+			method:        http.MethodGet,
+			path:          "/app/installations?per_page=100&page=1",
+			authorization: appAuth,
+			wantStatus:    http.StatusOK,
+			wantTokenRun:  true,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				var installations []struct {
 					ID      int64             `json:"id"`
@@ -1010,24 +1130,27 @@ func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 			},
 		},
 		{
-			name:       "the installations past the first page",
-			method:     http.MethodGet,
-			path:       "/app/installations?per_page=100&page=2",
-			wantStatus: http.StatusOK,
+			name:          "the installations past the first page",
+			method:        http.MethodGet,
+			path:          "/app/installations?per_page=100&page=2",
+			authorization: appAuth,
+			wantStatus:    http.StatusOK,
+			wantTokenRun:  true,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				if strings.TrimSpace(string(body)) != "[]" {
 					t.Errorf("the second page answered %s, want none", body)
 				}
 			},
 		},
-		{name: "the installation's grant", method: http.MethodGet, path: "/app/installations/77", wantStatus: http.StatusOK},
-		{name: "the repository's installation", method: http.MethodGet, path: "/repos/o/r/installation", wantStatus: http.StatusOK},
-		{name: "another owner's repository", method: http.MethodGet, path: "/repos/someone/r/installation", wantStatus: http.StatusNotFound},
+		{name: "the installation's grant", method: http.MethodGet, path: "/app/installations/77", authorization: appAuth, wantStatus: http.StatusOK, wantTokenRun: true},
+		{name: "the repository's installation", method: http.MethodGet, path: "/repos/o/r/installation", authorization: appAuth, wantStatus: http.StatusOK, wantTokenRun: true},
+		{name: "another owner's repository", method: http.MethodGet, path: "/repos/someone/r/installation", authorization: appAuth, wantStatus: http.StatusNotFound},
 		{
-			name:       "the App webhook's deliveries",
-			method:     http.MethodGet,
-			path:       "/app/hook/deliveries?per_page=100",
-			wantStatus: http.StatusOK,
+			name:          "the App webhook's deliveries",
+			method:        http.MethodGet,
+			path:          "/app/hook/deliveries?per_page=100",
+			authorization: appAuth,
+			wantStatus:    http.StatusOK,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				if strings.TrimSpace(string(body)) != "[]" {
 					t.Errorf("GET /app/hook/deliveries answered %s, want none", body)
@@ -1081,7 +1204,7 @@ func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 			if tc.authorization != "" {
 				request.Header.Set("Authorization", tc.authorization)
 			}
-			before := reachedCount()
+			before, runsBefore := reachedCount(), tokenRuns()
 			response, err := http.DefaultClient.Do(request)
 			if err != nil {
 				t.Fatal(err)
@@ -1097,8 +1220,14 @@ func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 			if forwarded := reachedCount() > before; forwarded != tc.wantForwarded {
 				t.Errorf("%s %s reached GitHub: %t, want %t", tc.method, tc.path, forwarded, tc.wantForwarded)
 			}
+			if ran := tokenRuns() > runsBefore; ran != tc.wantTokenRun {
+				t.Errorf("%s %s ran the token command: %t, want %t", tc.method, tc.path, ran, tc.wantTokenRun)
+			}
 			if tc.wantStatus == http.StatusForbidden && !strings.Contains(string(body), frontRefusal) {
 				t.Errorf("the refusal %s, want %q", body, frontRefusal)
+			}
+			if tc.wantStatus == http.StatusUnauthorized && !strings.Contains(string(body), frontNotAppJWT) {
+				t.Errorf("the refusal %s, want %q", body, frontNotAppJWT)
 			}
 			if tc.check != nil {
 				tc.check(t, response.Header, body)
@@ -1114,22 +1243,162 @@ func TestFrontAnswersTheAppAndForwardsOnlyReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{fakeToken, "ghs-forwarded", "app-jwt"} {
+	for _, secret := range []string{fakeToken, "ghs-forwarded", appAuth[len("Bearer "):], otherAuth[len("Bearer "):], expiredAuth[len("Bearer "):]} {
 		if strings.Contains(string(raw), secret) {
 			t.Errorf("the front's log holds the header value %q", secret)
 		}
 	}
 	var refused, read bool
+	unauthorized := 0
 	for _, line := range logLines(t, logPath) {
 		switch {
 		case line["method"] == http.MethodPatch:
 			refused = line["handled"] == "refused" && line["status"] == float64(http.StatusForbidden)
 		case line["path"] == "/repos/o/r/pulls":
 			read = line["handled"] == "forwarded" && line["rate_remaining"] == "4321"
+		case line["status"] == float64(http.StatusUnauthorized) && line["handled"] == "refused" && line["error"] != nil:
+			unauthorized++
 		}
 	}
-	if !refused || !read {
-		t.Errorf("the front's log names the refused write: %t, the forwarded read with its rate remaining: %t; want both", refused, read)
+	if !refused || !read || unauthorized != 5 {
+		t.Errorf("the front's log names the refused write: %t, the forwarded read with its rate remaining: %t, %d App routes refused 401 with why; want both and 5",
+			refused, read, unauthorized)
+	}
+}
+
+// testKeys are two RSA keys of the size `openssl genrsa 2048` makes: the run's App key and another.
+// They are made once for every test, since each takes a while to make.
+var testKeys = sync.OnceValues(func() ([2]*rsa.PrivateKey, error) {
+	var keys [2]*rsa.PrivateKey
+	for i := range keys {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return keys, err
+		}
+		keys[i] = key
+	}
+	return keys, nil
+})
+
+// appKeys is the run's App key and another key.
+func appKeys(t *testing.T) (app, other *rsa.PrivateKey) {
+	t.Helper()
+	keys, err := testKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys[0], keys[1]
+}
+
+// writeKey writes key to a file of the test's own as PEM, PKCS#8 (BEGIN PRIVATE KEY) or PKCS#1
+// (BEGIN RSA PRIVATE KEY), and returns its path.
+func writeKey(t *testing.T, key *rsa.PrivateKey, pkcs8 bool) string {
+	t.Helper()
+	block := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}
+	if pkcs8 {
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block = &pem.Block{Type: "PRIVATE KEY", Bytes: der}
+	}
+	path := filepath.Join(t.TempDir(), "app.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// appJWT is the Authorization value of the App JWT Dispatch signs with key at now
+// (githubappjwt.Sign): iat a minute before now, exp nine minutes after.
+func appJWT(t *testing.T, key *rsa.PrivateKey, now time.Time) string {
+	t.Helper()
+	token, err := githubappjwt.Sign("Iv1.test-client", key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "Bearer " + token
+}
+
+// signedJWT is the Authorization value of a JWT with header and claims as given, signed RS256 by
+// key, for the JWTs githubappjwt.Sign does not make.
+func signedJWT(t *testing.T, key *rsa.PrivateKey, header string, claims map[string]any) string {
+	t.Helper()
+	encoded, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing := base64.RawURLEncoding.EncodeToString([]byte(header)) + "." + base64.RawURLEncoding.EncodeToString(encoded)
+	digest := sha256.Sum256([]byte(signing))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "Bearer " + signing + "." + base64.RawURLEncoding.EncodeToString(signature)
+}
+
+// verifyAppJWT takes the JWT githubappjwt.Sign makes with the run's App key, its exp and iat each
+// up to appJWTSkew off, and an iss of either kind GitHub takes; it refuses every other credential.
+func TestVerifyAppJWTTakesOnlyTheRunsAppJWT(t *testing.T) {
+	appKey, otherKey := appKeys(t)
+	now := time.Now()
+	at := func(offset time.Duration) int64 { return now.Add(offset).Unix() }
+	const rs256 = `{"alg":"RS256","typ":"JWT"}`
+	for _, tc := range []struct {
+		name          string
+		authorization string
+		wantErr       bool
+	}{
+		{name: "the App's JWT", authorization: appJWT(t, appKey, now)},
+		{name: "an exp within the skew", authorization: signedJWT(t, appKey, rs256, map[string]any{"iss": "Iv1.c", "iat": at(-10 * time.Minute), "exp": at(-30 * time.Second)})},
+		{name: "an exp past the skew", authorization: signedJWT(t, appKey, rs256, map[string]any{"iss": "Iv1.c", "iat": at(-10 * time.Minute), "exp": at(-90 * time.Second)}), wantErr: true},
+		{name: "an iat within the skew", authorization: signedJWT(t, appKey, rs256, map[string]any{"iss": "Iv1.c", "iat": at(30 * time.Second), "exp": at(9 * time.Minute)})},
+		{name: "an iat past the skew", authorization: signedJWT(t, appKey, rs256, map[string]any{"iss": "Iv1.c", "iat": at(90 * time.Second), "exp": at(9 * time.Minute)}), wantErr: true},
+		{name: "a numeric iss", authorization: signedJWT(t, appKey, rs256, map[string]any{"iss": 5, "iat": at(-time.Minute), "exp": at(9 * time.Minute)})},
+		{name: "no iss", authorization: signedJWT(t, appKey, rs256, map[string]any{"iat": at(-time.Minute), "exp": at(9 * time.Minute)}), wantErr: true},
+		{name: "no exp", authorization: signedJWT(t, appKey, rs256, map[string]any{"iss": "Iv1.c", "iat": at(-time.Minute)}), wantErr: true},
+		{name: "another algorithm", authorization: signedJWT(t, appKey, `{"alg":"none"}`, map[string]any{"iss": "Iv1.c", "iat": at(-time.Minute), "exp": at(9 * time.Minute)}), wantErr: true},
+		{name: "another key", authorization: appJWT(t, otherKey, now), wantErr: true},
+		{name: "an installation token", authorization: "token ghs-forwarded", wantErr: true},
+		{name: "a Bearer credential that is no JWT", authorization: "Bearer a.b", wantErr: true},
+		{name: "no credential", wantErr: true},
+	} {
+		err := verifyAppJWT(&appKey.PublicKey, tc.authorization, now)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: verifyAppJWT = %v, want an error: %t", tc.name, err, tc.wantErr)
+		}
+		if err != nil && tc.authorization != "" && strings.Contains(err.Error(), strings.TrimPrefix(tc.authorization, "Bearer ")) {
+			t.Errorf("%s: the error %q quotes the credential", tc.name, err)
+		}
+	}
+}
+
+// readAppKey takes the App key as `openssl genrsa` writes it, PKCS#8 or PKCS#1, keeps its public
+// key, and refuses a file that holds no private key.
+func TestReadAppKeyTakesPKCS8AndPKCS1(t *testing.T) {
+	appKey, _ := appKeys(t)
+	notKey := filepath.Join(t.TempDir(), "not-a-key.pem")
+	if err := os.WriteFile(notKey, []byte("not a key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		wantErr    bool
+	}{
+		{name: "PKCS#8", path: writeKey(t, appKey, true)},
+		{name: "PKCS#1", path: writeKey(t, appKey, false)},
+		{name: "no key", path: notKey, wantErr: true},
+	} {
+		key, err := readAppKey(tc.path)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("%s: readAppKey took the file", tc.name)
+			}
+			continue
+		}
+		if err != nil || !key.Equal(&appKey.PublicKey) {
+			t.Errorf("%s: readAppKey = error %v; want the App key's public key", tc.name, err)
+		}
 	}
 }
 

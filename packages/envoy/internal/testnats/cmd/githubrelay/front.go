@@ -3,7 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
 const (
@@ -26,6 +33,11 @@ const (
 	// frontNoToken is the message of an App route the front cannot answer because its token
 	// command failed.
 	frontNoToken = "the run's GitHub front has no installation token: its token command failed"
+	// frontNotAppJWT is the message of an App route asked without the run's App JWT.
+	frontNotAppJWT = "the run's GitHub front takes only the run's App JWT"
+	// appJWTSkew is how far the front lets an App JWT's exp lie behind its clock, and its iat ahead
+	// of it, as two clocks of one machine can differ.
+	appJWTSkew = 60 * time.Second
 )
 
 // frontConfig is what the front's flags name (parseFrontFlags).
@@ -35,17 +47,19 @@ type frontConfig struct {
 	tokens           *tokenSource
 	appID            int64
 	appSlug          string
+	appKey           *rsa.PublicKey
 	upstream         string
 	logPath          string
 }
 
 // front is the loopback GitHub stand-in a scratch Dispatch's App client is pointed at
 // (DISPATCH_GITHUB_API_BASE, packages/envoy/cmd/dispatch/boot_config_features.go:379-386). No App
-// private key is at hand, so the client signs its App JWTs with a throwaway key, and the front
-// answers every App-JWT route itself, whatever the Authorization header holds: it serves one run on
-// this machine's loopback. The installation token it hands out is a real one, from the token
-// command, so every read the client makes with it, which the front forwards to GitHub, is GitHub's
-// own answer.
+// private key of the real App is at hand, so the client signs its App JWTs with a throwaway key
+// (--app-key), and the front answers every App-JWT route itself, for a JWT that key's public key
+// verifies (verifyAppJWT) and for no other caller: the access_tokens route hands out the real
+// installation token, from the token command, so any process that reaches the loopback port could
+// otherwise take it. Every read the client makes with that token, which the front forwards to
+// GitHub, is GitHub's own answer.
 type front struct {
 	cfg         frontConfig
 	client      *http.Client
@@ -198,26 +212,127 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.log.line(entry)
 }
 
-// route answers the App routes the githubapp client calls with its App JWT, and forwards or
-// refuses every other request (forwardOrRefuse).
+// route answers the App routes the githubapp client calls with its App JWT (appRoute) for the run's
+// App JWT alone, and forwards or refuses every other request (forwardOrRefuse). A request to an App
+// route without that JWT is answered 401 and logged as refused, and never reaches the token
+// command.
 func (f *front) route(w http.ResponseWriter, r *http.Request) frontEntry {
+	answer := f.appRoute(r)
+	if answer == nil {
+		return f.forwardOrRefuse(w, r)
+	}
+	if err := verifyAppJWT(f.cfg.appKey, r.Header.Get("Authorization"), time.Now()); err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"message": frontNotAppJWT})
+		return frontEntry{Handled: "refused", Error: err.Error()}
+	}
+	return answer(w, r)
+}
+
+// appRoute is the handler of r when r is one of the App routes the front answers itself, and nil
+// for every other request.
+func (f *front) appRoute(r *http.Request) func(http.ResponseWriter, *http.Request) frontEntry {
 	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	app := len(segments) >= 2 && segments[0] == "app" && segments[1] == "installations"
+	installations := len(segments) >= 2 && segments[0] == "app" && segments[1] == "installations"
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/app":
-		return f.answerApp(w)
-	case r.Method == http.MethodGet && app && len(segments) == 2:
-		return f.answerInstallations(w, r)
-	case r.Method == http.MethodGet && app && len(segments) == 3:
-		return f.answerInstallation(w, r, segments[2])
-	case r.Method == http.MethodPost && app && len(segments) == 4 && segments[3] == "access_tokens":
-		return f.answerAccessToken(w, r, segments[2])
-	case r.Method == http.MethodGet && len(segments) == 4 && segments[0] == "repos" && segments[3] == "installation":
-		return f.answerRepositoryInstallation(w, r, segments[1])
+		return func(w http.ResponseWriter, _ *http.Request) frontEntry { return f.answerApp(w) }
 	case r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries":
-		return f.answerHookDeliveries(w)
+		return func(w http.ResponseWriter, _ *http.Request) frontEntry { return f.answerHookDeliveries(w) }
+	case r.Method == http.MethodGet && installations && len(segments) == 2:
+		return f.answerInstallations
+	case r.Method == http.MethodGet && installations && len(segments) == 3:
+		return func(w http.ResponseWriter, r *http.Request) frontEntry {
+			return f.answerInstallation(w, r, segments[2])
+		}
+	case r.Method == http.MethodPost && installations && len(segments) == 4 && segments[3] == "access_tokens":
+		return func(w http.ResponseWriter, r *http.Request) frontEntry { return f.answerAccessToken(w, r, segments[2]) }
+	case r.Method == http.MethodGet && len(segments) == 4 && segments[0] == "repos" && segments[3] == "installation":
+		return func(w http.ResponseWriter, r *http.Request) frontEntry {
+			return f.answerRepositoryInstallation(w, r, segments[1])
+		}
 	}
-	return f.forwardOrRefuse(w, r)
+	return nil
+}
+
+// readAppKey reads the PEM private key at path that the run's Dispatch signs its App JWT with,
+// PKCS#8 or PKCS#1 (githubappjwt.ParseKey, the parse Dispatch makes of DISPATCH_APP_PEM_B64), and
+// returns its public key alone: the front verifies JWTs and signs none. No error quotes the key.
+func readAppKey(path string) (*rsa.PublicKey, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read --app-key: %w", err)
+	}
+	key, err := githubappjwt.ParseKey(string(raw))
+	if err != nil {
+		return nil, fmt.Errorf("--app-key: %w", err)
+	}
+	return &key.PublicKey, nil
+}
+
+// verifyAppJWT checks that authorization is `Bearer <JWT>` and that the JWT is the run's App's, as
+// githubappjwt.Sign makes it (packages/envoy/internal/githubappjwt/githubappjwt.go:61-78): RS256,
+// its signature verified by key, an iss present (the App's client ID or numeric id, which the front
+// does not compare), its exp not passed and its iat not ahead of now, each by more than appJWTSkew.
+// The error names what failed and never quotes the credential.
+func verifyAppJWT(key *rsa.PublicKey, authorization string, now time.Time) error {
+	scheme, credential, ok := strings.Cut(authorization, " ")
+	if !ok || !strings.EqualFold(scheme, "bearer") {
+		return errors.New("the request carries no Bearer credential")
+	}
+	parts := strings.Split(strings.TrimSpace(credential), ".")
+	if len(parts) != 3 {
+		return errors.New("the Bearer credential is no JWT")
+	}
+	var header struct {
+		Alg string `json:"alg"`
+	}
+	if err := decodeJWTPart(parts[0], &header); err != nil || header.Alg != "RS256" {
+		return errors.New("the JWT is not RS256")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return errors.New("the JWT's signature is not base64url")
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
+		return errors.New("the JWT's signature does not verify against --app-key")
+	}
+	var claims struct {
+		Iss any      `json:"iss"`
+		Exp *float64 `json:"exp"`
+		Iat *float64 `json:"iat"`
+	}
+	if err := decodeJWTPart(parts[1], &claims); err != nil {
+		return errors.New("the JWT's claims do not decode")
+	}
+	switch iss := claims.Iss.(type) {
+	case string:
+		if iss == "" {
+			return errors.New("the JWT names no iss")
+		}
+	case float64:
+	default:
+		return errors.New("the JWT names no iss")
+	}
+	if claims.Exp == nil || claims.Iat == nil {
+		return errors.New("the JWT lacks its exp or its iat")
+	}
+	if now.After(time.Unix(int64(*claims.Exp), 0).Add(appJWTSkew)) {
+		return errors.New("the JWT has expired")
+	}
+	if time.Unix(int64(*claims.Iat), 0).After(now.Add(appJWTSkew)) {
+		return errors.New("the JWT is issued in the future")
+	}
+	return nil
+}
+
+// decodeJWTPart decodes one base64url part of a JWT as JSON into into.
+func decodeJWTPart(part string, into any) error {
+	raw, err := base64.RawURLEncoding.DecodeString(part)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
 }
 
 // answerApp answers GET /app, whose id and slug the client reads (AppIdentity,
