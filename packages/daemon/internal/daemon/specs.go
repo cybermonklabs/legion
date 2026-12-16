@@ -506,9 +506,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 func (s specs) lostRole(c supervise.Claim, resolved claimRole) *runtime.RoleLost {
 	switch {
 	case resolved.source == stepplan.SourceNone && claim.IsDeploymentRole(c.Role):
-		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("the deployment no longer defines the role %s", c.Role)}
+		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("neither the deployment nor the plan of %s defines the role %s", c.Issue, c.Role)}
 	case resolved.source == stepplan.SourcePlan && len(s.models) > 0 && !slices.Contains(s.models, resolved.def.Model):
-		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("the plan's role %s runs on the model %s, which the deployment no longer lists", c.Role, resolved.def.Model)}
+		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("the plan of %s gives the role %s the model %s, which the deployment no longer lists", c.Issue, c.Role, resolved.def.Model)}
 	}
 	return nil
 }
