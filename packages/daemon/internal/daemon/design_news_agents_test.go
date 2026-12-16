@@ -285,7 +285,8 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 // On a multi-task plan where task a runs in implementing (so the issue's own phase is implementing)
 // and task b runs on its own branch in reviewing, settleNews queues a news-only start for b's
 // reviewer naming b's phase, plan task, and task branch rather than failing nameStartBranch with
-// the issue's phase.
+// the issue's phase. The rig's seed of the root at reviewing started its default task on the root's
+// own branch, so a and b each start on a branch of its own, which a's start names too.
 func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -293,7 +294,7 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 
 	implToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleImplementer))
 	revToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleReviewer))
-	const taskBBranch = "legion/" + reconcileRoot + ".b"
+	const taskABranch, taskBBranch = "legion/" + reconcileRoot + ".a", "legion/" + reconcileRoot + ".b"
 	r.inTx(func(tx pgx.Tx) error {
 		if err := r.records.DeleteTasks(r.ctx, tx, reconcileRoot, 1, []string{planwords.DefaultTask}); err != nil {
 			return err
@@ -354,7 +355,8 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	}
 	starts := r.newsStarts()
 	want := []record.SuperviseRequest{
-		{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, PlanTask: "a", News: true},
+		{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, PlanTask: "a", Branch: taskABranch,
+			News: true},
 		{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, PlanTask: "b", Branch: taskBBranch, News: true},
 	}
 	got := make([]record.SuperviseRequest, len(starts))
