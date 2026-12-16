@@ -132,6 +132,34 @@ func (r *rig) validatorGenerations(installation int64) []int64 {
 	return out
 }
 
+// TestAShaValidatorOutlivesItsTokenGeneration: GitHub answers the validator of a commit's SHA alone
+// (Accept: application/vnd.github.sha) with 304 for any token of the installation, so that
+// validator is kept across the rotation of the installation token and revalidated on the next.
+func TestAShaValidatorOutlivesItsTokenGeneration(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sha := strings.Repeat("9", 40)
+	r.github.SetBody(http.MethodGet, "/repos/acme/widgets/commits/main", http.StatusOK, nil, []byte(`{"sha":"`+sha+`"}`))
+	d := grant("grant-a")
+	read := func() answer {
+		return r.send(r.gateway, call{method: http.MethodGet, path: "/repos/acme/widgets/commits/main", bearer: r.delegator(), d: &d,
+			header: http.Header{"Accept": {"application/vnd.github.sha"}}})
+	}
+
+	first := read()
+	requireSource(t, "the first read of main's SHA", first, http.StatusOK, gatewaywire.SourceGitHub)
+	r.clock.Advance(51 * time.Minute)
+	after := read()
+	requireSource(t, "a read of main's SHA after the rotation", after, http.StatusOK, gatewaywire.SourceRevalidated)
+	if string(first.body) != sha || string(after.body) != sha {
+		t.Fatalf("the reads of main's SHA answered %q and %q, want %q", first.body, after.body, sha)
+	}
+	calls := r.callsTo("/repos/acme/widgets/commits/main")
+	if len(calls) != 2 || calls[1].Status != http.StatusNotModified || calls[0].AuthDigest == calls[1].AuthDigest {
+		t.Fatalf("GitHub saw %+v, want the second request answered 304 on the rotated token", calls)
+	}
+}
+
 // TestAPageByRepositoryIDIsScopedByTheRepositorysName: GitHub's next-page links name a repository
 // by its id, so a read of /repositories/{id}/... is scoped by the name the gateway's own read of
 // that id answers, which the gateway keeps.
