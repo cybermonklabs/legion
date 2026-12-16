@@ -243,7 +243,9 @@ filegroup(
 
 # Job test-arm64: bun-checkout.sh publish's check of an existing install, on a scratch install of two
 # members: it refuses a changed dependency and an extra entry, a .vite-temp in a member among them,
-# and a publication that fails partway leaves no staging directory.
+# and a publication that fails partway leaves no staging directory. Its lock writes nothing, so the
+# check passes in a checkout this process may not write, as a test in linux-sandbox sees it, and a
+# member missing there is refused; two publishers of one checkout at once still take turns.
 harness_test(
     name = "bun_checkout_test",
     src = "bun-checkout.test.sh",

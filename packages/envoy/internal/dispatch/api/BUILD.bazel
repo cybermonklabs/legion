@@ -2268,12 +2268,12 @@ go_test_part(
     ],
 )
 
-# The dispatch command's test (DISPATCH_CLI) in the race build, on api_test's Postgres
-# (bazel/postgres:server) and outside the sandbox: bun runs packages/envoy-client/bin/dispatch.ts
-# with the node_modules bun_checkout publishes into the checkout, and that publisher takes its lock
-# beside the checkout, where linux-sandbox mounts the host read-only. Its data is that command's,
-# so an edit to envoy-client reaches this part and the repository walks (`//:tree`), and no other
-# part of api_test.
+# The dispatch command's test (DISPATCH_CLI) in the race build, in the sandbox on api_test's
+# Postgres (bazel/postgres:server): bun runs packages/envoy-client/bin/dispatch.ts with the
+# node_modules bun_checkout publishes into the checkout, which the sandbox mounts read-only, and
+# the publisher verifies them there without writing (bazel/tools/bun-checkout.sh). Its data is that
+# command's, so an edit to envoy-client reaches this part and the repository walks (`//:tree`), and
+# no other part of api_test.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
@@ -2290,7 +2290,7 @@ go_test_part(
     deadline = 900,
     env = {},
     race = "on",
-    tags = ["no-sandbox"],
+    tags = _API_PART_TAGS,
     tools = [
         "bun",
         "bun_checkout",
@@ -2405,10 +2405,10 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres
-# (bazel/postgres:server) and outside the sandbox: each builds a counted test binary with the host
-# go in the checkout (spec_form_terms_counted_test.go), with the runner's module and build caches,
-# and that go downloads a module those caches lack, which an action under block-network cannot.
+# The walks of the list of terms in the plain build (NORACE_COUNTED), in the sandbox on api_test's
+# Postgres (bazel/postgres:server): each builds a counted test binary with the host go in the
+# checkout (spec_form_terms_counted_test.go), with the runner's module and build caches, which
+# setup-bazel makes writable inside the sandbox (--sandbox_writable_path).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2418,10 +2418,7 @@ go_test_part(
         anchored(NORACE_COUNTED),
     ],
     deadline = 480,
-    tags = [
-        "no-sandbox",
-        "resources:memory:7500",
-    ],
+    tags = _API_PART_TAGS,
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race

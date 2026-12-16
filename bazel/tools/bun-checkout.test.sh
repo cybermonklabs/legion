@@ -7,14 +7,20 @@
 # it outside the checkout (patches/vite@5.4.21.patch), so the check holds no exception for it. A
 # publication that fails partway leaves no staging directory beside the checkout.
 #
+# Its lock writes nothing: with the checkout and the directory beside it unwritable, as a test in
+# linux-sandbox sees them, a published install is verified and a missing member is refused, naming
+# the command that publishes it. Two publishers of one checkout at once still take turns.
+#
 # Run from anywhere: bash bazel/tools/bun-checkout.test.sh
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tool=$here/bun-checkout.sh
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/bun-checkout-test.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+# The logs and the tar stand-in sit outside $work, which the read-only cases make unwritable.
+logs=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/bun-checkout-logs.XXXXXX")
 src=$work/source
 root=$work/checkout
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work" "$logs"' EXIT
 deps=$work/install
 mkdir -p "$src/node_modules/pkg" "$src/packages/a/node_modules" "$root" "$deps"
 printf 'export default 1;\n' >"$src/node_modules/pkg/index.js"
@@ -30,12 +36,12 @@ failures=0
 expect() {
   local want=$1 name=$2 got=0
   cases=$((cases + 1))
-  bash "$tool" publish "$deps/install.tar" "$root" >"$work/publish.log" 2>&1 || got=$?
+  bash "$tool" publish "$deps/install.tar" "$root" >"$logs/publish.log" 2>&1 || got=$?
   if [ "$got" = "$want" ]; then
     echo "ok: $name (exit $got)"
   else
     echo "FAIL: $name: exit $got, want $want"
-    sed 's/^/  /' "$work/publish.log"
+    sed 's/^/  /' "$logs/publish.log"
     failures=$((failures + 1))
   fi
 }
@@ -43,7 +49,7 @@ expect() {
 # A publication that fails partway, here at a member whose workspace directory the checkout lacks,
 # leaves no staging directory beside the checkout.
 cases=$((cases + 1))
-if bash "$tool" publish "$deps/install.tar" "$root" >"$work/publish.log" 2>&1; then
+if bash "$tool" publish "$deps/install.tar" "$root" >"$logs/publish.log" 2>&1; then
   echo "FAIL: a checkout without packages/a was published"
   failures=$((failures + 1))
 elif compgen -G "$work/.bun-checkout.*" >/dev/null; then
@@ -67,6 +73,83 @@ printf 'export default {};\n' >"$root/packages/a/node_modules/.vite-temp/vite.co
 expect 2 "a bundled config held in a member's .vite-temp is refused"
 rm -rf -- "$root/packages/a/node_modules/.vite-temp"
 expect 0 "the install restored is verified"
+
+# The checkout and the directory beside it unwritable, as linux-sandbox mounts them for a test,
+# with every plain file beside the checkout unwritable too: a lock file an earlier run left there
+# would otherwise stay writable, and a publisher that writes its lock would pass. The members' own
+# modes stay as they are, since the check archives them and a mode is part of what it compares.
+# Two probes judge the mount: a new file in the directory beside the checkout, and a file that was
+# there before. A user whom chmod does not stop (root) writes either, and then the cases that
+# follow cannot be judged and fail.
+: >"$work/.existing-probe"
+beside() { find "$work" -maxdepth 1 -type f -exec chmod "$1" {} +; }
+read_only() { beside a-w; chmod a-w -- "$work" "$root"; }
+writable() { chmod u+w -- "$work" "$root"; beside u+w; }
+read_only
+if (: >"$work/.write-probe") 2>/dev/null || (: >"$work/.existing-probe") 2>/dev/null; then
+  writable
+  rm -f -- "$work/.write-probe" "$work/.existing-probe"
+  cases=$((cases + 1))
+  failures=$((failures + 1))
+  echo "FAIL: this user still writes a new or an existing file beside the checkout after chmod a-w, so the read-only cases cannot be judged"
+else
+  expect 0 "a published install is verified in a checkout this process may not write"
+  writable
+  rm -rf -- "$root/node_modules"
+  read_only
+  expect 2 "a member missing from a checkout this process may not write is refused"
+  cases=$((cases + 1))
+  if grep -qF 'bazel run //bazel/tools:publish_bun_checkout' "$logs/publish.log"; then
+    echo "ok: the refusal names the command that publishes the install"
+  else
+    echo "FAIL: the refusal does not name bazel run //bazel/tools:publish_bun_checkout"
+    sed 's/^/  /' "$logs/publish.log"
+    failures=$((failures + 1))
+  fi
+  writable
+  expect 0 "the missing member is published once the checkout is writable"
+fi
+
+# Two publishers of one checkout at once, into a checkout without its members: one publishes, and
+# the other, waiting on the lock, verifies what the first published. The tar first on their PATH
+# records the start and the end of each run and sleeps a second before it, so two publishers that
+# shared no lock would both find the members missing and extract at once, recording
+# "start start end end"; with the lock the record alternates.
+mkdir -p "$logs/bin"
+real_tar=$(command -v tar)
+cat >"$logs/bin/tar" <<EOF
+#!/usr/bin/env bash
+echo "start \$\$" >>"$logs/tar-runs"
+sleep 1
+status=0
+"$real_tar" "\$@" || status=\$?
+echo "end \$\$" >>"$logs/tar-runs"
+exit \$status
+EOF
+chmod +x "$logs/bin/tar"
+rm -rf -- "$root/node_modules" "$root/packages/a/node_modules"
+: >"$logs/tar-runs"
+PATH="$logs/bin:$PATH" bash "$tool" publish "$deps/install.tar" "$root" >"$logs/one.log" 2>&1 &
+one=$!
+PATH="$logs/bin:$PATH" bash "$tool" publish "$deps/install.tar" "$root" >"$logs/two.log" 2>&1 &
+two=$!
+one_status=0
+wait "$one" || one_status=$?
+two_status=0
+wait "$two" || two_status=$?
+order=$(cut -d' ' -f1 "$logs/tar-runs" | paste -sd' ' -)
+published=$(cat "$logs/one.log" "$logs/two.log" | grep -c 'published 2 of 2 member' || true)
+verified=$(cat "$logs/one.log" "$logs/two.log" | grep -c 'verified the existing install' || true)
+cases=$((cases + 1))
+if [ "$one_status" = 0 ] && [ "$two_status" = 0 ] && [ "$order" = "start end start end" ] &&
+  [ "$published" = 1 ] && [ "$verified" = 1 ]; then
+  echo "ok: two publishers at once take turns: one publishes, the other verifies (tar runs: $order)"
+else
+  echo "FAIL: two publishers at once: exits $one_status and $two_status, tar runs '$order', $published published and $verified verified, want 0 and 0, 'start end start end', 1 and 1"
+  sed 's/^/  one: /' "$logs/one.log"
+  sed 's/^/  two: /' "$logs/two.log"
+  failures=$((failures + 1))
+fi
 
 if [ "$cases" -eq 0 ]; then
   echo "UNKNOWN: no case ran"

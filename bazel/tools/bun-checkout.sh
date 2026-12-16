@@ -16,7 +16,9 @@
 #     moves into place only the members that are missing (it never replaces one), and, where any
 #     member was already there, re-archives every member in the canonical form and refuses a
 #     digest other than install.sha256. It exits 2 on a refusal and leaves every member that
-#     existed before it ran untouched; members it filled before such a refusal stay in place.
+#     existed before it ran untouched; members it filled before such a refusal stay in place. The
+#     lock writes nothing, so a test in linux-sandbox, which mounts the checkout read-only, verifies
+#     an install published before it; a member missing there is refused, naming the command above.
 set -euo pipefail
 
 # GNU tar records a directory's setgid bit, which a directory inherits from the volume it sits on:
@@ -106,11 +108,12 @@ publish() {
   local members=()
   mapfile -t members < "$deps/members.txt"
 
-  # Serialize publication and verification per checkout. The lock and the staging directory sit
-  # beside the checkout, so no walk of its sources reads them.
-  local lock
-  lock=$(printf '%s' "$root" | sha256sum)
-  exec 9>"$root/../.bun-checkout-${lock%% *}.lock"
+  # Serialize publication and verification per checkout: an exclusive flock(2) on the checkout's
+  # own directory, opened for reading. flock needs no write access, so a publisher in linux-sandbox,
+  # which mounts the checkout read-only, takes it too, and every publisher of the checkout, inside
+  # a sandbox or outside it, locks the same directory. The staging directory sits beside the
+  # checkout, so no walk of its sources reads it.
+  exec 9<"$root"
   flock 9
 
   local workspace member expected
@@ -135,6 +138,9 @@ publish() {
     fi
   done
   if [ "${#missing[@]}" -gt 0 ]; then
+    if [ ! -w "$root/.." ]; then
+      refuse "the declared Bun install lacks ${missing[*]} in $root, and this process may not write beside the checkout (a test in linux-sandbox sees it read-only); publish the install first: bazel run //bazel/tools:publish_bun_checkout"
+    fi
     # Not local: the EXIT trap runs after this function's locals are gone.
     staged=$(mktemp -d "$root/../.bun-checkout.XXXXXX")
     trap 'rm -rf -- "$staged"' EXIT

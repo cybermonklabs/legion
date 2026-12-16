@@ -256,12 +256,10 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
         tags = ["manual", "ci-service-inner"],
         **kwargs
     )
-    # The owner runs in the sandbox under block-network, without the sandbox exits, unless it is
-    # tagged no-sandbox: then it keeps that tag alone and runs outside the sandbox. test_tags comes
-    # first, so a target tagged with an exit keeps its external (bazel/go/defs.bzl's
+    # The owner runs in the sandbox under block-network, without the sandbox exits. test_tags
+    # comes first, so a target tagged with one keeps its external (bazel/go/defs.bzl's
     # service_test_tags says why).
-    outside = "no-sandbox" in tags
-    public_tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + (["no-sandbox"] if outside else ["block-network"])
+    public_tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + ["block-network"]
     service_name = name + "_service" if deadline != None else name
     service_test(
         name = service_name,
