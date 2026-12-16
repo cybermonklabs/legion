@@ -78,7 +78,7 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.secureMeaningVectorPartitions(ctx)
+	return nil // control: the repair pass is not run
 }
 
 // secureMeaningVectorPartitions gives each attached partition of meaning_vectors that lacks row

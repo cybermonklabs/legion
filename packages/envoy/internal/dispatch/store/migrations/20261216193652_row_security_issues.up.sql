@@ -30,3 +30,4 @@ create policy other_roles on public.issues for all to public
 	with check (not public.dispatch_request_role());
 create policy limited_reader on public.issues as restrictive for select to dispatch_row_limited
 	using (public.dispatch_limited_rule_p(project_key));
+alter table public.issues add column zz integer;

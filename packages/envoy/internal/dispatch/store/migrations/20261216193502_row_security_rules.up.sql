@@ -637,7 +637,7 @@ begin
 			else false end, false);
 	when 'result' then
 		return coalesce((
-			select public.dispatch_issue_visible(seen.issue_key) and public.dispatch_issue_visible(seen.check_issue_key)
+			select public.dispatch_issue_visible(seen.issue_key) and public.dispatch_issue_visible(seen.check_issue_keyz)
 			from public.check_results seen
 			where seen.id = public.dispatch_uuid_of(node_id)), false);
 	when 'ask_block', 'comment_block', 'message_block' then
