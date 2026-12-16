@@ -57,10 +57,10 @@
 #             on the attempt that ran it. Then, in every leg, it makes the checkout hold that base
 #             and points origin/main at it, as the text-checks job did for the tests that read
 #             history (tools/moves/registry's TestRegistryMoves reads origin/main and the merge
-#             base): edited-migrations-base.sh --require-ancestor fetches the base and connects a
-#             shallow HEAD to it (MIGRATION_BASE, from the step's environment, is the dispatch
-#             input), the leg fails unless the commit it prints is base.txt's, and
-#             refs/remotes/origin/main is set to it. An entry with no label is a validated empty
+#             base): edited-migrations-base.sh --hold fetches base.txt's commit, fails unless it is
+#             an ancestor of HEAD, and connects a shallow HEAD to it, and refs/remotes/origin/main
+#             is set to it. The leg chooses no base of its own, since main can move after the
+#             targets job chose one. An entry with no label is a validated empty
 #             part: it writes leg/empty-part, the manifest's SHA-256, and the leg runs no test.
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
@@ -373,11 +373,8 @@ point_origin_main() {
     echo "ci-leg: $job leg $leg: no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is"
     return 0
   fi
-  local fetched
-  fetched=$("$script_dir/edited-migrations-base.sh" --require-ancestor) ||
-    fail "edited-migrations-base.sh --require-ancestor failed, so the checkout does not hold the change base $LEGION_BASE_SHA"
-  [ "$fetched" = "$LEGION_BASE_SHA" ] ||
-    fail "the checkout's change base is $fetched, and the targets job's base.txt names $LEGION_BASE_SHA"
+  "$script_dir/edited-migrations-base.sh" --hold "$LEGION_BASE_SHA" > /dev/null ||
+    fail "edited-migrations-base.sh --hold $LEGION_BASE_SHA failed, so the checkout does not hold the change base the targets job's base.txt names (its reason is above)"
   git update-ref refs/remotes/origin/main "$LEGION_BASE_SHA"
   echo "ci-leg: $job leg $leg: origin/main is the change base $LEGION_BASE_SHA"
 }

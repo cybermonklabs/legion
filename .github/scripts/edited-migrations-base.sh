@@ -6,8 +6,11 @@
 # to base.txt: .github/scripts/ci-targets/impacted.sh hands it to bazel-diff as the base it compares
 # the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
 # (.github/scripts/with-legion-base.sh;
-# .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg runs it again,
-# with --require-ancestor, in `ci-leg.sh validate`, so its own checkout holds that same base.
+# .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg runs it again with
+# --hold and base.txt's commit, in `ci-leg.sh validate`, so its own checkout holds that same base.
+# A leg chooses no base of its own: main can move between the targets job and a leg, and on a
+# merge group whose group ahead merged in between, main's merge base with HEAD is that group's
+# head, newer than the base the targets job chose and selected with.
 # On a merge group, .github/scripts/merge-group-entries.sh runs it to list the pull requests from
 # the base to the group's head for the two checks that read them: priority-conflicts.sh, which runs
 # that script in a repository it fetched, and find-pr-payload.sh, through which the pr-title job
@@ -74,10 +77,13 @@
 # clone, such as a developer's, it fetches with no depth, since a depth would make the clone
 # shallow and cut the history that every worktree of the clone reads.
 #
-# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
+# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor | --hold <sha>].
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
 # ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
 # until the registry's first-parent range has no shallow boundary.
+# --hold <sha> chooses nothing, whatever the event: it fetches that commit, requires it to be an
+# ancestor of the checked commit, deepens the checked commit as --require-ancestor does, and
+# prints it. ci-leg.sh hands it the base the targets job wrote to base.txt.
 # A test leg of ci.yaml runs edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -86,7 +92,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 case "$#:${1:-}" in
   0:|1:--require-ancestor) ;;
-  *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
+  2:--hold) ;;
+  *) echo "usage: edited-migrations-base.sh [--require-ancestor | --hold <sha>]" >&2; exit 2 ;;
 esac
 if [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
   echo "edited-migrations base: none: this run is outside GitHub Actions and names no event, so it has no base (CI_COMPARISON_KIND=none)" >&2
@@ -123,6 +130,46 @@ no_shallow_commit_in() {
   [ "$all" -eq "$uncut" ]
 }
 
+# ancestor_ready: whether $held, a commit the checkout holds, is an ancestor of $sha with every
+# commit of the first-parent range between them fetched with its parents; 1 while more history
+# could still answer, and 2, naming it, when $sha's whole history is fetched and does not hold it.
+# $held_name says what $held is in that refusal.
+ancestor_ready() {
+  local status
+  if git merge-base --is-ancestor "$held" "$sha"; then
+    # The registry walks base..head along the first parent. An off-line base
+    # needs only the range to the common history, not the whole checkout.
+    no_shallow_commit_in --first-parent "$sha" "^$held"
+    return "$?"
+  else
+    status=$?
+  fi
+  if [ "$status" -ne 1 ]; then
+    echo "::error::git could not check ancestry from $sha to $held (exit $status)" >&2
+    return 2
+  fi
+  # An unrelated shallow ref does not make HEAD's ancestry incomplete.
+  if no_shallow_commit_in "$sha"; then
+    echo "::error::$held_name $held is not an ancestor of $sha" >&2
+    return 2
+  else
+    return "$?"
+  fi
+}
+
+if [ "${1:-}" = --hold ]; then
+  held=$2
+  held_name="the change base"
+  [[ $held =~ ^[0-9a-f]{40}$ ]] || { echo "::error::--hold takes one 40-hex commit id, not \"$held\"" >&2; exit 2; }
+  "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$held" >&2
+  # A pull request's base is the first parent of its merge commit, which a fetch two deep holds;
+  # a merge group's is a few entries below its head.
+  deepen_until ancestor_ready 2 "$sha"
+  echo "edited-migrations base: $held, the base this run's targets job chose, held at $sha" >&2
+  echo "$held"
+  exit 0
+fi
+
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
   base=$(git rev-parse HEAD^1)
@@ -154,29 +201,9 @@ fi
 if [ "$event" = workflow_dispatch ] && [ "$queue_dispatch" = false ] && [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
   if [ "${1:-}" = --require-ancestor ]; then
-    explicit_ancestor_ready() {
-      local status
-      if git merge-base --is-ancestor "$MIGRATION_BASE" "$sha"; then
-        # The registry walks base..head along the first parent. An off-line base
-        # needs only the range to the common history, not the whole checkout.
-        no_shallow_commit_in --first-parent "$sha" "^$MIGRATION_BASE"
-        return "$?"
-      else
-        status=$?
-      fi
-      if [ "$status" -ne 1 ]; then
-        echo "::error::git could not check ancestry from $sha to $MIGRATION_BASE (exit $status)" >&2
-        return 2
-      fi
-      # An unrelated shallow ref does not make HEAD's ancestry incomplete.
-      if no_shallow_commit_in "$sha"; then
-        echo "::error::migration-base $MIGRATION_BASE is not an ancestor of $sha" >&2
-        return 2
-      else
-        return "$?"
-      fi
-    }
-    deepen_until explicit_ancestor_ready 64 "$sha"
+    held=$MIGRATION_BASE
+    held_name=migration-base
+    deepen_until ancestor_ready 64 "$sha"
   fi
   echo "edited-migrations base: $MIGRATION_BASE, the migration-base this workflow_dispatch run on $ref names" >&2
   echo "$MIGRATION_BASE"
