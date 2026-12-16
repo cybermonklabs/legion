@@ -60,7 +60,8 @@ func newReport(stdout io.Writer) *cobra.Command {
 		Short: "Report each linter's new, fixed and unchanged findings between a base and a head",
 		Long: "report runs each linter the change selects on the base and on the head, with the head's tool versions and the base's " +
 			"configuration, and writes report.json, summary.md, check-summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
-			"past its deadline or ran at a version other than its pin, or when a path has no class or one the census table does not " +
+			"past its deadline, ran at a version other than its pin or could not run (the job waited past --busy-limit for its runner, or its start " +
+			"is unknown), or when a path has no class or one the census table does not " +
 			"hold; never for a new finding. The conclusion is failure when it exits 1, neutral for a PARTIAL row (a tool that did " +
 			"not read all of the change), and success otherwise.",
 		Args: usageArgs(cobra.NoArgs),
@@ -94,7 +95,7 @@ func newReport(stdout io.Writer) *cobra.Command {
 	fl.StringVar(&f.out, "out", "", "the directory report.json, summary.md, check-summary.md and conclusion go to (default: a new temporary directory)")
 	fl.StringVar(&f.summary, "summary", "", "a file the summary is appended to, such as $GITHUB_STEP_SUMMARY (default: standard output)")
 	fl.StringVar(&f.tools, "tools", "", "the tools to run, comma-separated (default: all eight)")
-	fl.DurationVar(&f.busyLimit, "busy-limit", 5*time.Minute, "skip the whole-tree tools when this job waited longer than this for its runner")
+	fl.DurationVar(&f.busyLimit, "busy-limit", 5*time.Minute, "run no whole-tree tool, and fail its row, when this job waited longer than this for its runner")
 	fl.DurationVar(&f.deadline, "deadline", 14*time.Minute, "the deadline of the whole report, from its start")
 	fl.DurationVar(&f.jobTimeout, "job-timeout", 0, "the job's timeout-minutes: the report ends where it leaves the steps after it 3m (default: none known)")
 	return cmd
@@ -362,7 +363,7 @@ func jobLimits(ctx context.Context, f reportFlags, getenv func(string) string, c
 		} else {
 			started = job.Started
 			if wait := job.Wait(); wait > f.busyLimit {
-				shed(fmt.Sprintf("lint waited %s for a runner, above the %s limit", shortDuration(wait.Round(time.Second)), shortDuration(f.busyLimit)))
+				shed(fmt.Sprintf("the job waited %s for a runner, above the %s limit", shortDuration(wait.Round(time.Second)), shortDuration(f.busyLimit)))
 			}
 		}
 	}
@@ -404,14 +405,15 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 	return ""
 }
 
-// rows is each tool's row: skipped with its reason, FAILED with ctx's cause when the report's
-// deadline ended before it started, else what Execute read.
+// rows is each tool's row: FAILED "could not run" with its reason for a tool jobLimits skipped, so
+// a tool that never ran fails the report rather than reading as clean; FAILED with ctx's cause
+// when the report's deadline ended before it started; else what Execute read.
 func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped map[string]string, env run.Env, changes []gitx.Change) []run.Row {
 	var out []run.Row
 	for _, t := range all {
 		switch {
 		case skipped[t.Name()] != "":
-			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusSkipped, Reason: skipped[t.Name()]})
+			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: "could not run: " + skipped[t.Name()]})
 		case selected[t.Name()] && ctx.Err() != nil:
 			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()})
 		default:

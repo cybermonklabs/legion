@@ -102,7 +102,9 @@ type Row struct {
 }
 
 // The statuses of a Row. PARTIAL is a tool that ran and read some of the change but not all of
-// it: its counts are what it read, Unread names the rest, and it is not clean.
+// it: its counts are what it read, Unread names the rest, and it is not clean. The report writes
+// no skipped row, since a selected tool its job limits keep from running is FAILED; a stored
+// report that package runs reads can still hold one.
 const (
 	StatusRan           = "ran"
 	StatusPartial       = "PARTIAL"
