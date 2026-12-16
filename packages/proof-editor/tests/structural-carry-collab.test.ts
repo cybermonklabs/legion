@@ -80,6 +80,9 @@ afterEach(() => {
 const RELAY = "relay";
 
 const TABLE = "Peer\n\n| H1 | H2 |\n| --- | --- |\n| **A1** | A2 |\n| B1 | B2 |";
+/** Three body rows, so a second header-row delete promotes the row with the strong cell. */
+const THREE_ROW_TABLE =
+  "Peer\n\n| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| **B1** | B2 |\n| C1 | C2 |";
 const TAB_LIST = "- KFIRST\n- **KTAR**GET\n- KLAST\n";
 const SHIFT_TAB_LIST = "- KFIRST\n  - **KTAR**GET\n- KLAST\n";
 const NESTED_LIST = "- KFIRST\n  - KMID\n  - **KTAR**GET\n- KLAST\n";
@@ -537,6 +540,23 @@ describe("carries text typed into a body row a promotion took", () => {
     eachDelivery({ markdown: TABLE, replace: alicePromotes, type: typesRichRun, unit: "A1" }, [
       "the typing first",
     ]);
+  });
+  // Through a reconnect both promotions reach the page in one frame, and the first promotion's
+  // header character, which the second deleted, arrives collected: a wildcard before the live
+  // character the page's own one is equal to.
+  describe("promoted by the second of two header-row deletes", () => {
+    eachDelivery(
+      {
+        markdown: THREE_ROW_TABLE,
+        replace: (room) => {
+          alicePromotes(room);
+          alicePromotes(room);
+        },
+        type: typesKept,
+        unit: "B1",
+      },
+      ["the typing first"]
+    );
   });
 });
 

@@ -151,11 +151,11 @@ const DIAGONAL = 3;
  * The longest common subsequence of `unit` and `target` by content, a wildcard matching any
  * character, scored in this order: the most matched characters; then the most matched
  * characters of other clients than the page's; then the page's own characters matched with the
- * lowest clocks; then the replacer's characters matched with the lowest clocks. Among equal
- * alignments it matches each character as early in the unit as it can. Answers, for each unit
- * token, the index of the target token it is matched to, or -1. It computes every cell of the
- * table: the planner hands it an element whose `(unit.length + 1) * (target.length + 1)` entries
- * are within `ALIGNMENT_BOUND`.
+ * lowest clocks; then the fewest characters matched to a wildcard; then the replacer's
+ * characters matched with the lowest clocks. Among equal alignments it matches each character as
+ * early in the unit as it can. Answers, for each unit token, the index of the target token it is
+ * matched to, or -1. It computes every cell of the table: the planner hands it an element whose
+ * `(unit.length + 1) * (target.length + 1)` entries are within `ALIGNMENT_BOUND`.
  */
 export function alignTokens(
   unit: readonly UnitToken[],
@@ -251,6 +251,7 @@ function alignBand(
   const counts = new Float64Array(span);
   const others = new Float64Array(span);
   const owns = new Float64Array(span);
+  const wilds = new Float64Array(span);
   const copies = new Float64Array(span);
   // Each row's moves, from its first cell on the diagonals to its last, after the row before's.
   const moves = new Uint8Array(cells);
@@ -265,22 +266,36 @@ function alignBand(
       let count = -1;
       let other = 0;
       let own = 0;
+      let wild = 0;
       let copy = 0;
       if (k + 1 < span) {
         move = UP;
         count = counts[k + 1];
         other = others[k + 1];
         own = owns[k + 1];
+        wild = wilds[k + 1];
         copy = copies[k + 1];
       }
       if (
         k > 0 &&
-        outscores(counts[k - 1], others[k - 1], owns[k - 1], copies[k - 1], count, other, own, copy)
+        outscores(
+          counts[k - 1],
+          others[k - 1],
+          owns[k - 1],
+          wilds[k - 1],
+          copies[k - 1],
+          count,
+          other,
+          own,
+          wild,
+          copy
+        )
       ) {
         move = LEFT;
         count = counts[k - 1];
         other = others[k - 1];
         own = owns[k - 1];
+        wild = wilds[k - 1];
         copy = copies[k - 1];
       }
       const matched = target[j - 1];
@@ -288,18 +303,21 @@ function alignBand(
         const c = counts[k] + 1;
         const o = others[k] + (token.own ? 0 : 1);
         const w = owns[k] + (token.own ? token.clock : 0);
+        const x = wilds[k] + (matched.key === WILDCARD ? 1 : 0);
         const p = copies[k] + (matched.fresh && matched.client === replacer ? matched.clock : 0);
-        if (outscores(c, o, w, p, count, other, own, copy)) {
+        if (outscores(c, o, w, x, p, count, other, own, wild, copy)) {
           move = DIAGONAL;
           count = c;
           other = o;
           own = w;
+          wild = x;
           copy = p;
         }
       }
       counts[k] = count;
       others[k] = other;
       owns[k] = own;
+      wilds[k] = wild;
       copies[k] = copy;
       moves[at] = move;
       at++;
@@ -328,23 +346,29 @@ function alignBand(
 }
 
 /**
- * Whether the score (matched, of other clients, sum of own clocks, sum of the replacer's clocks)
- * beats the second: more matched, then more of other clients, then lower own clocks, then lower
- * clocks of the replacer. The count decides first, strictly: no preference chooses a path with
- * fewer matches, which is what makes `alignTokensBanded` exact.
+ * Whether the score (matched, of other clients, sum of own clocks, matched to a wildcard, sum of
+ * the replacer's clocks) beats the second: more matched, then more of other clients, then lower
+ * own clocks, then fewer matched to a wildcard, then lower clocks of the replacer. The count
+ * decides first, strictly: no preference chooses a path with fewer matches, which is what makes
+ * `alignTokensBanded` exact. A wildcard is a collected character whose content is gone: an equal
+ * character that is still there is the better counterpart, or a run typed after it is placed at
+ * the gone character instead of after the one that stands.
  */
 function outscores(
   count: number,
   others: number,
   own: number,
+  wild: number,
   copy: number,
   bestCount: number,
   bestOthers: number,
   bestOwn: number,
+  bestWild: number,
   bestCopy: number
 ): boolean {
   if (count !== bestCount) return count > bestCount;
   if (others !== bestOthers) return others > bestOthers;
   if (own !== bestOwn) return own < bestOwn;
+  if (wild !== bestWild) return wild < bestWild;
   return copy < bestCopy;
 }

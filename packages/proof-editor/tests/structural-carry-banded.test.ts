@@ -2,8 +2,9 @@
  * The band of the structural carry's alignment (src/structural-carry-alignment.ts): on seeded
  * pseudo-random units and targets whose whole table is within the size bound, `alignTokensBanded`
  * and `alignTokens` give the matches of the whole table as `alignTokens` filled it at 3c9dda41,
- * kept here as the oracle, since the band and `alignTokens` now share one scoring step; and how
- * long an element the band aligns within the cell limit of `ALIGNMENT_BOUND`.
+ * with the fewest wildcard matches ranked before the replacer's clocks, kept here as the oracle,
+ * since the band and `alignTokens` now share one scoring step; and how long an element the band
+ * aligns within the cell limit of `ALIGNMENT_BOUND`.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -141,8 +142,8 @@ const DIAGONAL = 3;
 /**
  * The whole table as `alignTokens` filled it at 3c9dda41, every cell kept: UP, then LEFT where it
  * strictly outscores, then DIAGONAL where the tokens match and it strictly outscores, ranked by
- * the most matches, then the most of other clients, then the lowest own clocks, then the lowest
- * clocks of the replacer; traced back from the corner.
+ * the most matches, then the most of other clients, then the lowest own clocks, then the fewest
+ * matched to a wildcard, then the lowest clocks of the replacer; traced back from the corner.
  */
 function wholeTable(
   unit: readonly UnitToken[],
@@ -154,18 +155,21 @@ function wholeTable(
   const count = new Float64Array(size);
   const others = new Float64Array(size);
   const own = new Float64Array(size);
+  const wild = new Float64Array(size);
   const copy = new Float64Array(size);
   const moves = new Uint8Array(size);
-  const beats = (c: number, o: number, w: number, p: number, cell: number): boolean => {
+  const beats = (c: number, o: number, w: number, x: number, p: number, cell: number): boolean => {
     if (c !== count[cell]) return c > count[cell];
     if (o !== others[cell]) return o > others[cell];
     if (w !== own[cell]) return w < own[cell];
+    if (x !== wild[cell]) return x < wild[cell];
     return p < copy[cell];
   };
-  const take = (cell: number, c: number, o: number, w: number, p: number): void => {
+  const take = (cell: number, c: number, o: number, w: number, x: number, p: number): void => {
     count[cell] = c;
     others[cell] = o;
     own[cell] = w;
+    wild[cell] = x;
     copy[cell] = p;
   };
   for (let i = 1; i <= unit.length; i++) {
@@ -174,10 +178,10 @@ function wholeTable(
       const up = cell - width;
       const left = cell - 1;
       const diagonal = up - 1;
-      take(cell, count[up], others[up], own[up], copy[up]);
+      take(cell, count[up], others[up], own[up], wild[up], copy[up]);
       moves[cell] = UP;
-      if (beats(count[left], others[left], own[left], copy[left], cell)) {
-        take(cell, count[left], others[left], own[left], copy[left]);
+      if (beats(count[left], others[left], own[left], wild[left], copy[left], cell)) {
+        take(cell, count[left], others[left], own[left], wild[left], copy[left]);
         moves[cell] = LEFT;
       }
       const token = unit[i - 1];
@@ -186,10 +190,11 @@ function wholeTable(
         const c = count[diagonal] + 1;
         const o = others[diagonal] + (token.own ? 0 : 1);
         const w = own[diagonal] + (token.own ? token.clock : 0);
+        const x = wild[diagonal] + (matched.key === WILDCARD ? 1 : 0);
         const fresh = matched.fresh && matched.client === replacer;
         const p = copy[diagonal] + (fresh ? matched.clock : 0);
-        if (beats(c, o, w, p, cell)) {
-          take(cell, c, o, w, p);
+        if (beats(c, o, w, x, p, cell)) {
+          take(cell, c, o, w, x, p);
           moves[cell] = DIAGONAL;
         }
       }
