@@ -39,10 +39,13 @@ func setupNATS(t *testing.T) *bus.Client {
 }
 
 // setupHeldNATS is setupNATS with the client held (bustest.Held): its requests, its start and each
-// deadline the bus arms itself for a bucket call on its connection (bus.RequestTimeout's 10 s)
-// wait to the test's give-up, on a clock nothing moves before then, rather than to a fixed wait on
-// the wall clock. A test whose records are large enough for one bucket call to outlast 10 s on a
-// loaded runner opens its store on this client (newKnownTouchRig), as
+// deadline the bus arms itself for a bucket call on its connection, such as a leader read's
+// bus.RequestTimeout (10 s), wait to the test's give-up, on a clock nothing moves before then,
+// rather than to a fixed wait on the wall clock, which a loaded runner can outlast with nothing
+// wrong. It does not reach a write: a known-session store writes through its bucket handle, which
+// waits the store's serve wait (WithKnownSessionServeWait) for a write whose context names no
+// deadline, and openKnownOn gives that wait the give-up too. The touch rig opens its store on this
+// client through openKnownOn (known_touch_test.go), as
 // docs/testing/a-go-test-that-opens-a-nats-client.md asks.
 func setupHeldNATS(t *testing.T) *bus.Client {
 	t.Helper()
