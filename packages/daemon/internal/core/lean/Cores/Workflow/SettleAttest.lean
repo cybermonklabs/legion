@@ -2069,28 +2069,28 @@ theorem twin {T y : Task} (h : DoneOrSame T y) (l : List Effect) :
   · exact ⟨rfl, rfl, rfl, Iff.rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, Iff.rfl, rfl⟩
 
-theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) : LoopQ st (finishAttested st).s.tasks.length (settleAttestations st) := by
+/-- The settle's loop before its first task. -/
+theorem loopQ_zero (st : Stepping) : LoopQ st 0 (finishAttested st) := by
+  have hW := whole_finishAttested st
+  obtain ⟨hRows, -⟩ := finishAttested_rows_view st
+  refine ⟨?_, fun _ _ => rfl, fun k _ _ => RowsOf.of_eq hRows, fun k hk => absurd hk (Nat.not_lt_zero _), rfl,
+    fun k hk => absurd hk (Nat.not_lt_zero _), DoneInv.start st⟩
+  obtain ⟨⟨ha', hm, hid, l, hl⟩, hd⟩ := hW
+  refine ⟨⟨ha', hm, hid, l, hl, fun j => ?_⟩, fun k _ => DoneOrSame.refl _⟩
+  rcases hd j with h | ⟨-, h⟩
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+
+/-- One pass of the settle's loop, at the task at index `n`, keeps `LoopQ`. -/
+theorem loopQ_step (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (_hlin : st.s.lingers = false) {n : Nat} (hn : n < (finishAttested st).s.tasks.length) {x : Stepping}
+    (hQ : LoopQ st n x) :
+    ∀ y, settleBody (finishAttested st).s ((finishAttested st).s.tasks.getD n default) x = ForInStep.yield y →
+      y = settleAt st (n + 1) → LoopQ st (n + 1) y := by
   have hW := whole_finishAttested st
   obtain ⟨hRows, hView⟩ := finishAttested_rows_view st
   have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length := length_of_ids hids
-  have h0 : LoopQ st 0 (finishAttested st) := by
-    refine ⟨?_, fun _ _ => rfl, fun k _ _ => RowsOf.of_eq hRows, fun k hk => absurd hk (Nat.not_lt_zero _), rfl,
-      fun k hk => absurd hk (Nat.not_lt_zero _), DoneInv.start st⟩
-    obtain ⟨⟨ha', hm, hid, l, hl⟩, hd⟩ := hW
-    refine ⟨⟨ha', hm, hid, l, hl, fun j => ?_⟩, fun k _ => DoneOrSame.refl _⟩
-    rcases hd j with h | ⟨-, h⟩
-    · exact Or.inl h
-    · exact Or.inr (Or.inl h)
-  rw [settleAttestations_eq]
-  simp only [ha, hlin, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
-  refine forIn_pos (P := LoopQ st) _ _ _ h0 ?_
-  intro n hn x hQ
-  suffices H : ∀ y, settleBody (finishAttested st).s ((finishAttested st).s.tasks.getD n default) x =
-      ForInStep.yield y → y = settleAt st (n + 1) → LoopQ st (n + 1) y by
-    refine ⟨_, settleBody_yield _ _ _, H _ (settleBody_yield _ _ _) ?_⟩
-    rw [settleAt_succ st hn, ← hQ.2.2.2.2.1]
   intro y hy hyAt
   have hXat : x = settleAt st n := hQ.2.2.2.2.1
   have hxl : n < x.s.tasks.length := by rw [length_of_ids hQ.1.1.2.2.1, ← hlen]; exact hn
@@ -2447,6 +2447,28 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                     · rw [moveOn_held x n _ _ _ hb hwx]
                       exact held_writes x n hwx hb
                   · rw [hb] at hb'; exact Bool.noConfusion hb'
+
+theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hlin : st.s.lingers = false) : LoopQ st (finishAttested st).s.tasks.length (settleAttestations st) := by
+  rw [settleAttestations_eq]
+  simp only [ha, hlin, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  refine forIn_pos (P := LoopQ st) _ _ _ (loopQ_zero st) ?_
+  intro n hn x hQ
+  refine ⟨_, settleBody_yield _ _ _, loopQ_step st hN ha hlin hn hQ _ (settleBody_yield _ _ _) ?_⟩
+  rw [settleAt_succ st hn, ← hQ.2.2.2.2.1]
+
+/-- The settle's loop at each of its tasks: `LoopQ` of the stepping `settleAt` names there. -/
+theorem settleAt_loopQ (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hlin : st.s.lingers = false) : ∀ n, n ≤ (finishAttested st).s.tasks.length → LoopQ st n (settleAt st n)
+  | 0, _ => by
+    show LoopQ st 0 (((finishAttested st).s.tasks.take 0).foldl (fun x t => settleStep (finishAttested st).s t x)
+      (finishAttested st))
+    simp only [List.take_zero, List.foldl_nil]
+    exact loopQ_zero st
+  | n + 1, h => by
+    have hn' : n < (finishAttested st).s.tasks.length := by omega
+    have hQ := settleAt_loopQ st hN ha hlin n (by omega)
+    exact loopQ_step st hN ha hlin hn' hQ _ (by rw [settleAt_succ st hn']; exact settleBody_yield _ _ _) rfl
 
 /-! ## The ancestry read the rounds ask -/
 
