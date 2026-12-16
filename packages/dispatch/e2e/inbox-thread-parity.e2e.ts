@@ -1670,6 +1670,16 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   // frame count cannot judge. Outside it, both builds are held to the rule, the base as its oracle.
   const frame = 1000 / 60;
   if (firstOpenExposure >= DWELL_MS - 2 * frame && firstOpenExposure <= DWELL_MS + 250) {
+    const undecidedPath = info.outputPath("r4-marks.json");
+    await writeFile(
+      undecidedPath,
+      JSON.stringify(
+        { build: PARITY_BUILD, decided: false, firstOpenExposure, marks: [...readMarks] },
+        null,
+        2
+      )
+    );
+    await info.attach("r4-marks.json", { contentType: "application/json", path: undecidedPath });
     throw new Error(
       `cannot decide: the newest message stood three quarters in view for ${Math.round(firstOpenExposure)} ms unbroken at the longest, within the band from ${Math.round(DWELL_MS - 2 * frame)} ms to ${DWELL_MS + 250} ms around the dwell`
     );
