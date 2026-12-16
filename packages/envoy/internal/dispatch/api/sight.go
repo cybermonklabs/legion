@@ -486,7 +486,7 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if resolved && viewer.Restricted {
+		if resolved && !viewerSeesEveryRow(viewer) {
 			writeError(w, r, apicode.RestrictedMember, what+" does not yet hold what it answers to the projects its caller sees, "+
 				"so it answers no restricted member")
 			return
