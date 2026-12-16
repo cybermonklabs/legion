@@ -9,12 +9,14 @@
 # is a fixture origin served over file://, which the script reaches as
 # GITHUB_SERVER_URL/GITHUB_REPOSITORY.git, told to serve the filter and any commit by its sha as
 # GitHub serves them, so the script's partial fetch and git merge-tree's fetch of the file contents
-# it merges both run as they do in CI. The fixture's commits have the real shapes: a pull request's
-# run commit is a merge of its head into main's tip with main first, a merge group is squash
-# commits whose subjects end with (#<number>) on main's tip, each entry's on the one ahead of it,
-# with the origin's main at that tip, and priority pull requests fork from main before later
-# commits of main that conflict with them. The titles hold a percent sign,
-# which an ::error:: line must escape.
+# it merges both run as they do in CI. On a merge group and on a staging run that one fetch brings
+# main's history as well, which merge-group-entries.sh reads the range's base from through
+# edited-migrations-base.sh, a script that fetches nothing. The fixture's commits have the real
+# shapes: a pull request's run commit is a merge of its head into main's tip with main first, a
+# merge group is squash commits whose subjects end with (#<number>) on main's tip, each entry's on
+# the one ahead of it, with the origin's main at that tip, and priority pull requests fork from
+# main before later commits of main that conflict with them. The titles hold a percent sign, which
+# an ::error:: line must escape.
 #
 # Every case writes the event it runs on (run_pr, run_group), and run_check sets the label read's
 # answer back to the standard one after every run, so a case reads no other case's fixture.
@@ -310,6 +312,14 @@ run_staging() {
 gh_calls() { cat "$work/gh-calls" 2> /dev/null || true; }
 read_once='graphql PriorityPulls {"owner":"o","repo":"r","after":null}'
 fetched() { compgen -G "$work/temp/priority-conflicts.*/repo.git" > /dev/null && echo yes || echo no; }
+# fetched_main: the commit refs/remotes/origin/main names in the repository the run fetched, where
+# edited-migrations-base.sh reads main; `none` where the fetch wrote no such ref, and
+# `no repository` where the run fetched nothing.
+fetched_main() {
+  local repo
+  repo=$(compgen -G "$work/temp/priority-conflicts.*/repo.git") || { echo "no repository"; return; }
+  git -C "$repo" rev-parse --verify --quiet refs/remotes/origin/main || echo none
+}
 # clean_line <number> <change>: the regex of the line naming a priority pull request that merges
 # cleanly with the change; the seconds it took vary.
 clean_line() { echo "^#$1: no conflict with $2 ([0-9]* s)\.\$"; }
@@ -337,6 +347,20 @@ check "it names the conflicting pull request and file" \
 BOT_STAGING=true MIGRATION_BASE="$g20" GITHUB_REF=refs/heads/staging \
   run_check workflow_dispatch "$g32"
 check "a later named base excludes the earlier conflict" "$(is "$status" 0)"
+
+# A staging dispatch on a merge group's ref checks from the merge base of its head with main, as
+# the group would, which the base script reads at refs/remotes/origin/main; the script's one fetch
+# brings main for it there.
+echo "case: staging on a merge group's ref checks from main's merge base, which the fetch brings"
+echo '{}' > "$work/event.json"
+BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-32-$g20" \
+  run_check workflow_dispatch "$g32"
+check "the earlier conflicting entry fails" "$(is "$status" 1)"
+check "it names the conflicting pull request and file" \
+  "$(contains "$err" 'priority pull request #11 .* in s.txt, through the commit of #20')"
+check "it read the range from main's merge base with the group's head" \
+  "$(contains "$out" "^edited-migrations base: $main, the merge base of HEAD $g32 with main $main: a merge-group dispatch checks every entry it can land\$")"
+check "the fetch brought main where the base script reads it" "$(is "$(fetched_main)" "$main")"
 
 echo "case: staging without a conflict passes"
 run_staging "$g31"
@@ -370,6 +394,8 @@ check "it merged each" "$(contains "$out" "$(clean_line 11 "pull request #20")")
 check "it counts the twelve it checked" \
   "$(has_line "$out" "pull request #20 lands no conflict on an approved or queued priority pull request: 12 checked.")"
 check "it writes no error" "$(is "$err" "")"
+check "a pull request's base is the first parent of its run commit, so the fetch brought no main" \
+  "$(is "$(fetched_main)" none)"
 
 echo "case: a pull request that edits a priority pull request's file away from its lines passes"
 run_pr "$m_far"
@@ -559,6 +585,18 @@ run_group 20 "$main" "$g20"
 check "it fails" "$(is "$status" 1)"
 check "it names the group's pull request, the priority one, the file and the remedy" \
   "$(has_line "$err" "$(group_line 11 s.txt)")"
+check "the fetch brought main where the base script reads it" "$(is "$(fetched_main)" "$main")"
+
+echo "case: a merge group whose repository has no main to fetch fails, naming what it could not fetch"
+# The range runs from main's commit under the group, which the base script reads at
+# refs/remotes/origin/main and fetches nothing to find, so this check's one fetch brings main.
+git_fixture -C "$origin" update-ref -d refs/heads/main
+run_group 20 "$main" "$g20"
+git_fixture -C "$fixture" push -q "$origin" "$main:refs/heads/main"
+check "it fails" "$(is "$status" 1)"
+check "it names the commit, main's history and the heads" \
+  "$(contains "$err" "^::error::git could not fetch the commit of the merge group of #20, main's history and the heads of the priority pull requests it is checked against from file://")"
+check "it judges nothing" "$(is "$(contains "$out" 'no conflict with')" false)"
 
 # The queue builds #32's group on #20's, so the event names g20 as #32's base_sha. #20 edits s5,
 # which #11 edits too; #32 adds a file. The range from main's tip holds both entries, and the queue

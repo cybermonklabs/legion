@@ -80,15 +80,17 @@
 # has not merged main for weeks, so that fetch is not shallow; git merge-tree fetches the contents
 # of the files it merges as it needs them. Main's whole history read that way was 16 MB and took
 # 1.8 s from a development machine, and the job log prints the seconds the fetch and each pull
-# request's merges took. On a merge group, merge-group-entries.sh then runs
-# edited-migrations-base.sh in that repository, whose fetch of main's tip finds the range's base. A
-# run where no priority pull request but the one its event names is approved or queued fetches
-# nothing.
+# request's merges took. On a merge group or a staging run that fetch brings main's history too,
+# at refs/remotes/origin/main: merge-group-entries.sh then runs edited-migrations-base.sh in that
+# repository, and that script fetches nothing, so main's commit under the change, the range's
+# base, is there for it to read. A pull request's base is the first parent of its run commit, so
+# that route fetches no main. A run where no priority pull request but the one its event names is
+# approved or queued fetches nothing.
 #
 # A read it could not make fails the check rather than pass it, saying what it could not read: a
 # label read GitHub refused at every attempt gh-read.sh's gh_read made, an answer that is not the
-# shape asked for, a fetch of the heads refused at every attempt, a range merge-group-entries.sh
-# could not read (the base script's fetch of main gets one attempt, within the bound
+# shape asked for, a fetch refused at every attempt, a range merge-group-entries.sh could not read
+# (the base script reads the fetched repository, within the bound
 # `.github/scripts/merge-group-entries.sh#base_seconds` sets) or refused, a merge git could not run
 # or whose answer could not be read.
 #
@@ -244,9 +246,9 @@ if [ "${#candidates[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# A bare repository whose refs are the three the merges below name, and on a merge group HEAD,
-# detached at the group's head, and refs/remotes/origin/main, which edited-migrations-base.sh
-# fetches: no automatic gc runs in it between the fetches and the merges, and the commits this
+# A bare repository whose refs are the three the merges below name, and on a merge group or a
+# staging run HEAD, detached at the change's head, and refs/remotes/origin/main, which the fetch
+# below writes: no automatic gc runs in it between the fetch and the merges, and the commits this
 # script writes (the squash of a pull request, a priority pull request merged into the base) carry
 # an identity of its own.
 repo="$work/repo.git"
@@ -260,11 +262,19 @@ heads=("$head")
 for candidate in "${candidates[@]}"; do
   heads+=("${candidate#* }")
 done
+# A merge group's range and a staging run's run from main's commit under the change, which
+# merge-group-entries.sh reads through edited-migrations-base.sh; that script fetches nothing, so
+# the fetch below brings main's history as well, where that script reads it.
+and_main=
+if [ "$event_name" != pull_request ]; then
+  heads+=('+refs/heads/main:refs/remotes/origin/main')
+  and_main=", main's history"
+fi
 started=$SECONDS
 if ! gh_read git -C "$repo" fetch --quiet --no-tags --filter=blob:none origin "${heads[@]}"; then
-  fail "git could not fetch the commit of $change and the heads of the priority pull requests it is checked against from $server/$repository.git, $unread"
+  fail "git could not fetch the commit of $change$and_main and the heads of the priority pull requests it is checked against from $server/$repository.git, $unread"
 fi
-echo "Fetched the commit of $change and ${#candidates[@]} priority head(s), with their history and no file contents, in $((SECONDS - started)) s."
+echo "Fetched the commit of $change$and_main and ${#candidates[@]} priority head(s), with their history and no file contents, in $((SECONDS - started)) s."
 
 own=("$number")
 if [ "$event_name" = pull_request ]; then

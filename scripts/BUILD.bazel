@@ -146,10 +146,11 @@ bun_test(
 # Job test-arm64: the check "Check no comment line the change adds cites a Dispatch issue or a pull
 # request" (`bun scripts/check-comment-citations.ts BASE HEAD` from the root), which the lint job
 # ran on pull requests and merge groups. with-legion-base.sh hands it the change base, the commit
-# LEGION_BASE_SHA names, fetching it where the checkout lacks it; a run with no change base (the
-# no-base fact CI_COMPARISON_KIND=none) adds no comment to read, so the check passes there, saying
-# so. It reads origin's legion/<KEY>-<n> branches and runs its Go helper with the host go, outside
-# the sandbox.
+# LEGION_BASE_SHA names, once it has checked that the checkout holds that commit; git fetches a
+# file of the base that the blobless checkout lacks as the check reads it. A run with no change
+# base (the no-base fact CI_COMPARISON_KIND=none) adds no comment to read, so the check passes
+# there, saying so. It reads origin's legion/<KEY>-<n> branches and runs its Go helper with the
+# host go, outside the sandbox.
 bun_script_test(
     name = "check_comment_citations",
     checkout = True,
@@ -167,7 +168,6 @@ bun_script_test(
         "check-comment-citations.go",
         "check-comment-citations.ts",
         "//:.gitattributes",
-        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:with-legion-base.sh",
         "//:tree",
     ],

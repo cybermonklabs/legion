@@ -18,7 +18,7 @@ The test inventory is a whole-graph check in the `targets` job or a test leg.
 LEGION_BASE_SHA names, that cites a Dispatch issue or a pull request of this repository that the
 change adds (`scripts/check-comment-citations.ts`): a citation that a deleted comment line of the
 same diff held, moved word for word or kept in a rewritten line, is not added. with-legion-base.sh
-fetches that commit one commit deep without blobs where the checkout lacks it; a run with no change
+hands it that commit, which the leg's history step put in the checkout; a run with no change
 base (CI_COMPARISON_KIND=none) reads no added comment and passes. The check reads Go through
 go/scanner, with its helper under `go run` on the host go, and TypeScript and JavaScript through the
 TypeScript parser; shell is outside its scope. `//scripts:gofmt` holds the helper's formatting.
@@ -78,7 +78,8 @@ The text check still runs first, only on a ready pull request or a merge group, 
 Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
 Cancellation still stops the report's wait; non-pull-request runs do no report work.
 
-The job checks out the full pull-request merge tree and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
+The job checks out the full pull-request merge tree, fetches HEAD's and main's history without their files ([the comparison base](ci-job-targets.md#the-comparison-base)), and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
+A failed fetch loses the report alone on a pull request, since the base writer then refuses the shallow checkout; on a merge group it fails the job before the text check reads the group's range.
 It restores the native `go-envoy` cache filled by `ci-caches.yaml`, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool.
 The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.

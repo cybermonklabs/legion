@@ -84,7 +84,6 @@ exports_files(
         "dispatch-browser-visual-suite.sh",
         "dispatch-browser-wait-for-store.sh",
         "edited-migrations-base.sh",
-        "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
