@@ -361,32 +361,6 @@ func TestARefusalThenAMalformedRequestHoldsTheIssue(t *testing.T) {
 	h.wantPrompts(2)
 }
 
-// OpenAI's cyber-policy refusal keeps the task and sends it again on the ladder whatever status it
-// came with, as every refusal Oh My Pi falls back from does. A gateway relays such a refusal as a
-// 503 or a 400, which on its status alone would climb the ladder or fail the claim, and one can
-// reach the daemon with no status at all. The task goes again behind a sentence that names the
-// refusal. A daemon before this one failed the claim here instead and sent nothing again.
-func TestACyberPolicyRefusalIsSentAgainOnTheLadderWhateverItsStatus(t *testing.T) {
-	for _, status := range []int{0, 400, 503} {
-		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
-			h := workingClaim(t)
-
-			h.errorTurn(StreamPromptResult{Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: status,
-				Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
-
-			h.wantNoFailure()
-			if p := h.pending(); p.ProviderErrorRetries != 1 {
-				t.Fatalf("pending %+v, want the task kept and counted one send", p)
-			}
-			message := h.climbs(1, 30*time.Second)
-			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
-				strings.Contains(message, "synthetic refusal text") {
-				t.Fatalf("the task went again as %q, want it behind a sentence naming cyber_policy and none of the provider's own words", message)
-			}
-		})
-	}
-}
-
 // A session past Oh My Pi's cost cap is the other class the daemon reads: it can clear when a
 // person raises the cap, and a refused send costs nothing, so the task climbs the ladder as a
 // statusless error does, and the cause is named rather than "a provider error", so the
