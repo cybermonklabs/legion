@@ -575,14 +575,21 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
 		view.PullRequests = setPullRequestViews(set, reviewer, merge)
-		// The legacy issue-level wait is the first actionable task wait in task ID order.
-		// Task views carry every wait and its own pull request. With no plan, the issue's
-		// review round still uses the newest open member of its review round, else its merge
-		// (roundPullRequest), so a linked draft cannot hide a member's wait.
+		// The wait the issue's review round serves (api.Issue.MergeWait). An issue with plan rows,
+		// whatever their count, serves its merging task's (record.StoredPlan.SoleMerge, the one
+		// task whose work merges), read where that task stands and on that task's own pull request
+		// (taskView), and nil where that task's view holds none or the plan names no one task that
+		// merges. The task is found by its id, never by a pull request's number: the merge the
+		// record ranks for the task need not be the pull request the task's run works on. An issue
+		// with no plan rows serves the wait of the phase it stands in, on the newest open member
+		// of its review round, else its merge (roundPullRequest), so a linked draft cannot hide a
+		// member's wait.
 		if len(tasks) == 0 {
 			waitPR := roundPullRequest(set, merge)
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
+			var merging string
+			var merges, mergingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -596,8 +603,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				if view.MergeWait == nil && view.Tasks[i].MergeWait != nil {
-					view.MergeWait = view.Tasks[i].MergeWait
+				if view.Tasks[i].MergeWait != nil {
+					if !mergingRead {
+						merging, merges = (&record.StoredPlan{Tasks: tasks}).SoleMerge()
+						mergingRead = true
+					}
+					if merges && task.Task == merging {
+						view.MergeWait = view.Tasks[i].MergeWait
+					}
 				}
 			}
 		}

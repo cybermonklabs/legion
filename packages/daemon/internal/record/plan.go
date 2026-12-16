@@ -569,16 +569,17 @@ func (p *StoredPlan) Merges(id string) bool {
 }
 
 // LastMerge is the task of p whose merge an issue-wide read takes as the issue's
-// (plan.MergeState.LastMerge): the read of an issue's merge pull request (MergePullRequest), the
-// task a fact that names no task acts on (the workflow's mergingScope), and the issue's merge
-// wait. Its merge is the one the issue's close waits for once each other task that merges merged.
+// (plan.MergeState.LastMerge): the read of an issue's merge pull request (MergePullRequest) and
+// the task a fact that names no task acts on (the workflow's mergingScope). Its merge is the one
+// the issue's close waits for once each other task that merges merged.
 func (p *StoredPlan) LastMerge() (string, bool) {
 	return p.MergeState().LastMerge()
 }
 
 // SoleMerge is p's one task whose work merges by itself, and none where no task or several do:
 // the task of a report of a claim that ran no step (api's completingTask, the daemon's
-// judgedTask), which a plan of several tasks that merge leaves to no task rather than to a guess.
+// judgedTask) and the task whose merge wait an issue's review round serves (projection's
+// Project), which a plan of several tasks that merge leaves to no task rather than to a guess.
 func (p *StoredPlan) SoleMerge() (string, bool) {
 	if merging := p.MergeState().Merging(); len(merging) == 1 {
 		return merging[0], true
