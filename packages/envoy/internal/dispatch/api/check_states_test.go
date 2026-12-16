@@ -120,27 +120,26 @@ func (g *gitHubTrap) logged() []string {
 }
 
 // settlerServerOptions is what a settler's server is built of beside its database: the
-// listener's CI record it reads, whether it runs no CI reconcile pass, and the log its settles
-// tell what they stored (storedChanges).
+// listener's CI record it reads, and whether it runs no CI reconcile pass.
 type settlerServerOptions struct {
 	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool
-	stored            *storedChanges
 }
 
 // newSettlerServer is a server on database, as a second process on the rig's database is, whose
 // GitHub client is a gitHubTrap of its own, App key and all, and whose deps the settler is built
-// of (newCheckStatesSettler, Background.RunCheckStates). Its settles tell options.stored what they
-// stored.
-func newSettlerServer(t *testing.T, database *store.Store, options settlerServerOptions) (*server, *gitHubTrap) {
+// of (newCheckStatesSettler, Background.RunCheckStates). It answers the log its settles tell what
+// they stored (storedChanges), which it makes itself, so no settle tells a log that is not there.
+func newSettlerServer(t *testing.T, database *store.Store, options settlerServerOptions) (*server, *gitHubTrap, *storedChanges) {
 	t.Helper()
 	trap, base := newGitHubTrap(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
 		ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
 	})
-	served.checkStatesHooks = options.stored.hooks()
-	return served, trap
+	stored := &storedChanges{}
+	served.checkStatesHooks = stored.hooks()
+	return served, trap, stored
 }
 
 // checkStatesRig is a Dispatch on a database of its own, whose server, handler, records every
@@ -188,8 +187,7 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 	// The settler's reader of the record reads each head under every case spelling of its
 	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).
 	ci.reader = ci.settlerReader()
-	stored := &storedChanges{}
-	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry, stored: stored})
+	served, trap, stored := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())

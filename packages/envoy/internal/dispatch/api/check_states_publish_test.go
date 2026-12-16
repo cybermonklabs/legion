@@ -47,26 +47,31 @@ func TestAStateIsStoredForEachCheckAtEachOpenHead(t *testing.T) {
 
 // TestAHeadWithNoRepositoryStoresNothing: a settle whose computed heads include one that names no
 // repository is refused, and the transaction rolls back the set of the head before it, so nothing
-// is stored; the corrected settle then stores that head's set and answers its one change, the set
-// form. Neither settle raises the issue's serial.
+// is stored and the stored hook is told nothing; the corrected settle then stores that head's set
+// and tells its one change, the set form. Neither settle raises the issue's serial.
 func TestAHeadWithNoRepositoryStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	ctx := t.Context()
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
-	if _, _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
+	mark := rig.stored.mark()
+	if _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
 		t.Fatal("a head without a repository was stored, want the settle refused")
+	}
+	if told := rig.stored.after(mark); len(told) != 0 {
+		t.Fatalf("the refused settle told the stored hook %v, want nothing", eventLines(told))
 	}
 	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
 		t.Fatal("the refused settle stored the set of the head before the one with no repository, want it rolled back")
 	}
-	_, changes, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}})
+	changed, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}})
 	if err != nil {
 		t.Fatalf("store the corrected settle: %v", err)
 	}
-	if len(changes) != 1 || changes[0].Check != nil || changes[0].Head != eachHeadH1 {
-		t.Fatalf("the corrected settle answered %+v, want the one set form at H1", changes)
+	told := rig.stored.after(mark)
+	if changed != 1 || len(told) != 1 || told[0].Issue != rig.issue || told[0].Payload.Check != nil || told[0].Payload.Head != eachHeadH1 {
+		t.Fatalf("the corrected settle answered %d changes and told %v, want the one set form at H1", changed, eventLines(told))
 	}
 	if !holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
 		t.Fatal("the corrected settle stored no set at H1")

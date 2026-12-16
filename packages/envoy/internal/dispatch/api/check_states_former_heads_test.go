@@ -100,8 +100,8 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 		uploadDocument(t, r.handler, fmt.Sprintf("/api/v1/issues/%s-%d", marksProject, n), "verification.md", marksVerification)
 	}
 	awaitSettledDocuments(t, r.database)
-	r.stored = &storedChanges{}
-	served, _ := newSettlerServer(t, r.database, settlerServerOptions{stored: r.stored})
+	served, _, stored := newSettlerServer(t, r.database, settlerServerOptions{})
+	r.stored = stored
 	callers, err := r.database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)

@@ -260,7 +260,6 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		return false, fmt.Errorf("read whether %s exists: %w", issue, err)
 	}
 	var changed int
-	var changes []model.CheckStateChangedEventPayload
 	if !exists {
 		// An issue nobody has any more has no state to publish, and its marks settle nothing;
 		// its published rows went with its row (on delete cascade).
@@ -280,11 +279,8 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
-		if changed, changes, err = c.publish(ctx, issue, marks, failures, computed); err != nil {
+		if changed, err = c.publish(ctx, issue, marks, failures, computed); err != nil {
 			return false, err
-		}
-		if c.hooks.stored != nil {
-			c.hooks.stored(issue, changes)
 		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "changes", changed)
@@ -816,11 +812,12 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // check_states, and the set of checks of each head whose set moved, in check_state_sets, in one
 // transaction under the issue's owner lock; deletes the rows of heads it computed no state at (no
 // open pull request is or was at them) and of checks no longer in a head's set; and deletes the
-// marks the round read, by id. It answers how many changes it stored and, where a test's stored
-// hook is set (checkStatesHooks.stored), each of them in the form check.state_changed carries: a
-// check's state, and the set form for a head whose set of checks moved with no check's state to
-// carry it. With no hook it builds none of them: production reads the count alone. A head that
-// names no repository is refused, and the whole transaction rolls back with every mark kept.
+// marks the round read, by id. It answers how many changes it stored. Where a test's stored hook
+// is set (checkStatesHooks.stored), it tells the hook, once the transaction has committed, each of
+// them in the form check.state_changed carries: a check's state, and the set form for a head whose
+// set of checks moved with no check's state to carry it. With no hook it builds none of them:
+// production reads the count alone. A head that names no repository is refused, and the whole
+// transaction rolls back with every mark kept and the hook told nothing.
 //
 // It appends no check.state_changed, in either form, and raises no serial: this release withholds
 // the event (check_states.go's header says why), so every row it writes names no event, event_seq
@@ -832,26 +829,28 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // changes what a settle writes and not what it waits for.
 //
 // Where a read of the CI record failed in a way a later read may mend (computed.retry), the
-// states it read are stored unknown for read_failed, the marks read are deleted all the same, so a
-// test handoff waiting on them is answered, and one new mark is left, due as retryAfter answers,
-// with one more failure than the marks read counted. Where a record no write will mark once it
-// leaves the bucket was read (computed.expiresAt), one mark is left due a second after it goes,
-// unless one is already due by then. Neither of those marks notifies: each is due later, and the
-// loop's next pass reads when (nextDue). Only the settler writes check_states and
-// check_state_sets, under the issue's lease, so the rows it reads here are the newest stored.
-func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, []model.CheckStateChangedEventPayload, error) {
+// states it read are stored unknown for read_failed and the marks read are deleted all the same,
+// as a release whose test handoff waits on them deletes them to answer that handoff (this
+// release never answers 503 CHECK_STATES_UNSETTLED: its test handoff waits on no mark), and one
+// new mark is left, due as retryAfter answers, with one more failure than the marks read counted.
+// Where a record no write will mark once it leaves the bucket was read (computed.expiresAt), one
+// mark is left due a second after it goes, unless one is already due by then. Neither of those
+// marks notifies: each is due later, and the loop's next pass reads when (nextDue). Only the
+// settler writes check_states and check_state_sets, under the issue's lease, so the rows it reads
+// here are the newest stored.
+func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
-		return 0, nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
+		return 0, fmt.Errorf("begin the settle of %s: %w", issue, err)
 	}
 	defer tx.Rollback(ctx)
 	owner := issueOwner(issue)
 	if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 	published, sets, err := publishedCheckStates(ctx, tx, issue)
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 	artifact := computed.artifact
 	observed := c.hooks.stored != nil
@@ -889,11 +888,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				continue
 			}
 			if err := change(&head, &state); err != nil {
-				return 0, nil, err
+				return 0, err
 			}
 			stateMoved = true
 			if err := upsertCheckState(ctx, tx, issue, key, artifact, state); err != nil {
-				return 0, nil, err
+				return 0, err
 			}
 		}
 		set := checkSetKey{head.repo, head.head}
@@ -906,11 +905,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		// from a head no settle has reached yet.
 		if !stateMoved {
 			if err := change(&head, nil); err != nil {
-				return 0, nil, err
+				return 0, err
 			}
 		}
 		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head); err != nil {
-			return 0, nil, err
+			return 0, err
 		}
 	}
 	for key := range published {
@@ -919,7 +918,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if _, err := tx.Exec(ctx, `delete from check_states where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = $4`,
 			issue, key.repo, key.head, key.check); err != nil {
-			return 0, nil, fmt.Errorf("delete the published state of %s at %s of %s: %w", key.check, key.head, issue, err)
+			return 0, fmt.Errorf("delete the published state of %s at %s of %s: %w", key.check, key.head, issue, err)
 		}
 	}
 	for set := range sets {
@@ -928,17 +927,17 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if _, err := tx.Exec(ctx, `delete from check_state_sets where issue_key = $1 and repo = $2 and head_sha = $3`,
 			issue, set.repo, set.head); err != nil {
-			return 0, nil, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
+			return 0, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
-		return 0, nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
+		return 0, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `
 			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), $3)`,
 			issue, c.retryAfter(failures).Seconds(), failures+1); err != nil {
-			return 0, nil, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
+			return 0, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
 		}
 	}
 	if !computed.expiresAt.IsZero() {
@@ -950,13 +949,16 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				select 1 from check_states_owed owed
 				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`,
 			issue, computed.expiresAt); err != nil {
-			return 0, nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
+			return 0, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, fmt.Errorf("commit the settle of %s: %w", issue, err)
+		return 0, fmt.Errorf("commit the settle of %s: %w", issue, err)
 	}
-	return changed, changes, nil
+	if observed {
+		c.hooks.stored(issue, changes)
+	}
+	return changed, nil
 }
 
 // retryAfter is how long the mark a failed read of the CI record leaves waits: retry, doubled for
