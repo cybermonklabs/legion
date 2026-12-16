@@ -216,6 +216,11 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	binary := cmdtest.Build(t, "envoy-listener")
 	urls := cluster.URLs()
 	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas)}
+	// The listeners create their streams and buckets with three copies. A member's record can lose
+	// its statistics after the start's AwaitReady, and the meta leader then refuses such a create,
+	// so the cluster is waited for again right before the first listener starts; the build above
+	// can take long enough for that.
+	cluster.AwaitReady(t)
 	// Each listener lists the members in another order, so the two do not start on one member.
 	holder := startListenerProcess(t, binary, strings.Join([]string{urls[0], urls[1], urls[2]}, ","), "holder-host", env...)
 	holder.waitHealthy(t)

@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,10 +22,13 @@ import (
 // every running member holds every running member's statistics (statisticsHeld).
 //
 // Each row starts a cluster, waits for it to be ready, and takes a non-leader member's statistics
-// out of the records that hold them, as such a registration does (clearStatistics). Without the
-// check, on the meta leader with the routes frozen, so no STATSZ can put them back before the
-// create, the create is refused. With the check, AwaitReady waits for the member's next STATSZ and
-// the create that follows is placed on all three members.
+// out of every member's record of it, as such a registration does (clearStatistics). Without the
+// check, the create is made at once, and its answer is judged only when every member's record of
+// the member still holds no statistics once the create has answered: then the window held for the
+// whole create, and the create is refused. A STATSZ of the member's that reached a member meanwhile
+// leaves that create proving nothing either way, and the row clears again and makes a create of
+// another name. With the check, AwaitReady waits for the member's next STATSZ, and the create that
+// follows is placed on all three members.
 func TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwaitReadyHasSeenThemBack(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -42,18 +46,26 @@ func TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwait
 			conn := Connect(t, cluster.Servers[leader].URL())
 			config := natsgo.StreamConfig{Name: "THREE", Subjects: []string{"window.three"}, Replicas: 3}
 			if !row.check {
-				thaw := cluster.FreezeRoutes(t)
-				defer thaw()
-				clearStatistics(t, cluster.Servers[leader].natsServer(), member)
 				js, err := conn.JetStream(natsgo.MaxWait(createSendWait))
 				if err != nil {
 					t.Fatalf("open JetStream: %v", err)
 				}
-				_, err = js.AddStream(&config)
-				if err == nil || !strings.Contains(err.Error(), "no suitable peers for placement") {
-					t.Fatalf("the create with %s's statistics gone from the meta leader's record answered %v, want the refusal %q", member, err, "no suitable peers for placement")
+				const want = "no suitable peers for placement, peer offline"
+				for attempt := 1; attempt <= windowAttempts; attempt++ {
+					for _, server := range cluster.Servers {
+						clearStatistics(t, server.natsServer(), member)
+					}
+					name := fmt.Sprintf("THREE%d", attempt)
+					_, err := js.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"window." + name}, Replicas: 3})
+					if !statisticsMissingEverywhere(t, cluster, member) {
+						continue
+					}
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("the create made while no member held %s's statistics answered %v, want the refusal %q", member, err, want)
+					}
+					return
 				}
-				return
+				t.Fatalf("a STATSZ of %s's reached a member during each of %d creates, so none was made while no member held its statistics", member, windowAttempts)
 			}
 			for _, server := range cluster.Servers {
 				clearStatistics(t, server.natsServer(), member)
@@ -104,11 +116,30 @@ func clearStatistics(t testing.TB, srv *natsserver.Server, member string) {
 	if !cleared {
 		t.Fatalf("member %s holds no record of member %s", srv.Name(), member)
 	}
-	records, err := peerRecords(srv)
-	if err != nil {
-		t.Fatal(err)
+}
+
+// windowAttempts bounds the creates the row without the check makes before one is made while no
+// member holds the member's statistics: a STATSZ comes every 1 to 10 s, and a create takes
+// milliseconds, so nearly every first create is one.
+const windowAttempts = 20
+
+// statisticsMissingEverywhere reports whether no running member's record of member holds its
+// statistics: a record that held none when it was cleared still holds none, since only a STATSZ
+// of member's puts them back.
+func statisticsMissingEverywhere(t testing.TB, c *Cluster, member string) bool {
+	t.Helper()
+	for _, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		records, err := peerRecords(srv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if records[member].statistics {
+			return false
+		}
 	}
-	if records[member].statistics {
-		t.Fatalf("member %s still holds %s's statistics after they were taken out", srv.Name(), member)
-	}
+	return true
 }

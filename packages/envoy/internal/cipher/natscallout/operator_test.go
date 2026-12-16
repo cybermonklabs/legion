@@ -308,6 +308,10 @@ func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumer
 		replicas := 1
 		if bucket == bus.SessionBucket {
 			replicas = 3
+			// A member's record can lose its statistics after the start's AwaitReady, and the meta
+			// leader then refuses a three-copy create, so the cluster is waited for again right
+			// before it.
+			r.cluster.AwaitReady(t)
 		}
 		kv := testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: replicas})
 		if bucket == sessionConsumers {
