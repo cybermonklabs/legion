@@ -56,16 +56,17 @@ CI by being a Bazel test target, and by nothing else.
 5. Its environment through Bazel: a test that reads history declares
    `env_inherit = ["LEGION_BASE_SHA"]`. The job's server addresses reach only an `external` test,
    or a service owner that names the server in `job_services`, through the `env_inherit` its
-   macro adds (`bazel/go/services.bzl`, `JOB_URLS`); the leg's runtime.bazelrc
-   (`.github/scripts/ci-leg.sh`, its `service` step) gives every test the services' identities.
-6. A row in the test times, which pack the legs by each test's measured time and leave a test
-   measured above 600 s uncached out of pull requests, unless it is tagged
-   `merge-group-excluded`, which no merge group runs; merge groups, the daily run and dispatches
-   still run it. A test with no row still runs, on pull requests too: it is packed at the 90th
-   percentile of the measured tests its job selected (or of the whole table's, or at 60 s), and
-   the `targets` job names it in a notice
-   ([test times](../../../.github/ci-notes/ci-job-targets.md#test-times)). The test times are
-   the summary the newest completed merge group or daily run of `main` kept of the seconds its
+   macro adds (`bazel/go/services.bzl`, `JOB_URLS`). The leg's runtime.bazelrc
+   (`.github/scripts/ci-leg.sh`, its `service` step) keys no job service: a test that reads one
+   must be `external`. A container job's own container (test-browser's image and options) keys
+   every test of that job.
+6. A row in the test times, which pack the legs by each test's measured time and decide nothing
+   else: every route runs a test its change reaches, whatever the times measure, and a test too
+   long for a pull request's ten-minute bar is sharded (`shard_count`) or split, never routed
+   away. A test with no row still runs: it is packed at the 90th percentile of the measured tests
+   its job selected (or of the whole table's, or at 60 s), and the `targets` job names it in a
+   notice ([test times](../../../.github/ci-notes/ci-job-targets.md#test-times)). The test times
+   are the summary the newest completed merge group or daily run of `main` kept of the seconds its
    passed tests ran; the first such run that executes a new test gives it its row. No pull request
    writes timing data.
 
