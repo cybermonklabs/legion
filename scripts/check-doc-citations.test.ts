@@ -139,6 +139,7 @@ test("an anchor carries GitHub's suffix on a repeat and is read whole", () => {
       "[spaced]( ../packages/envoy/infra/README.md#gcpdispatch.)",
       "[ref]: ../packages/envoy/infra/README.md#gcpdispatch.",
       '[titled](../packages/envoy/infra/README.md#inputs-1 "The inputs of the component")',
+      "[parens](<../packages/envoy/infra/README.md#gcpdispatch)nowhere>)",
       "",
     ].join("\n"),
   });
@@ -149,9 +150,10 @@ test("an anchor carries GitHub's suffix on a repeat and is read whole", () => {
     `docs/guide.md:4: cites #gcpdispatch. of ${INFRA}, which holds no such section`,
     `docs/guide.md:5: cites #gcpdispatch. of ${INFRA}, which holds no such section`,
     `docs/guide.md:6: cites #gcpdispatch. of ${INFRA}, which holds no such section`,
+    `docs/guide.md:8: cites #gcpdispatch)nowhere of ${INFRA}, which holds no such section`,
     `packages/envoy/infra/gcp/dispatch.go:4: cites #inputs-2 of ${INFRA}, which holds no such section`,
     `packages/envoy/infra/gcp/dispatch.go:7: cites #gcpdispatch.nowhere of ${INFRA}, which holds no such section`,
-    "doc-citations: 12 citations with a section of 1 documents, 7 stale",
+    "doc-citations: 13 citations with a section of 1 documents, 8 stale",
   ]);
   expect(status).toBe(1);
 });
@@ -367,6 +369,7 @@ test("a possessive path names its section, and every section a path names is rea
       '// cmd/dispatch/README.md, "Tests" and "Builds", says so',
       '// `cmd/dispatch/README.md`\'s "Builds" too',
       '// ([Tests](../cmd/dispatch/README.md#tests), "Gone three")',
+      '// ([Tests](<../cmd/dispatch/README.md#tests> "The tests"), "Gone four")',
       "",
     ].join("\n"),
   });
@@ -375,7 +378,8 @@ test("a possessive path names its section, and every section a path names is rea
     `packages/envoy/x/a.go:3: cites "Gone" of ${DISPATCH_SERVER}, which holds no such section`,
     `packages/envoy/x/a.go:4: cites "Gone two" of ${DISPATCH_SERVER}, which holds no such section`,
     `packages/envoy/x/a.go:7: cites "Gone three" of ${DISPATCH_SERVER}, which holds no such section`,
-    "doc-citations: 8 citations with a section of 1 documents, 3 stale",
+    `packages/envoy/x/a.go:8: cites "Gone four" of ${DISPATCH_SERVER}, which holds no such section`,
+    "doc-citations: 10 citations with a section of 1 documents, 4 stale",
   ]);
   expect(status).toBe(1);
 });
