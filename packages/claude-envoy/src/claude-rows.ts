@@ -322,19 +322,71 @@ export function claudeBashOutput(content: readonly ModContentBlock[]): string | 
  * read `original WxH, displayed at WxH. Multiply coordinates by N.NN to map to original image.`,
  * whole numbers of pixels and `toFixed(2)` of the original width over the displayed one.
  *
- * A note that names the path holds the picture's local path, which the record leaves out, so
- * `PICTURE_PATH_NOTE` is every note with a path, sizes or none. A note of the sizes alone holds
- * nothing private and is Claude Code's word to the model of how to map coordinates, so the view
- * draws it as Claude Code's row: `PICTURE_SIZE_NOTE` is that note's exact text.
+ * A note that names the path holds the picture's local path, which the record leaves out. A note
+ * of the sizes alone holds nothing private and is Claude Code's word to the model of how to map
+ * coordinates, so the view draws it as Claude Code's row; a note that joins the path and the
+ * sizes shows its sizes alone, as that note.
  *
- * Each pattern is anchored at both ends, and each repeated class in it is followed by a character
- * the class cannot hold: `[^\]]+` by `]`, each `\d+` by `x`, `,` or `.`. So a text has one way to
- * match, a repeat gives back no more characters than it took, and each give-back fails on its next
- * character at once: a test reads a block in time that grows with its length and no faster.
+ * `pictureNote` reads a block forward, with `startsWith`, one `indexOf` and `endsWith`, and checks
+ * the sizes digit by digit, so it reads a block in time that grows with its length and no faster.
  */
-const PICTURE_PATH_NOTE = /^\[Image:? source: \/[^\]]+\]$/
-const PICTURE_SIZE_NOTE =
-  /^\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+\.\d{2} to map to original image\.\]$/
+const NOTE_OPEN = "[Image: "
+const BARE_PATH_OPEN = "[Image source: /"
+const PATH_OPEN = "source: /"
+const SIZES_JOIN = ", original "
+const SIZES_OPEN = "original "
+const SIZES_DISPLAYED = ", displayed at "
+const SIZES_MULTIPLY = ". Multiply coordinates by "
+const SIZES_CLOSE = " to map to original image."
+
+/** The digits of `text` from `start`, at least one: the index after them, or -1. */
+function digitsEnd(text: string, start: number): number {
+  let at = start
+  while (at < text.length && text.charCodeAt(at) >= 48 && text.charCodeAt(at) <= 57) at++
+  return at > start ? at : -1
+}
+
+/** `WxH` from `start` in `text`: the index after it, or -1. */
+function dimensionsEnd(text: string, start: number): number {
+  const width = digitsEnd(text, start)
+  if (width === -1 || text[width] !== "x") return -1
+  return digitsEnd(text, width + 1)
+}
+
+/** Whether `text` is exactly the sizes of a note:
+ *  `original WxH, displayed at WxH. Multiply coordinates by N.NN to map to original image.` */
+function isSizes(text: string): boolean {
+  if (!text.startsWith(SIZES_OPEN)) return false
+  const original = dimensionsEnd(text, SIZES_OPEN.length)
+  if (original === -1 || !text.startsWith(SIZES_DISPLAYED, original)) return false
+  const displayed = dimensionsEnd(text, original + SIZES_DISPLAYED.length)
+  if (displayed === -1 || !text.startsWith(SIZES_MULTIPLY, displayed)) return false
+  const whole = digitsEnd(text, displayed + SIZES_MULTIPLY.length)
+  if (whole === -1 || text[whole] !== ".") return false
+  const fraction = digitsEnd(text, whole + 1)
+  return (
+    fraction === whole + 3 &&
+    text.length === fraction + SIZES_CLOSE.length &&
+    text.endsWith(SIZES_CLOSE)
+  )
+}
+
+/** One block's note: `path` for a note that names only the path, the sizes note to show for a
+ *  note of the sizes (alone or joined with the path), or undefined for any other text. */
+function pictureNote(note: string): { readonly sizes: string } | "path" | undefined {
+  if (!note.endsWith("]") || note.indexOf("]") !== note.length - 1) return undefined
+  if (note.startsWith(BARE_PATH_OPEN))
+    return note.length > BARE_PATH_OPEN.length + 1 ? "path" : undefined
+  if (!note.startsWith(NOTE_OPEN)) return undefined
+  const inner = note.slice(NOTE_OPEN.length, -1)
+  if (isSizes(inner)) return { sizes: note }
+  if (!inner.startsWith(PATH_OPEN) || inner.length === PATH_OPEN.length) return undefined
+  const join = inner.lastIndexOf(SIZES_JOIN)
+  if (join > PATH_OPEN.length && isSizes(inner.slice(join + 2))) {
+    return { sizes: `${NOTE_OPEN}${inner.slice(join + 2)}]` }
+  }
+  return "path"
+}
 
 /**
  * What a row of Claude Code's picture notes shows: the notes of sizes alone, one per line, after
@@ -355,9 +407,9 @@ export function claudePictureNotes(content: readonly ModContentBlock[]): string 
   for (const block of content) {
     const text = block.type === "text" ? block["text"] : undefined
     if (typeof text !== "string") return undefined
-    const note = text.trim()
-    if (PICTURE_SIZE_NOTE.test(note)) sizes.push(note)
-    else if (!PICTURE_PATH_NOTE.test(note)) return undefined
+    const note = pictureNote(text.trim())
+    if (note === undefined) return undefined
+    if (note !== "path") sizes.push(note.sizes)
   }
   return sizes.join("\n")
 }

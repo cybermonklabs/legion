@@ -1889,7 +1889,12 @@ const SIZE_NOTE =
 test.each([
   ["a note of where it put a picture's bytes", [PATH_NOTE], undefined],
   ["a note of where it put a picture's bytes without its sizes", [BARE_PATH_NOTE], undefined],
-  ["notes of where it put two pictures' bytes", [BARE_PATH_NOTE, SIZED_PATH_NOTE], undefined],
+  ["notes of where it put two pictures' bytes", [BARE_PATH_NOTE, PATH_NOTE], undefined],
+  [
+    "a note of where it put a picture's bytes joined with its sizes, whose sizes alone show",
+    [SIZED_PATH_NOTE],
+    SIZE_NOTE,
+  ],
   ["a note of a picture's sizes alone", [SIZE_NOTE], SIZE_NOTE],
   [
     "notes of two pictures, one of where it put the bytes and one of sizes alone",

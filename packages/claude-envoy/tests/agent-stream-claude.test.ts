@@ -1863,7 +1863,7 @@ function pictureRows(
 test.each([
   ["a note of where it put a picture's bytes", [PATH_NOTE]],
   ["a note of where it put a picture's bytes without its sizes", [BARE_PATH_NOTE]],
-  ["notes of where it put two pictures' bytes", [BARE_PATH_NOTE, SIZED_PATH_NOTE]],
+  ["notes of where it put two pictures' bytes", [BARE_PATH_NOTE, PATH_NOTE]],
 ] as const)("Claude Code's row of %s records nothing", (_label, notes) => {
   const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
   live.feed(...pictureRows(notes, "note", { kind: "engine" }))
@@ -1895,6 +1895,20 @@ test.each([
     [BARE_PATH_NOTE, SIZE_NOTE],
     "prompt",
     { kind: "user" },
+    SIZE_NOTE,
+  ],
+  [
+    "a note of where it put a picture's bytes joined with its sizes, whose sizes alone show",
+    [SIZED_PATH_NOTE],
+    "note",
+    { kind: "engine" },
+    SIZE_NOTE,
+  ],
+  [
+    "notes of two pictures, one of where it put the bytes and one of where it put them joined with their sizes",
+    [BARE_PATH_NOTE, SIZED_PATH_NOTE],
+    "note",
+    { kind: "engine" },
     SIZE_NOTE,
   ],
 ] as const)(
