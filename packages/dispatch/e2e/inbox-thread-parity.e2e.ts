@@ -1224,6 +1224,14 @@ interface ReadingPlace {
    *  top, by its place in the thread (0 the root, n its nth reply, -1 another), and where it
    *  stands, which is below the column's foot where the column shows none of the thread. */
   readonly first: { readonly turn: number; readonly top: number } | null;
+  /** In that same frame, the column's height, and the boxes of the turn `chosen` names and of the
+   *  comment's mark `mark` names (the union of its drawn spans), each by its top and bottom below
+   *  the column's top; null where it is not drawn. */
+  readonly placed: {
+    readonly column: number;
+    readonly chosen: Edges | null;
+    readonly mark: Edges | null;
+  } | null;
   /** At each frame after that one, how far the turn at the column's top in the frame before has
    *  moved; a frame that shows the thread unplaced, or that turn gone, moves it infinitely far. */
   readonly moves: readonly number[];
@@ -1231,16 +1239,32 @@ interface ReadingPlace {
   readonly calls: readonly ScrollCall[];
 }
 
+/** A box by its top and bottom below the column's top. */
+interface Edges {
+  readonly top: number;
+  readonly bottom: number;
+}
+
 /** Samples a reopen's reading place (`ReadingPlace`) from now until the read it answers, at every
- *  frame: `host` is the thread placed in its document, `row` its row, and `turns` its turns' ids,
- *  the root first. Its first placed frame's turn is the reference `recordScrollCalls` measures
- *  calls by. */
+ *  frame: `host` is the thread placed in its document, `row` its row, `turns` its turns' ids, the
+ *  root first, `chosen` the turn the first placed frame is judged by and `mark` the comment's
+ *  mark. Its first placed frame's turn is the reference `recordScrollCalls` measures calls by. */
 async function sampleReadingPlace(
   page: Page,
-  watched: { host: string; row: string; turns: readonly string[] }
+  watched: {
+    host: string;
+    row: string;
+    turns: readonly string[];
+    chosen: string;
+    mark: string;
+  }
 ): Promise<() => Promise<ReadingPlace>> {
-  await page.evaluate(({ host, row, turns }) => {
-    const sampled: { first: ReadingPlace["first"]; moves: number[] } = { first: null, moves: [] };
+  await page.evaluate(({ chosen, host, mark, row, turns }) => {
+    const sampled: {
+      first: ReadingPlace["first"];
+      moves: number[];
+      placed: ReadingPlace["placed"];
+    } = { first: null, moves: [], placed: null };
     let away = false;
     let stopped = false;
     let anchor: { turn: string; top: number } | null = null;
@@ -1283,6 +1307,24 @@ async function sampleReadingPlace(
           sampled.first = {
             top: Math.round(anchor.top * 10) / 10,
             turn: turns.indexOf(anchor.turn),
+          };
+          const edges = (rects: DOMRect[]) =>
+            rects.length === 0
+              ? null
+              : {
+                  bottom: Math.max(...rects.map((box) => box.bottom)) - column.top,
+                  top: Math.min(...rects.map((box) => box.top)) - column.top,
+                };
+          const drawn = (element: Element | null) => {
+            const box = element?.getBoundingClientRect();
+            return box === undefined || box.width <= 0 || box.height <= 0 ? [] : [box];
+          };
+          sampled.placed = {
+            chosen: edges(drawn(placed.querySelector(`[data-inbox-thread-turn="${chosen}"]`))),
+            column: column.height,
+            mark: edges(
+              [...document.querySelectorAll(`[data-id="${CSS.escape(mark)}"]`)].flatMap(drawn)
+            ),
           };
           Reflect.set(window, "__readingReference", { host, turn: anchor.turn });
         }
@@ -1416,6 +1458,8 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   ).find((row) => row.thread_id === root.id)?.reply.created_at;
   if (newestShownAt === undefined) throw new Error("thread A's Inbox row carries no reply");
   const artifact = root.anchor?.artifact_id;
+  const markId = root.anchor?.mark_id;
+  if (markId === undefined || markId === null) throw new Error("thread A's comment draws no mark");
   expect(artifact, "thread A anchors to a block of the spec").toBeTruthy();
   const rowA = replyRowId(root.id);
   const rowB = replyRowId(other.id);
@@ -1828,11 +1872,13 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   await page.unroute(comments);
 
   // The sampled reopen: the reader writes a draft and leaves a caret and a selection in it. A
-  // reopen is a new open, so its first placed frame shows at the column's top the turn the base's
-  // unread-selection and reading-order rules pick for the read state the reader left: the first
-  // reply written after the reader's read mark, else the thread's first turn. From that frame
-  // until the open settles the content-relative reading position moves by no more than a pixel
-  // in any frame, and no scroll call moves it away.
+  // reopen is a new open, so its first placed frame shows the turn the base's unread-selection and
+  // reading-order rules pick for the read state the reader left (the first reply written after
+  // the reader's read mark, else the thread's first turn) with its start inside the column, and
+  // the comment's mark in view wherever the mark and that start fit in one column; where they do
+  // not, the turn keeps its place at the column's top. From that frame until the open settles
+  // the content-relative reading position moves by no more than a pixel in any frame, and no
+  // scroll call moves it away.
   await showReplyBox(page);
   await field.fill(REOPEN_DRAFT);
   await field.evaluate((box) => {
@@ -1847,7 +1893,9 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   const readThrough = Math.max(4, ...markedSoFar);
   const firstUnread = readThrough < replies.length ? readThrough + 1 : 0;
   const readingPlace = await sampleReadingPlace(page, {
+    chosen: firstUnread === 0 ? root.id : replies[firstUnread - 1].id,
     host: placedHost,
+    mark: markId,
     row: `[data-inbox-row="${rowA}"]`,
     turns: [root.id, ...replies.map((reply) => reply.id)],
   });
@@ -1900,10 +1948,23 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     markedSoFar.filter((reply) => reply < 0),
     "cannot decide: a read mark the page sent names no reply of thread A"
   ).toEqual([]);
+  const chosen = place.placed?.chosen ?? null;
+  const mark = place.placed?.mark ?? null;
+  const height = place.placed?.column ?? Number.NaN;
+  if (chosen === null || mark === null) {
+    throw new Error(
+      `cannot decide: A's first placed frame draws ${chosen === null ? `no turn ${firstUnread}` : "no comment mark"}`
+    );
+  }
+  const bothFit = Math.max(mark.bottom, chosen.top) - Math.min(mark.top, chosen.top) <= height;
+  const markInView = mark.top >= -1 && mark.bottom <= height + 1;
   expect(
-    first.turn,
-    `the turn at the column's top in A's first placed frame after the reopen (0 the root, n the nth reply), by the base's unread-selection rule for a thread read through reply ${readThrough}: its first unread reply, else its first turn`
-  ).toBe(firstUnread);
+    {
+      mark: bothFit ? markInView : markInView || Math.abs(chosen.top) <= 1,
+      start: chosen.top >= -1 && chosen.top < height,
+    },
+    `A's first placed frame after the reopen: turn ${firstUnread} (the base's unread-selection rule for a thread read through reply ${readThrough}: its first unread reply, else its first turn) with its start inside the column, and the comment's mark in view where the two fit in one column (${bothFit ? "they do" : "they do not"}), else that turn at the column's top or the mark in view; the turn at ${JSON.stringify(chosen)}, the mark at ${JSON.stringify(mark)}, the column ${height} px tall`
+  ).toEqual({ mark: true, start: true });
   expect(
     place.moves.filter((move) => move > 1),
     "frames in which the content-relative reading position moved by more than a pixel"
