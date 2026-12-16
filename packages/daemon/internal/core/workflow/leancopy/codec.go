@@ -694,7 +694,6 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	PutWorkPoint(w, e.Point)
 	PutPullRequestEvent(w, e.PullRequest)
 	w.Int64(e.AgentGeneration)
-	w.String(string(e.AgentWithdrawal))
 	PutOwe(w, e.AgentStart)
 	w.String(e.Starting.Task)
 	w.Int64(e.Starting.Place)
@@ -703,7 +702,7 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 func GetEvent(r *leancodec.Reader) workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
-		AgentGeneration: r.Int64(), AgentWithdrawal: core.Withdrawal(r.String()), AgentStart: GetOwe(r),
+		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
 		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64()}}
 }
 
@@ -712,10 +711,9 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 		At: core.Time(leancodec.MarkInt64(at+2, int64(e.At))), Report: MarkReport(at+3, e.Report),
 		Effect: core.EffectID(leancodec.MarkInt64(at+4, int64(e.Effect))), Point: MarkWorkPoint(at+5, e.Point),
 		PullRequest: MarkPullRequestEvent(at+6, e.PullRequest), AgentGeneration: leancodec.MarkInt64(at+7, e.AgentGeneration),
-		AgentWithdrawal: core.Withdrawal(leancodec.MarkString(at+8, string(e.AgentWithdrawal))),
-		AgentStart:      MarkOwe(at+9, e.AgentStart),
-		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+11, e.Starting.Task),
-			Place: leancodec.MarkInt64(at+12, e.Starting.Place)}}
+		AgentStart: MarkOwe(at+8, e.AgentStart),
+		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+10, e.Starting.Task),
+			Place: leancodec.MarkInt64(at+11, e.Starting.Place)}}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {

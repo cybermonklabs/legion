@@ -405,7 +405,6 @@ def EventDelivered : EventKind := "delivered"
 def EventWorkPoint : EventKind := "work_point"
 def EventRestart : EventKind := "restart"
 def EventAgentAvailable : EventKind := "agent_available"
-def EventAgentWaitsWithdrawn : EventKind := "agent_waits_withdrawn"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
@@ -484,7 +483,6 @@ structure Event where
   point : WorkPoint
   pullRequest : PullRequestEvent
   agentGeneration : Int64 := 0
-  agentWithdrawal : Core.Withdrawal := ""
   agentStart : Owe := default
   starting : StartPlace := default
   deriving DecidableEq, Repr, Inhabited
@@ -519,10 +517,6 @@ def NewPullRequest (at_ : Core.Time) (p : PullRequestEvent) : Event :=
 def NewAgentAvailable (at_ : Core.Time) (generation : Int64) : Event :=
   { kind := EventAgentAvailable, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, agentGeneration := generation }
-
-def NewAgentWaitsWithdrawn (at_ : Core.Time) (generation : Int64) (by_ : Core.Withdrawal) : Event :=
-  { kind := EventAgentWaitsWithdrawn, «at» := at_, report := default, effect := 0, point := default,
-    pullRequest := default, agentGeneration := generation, agentWithdrawal := by_ }
 
 /-- `workflow.NewSettle`. -/
 def NewSettle (at_ : Core.Time) : Event :=

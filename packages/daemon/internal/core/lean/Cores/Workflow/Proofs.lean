@@ -8636,13 +8636,12 @@ theorem step_start_point {s : State} {e : Event} (hk : e.kind = EventWorkPoint) 
   have h2 : (e.kind == EventDelivered) = false := by rw [hk]; decide
   have h3 : (e.kind == EventPullRequest) = false := by rw [hk]; decide
   have h4 : (e.kind == EventAgentAvailable) = false := by rw [hk]; decide
-  have h5 : (e.kind == EventAgentWaitsWithdrawn) = false := by rw [hk]; decide
   have h6 : (e.kind == EventAwaitAgent) = false := by rw [hk]; decide
   have h7 : (e.kind == EventSettle) = false := by rw [hk]; decide
   have h8 : (e.kind == EventSettleStart) = false := by rw [hk]; decide
   have h9 : (e.kind == EventWorkPoint && e.point.kind == "start") = true := by rw [hk, hp]; decide
   unfold step
-  simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
+  simp only [h1, h2, h3, h4, h6, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
 
 theorem step_agent_available {s : State} {e : Event} (hk : e.kind = EventAgentAvailable) :
     step s e = agentAvailable s e.«at» e.agentGeneration none := by
