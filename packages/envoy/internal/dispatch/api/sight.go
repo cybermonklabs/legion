@@ -138,9 +138,21 @@ func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
 // key reads it (access.ProjectClause), since the key names that project. Any other key no issue
 // holds, the empty key of a project's own observation among them, is hidden from no viewer.
 func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
-	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
-		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
-		else exists (select 1 from projects named
+	return issueKeyHiddenSQLIn("", keyExpr, viewerParam)
+}
+
+// issueKeyHiddenSQLIn is issueKeyHiddenSQL over the issues and projects tables of schema ("" for
+// the search path's own, else a qualifier such as "public."), for a statement that runs at a cut
+// but must read the current tables. With a schema the issue's project is read from schema's issues
+// under access.ProjectClause, since access.IssueProjectClause names issues unqualified.
+func issueKeyHiddenSQLIn(schema, keyExpr, viewerParam string) string {
+	issueHidden := access.IssueProjectClause(keyExpr, viewerParam)
+	if schema != "" {
+		issueHidden = access.ProjectClause(`(select held_project.project_key from `+schema+`issues held_project where held_project.key = `+keyExpr+`)`, viewerParam)
+	}
+	return `(case when exists (select 1 from ` + schema + `issues held_issue where held_issue.key = ` + keyExpr + `)
+		then not ` + issueHidden + `
+		else exists (select 1 from ` + schema + `projects named
 			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
 }
 
