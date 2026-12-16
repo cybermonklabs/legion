@@ -62,7 +62,14 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
 	for _, name := range h.jobNames {
 		status, conclusion := "completed", "success"
-		step := "Complete job"
+		// Each job lists one step of its own work, which a failure of the job is: ci-ok's verdict
+		// step, a test leg's configuration groups, else a step no recovery reads as setup. A runner
+		// step such as Complete job would read as setup (mergebot.StagingSetupStep), and the bot
+		// would run the staging again instead of judging the failure.
+		step := "Judge every job of this run"
+		if name != mergebot.CIOKCheck {
+			step = "Run the job's own work"
+		}
 		if strings.HasPrefix(name, "test-") {
 			step = mergebot.FailedTargetsStep
 		}
