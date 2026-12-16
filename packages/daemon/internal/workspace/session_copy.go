@@ -229,6 +229,23 @@ func HoldSession(ctx context.Context, issueWorkspace string, agent claim.Agent, 
 	return func() { _ = file.Close() }, nil
 }
 
+// SessionCopiesRemovalBound is how long role-init's removal of an ended session's clean copies
+// (RemoveSessionCopies) may run. It is sized from what one copy's removal takes, a snapshot, a read
+// of what it holds and Remove's three jj commands, five in all, and the delete of its tree:
+// measured under gVisor at 3 CPUs on a clone of cybermonklabs/legion with its whole history and
+// 10,095 branches, one copy of 33,923 files took 2.26 to 2.27 s, the delete alone 0.38 s; whole jj
+// commands in such a clone in a contended issue pod take 2.2 to 4.9 s (docs/deployment.md), so one
+// copy can take 25 s there. Twice that for a session's usual two copies, the issue's branch and its
+// task's, and twice again for margin, is 100 s, rounded up to two minutes. A removal this bound
+// ends leaves the copies it did not reach, which the agent's next removal or the issue's takes.
+const SessionCopiesRemovalBound = 2 * time.Minute
+
+// SessionCopiesRemovalAllowance is how long the daemon's stop of a generation waits past its grace
+// for that removal (internal/launcher's endGeneration, and the daemon's wait for the stop's
+// answer): the bound, plus 10 s for the jj command the bound ends to take procgroup's SIGTERM and
+// SIGKILL and for role-init to exit after it.
+const SessionCopiesRemovalAllowance = SessionCopiesRemovalBound + 10*time.Second
+
 // RemoveSessionCopies removes each working copy of agent's session beside the issue's own
 // workspace issueWorkspace (SessionCopies) once the session has ended and the copy holds nothing
 // origin does not hold, so a pod's disk holds a copy only while its session runs or while the copy

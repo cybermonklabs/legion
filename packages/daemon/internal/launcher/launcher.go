@@ -383,7 +383,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 			cfg: cfg, role: role, token: strings.TrimSpace(string(token)), namespaced: true,
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
 			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
-			acknowledged: make(chan struct{}),
+			acknowledged: make(chan struct{}), copyRemoval: workspace.SessionCopiesRemovalAllowance,
 		})
 	}
 	return managers, nil
@@ -950,6 +950,11 @@ type manager struct {
 	// stopAsked, where a test sets it, is called in credentialEnded once it found no stop and
 	// before it asks the connection's end: a case closes a stop there. Nil outside tests.
 	stopAsked func()
+	// copyRemoval is how long the daemon's stop of a generation waits past its grace for the role to
+	// end (endGeneration): role-init removes the session's clean working copies after that stop,
+	// once the shim has exited, which the stop's grace does not cover
+	// (workspace.SessionCopiesRemovalAllowance). Zero in a test's manager.
+	copyRemoval time.Duration
 	// gitLocks is the pod's one sweep of the clone's stale git locks, which every role manager
 	// of the container shares: the first role start that carries a workspace tells it which
 	// clone to sweep, when the container's working directory did not (gitLockSweep.learn). It is
@@ -1622,7 +1627,7 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 			m.logf("launcher: mark the daemon's stop of role %s generation %d: %v", m.role, active.generation, err)
 		}
 	}
-	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
+	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond, m.copyRemoval); err != nil {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
 		m.remember(command.ID, body, result)
 		return result
@@ -1642,7 +1647,7 @@ func (m *manager) stopActive() {
 	if active == nil {
 		return
 	}
-	if err := m.endGeneration(active, m.cfg.StopGrace); err != nil {
+	if err := m.endGeneration(active, m.cfg.StopGrace, 0); err != nil {
 		if !m.namespaced {
 			panic(err)
 		}

@@ -1163,13 +1163,20 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 		r.forgetIf(loc)
 		return nil
 	}
-	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.stopBound())
 	defer cancel()
 	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
 	return nil
+}
+
+// stopBound is how long a launcher may take to answer a stop: the stop's grace, and past it the
+// launcher's wait for role-init's removal of the session's copies
+// (workspace.SessionCopiesRemovalAllowance), which runs once the role's shim has exited.
+func (r *Runtime) stopBound() time.Duration {
+	return r.terminationGrace + workspace.SessionCopiesRemovalAllowance
 }
 
 // stopFrame stops generation's child within the runtime's stop grace. Its id is the generation's,

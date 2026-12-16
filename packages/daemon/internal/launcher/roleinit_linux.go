@@ -888,7 +888,7 @@ func removeSessionCopies(cfg RoleInitConfig) {
 		roleLogf(cfg, "role-init: no compiled git and jj on PATH, so the working copies of %s stay on the volume", agent)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), workspace.CommandTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), workspace.SessionCopiesRemovalBound)
 	defer cancel()
 	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
 	removed, err := workspace.RemoveSessionCopies(ctx, run, dir, issue, claim.Agent(agent), func(line string) { roleLogf(cfg, "role-init: %s", line) })

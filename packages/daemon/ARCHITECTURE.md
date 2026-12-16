@@ -219,7 +219,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A task's delivery provisions nothing and changes no working copy.
   Changes to the shared clone take its clone lock.
   Each checkout holds its own working-copy lock and releases the clone lock before writing files, so another copy's checkout need not wait for it.
-  A session's copies that hold nothing unpushed are removed when its role ends: by role-init in a pod, once every process of the role has ended, and by the shim of a tmux pane (`workspace.RemoveSessionCopies`).
+  A session's copies that hold nothing unpushed are removed when its role ends: by role-init in a pod, once every process of the role has ended, after the shim's own exit or the daemon's stop but not the container's, and by the shim of a tmux pane (`workspace.RemoveSessionCopies`). The removal runs at most `workspace.SessionCopiesRemovalBound`, two minutes, sized from one copy's measured removal; the daemon's stop waits that long past its grace for it (`workspace.SessionCopiesRemovalAllowance`, in the launcher's `endGeneration` and the daemon's wait for the stop's answer), and the container's own stop waits for nothing.
   The issue's removal discovers and removes every copy before its workspace, in the owner's process: the daemon's with no pane user, or the pane user's bounded workspace helper.
 
 - The shared clone's fetches, the fetch of a review's recorded commits and each repository-cache fill reach GitHub, or `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).

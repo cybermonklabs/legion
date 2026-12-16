@@ -625,7 +625,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
-	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
+	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.stopBound()))
 	defer cancel()
 	if ended {
 		// The pod this launch waited on has ended — gone, replaced, terminal, or its init container
@@ -1133,7 +1133,7 @@ func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID
 	if errors.As(startErr, &refused) {
 		return nil
 	}
-	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.terminationGrace)
+	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.stopBound())
 	defer cancel()
 	if err := r.launchers.stop(stopping, token, podUID, r.stopFrame(generation)); err != nil {
 		return fmt.Errorf("stop generation %d, which its unanswered Start may have begun: %w", generation, err)
