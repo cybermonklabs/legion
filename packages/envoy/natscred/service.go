@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -184,6 +185,12 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 // it discards (nats.go, ensureConnWithContext), so a whole copy would race with those writes and
 // these field reads do not.
 //
+// The bus's dialer is also the witness of nc's losses: each close of a socket it handed out moves
+// an epoch nc's requests follow (internal/bus, severableDialer). The probe's own connection, which
+// it opens and closes, would move it as if nc had dropped, so the probe dials through the dialer's
+// probe view, which dials and severs as the dialer does and moves nothing (ForProbe). A dialer with
+// no such view is used as it is.
+//
 // Everything else is nats.go's default, so the probe presents no other credential, never
 // reconnects, and has no callbacks: nc's ConnectedCB starts a Keeper beside the connection it
 // makes (internal/bus, keepAlongside), and its handlers would report the probe's connect and close
@@ -197,6 +204,9 @@ func probe(nc *nats.Conn, user, token string) error {
 	opts.Secure, opts.TLSConfig, opts.TLSHandshakeFirst = from.Secure, from.TLSConfig, from.TLSHandshakeFirst
 	opts.TLSCertCB, opts.RootCAsCB = from.TLSCertCB, from.RootCAsCB
 	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
+	if viewed, ok := from.CustomDialer.(interface{ ForProbe() nats.CustomDialer }); ok {
+		opts.CustomDialer = viewed.ForProbe()
+	}
 	opts.ProxyPath, opts.Compression = from.ProxyPath, from.Compression
 	opts.WebSocketConnectionHeaders, opts.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
 	opts.User, opts.Password = user, token
@@ -205,9 +215,16 @@ func probe(nc *nats.Conn, user, token string) error {
 	if err != nil {
 		return err
 	}
+	if probed := probeConnected.Load(); probed != nil {
+		(*probed)(conn)
+	}
 	conn.Close()
 	return nil
 }
+
+// probeConnected, when set, runs with the probe's connection right after it connects and before
+// the probe closes it. It is nil outside tests: a row reads the transport the probe connected over.
+var probeConnected atomic.Pointer[func(*nats.Conn)]
 
 // sleep waits d, reporting false when ctx ended first.
 func sleep(ctx context.Context, d time.Duration) bool {

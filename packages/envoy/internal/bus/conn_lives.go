@@ -150,13 +150,19 @@ func (l *connLife) current() <-chan struct{} {
 // otherwise. It registers nothing and reads no state of nats.go's, so it never waits for nats.go's
 // connection lock: a request takes it on its caller's goroutine before its send (watchedRequest).
 func followedLife(conn *nats.Conn) <-chan struct{} {
-	connLives.mu.Lock()
-	life := connLives.of[conn]
-	connLives.mu.Unlock()
+	life := followedConnLife(conn)
 	if life == nil {
 		return nil
 	}
 	return life.current()
+}
+
+// followedConnLife is conn's connLife when something already follows conn (lifeOf), and nil
+// otherwise, under connLives' lock alone: it registers nothing and reads no state of nats.go's.
+func followedConnLife(conn *nats.Conn) *connLife {
+	connLives.mu.Lock()
+	defer connLives.mu.Unlock()
+	return connLives.of[conn]
 }
 
 // CurrentLife is the channel closed when conn's current life ends: when nats.go next reports conn

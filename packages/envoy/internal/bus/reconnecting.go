@@ -188,21 +188,31 @@ func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T,
 // watchedBy is watchedRequest once owner, the client that owns j's connection (clientOwning), has
 // been read: call as it is when no client owns it. watchedOn reads the owner itself, since it
 // compares it with the client its handle was built on.
+//
+// Before the call starts it takes the connection's early signals (earlyWatchOf): its loss epoch,
+// the client's stop and the connection's close for good, with no lock of nats.go's and no I/O, so
+// the call ends at a drop however late the watch beside it runs, and while nats.go holds its lock
+// for a reconnect's handshake. The watch beside the call adds the reads that need nats.go's state
+// (watchOwnedConnection), with the early epoch and life as its own, so it ends at the drops since
+// the call began. A read that finds the connection down takes no watch: the early signals alone
+// follow the call, and no failed reconnect attempt moves them, so a call nats.go refuses while it
+// reconnects answers that refusal.
 func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call func() (T, error)) (T, error) {
 	if owner == nil {
 		return call()
 	}
+	early := earlyWatchOf(owner, j.conn)
 	life := followedLife(j.conn)
-	value, _, err := boundedBeside(ctx, owner.log, func() connWatch {
+	value, _, err := boundedBeside(ctx, owner.log, early, func() connWatch {
 		if connecting(j.conn) {
-			if life == nil || lifeCurrent(life) {
-				return connWatch{}
-			}
-			return connWatch{client: owner, conn: j.conn, life: life}
+			return connWatch{}
 		}
 		watch, _ := watchOwnedConnection(j.conn)
-		if life != nil && watch.conn == j.conn {
-			watch.life = life
+		if watch.conn == j.conn {
+			watch.epoch = early.epoch
+			if life != nil {
+				watch.life = life
+			}
 		}
 		return watch
 	}, call)

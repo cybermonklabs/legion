@@ -695,6 +695,13 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	if conn == nil {
 		return Bounded(ctx, nil, call)
 	}
+	// The early signals are taken before the admission, so an admission that reads the connection up
+	// leaves any later reconnect attempt behind a close the epoch sees. A connection no client owns
+	// follows nothing, as before.
+	var early earlyWatch
+	if owner := clientOwning(conn); owner != nil {
+		early = earlyWatchOf(owner, conn)
+	}
 	if ctx.Done() != nil {
 		var zero T
 		if err := awaitConnectedFor(ctx, conn); err != nil {
@@ -704,9 +711,12 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 			return zero, false, endedUnsent(ctx, conn)
 		}
 	}
-	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, func() connWatch {
+	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, early, func() connWatch {
 		// A connection no client serves with gets the zero watch, which follows none.
 		watch, _ := watchOwnedConnection(conn)
+		if watch.conn == conn && early.epoch != nil {
+			watch.epoch = early.epoch
+		}
 		return watch
 	}, call)
 	return value, answered, onHandle(err, conn)
@@ -782,13 +792,22 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // claim and one of the holder's session). So a loss missed that way costs one read at most 2 s,
 // where a loss seen costs it the wait for the connection to be back.
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
-	if ctx.Done() != nil && client.Connection() != nil {
+	conn := client.Connection()
+	// Taken before the admission, as BoundedOn takes them.
+	early := earlyWatchOf(client, conn)
+	if ctx.Done() != nil && conn != nil {
 		if err := client.connForRequest(ctx); err != nil {
 			var zero T
 			return zero, false, closedIfStopped(err)
 		}
 	}
-	return boundedBeside(ctx, client.log, client.watchConnection, call)
+	return boundedBeside(ctx, client.log, early, func() connWatch {
+		watch := client.watchConnection()
+		if watch.conn == conn && conn != nil {
+			watch.epoch = early.epoch
+		}
+		return watch
+	}, call)
 }
 
 // boundedBeside is the wait of BoundedOn and BoundedOnConnection: call starts at once on a
@@ -827,7 +846,7 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 //
 // call runs as Bounded's does (startBounded), so a panic in it reaches the caller as one in
 // Bounded's call does, its stack logged to log's logger.
-func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch func() connWatch, call func() (T, error)) (T, bool, error) {
+func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, early earlyWatch, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, false, err
@@ -842,14 +861,21 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 	// then holds.
 	var lost <-chan struct{}
 	var followed connWatch
+	// terminal is the connection's close for good once known (early.terminal, or the terminal
+	// worker's publication), and publication the worker's channel until it has published.
+	terminal, publication := early.terminal, early.publication
 	stop := func() {}
 	defer func() { stop() }()
 	// answered is call's own answer, but for ctx's end alone once ctx has ended (endedOnly), which
 	// is ctx's end, and for nats.go's answer for a close of the followed connection once that
 	// connection was lost (closedUnder), which is the loss, unanswered: the server may have taken
-	// the call. A close answer that came before the watch was taken waits for it within ctx, so
-	// closedUnder reads the connection the call went out on. An inner call's loss is returned as it
-	// is. A panic of call's panics again in the caller (boundedAnswer.raise).
+	// the call. A close answer that came before the watch was taken waits for it within ctx, and
+	// within the early signals (earlyWatch): a socket of the connection closed since the call began
+	// (epoch), the connection closed for good (terminal, also once the worker publishes it), or the
+	// client's stop. The client's stop answers that close as nats.ErrConnectionClosed, and a closed
+	// socket or a close for good as the loss, with no read of nats.go's state; the watch, when it
+	// comes first, decides as closedUnder does. An inner call's loss is returned as it is. A panic
+	// of call's panics again in the caller (boundedAnswer.raise).
 	answered := func(got boundedAnswer[T]) (T, bool, error) {
 		got.raise(log)
 		if ended := ctx.Err(); ended != nil && endedOnly(got.err, ended) {
@@ -860,11 +886,31 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 			return zero, false, got.err
 		}
 		if pending != nil && ctx.Err() == nil && closeAnswer(got.err) {
-			select {
-			case followed = <-pending:
-			case <-ctx.Done():
+			for waiting := true; waiting; {
+				select {
+				case followed = <-pending:
+					waiting = false
+				case published := <-publication:
+					publication, terminal = nil, published
+				case <-early.epoch:
+					waiting = false
+				case <-terminal:
+					waiting = false
+				case <-early.stop:
+					waiting = false
+				case <-ctx.Done():
+					waiting = false
+				}
 			}
 			pending = nil
+			if ctx.Err() == nil && early.client != nil && followed.conn == nil {
+				if closedNow(early.stop) {
+					return got.value, true, early.client.lostOrClosed(got.err, false)
+				}
+				if closedNow(early.epoch) || closedNow(terminal) {
+					return zero, false, jetStreamCallLost(early.client, got.err)
+				}
+			}
 		}
 		if ctx.Err() == nil && followed.closedUnder(got.err) {
 			if named := followed.client.lostOrClosed(got.err, false); !errors.Is(named, ErrRequestLostWithConnection) {
@@ -873,6 +919,19 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 			return zero, false, jetStreamCallLost(followed.client, got.err)
 		}
 		return got.value, true, got.err
+	}
+	// leaveAtLoss ends the wait at a loss of the connection or the client's stop: call's answer if
+	// it is ready, else ctx's end if ctx has ended too, else the loss named by client, which reads
+	// the client's stop and answers nats.ErrConnectionClosed for it (lostOrClosed).
+	leaveAtLoss := func(client *Client) (T, bool, error) {
+		if got, ok := run.ready(); ok {
+			return answered(got)
+		}
+		err := ctx.Err()
+		if err == nil {
+			err = jetStreamCallLost(client, nil)
+		}
+		return zero, false, run.leave(log, err)
 	}
 	for {
 		select {
@@ -891,18 +950,70 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 			var bounded context.Context
 			bounded, stop = taken.bound(ctx)
 			followed, lost = taken, bounded.Done()
+		case published := <-publication:
+			publication, terminal = nil, published
+		case <-early.epoch:
+			return leaveAtLoss(early.client)
+		case <-terminal:
+			return leaveAtLoss(early.client)
+		case <-early.stop:
+			return leaveAtLoss(early.client)
 		case <-lost:
-			if got, ok := run.ready(); ok {
-				return answered(got)
-			}
 			// bounded ends with ctx too, and ctx wins over a loss seen at the same moment.
-			err := ctx.Err()
-			if err == nil {
-				err = jetStreamCallLost(followed.client, nil)
-			}
-			return zero, false, run.leave(log, err)
+			return leaveAtLoss(followed.client)
 		}
 	}
+}
+
+// earlyWatch is what a generic watched call (watchedBy, BoundedOn, BoundedOnConnection) takes of
+// its connection before the call starts, with no lock of nats.go's and no I/O, so a watch whose
+// own goroutine runs late, or waits for nats.go's lock, leaves the call ending at the connection's
+// loss all the same (boundedBeside): the connection's loss epoch (captureOf), the client's stop
+// channel, and the connection's close for good, known at once for a connection something already
+// follows (connLife.quit) and otherwise published by a terminal worker beside the call
+// (publication). The zero earlyWatch follows nothing.
+type earlyWatch struct {
+	client      *Client
+	epoch       <-chan struct{}
+	stop        <-chan struct{}
+	terminal    <-chan struct{}
+	publication <-chan (<-chan struct{})
+}
+
+// earlyWatchOf takes the early signals of conn for a call client names. A connection nothing
+// follows yet gets a terminal worker: a goroutine that follows it (lifeOf, which waits for
+// nats.go's lock to register its status listener) and then reads whether it is already closed,
+// since a listener registered after nats.go's CLOSED report gets no replay of it, and publishes
+// the life's close channel, or a closed channel for a connection already closed, on the
+// one-slot publication channel. No caller waits for it: until it publishes, the call's wait
+// selects on the publication itself, so a late publication wakes the wait rather than leaving a
+// case nothing updates.
+func earlyWatchOf(client *Client, conn *nats.Conn) earlyWatch {
+	early := earlyWatch{client: client}
+	if client != nil {
+		early.stop = client.stopCh
+	}
+	if conn == nil {
+		return early
+	}
+	early.epoch, _ = captureOf(conn)
+	if life := followedConnLife(conn); life != nil {
+		early.terminal = life.quit
+		return early
+	}
+	publication := make(chan (<-chan struct{}), 1)
+	early.publication = publication
+	go func() {
+		life := lifeOf(conn)
+		if conn.IsClosed() {
+			closed := make(chan struct{})
+			close(closed)
+			publication <- closed
+			return
+		}
+		publication <- life.quit
+	}()
+	return early
 }
 
 // wordsOnly is the type of fmt.Errorf's error for a format with one %w: an error that adds words
@@ -1020,7 +1131,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		if held {
 			return zero, namedJetStreamCall(client.lostOrClosed(nil, true))
 		}
-		watch = connWatch{}
+		watch = client.downStartWatch(watch)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()

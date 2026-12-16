@@ -523,7 +523,10 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 // watchConnection takes them, with no client and no client's connection events. Both reads wait
 // for nats.go's connection lock, so its caller makes them within ctx (readWithin).
 func watchUnowned(conn *nats.Conn) connWatch {
-	watch := connWatch{conn: conn, life: lifeOf(conn).current()}
+	watch := connWatch{conn: conn}
+	watch.epoch, _ = captureOf(conn)
+	life := lifeOf(conn)
+	watch.life, watch.quit = life.current(), life.quit
 	watch.reconnects = conn.Stats().Reconnects
 	return watch
 }
