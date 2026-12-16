@@ -53,7 +53,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { useE2EDrawnValue } from "../../lib/e2e-delay";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
-import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
+import { INBOX_OPEN_NAMING_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -82,6 +82,7 @@ import {
   placeInView,
   scrollportHeight,
   scrollportTop,
+  thePageLeftItThere,
   whatScrolls,
 } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
@@ -94,6 +95,7 @@ import {
   useAgentStates,
   useRegistrySettled,
 } from "../refs/agent-registry";
+import { MERMAID_PENDING_ATTRIBUTE } from "../refs/mermaid-diagrams";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -308,6 +310,138 @@ function holdTheOpeningTurn(turn: HTMLElement): () => void {
   return release;
 }
 
+/** A block of a thread whose height can still change: a body still formatting, and a diagram
+ *  still to be drawn (`MERMAID_PENDING_ATTRIBUTE`). */
+const UNSETTLED_BLOCKS = `[data-markdown-pending], [${MERMAID_PENDING_ATTRIBUTE}]`;
+
+/** What a thread's opening waits on: a body still formatting, and a byline or a composer the agent
+ *  registry has still to name (`INBOX_OPEN_NAMING_ATTRIBUTE`). A diagram is a live update, which
+ *  it does not wait on. */
+const OPENING_WAITS = `[data-markdown-pending], [${INBOX_OPEN_NAMING_ATTRIBUTE}]`;
+
+/**
+ * Holds back, while `thread` opens, what it draws after a block still to settle: laid out, and not
+ * painted (`visibility: hidden`), until that block settles, fails or reaches its own bound. A block
+ * that settles shorter moves what follows it up, and Chromium times only an element's first
+ * paint: one first painted below the view and then moved into it is never timed in view. Held
+ * back, it is first painted where it stands once the block has settled.
+ *
+ * The thread opens from the commit that first draws it as the Inbox's selected result until
+ * nothing it waits on is left (`OPENING_WAITS`), until the open's own bound (`PRESS_LIMIT_MS`) has
+ * passed, since a worker that never loads starts no block's bound and a byline may never be named,
+ * or until the reader scrolls what carries it, resizes the window, or presses or types in its
+ * column: then what was held back is painted at once, so a reader never scrolls onto an empty
+ * place, and nothing is held back after that. A diagram still to be drawn when the opening ends
+ * holds nothing back.
+ *
+ * Only what was never painted is held back: what was drawn before a block came to stand unsettled
+ * stays painted, and what is held back stays so while any block before it is unsettled. Nothing
+ * from `openedAt`, the turn the thread opened at, on is held back for a block above that turn: the
+ * turn is held where its opening put it (`holdTheOpeningTurn`, or the document's placement), so a
+ * block above it moves nothing from it on. Returns the dispose, which paints what was held back.
+ */
+function holdWhatFollowsTheUnsettled(
+  thread: HTMLElement,
+  openedAt: HTMLElement | null
+): () => void {
+  /** The check at which each element was put in, kept on the root of what went in whole. */
+  const putIn = new WeakMap<Node, number>([[thread, 0]]);
+  /** The check since which each unsettled block has stood unsettled. */
+  let unsettledSince = new Map<Element, number>();
+  /** What is held back now, none of it painted yet. */
+  let held = new Set<HTMLElement>();
+  let checks = 0;
+  let released = false;
+  const putInAt = (element: Element): number => {
+    for (let at: Element | null = element; at !== null; at = at.parentElement) {
+      const check = putIn.get(at);
+      if (check !== undefined) return check;
+    }
+    return 0;
+  };
+  /** Whether `element` stands from the turn the thread opened at on, and `block` above that turn. */
+  const fromTheOpening = (block: Element, element: Element): boolean =>
+    openedAt !== null &&
+    (block.compareDocumentPosition(openedAt) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
+    (element.contains(openedAt) ||
+      (openedAt.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+  const show = (element: HTMLElement): void => {
+    element.style.removeProperty("visibility");
+    if (element.getAttribute("style") === "") element.removeAttribute("style");
+  };
+  const check = (records: readonly MutationRecord[]): void => {
+    if (released) return;
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!putIn.has(node)) putIn.set(node, checks);
+      }
+    }
+    if (!thread.matches(OPENING_WAITS) && thread.querySelector(OPENING_WAITS) === null) {
+      release();
+      return;
+    }
+    const since = new Map<Element, number>();
+    const next = new Set<HTMLElement>();
+    for (const block of thread.querySelectorAll(UNSETTLED_BLOCKS)) {
+      const from = unsettledSince.get(block) ?? checks;
+      since.set(block, from);
+      for (let at: Element | null = block; at !== null && at !== thread; at = at.parentElement) {
+        for (let after = at.nextElementSibling; after !== null; after = after.nextElementSibling) {
+          if (!(after instanceof HTMLElement) || fromTheOpening(block, after)) continue;
+          if (held.has(after) || putInAt(after) >= from) next.add(after);
+        }
+      }
+    }
+    for (const element of held) {
+      if (!next.has(element)) show(element);
+    }
+    for (const element of next) {
+      if (!held.has(element)) element.style.visibility = "hidden";
+    }
+    held = next;
+    unsettledSince = since;
+    checks += 1;
+  };
+  const mutations = new MutationObserver(check);
+  const acts: HTMLElement | Window = whatScrolls(thread) ?? window;
+  // A scroll's own event does not bubble, so it is heard on its way down; a box inside the thread
+  // that scrolls sideways moves nothing of it.
+  const scrolled = (event: Event): void => {
+    const box = event.target instanceof HTMLElement ? event.target : null;
+    if (box !== null && !box.contains(thread)) return;
+    if (!thePageLeftItThere(box)) release();
+  };
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    mutations.disconnect();
+    window.clearTimeout(limit);
+    for (const type of READER_ACTS) acts.removeEventListener(type, release, true);
+    window.removeEventListener("resize", release);
+    window.removeEventListener("scroll", scrolled, true);
+    for (const element of held) show(element);
+    held = new Set();
+  };
+  const limit = window.setTimeout(release, PRESS_LIMIT_MS);
+  mutations.observe(thread, {
+    attributeFilter: [
+      "data-markdown-pending",
+      MERMAID_PENDING_ATTRIBUTE,
+      INBOX_OPEN_NAMING_ATTRIBUTE,
+    ],
+    childList: true,
+    subtree: true,
+  });
+  for (const type of READER_ACTS) {
+    acts.addEventListener(type, release, { capture: true, passive: true });
+  }
+  window.addEventListener("resize", release, { passive: true });
+  window.addEventListener("scroll", scrolled, { capture: true, passive: true });
+  // As in `holdTheOpeningTurn`: a body marks itself pending in the render after this commit.
+  queueMicrotask(() => check(mutations.takeRecords()));
+  return release;
+}
+
 /**
  * The thread as it is drawn: the root, the replies in the reader's order with the oldest read
  * ones folded behind **Show N earlier replies**, and the composer at the end of that order, next
@@ -388,6 +522,24 @@ function ThreadTurns({
     placeInView(unreadFrom, { block: "start" });
     return holdTheOpeningTurn(unreadFrom);
   }, [openAt, openAtFirstUnread, openedOldestFirst, placement, threadId]);
+  const threadBox = useRef<HTMLDivElement>(null);
+  const scoped = useInboxOpenElementTiming() !== undefined;
+  /** How the thread stands where it is drawn: what its opening reads as it starts. */
+  const opening = useRef({ atFirstUnread: false, scoped });
+  opening.current = {
+    atFirstUnread: placement === undefined ? openAt !== undefined : openedOldestFirst,
+    scoped,
+  };
+  // Once each time a thread is first drawn, in that commit, so nothing it holds back is painted
+  // first: a later render of the same thread opens nothing.
+  useLayoutEffect(() => {
+    const drawn = threadBox.current;
+    if (drawn === null || !opening.current.scoped) return;
+    return holdWhatFollowsTheUnsettled(
+      drawn,
+      opening.current.atFirstUnread ? firstUnread.current : null
+    );
+  }, [threadId]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)
@@ -437,6 +589,7 @@ function ThreadTurns({
     <div
       className="mt-2 space-y-2"
       data-inbox-thread={threadId}
+      ref={threadBox}
       {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: composerWaits ? "" : undefined }}
     >
       {root === undefined ? null : turnView(root)}

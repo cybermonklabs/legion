@@ -37,6 +37,10 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
+  A focus move of the page's own that can scroll the Inbox's reading column lands through `landWhole`, which writes that scroll through the column's record (`features/inbox/pane-placement.ts`), so the open's timing never reads it as the reader's.
+
+- Inbox open timing: each owner tags the text it builds when it builds it, with the identifiers `lib/inbox-open-paint.tsx` gives, and the timing modules only read the page, so the page draws the same whether or not an open is timed; `lib/inbox-open-paint.test.tsx` names those modules (`TIMING_MODULES`) and its source scan refuses a page write in them.
+  Chromium times an element's first paint only, so while a selected thread opens, what it draws after a block still settling stays laid out and unpainted until the block settles (`features/inbox/ThreadBody.tsx`); a block that settles shorter then moves nothing already painted into view.
 
 ## What not to do
 

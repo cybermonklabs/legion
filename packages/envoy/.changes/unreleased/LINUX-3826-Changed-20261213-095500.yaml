@@ -42,9 +42,21 @@ body: |-
   `estimate_ms`. A browser without Element Timing, or one that reports no such paint within a
   second of the estimate, sends the estimate as before, with `render_source: frame_bound`.
   Where Element Timing is supported, that estimate also carries `missed_paint`: each element entry
-  the page received from the press with the check that turned it away or its acceptance, the open's timed targets
-  added, removed, tagged or untagged, each renewal of a body and the completion check the open
-  stopped at, at most 20 items to each list.
+  the page received from the press with the check that turned it away or its acceptance, the
+  open's timed targets added or removed, the completion check the open stopped at and the open's
+  lower bound, at most 20 items to each list. Where Chromium painted an element in view out of
+  view, it names the reader's act after that paint which brought the element in: `reader_scroll`
+  for a scroll of the reading column the page did not write, `reader_resize` for a resize of the
+  window, or `ambiguous_scroll` with its limit for a scroll that cannot be told from the
+  browser's scroll anchoring.
+  While a selected thread opens, what it first draws after a body still formatting or a Mermaid
+  diagram still drawing stays laid out but unpainted until that block settles, fails or reaches
+  its bound, the opening ends, the reader scrolls, resizes or presses, or 15 seconds pass. Before,
+  it painted at once and moved up into view when the block settled shorter.
+  A return of focus to a pressed control (a menu, a picker, a copy button, the approval chip), the
+  composer, an answer form and Enter in the Inbox list bring their target into view through the
+  page's own scroll. A target out of view lands at the nearest edge of the view rather than
+  centred.
 time: 2026-12-13T09:55:00Z
 custom:
     Issue: LINUX-3826

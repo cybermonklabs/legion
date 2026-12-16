@@ -252,6 +252,11 @@ const mermaidQueue = new WorkerQueue<WorkerJob, DrawnSource, MermaidDrawing>({
   },
 });
 
+/** Marks a body's mermaid block from its request until its diagram, its refusal or the news that
+ *  no renderer can run comes, or the paint that drew it asks no more: its drawing can still change
+ *  how tall it stands, which moves what is drawn after it (`ThreadBody.tsx`). */
+export const MERMAID_PENDING_ATTRIBUTE = "data-mermaid-pending";
+
 const drawnBlocks = new WeakSet<HTMLPreElement>();
 
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
@@ -352,8 +357,9 @@ export function lastMermaidCodeBlock(element: HTMLElement): HTMLPreElement | und
  * already made it with the parse (`markdown-parse.worker.ts`). Otherwise the check runs here
  * only when the body ends in a mermaid block. It uses `reparse` with the same engine and
  * soft-break policy that produced `parsed`. A block whose source is cached draws now; every
- * other one draws when the worker answers, in the order the bodies were painted. Returns the
- * cancel for those late draws, which runs each block's own cancel.
+ * other one draws when the worker answers, in the order the bodies were painted, and is marked
+ * pending until then (`MERMAID_PENDING_ATTRIBUTE`). Returns the cancel for those late draws, which
+ * runs each block's own cancel and takes its mark off.
  */
 export function drawMermaidDiagrams(
   element: HTMLElement,
@@ -369,9 +375,18 @@ export function drawMermaidDiagrams(
   const cancels: (() => void)[] = [];
   for (const pre of blocks) {
     if (drawnBlocks.has(pre)) continue;
-    cancels.push(
-      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
-    );
+    let answered = false;
+    const cancel = requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => {
+      answered = true;
+      pre.removeAttribute(MERMAID_PENDING_ATTRIBUTE);
+      drawBlock(pre, drawn, key);
+    });
+    if (answered) continue;
+    pre.setAttribute(MERMAID_PENDING_ATTRIBUTE, "");
+    cancels.push(() => {
+      cancel();
+      pre.removeAttribute(MERMAID_PENDING_ATTRIBUTE);
+    });
   }
   return () => {
     for (const cancel of cancels) cancel();
