@@ -756,11 +756,12 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 // Each is read before the file mentions anything and again after it, because they count
 // different things besides: the count holds the structural arms of an issue too, HIDDEN's child
 // of SEEN's issue among them (sight_test.go's hiddenChild, counted by the child_of arm of
-// refs/backlink_counts.go's backlinkArms), while the references read lists a mention and a typed
-// block's pointer alone (refs/closure.go's blockRefLinked), so the two differ by more than this
-// file and only their movement under it can be compared. The rows are counted, not searched for a
-// name: the answer hold blanks a hidden session's address in any row it lets through, so a row the
-// filter kept would still stand, its excerpt and kind with it, with no name a search could find.
+// refs/backlink_count_arms.go's backlinkArms), while the references read lists a mention and a
+// typed block's pointer alone (refs/closure.go's blockRefLinked), so the two differ by more than
+// this file and only their movement under it can be compared. The rows are counted, not searched
+// for a name: the answer hold blanks a hidden session's address in any row it lets through, so a
+// row the filter kept would still stand, its excerpt and kind with it, with no name a search could
+// find.
 //
 // The seeds are the rows a write leaves. The two mentions are the indexer's, because no route
 // writes a mention from a row of no project: a conversation file takes no comment and no ask (400

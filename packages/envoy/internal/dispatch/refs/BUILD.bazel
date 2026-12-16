@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ask_block_nodes.go",
         "ask_blocks.go",
+        "backlink_count_arms.go",
         "backlink_counts.go",
         "block_containers.go",
         "block_nodes.go",
@@ -29,6 +30,7 @@ go_library(
         "item_blocks.go",
         "pending.go",
         "prefix.go",
+        "project_visibility.go",
         "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",

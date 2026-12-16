@@ -357,8 +357,8 @@ func keyedStoreArm(blockKind string) string {
 // storeArmPointers are the relations keyedStoreArm reads out of a node of any kind: each pointer
 // graphstore.PointerKinds lists, read once, and changed_by_run. changed_by_run is listed because
 // the view's store class answers it from the tuples alone, out of any node, as it answers each
-// pointer (migration 20261126050007), and TupleKinds (backlink_counts.go) reads the store's own
-// kinds from this list and storeArmPlacements. It is no pointer: a write made for a run appends a
+// pointer (migration 20261126050007), and TupleKinds (backlink_count_arms.go) reads the store's
+// own kinds from this list and storeArmPlacements. It is no pointer: a write made for a run appends a
 // changed_by_run out of each node it created or changed to the run's interaction (graphstore's
 // changedByRunMarks and queueChangedByRun, in the append QueueWrite and QueueCaused queue), and no
 // pointer route moves one, so graphstore's pointerRules holds no rule for it and PointerKinds does
@@ -372,8 +372,8 @@ var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore
 // risk's place under a pre-mortem lens, not as a pointer, so PointerKinds leaves it out. The arm
 // reads it, beside authored_by, only out of a node of the store's own kinds or out of a finding,
 // because the view renders no part_of tuple out of any other node: a session's, a page's and a
-// block's placement are part_of tuples no arm of it renders (TupleKinds, backlink_counts.go). It
-// is a hand list: a placement added to graphstore's pointerRules must join it, and
+// block's placement are part_of tuples no arm of it renders (TupleKinds, backlink_count_arms.go).
+// It is a hand list: a placement added to graphstore's pointerRules must join it, and
 // TestTheStoreArmReadsEveryKindThePointerRulesHold (store_arm_kinds_test.go) fails until it does.
 var storeArmPlacements = []string{graphstore.TuplePartOf}
 
