@@ -4581,7 +4581,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		// its inbox goes to Wait, which answers that acknowledgement over the loss, as
 		// requestConfirmedOn answers a reply already queued. That holds for a held send its caller
 		// left once its publish had begun, whose inbox the caller owns (heldSend.leave).
-		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
+		if queued, _, pendingErr := replies.Pending(); !held && errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
 			return &PendingForward{replies: replies, watch: watch, unconfirmed: err, held: held}, nil
 		}
 		endReplies(replies, false)
