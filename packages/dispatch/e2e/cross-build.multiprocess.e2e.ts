@@ -1,6 +1,7 @@
 /** @stack real a page one build of Dispatch served talks to the other build's server, two processes
  *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
  *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,6 +59,7 @@ import {
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
 import {
+  admissionMeets,
   admissionMeetsRemoval,
   answerOf,
   keptEditEntry,
@@ -2382,6 +2384,110 @@ test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a
     });
   } finally {
     await other.close();
+  }
+});
+
+/** Hides the project `key` from alice, the person every page of the saved-edit rows signs in as,
+ *  in the database: a full member sees a private project only as its owner, on its access list, or
+ *  in a group its list names (`internal/dispatch/access`, the rule), and the project is made
+ *  private, bob its owner, its list naming nobody. */
+async function hideFromAlice(key: string): Promise<void> {
+  const left = await sql(`
+    with unlisted as (delete from project_access where project_key = ${sqlLiteral(key)}),
+         hidden as (update projects set owner = 'bob', visibility = 'private'
+                    where key = ${sqlLiteral(key)} returning owner || ' ' || visibility as state)
+    select state from hidden`);
+  if (left !== "bob private") {
+    throw new Error(`hiding project ${key} from alice left it ${JSON.stringify(left)}`);
+  }
+}
+
+// This tree's server answers a request for a document of a project its caller does not read as it
+// answers one for a document that does not exist (the document check's missing-document answer),
+// so the by-id text read of such a document is answered what an id no document has is answered,
+// byte for byte: 404 ARTIFACT_TEXT_NOT_FOUND with the words of a removed document. The older page
+// deletes the rows it saved of a document on 404 ARTIFACT_NOT_FOUND alone, so it keeps them, and
+// the answer tells its person nothing of the document that an id no document has does not.
+// SLOW(>=2s): B's page loaded and measured, a document typed into offline on a page of B against
+// A, and that page reloaded with its admission meeting the document's project hidden.
+test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits of a document whose project the server of ${builds.a} hides from its person, which answers its text read as it answers an id no document has`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  // savedEditDocuments writes its documents into project XB.
+  const [document] = await savedEditDocuments("Saved edits of a hidden document", [
+    "Hidden project notes",
+  ]);
+  if (document === undefined) throw new Error("one document");
+  const against = `${builds.b}'s page against ${builds.a}'s server`;
+  const context = await splitContext(browser, "b", "a");
+  try {
+    // This context's first load of B's page, whose served bytes are measured. The tab that types
+    // loads B's entry from the context's cache, its assets being immutable.
+    const first = await context.newPage();
+    await measuredLoad(first, "b", "a", () => first.goto(document.path));
+    await expect(documentEditor(first)).toContainText(document.shows);
+    await first.close();
+    const opened = (await socketsProxied()).length;
+    const { page, rows } = await typedOffline(context, document, "Typed before it was hidden.");
+    await expectServedBy(page, "b", "a", opened, against);
+    expect(
+      [...new Set(rows.map((row) => row.artifactId))],
+      `the key ${against} saved its rows under, the one its delete on a 404 reaches`
+    ).toEqual([document.id]);
+
+    // The project is hidden from alice between the reloaded page's read of the document's address
+    // and its read of the text.
+    const mark = (await proxiedRequests()).length;
+    const answer = await admissionMeets(
+      page,
+      document.id,
+      () => page.reload(),
+      () => hideFromAlice("XB")
+    );
+    await rowsStay(
+      page,
+      document.id,
+      rows,
+      `the rows ${against} saved, after the server answered its text read of the document hidden from its person`
+    );
+    // What the same browser is answered, by the same server, for an id no document has.
+    const nowhere = `/api/v1/artifacts/${randomUUID()}/text`;
+    const missing = await context.request.get(new URL(nowhere, baseUrl).toString());
+    expect(await answerOf(missing), `${builds.a}'s answer to an id no document has`).toEqual({
+      code: "404 ARTIFACT_TEXT_NOT_FOUND",
+      said: REMOVED_TEXT,
+    });
+    expect(
+      { body: await answer.text(), status: answer.status() },
+      `${builds.a}'s answer to the text read of the document hidden from its person, beside its answer to an id no document has`
+    ).toEqual({ body: await missing.text(), status: missing.status() });
+    const answeredBy = new Map<string, Set<DispatchProcess>>();
+    for (const request of (await proxiedRequests()).slice(mark)) {
+      const path = new URL(request.path, baseUrl).pathname;
+      answeredBy.set(path, (answeredBy.get(path) ?? new Set()).add(request.upstream));
+    }
+    expect(
+      {
+        hidden: [...(answeredBy.get(`/api/v1/artifacts/${document.id}/text`) ?? [])],
+        missing: [...(answeredBy.get(nowhere) ?? [])],
+      },
+      "the servers that answered the two text reads"
+    ).toEqual({ hidden: ["a"], missing: ["a"] });
+    await expect(
+      page.locator('head > script[type="module"][src^="/assets/"]'),
+      `${against}, reloaded: the page is ${builds.b}'s`
+    ).toHaveAttribute("src", entryChunkOf(webDistOf("b")));
+    await expect(page.getByText(REMOVED_TEXT, { exact: false }).first()).toBeVisible();
+    // The 404 is the project's hiding: the document stands, and its project's owner reads it.
+    expect(
+      (await getArtifactText(document.id, { login: "bob", process: "a" })).markdown,
+      "the hidden document, read by its project's owner"
+    ).toContain(savedEditText);
+  } finally {
+    await context.close();
   }
 });
 

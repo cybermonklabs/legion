@@ -1,7 +1,7 @@
 /**
  * What the rows of a document's saved edits share: the browser's store of them, read and written
- * raw, the removal of a document in SQL, the page's admission read held across that removal, and
- * the panel and the lines that show the rows a page keeps.
+ * raw, the removal of a document in SQL, the page's admission read held across that removal or
+ * another change, and the panel and the lines that show the rows a page keeps.
  *
  * The store is the one `packages/proof-editor/src/pending-edits.ts` keeps: IndexedDB database
  * `dispatch-pending-edits`, object store `edits` at version 1, keyed `[artifactId, clientId, seq]`.
@@ -277,18 +277,18 @@ export async function removeDocumentRow(id: string): Promise<void> {
 }
 
 /**
- * Opens the document `id` in `page` with `navigate` (a `goto` of its address or a reload) while
- * the document stands, and removes it (`removeDocumentRow`) while the page's admission read of it -
- * the first by-id text read, `GET /api/v1/artifacts/{id}/text`, which the page makes once its
- * address has found the document - is held in the browser; that read then goes on to the server
- * and meets the document gone. Answers the server's answer to that read. This is how a page meets
- * a removal at its admission: a removal between the page's read of the document's address and its
- * read of the text.
+ * Opens the document `id` in `page` with `navigate` (a `goto` of its address or a reload) before
+ * `meet` has run, and runs `meet` while the page's admission read of it - the first by-id text
+ * read, `GET /api/v1/artifacts/{id}/text`, which the page makes once its address has found the
+ * document - is held in the browser; that read then goes on to the server and meets what `meet`
+ * changed. Answers the server's answer to that read. This is how a page meets a change at its
+ * admission: one between the page's read of the document's address and its read of the text.
  */
-export async function admissionMeetsRemoval(
+export async function admissionMeets(
   page: Page,
   id: string,
-  navigate: () => Promise<unknown>
+  navigate: () => Promise<unknown>,
+  meet: () => Promise<unknown>
 ): Promise<Response> {
   const path = `/api/v1/artifacts/${id}/text`;
   const { held } = await holdFirstRequest(page, new RegExp(`${path}(\\?|$)`, "u"), {
@@ -299,9 +299,20 @@ export async function admissionMeetsRemoval(
   );
   await navigate();
   const route: Route = await held;
-  await removeDocumentRow(id);
+  await meet();
   await route.continue();
   return answered;
+}
+
+/** `admissionMeets` with the removal of the document (`removeDocumentRow`): how a page meets a
+ *  removal at its admission, the document standing while the page reads its address and gone when
+ *  the page reads its text. */
+export function admissionMeetsRemoval(
+  page: Page,
+  id: string,
+  navigate: () => Promise<unknown>
+): Promise<Response> {
+  return admissionMeets(page, id, navigate, () => removeDocumentRow(id));
 }
 
 /** The string `name` of a JSON body, or "" where the body holds none. */
