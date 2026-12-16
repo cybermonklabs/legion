@@ -77,7 +77,13 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { moveTheBox, placeInView, scrollportTop, whatScrolls } from "../doc/readers-place";
+import {
+  moveTheBox,
+  placeInView,
+  scrollportHeight,
+  scrollportTop,
+  whatScrolls,
+} from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
@@ -213,12 +219,29 @@ function ThreadTurnView({
 /** What the reader does in the column that takes it over from the page (`holdTheOpeningTurn`). */
 const READER_ACTS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
 
-/** Whether `thread` still draws on its own: a body still parsing or attaching its slices, or a
- *  picture still loading. */
-function stillDrawing(thread: HTMLElement): boolean {
-  if (thread.querySelector("[data-markdown-pending]") !== null) return true;
+/**
+ * Whether something before `turn` in `thread` still draws on its own, and so can move it: a body
+ * still parsing or attaching its slices, or a picture still loading. What stands after the turn
+ * cannot move it. A lazy picture out of the column's view is left out: the browser starts one only
+ * near the view, so one it never reaches stays incomplete for good, and before the turn and out
+ * of view it stands above the reader, where the browser's own scroll anchoring keeps the place.
+ */
+function drawsBefore(
+  turn: HTMLElement,
+  thread: HTMLElement,
+  scroller: HTMLElement | null
+): boolean {
+  const before = (element: Element) =>
+    (turn.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
+  for (const body of thread.querySelectorAll("[data-markdown-pending]")) {
+    if (before(body)) return true;
+  }
+  const edge = scrollportTop(scroller);
   for (const picture of thread.querySelectorAll("img")) {
-    if (!picture.complete) return true;
+    if (picture.complete || !before(picture)) continue;
+    if (picture.loading !== "lazy") return true;
+    const { bottom, top } = picture.getBoundingClientRect();
+    if (bottom > edge && top < edge + scrollportHeight(scroller)) return true;
   }
   return false;
 }
@@ -232,8 +255,8 @@ function stillDrawing(thread: HTMLElement): boolean {
  * after them do not move, so the turn would be pushed out of view. Each growth is answered
  * where it is seen - a `MutationObserver`'s microtask, a `ResizeObserver`'s callback, a picture's
  * load - before the browser paints it, through the recorded write (`moveTheBox`), so the other
- * keepers read it as the page's own. The hold ends once the thread holds nothing still drawing
- * (`stillDrawing`): a live edit after that keeps the reader's place as any growth above it does.
+ * keepers read it as the page's own. The hold ends once nothing before the turn still draws
+ * (`drawsBefore`): a live edit after that keeps the reader's place as any growth above it does.
  * It ends sooner at the reader's first press, wheel, touch or key in the column, as the column's
  * placement ends (`pane-placement.ts`), and once they scroll: from then the column is theirs,
  * and an order they pick reorders the thread where it stands. Returns the dispose.
@@ -247,7 +270,7 @@ function holdTheOpeningTurn(turn: HTMLElement): () => void {
   const check = () => {
     if (released || !turn.isConnected || theReaderIsScrolling()) return;
     moveTheBox(scroller, at() - top);
-    if (!stillDrawing(around)) release();
+    if (!drawsBefore(turn, around, scroller)) release();
   };
   const mutations = new MutationObserver(check);
   mutations.observe(around, {

@@ -511,20 +511,32 @@ test("a long root attached in slices keeps the first unread reply below it where
   }
 });
 
+/** A stored picture, which the page draws with `loading="lazy"` (`DispatchPicture.tsx`). */
+const LAZY_PICTURE = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
+
 /**
- * A thread whose root holds a picture, its first unread reply under the root, opened at that
- * reply in a column with a column's height of room under the reply. The root's paragraphs are
- * each 20 px tall, the first one holding the picture, which is 200 px once it has loaded
- * (`load`), and the reply 100 px under them. `edit` is a live edit that adds a paragraph at the
- * root's end.
+ * A thread whose root is `root`, its first unread reply under the root reading `reply`, opened at
+ * that reply in a column with `room` px of room under the reply, a column's height by default.
+ * The root's paragraphs are each 20 px tall, one holding a picture 200 px taller once its picture
+ * has loaded (`load`); the reply is 100 px tall under them, a picture in it under its head. `edit`
+ * is a live edit that adds a paragraph at the root's end.
  */
-async function openUnderPicture(loadedAtOpen: boolean) {
+async function openWithPicture({
+  loadedAtOpen = false,
+  reply = "Agreed.",
+  room = COLUMN_HEIGHT,
+  root = "![chart](https://example.com/a.png)\n\nThe chart.",
+}: {
+  loadedAtOpen?: boolean;
+  reply?: string;
+  room?: number;
+  root?: string;
+} = {}) {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  const picture = "![chart](https://example.com/a.png)\n\nThe chart.";
   const read = {
-    comment: comment("comment-1", picture),
+    comment: comment("comment-1", root),
     replies: [
-      comment("comment-2", "Agreed.", {
+      comment("comment-2", reply, {
         author: { id: "bob", kind: "user" },
         created_at: "2026-10-12T01:00:00Z",
         reply_to: "comment-1",
@@ -547,15 +559,20 @@ async function openUnderPicture(loadedAtOpen: boolean) {
       }
     },
   });
-  const paragraphs = () => [
-    ...column.querySelectorAll('[data-inbox-thread-turn="comment-1"] .dispatch-markdown p'),
-  ];
+  const rootTurn = '[data-inbox-thread-turn="comment-1"]';
+  const paragraphs = () => [...column.querySelectorAll(`${rootTurn} .dispatch-markdown p`)];
   const pictureHeight = () => (loaded ? 200 : 0);
-  const rootHeight = () => 20 * paragraphs().length + pictureHeight();
+  const heightOf = (paragraph: Element) =>
+    20 + (paragraph.querySelector("img") === null ? 0 : pictureHeight());
+  const offsetOf = (index: number) =>
+    paragraphs()
+      .slice(0, index)
+      .reduce((sum, paragraph) => sum + heightOf(paragraph), 0);
+  const rootHeight = () => offsetOf(paragraphs().length);
   let scrolled = 0;
   const column = document.createElement("div");
   column.style.overflowY = "auto";
-  const end = () => rootHeight() + 100 + COLUMN_HEIGHT;
+  const end = () => rootHeight() + 100 + room;
   Object.defineProperty(column, "clientHeight", { configurable: true, get: () => COLUMN_HEIGHT });
   Object.defineProperty(column, "scrollHeight", { configurable: true, get: end });
   Object.defineProperty(column, "scrollTop", {
@@ -576,16 +593,18 @@ async function openUnderPicture(loadedAtOpen: boolean) {
         } as DOMRect;
       }
       const top = COLUMN_TOP - column.scrollTop;
-      if (this instanceof HTMLImageElement) {
-        return { bottom: top + pictureHeight(), height: pictureHeight(), top } as DOMRect;
-      }
       const index = paragraphs().indexOf(this);
       if (index >= 0) {
-        const at = top + 20 * index + (index > 0 ? pictureHeight() : 0);
-        const height = index === 0 ? 20 + pictureHeight() : 20;
+        const at = top + offsetOf(index);
+        return { bottom: at + heightOf(this), height: heightOf(this), top: at } as DOMRect;
+      }
+      if (this instanceof HTMLImageElement) {
+        const held = paragraphs().findIndex((paragraph) => paragraph.contains(this));
+        const at = held >= 0 ? top + offsetOf(held) : top + rootHeight() + 40;
+        const height = held >= 0 ? pictureHeight() : 0;
         return { bottom: at + height, height, top: at } as DOMRect;
       }
-      if (this.matches('[data-inbox-thread-turn="comment-1"] .dispatch-markdown')) {
+      if (this.matches(`${rootTurn} .dispatch-markdown`)) {
         return { bottom: top + rootHeight(), height: rootHeight(), top } as DOMRect;
       }
       const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
@@ -621,7 +640,7 @@ async function openUnderPicture(loadedAtOpen: boolean) {
     dispose();
     throw error;
   }
-  const shown = column.querySelector('[data-inbox-thread-turn="comment-1"] img');
+  const shown = column.querySelector(`${rootTurn} img`);
   const load = async () => {
     loaded = true;
     await act(async () => {
@@ -632,7 +651,7 @@ async function openUnderPicture(loadedAtOpen: boolean) {
     await act(async () => {
       client.setQueryData(["comment", "comment-1"], {
         ...read,
-        comment: comment("comment-1", `${picture}\n\nAs of today.`),
+        comment: comment("comment-1", `${root}\n\nAs of today.`),
       });
     });
   };
@@ -645,7 +664,7 @@ async function openUnderPicture(loadedAtOpen: boolean) {
 // later moves the reply down and writes nothing to the column, whose place Chromium's own scroll
 // anchoring keeps, as it keeps any reader's place.
 test("a thread opened under a picture still loading holds its first unread reply until the picture loads, and a later live edit above the reply moves no column", async () => {
-  const { column, dispose, edit, load, paragraphs, replyAt, shown } = await openUnderPicture(false);
+  const { column, dispose, edit, load, paragraphs, replyAt, shown } = await openWithPicture();
   try {
     expect(shown, "cannot decide: the root drew no picture").not.toBeNull();
     // The placement brings the reply to the column's top.
@@ -666,7 +685,9 @@ test("a thread opened under a picture still loading holds its first unread reply
 // A thread that holds nothing still drawing once it has opened leaves the column to the reader
 // from the start: the first live edit above the reply writes nothing to the column either.
 test("a thread opened with nothing still drawing leaves the column to the reader, so a live edit above its first unread reply moves no column", async () => {
-  const { column, dispose, edit, paragraphs, replyAt, shown } = await openUnderPicture(true);
+  const { column, dispose, edit, paragraphs, replyAt, shown } = await openWithPicture({
+    loadedAtOpen: true,
+  });
   try {
     expect(shown, "cannot decide: the root drew no picture").not.toBeNull();
     expect(replyAt()).toBe(0);
@@ -675,6 +696,78 @@ test("a thread opened with nothing still drawing leaves the column to the reader
     expect(paragraphs().length, "the edit drew its new paragraph").toBe(3);
     expect(column.scrollTop).toBe(placed);
     expect(replyAt()).toBe(20);
+  } finally {
+    dispose();
+  }
+});
+
+// What stands after the turn a thread opened at cannot move it, so a picture in the reply itself,
+// a lazy one below the column's foot that the browser never starts and that so stays incomplete,
+// holds nothing: with nothing above the reply still drawing, the column is the reader's.
+test("a lazy picture under the first unread reply that never loads holds no column, so a live edit above the reply moves no column", async () => {
+  const { column, dispose, edit, paragraphs, replyAt } = await openWithPicture({
+    reply: `Agreed.\n\n${LAZY_PICTURE}`,
+    root: "The shot is in the reply.\n\nIt is below.",
+  });
+  try {
+    const lazy = column.querySelector('[data-inbox-thread-turn="comment-2"] img');
+    expect(lazy?.getAttribute("loading"), "cannot decide: the reply drew no lazy picture").toBe(
+      "lazy"
+    );
+    expect(replyAt()).toBe(0);
+    const placed = column.scrollTop;
+    await edit();
+    expect(paragraphs().length, "the edit drew its new paragraph").toBe(3);
+    expect(column.scrollTop).toBe(placed);
+    expect(replyAt()).toBe(20);
+  } finally {
+    dispose();
+  }
+});
+
+// A lazy picture above the reply and above the column's top is one the browser starts only near
+// the view, so it may never load; what it grows up there is the browser's own scroll anchoring's
+// to keep. It holds nothing.
+test("a lazy picture above the first unread reply and out of the column's view holds no column, so a live edit above the reply moves no column", async () => {
+  const { column, dispose, edit, paragraphs, replyAt, shown } = await openWithPicture({
+    root: `${LAZY_PICTURE}\n\nThe shot.`,
+  });
+  try {
+    expect(shown?.getAttribute("loading"), "cannot decide: the root drew no lazy picture").toBe(
+      "lazy"
+    );
+    expect(replyAt()).toBe(0);
+    expect(shown?.getBoundingClientRect().bottom, "out of the column's view").toBeLessThanOrEqual(
+      COLUMN_TOP
+    );
+    const placed = column.scrollTop;
+    await edit();
+    expect(paragraphs().length, "the edit drew its new paragraph").toBe(3);
+    expect(column.scrollTop).toBe(placed);
+    expect(replyAt()).toBe(20);
+  } finally {
+    dispose();
+  }
+});
+
+// A lazy picture above the reply and in the column's view is one the browser has started, as for
+// any picture in view, and its load moves the reply: it holds the column until it has loaded.
+test("a lazy picture above the first unread reply and in the column's view holds the reply where it stood until it loads", async () => {
+  // Room for 10 px of scroll: the column cannot bring the reply to its top, and the picture's
+  // paragraph stands in view above the reply.
+  const { dispose, load, replyAt, shown } = await openWithPicture({
+    room: 450,
+    root: `The shot:\n\n${LAZY_PICTURE}\n\nAs shown.`,
+  });
+  try {
+    expect(shown?.getAttribute("loading"), "cannot decide: the root drew no lazy picture").toBe(
+      "lazy"
+    );
+    expect(shown?.getBoundingClientRect().top, "in the column's view").toBeGreaterThan(COLUMN_TOP);
+    const placedAt = replyAt();
+    expect(placedAt).toBeGreaterThan(0);
+    await load();
+    expect(replyAt()).toBe(placedAt);
   } finally {
     dispose();
   }
