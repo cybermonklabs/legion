@@ -310,18 +310,6 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string) {
 	})
 }
 
-// beginR4WindowAfterListenerReady is beginR4Window for a window whose own length, which its case
-// tests, can reach the listener's next listener_ready report: it opens only once that report, due
-// idRefListenerReadyInterval after the last, has been logged, however far off it is, so a window
-// shorter than the interval holds none. The wait ends on the report's own line.
-func beginR4WindowAfterListenerReady(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
-	t.Helper()
-	if s := r4WindowStackOf(pool); s != nil {
-		r4AwaitListenerReady(t, s, label, idRefListenerReadyInterval)
-	}
-	return beginR4Window(t, pool, label)
-}
-
 // r4OnePass drives exactly one pass of a leased loop whose lease its stack holds as it holds every
 // idle duty's (holdIdleDuties), through the loop's own ticks: drive gives the lease back on the
 // stack's lease connection, the loop's next tick takes it and runs the pass, and inPass, which the
