@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // labelGraph gives LABL's issue a vector, makes LABL's partition and builds its graph, runs hold
@@ -599,8 +601,8 @@ func TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld(t *
 	}()
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		var waiting bool
-		if err := db.Pool.QueryRow(ctx, `select coalesce((select wait_event_type = 'Lock' and wait_event in ('transactionid', 'tuple') and query like 'update embeddings%'
-			from pg_stat_activity where pid = $1), false)`, embedPID).Scan(&waiting); err != nil {
+		if err := db.Pool.QueryRow(ctx, `select coalesce((select (`+lockwaittest.WaitingOn("transactionid")+` or `+lockwaittest.WaitingOn("tuple")+`)
+			and query like 'update embeddings%' from pg_stat_activity where pid = $1), false)`, embedPID).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {
