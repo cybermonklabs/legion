@@ -22,6 +22,19 @@ export const bundler: TypeScript.CompilerOptions = {
   moduleResolution: ts.ModuleResolutionKind.Bundler,
 };
 
+/** Each program's options as the resolver takes them, with TypeScript's own resolution cache:
+ *  a manifest resolves thousands of imports, and without the cache each one probes its candidate
+ *  files again. A cache answers for one tree of files and one program, so it is kept per reader
+ *  (renderManifest makes one for each render) and per options object (programOptions gives each
+ *  program one). */
+const resolvers = new WeakMap<
+  Read,
+  WeakMap<
+    TypeScript.CompilerOptions,
+    { options: TypeScript.CompilerOptions; cache: TypeScript.ModuleResolutionCache }
+  >
+>();
+
 /** The file `specifier` names from the module `from`, as TypeScript resolves it under `options`,
  *  with what Bun's loader also takes: JavaScript and JSON modules, and a `.ts` extension written
  *  in the specifier. Undefined where TypeScript resolves it to nothing or to a library it finds
@@ -32,11 +45,31 @@ export function resolveModule(
   read: Read,
   options: TypeScript.CompilerOptions = bundler
 ): string | undefined {
+  let byOptions = resolvers.get(read);
+  if (byOptions === undefined) {
+    byOptions = new WeakMap();
+    resolvers.set(read, byOptions);
+  }
+  let resolver = byOptions.get(options);
+  if (resolver === undefined) {
+    const taken = {
+      ...options,
+      allowJs: true,
+      allowImportingTsExtensions: true,
+      resolveJsonModule: true,
+    };
+    resolver = {
+      options: taken,
+      cache: ts.createModuleResolutionCache(process.cwd(), (name) => name, taken),
+    };
+    byOptions.set(options, resolver);
+  }
   const { resolvedModule } = ts.resolveModuleName(
     specifier,
     from,
-    { ...options, allowJs: true, allowImportingTsExtensions: true, resolveJsonModule: true },
-    { fileExists: (path) => read(path) !== undefined, readFile: read }
+    resolver.options,
+    { fileExists: (path) => read(path) !== undefined, readFile: read },
+    resolver.cache
   );
   if (!resolvedModule || resolvedModule.isExternalLibraryImport) return undefined;
   return resolvedModule.resolvedFileName;
@@ -315,8 +348,16 @@ function specsIn(dir: string): string[] {
 
 export function renderManifest(e2e: string): string {
   const packageDir = dirname(e2e);
-  const read: Read = (path) =>
-    existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+  // Each file once: the resolver asks whether a candidate exists many times over.
+  const files = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    if (!files.has(path))
+      files.set(
+        path,
+        existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined
+      );
+    return files.get(path);
+  };
   const cache = new Map<string, string[]>();
   const optionsOf = programOptions(packageDir);
   const label = (path: string): string => {
