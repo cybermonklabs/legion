@@ -215,8 +215,7 @@ def ci_run_targets():
         ],
     )
 
-    # Retained expression/matrix reader regressions and real ci.yaml concurrency (with
-    # tests-closed.yaml's join of a closed pull request's group), scope, and
+    # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
     # remote).
     harness_test(
@@ -228,7 +227,6 @@ def ci_run_targets():
             "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
-            "//:.github/workflows/tests-closed.yaml",
         ],
     )
 

@@ -95,13 +95,12 @@ on:
   schedule:
     - cron: "37 16 * * *"
 
-# A pull request's run is grouped by its head, so a newer head's run waits for no older head's
-# (targets cancels those), and a newer dispatch of the same ref, job and release cancels the run
-# before it; a merge group, the merge bot's dispatch, the daily run and a dispatch of main are
-# never cancelled.
+# A newer push to a pull request, and a newer dispatch of the same ref, job and release, cancel the
+# run before them; a merge group, the merge bot's dispatch, the daily run and a dispatch of main
+# are never cancelled.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
 
 permissions:
@@ -118,7 +117,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
-      # The cancel acts, cancel-older-heads.sh and cancel-started-act.sh.
+      # The cancel act (.github/scripts/cancel-started-act.sh) cancels the runs the queue replaced.
       actions: write
       # priority-conflicts.sh reads the open pull requests labelled priority.
       pull-requests: read
@@ -137,21 +136,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # It decides nothing this run tests, so a failure of it fails no check.
-      # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
-      - name: Cancel the runs of this pull request's older heads
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          RUN_ID: ${{ github.run_id }}
-          STEP_TIMEOUT_MINUTES: 3
-        run: .github/scripts/cancel-older-heads.sh
       - name: Refuse a run no route admits
         id: route
         env:
@@ -666,9 +650,12 @@ jobs:
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
         run: bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
+      # The evidence, its upload and the verdict run after a failed test step, but not once the
+      # run is cancelled, so a run a newer push replaced ends in seconds.
+      # why: .github/ci-notes/ci-job-test-arm64.md#execution-evidence-and-verdict
       - &evidence
         name: Keep the ordinary run's evidence
-        if: always()
+        if: ${{ !cancelled() }}
         run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}" ordinary
       - &daily
         name: Run the daily fresh pair and compare it with the ordinary run
@@ -681,7 +668,7 @@ jobs:
       # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact.
       - &upload
         name: Keep this leg's evidence
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-bep-${{ github.job }}-${{ matrix.leg }}
@@ -692,7 +679,7 @@ jobs:
           overwrite: true
       - &verdict
         name: Judge this leg
-        if: always()
+        if: ${{ !cancelled() }}
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
       # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
       # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
@@ -1022,7 +1009,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
       - name: Judge every job of this run
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           NEEDS: ${{ toJSON(needs) }}
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}

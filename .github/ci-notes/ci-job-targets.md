@@ -165,20 +165,9 @@ They refuse any other value, or that fact together with an explicit base.
 
 ## Concurrency and check names
 
-A pull request's run keys on the pull request and its head, `ci-pr-<number>-<head sha>`, with cancel-in-progress.
-A later event of the same head (`ready_for_review` after a draft, `reopened`) replaces the older run of that head there, and tests-closed.yaml joins the closed head's group when the pull request closes.
-A push makes a new head, and so a new group: its run starts at once, where a group keyed on the number alone created no job of it until the old head's run had finished cancelling.
-Over 2026-12-14T20Z to 2026-12-15T20Z that wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most.
-The new run's `targets` job then cancels the older heads' runs in its step "Cancel the runs of this pull request's older heads" (`.github/scripts/cancel-older-heads.sh`).
-It force-cancels each unfinished ci.yaml pull_request run of the pull request's head repository and branch whose head SHA is neither the pull request's current head, read from the API, nor the run's own.
-It reads the runs before the pull request, so a head pushed between the two reads is the current head it spares, never an unknown one it cancels; and it cancels nothing for a pull request that is not open, whose branch a later pull request may have taken.
-It never cancels by run id, since a late run of an older head can carry the higher id, and never a run of the current head, which, cancelled while it waits for a runner, writes no check at all.
-The step is `continue-on-error` with a 3-minute timeout, so a refused read or a spent API budget fails no check and holds the job no longer than that.
-The key holds the number as well as the head, so two pull requests of one branch against two bases keep a group each.
-Three cases leave an older head's run to finish, each measured over the same day:
-a push to a draft, whose run starts no `targets` (2 draft runs were replaced by a new head while still drafts; the first run of a ready head cancels any still going);
-a close before the newest head's run reached its step, since tests-closed.yaml ends only the closed head's run (no close of the day's 157 found an older head's run going then);
-and a pull request from a fork, whose token cannot cancel (none of the 900 pull requests read came from a fork).
+A newer pull-request push cancels the older run by pull-request number; tests-closed.yaml uses that same key when the pull request closes.
+GitHub creates no job of the newer run until the older run has ended, so a cancelled run must end in seconds: no job of it starts after the cancel, and no step of a cancelled job runs (`ci-ok`, and each leg's evidence, upload and verdict, all run under `!cancelled()`).
+Over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
 A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
@@ -212,7 +201,7 @@ Changelog-fragment warnings remain a nonblocking step of `targets`.
 The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
 `targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
-`targets` uses `actions: write` for its two cancel steps (older pull-request heads, replaced merge groups), `pull-requests: read` for priority conflicts and `contents: read` for checkout.
+`targets` uses `actions: write` for queue cancellation, `pull-requests: read` for priority conflicts and `contents: read` for checkout.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.
 
 ## The selection and the verdict
@@ -220,7 +209,9 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled.
 The job itself runs under `!cancelled()`: after a failed or skipped job, but on no cancelled run.
-Under `always()`, which it had before, a cancelled run started its ci-ok on a runner after the cancel, and the run ended only when that verdict did, holding the next run of its group: in the day above, 89 cancelled runs ran ci-ok after the cancel, 101 billed minutes, each waiting for a runner 5.4 minutes at the median and 16.6 at most.
+Under `always()`, which #9174 gave it, a cancelled run started its `ci-ok` on a runner after the cancel, and the run ended only when that verdict did, holding the next run of its group.
+Over the day above, 89 cancelled runs ran a `ci-ok` that started after the cancel and was neither skipped nor cancelled, 101 billed minutes, each waiting for a runner 5.4 minutes at the median and 16.6 at most (the notes repository's `reports/ci-waste/ci_ok_after_cancel.py`).
+A merge-group run that a person cancels therefore leaves no `ci-ok`, so the queue drops that group only at its check timeout, as before #9174; the queue's own replacements and removals are cancelled by `.github/scripts/cancel-started-act.sh`, and the queue reads no check of those.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
 A retained native caller's result aggregates its legs, including any failed or cancelled leg; race-docs legs excluded by their own event condition do not fail the caller.
@@ -228,6 +219,6 @@ A retained native caller's result aggregates its legs, including any failed or c
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.
 Its browser row accounting matches `browser-expected.json` to the selected browser labels and requires exactly one record per expected target, with every owed blob and row list.
 Missing, duplicate or unexpected records fail by name.
-The final verdict step runs under `always()` so a row-accounting failure is reported alongside job failures.
+The final verdict step runs under `!cancelled()`, so a row-accounting failure is reported alongside job failures.
 `ci-ok` is the job's own check in the correct workflow suite; no job of ci.yaml needs `checks: write`.
 `contents: read` permits checkout and `actions: read` permits artifact downloads.

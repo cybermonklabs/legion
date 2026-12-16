@@ -10,8 +10,9 @@
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
 # refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
-# every case, ci-ok's own `if:` starts it after a failed job and on no cancelled run, and every job
-# of ci.yaml is in ci-ok's needs or exempt by name, with why. The same
+# every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
+# failure and on no cancelled run, and every job of ci.yaml is in ci-ok's needs or exempt by name,
+# with why. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -132,8 +133,7 @@ class Case:
         return {"github": {"event_name": self.event, "ref": self.ref, "triggering_actor": self.actor,
                            "run_attempt": self.attempt, "run_id": RUN_ID, "sha": "c" * 40,
                            "event": {"pull_request": {"draft": self.draft if self.event == "pull_request" else None,
-                                                      "number": 42 if self.event == "pull_request" else None,
-                                                      "head": {"sha": "d" * 40 if self.event == "pull_request" else None}}}},
+                                                      "number": 42 if self.event == "pull_request" else None}}},
                 "inputs": dispatch_inputs(document, self.event, self.inputs)}
 
     def environment(self):
@@ -1118,9 +1118,9 @@ class Verdict(unittest.TestCase):
         return runs(document["jobs"]["ci-ok"], Evaluator(case.context(document), **status), f"ci-ok {case.name}")
 
     def test_a_cancelled_run_starts_no_verdict_and_a_failed_one_does(self):
-        # A run a newer event of its head, tests-closed.yaml or a cancel act ended starts no ci-ok
-        # on a runner, which held the next run's start until it ended; a run whose job failed or was
-        # skipped still starts it, so a failed router or test fails the verdict.
+        # A cancelled run starts no ci-ok on a runner, which held the next run of its group until it
+        # ended; a run whose job failed or was skipped still starts it, so a failed router or test
+        # fails the verdict.
         document = load(CI_TEXT)
         admitted = [case for case in CASES if started(document, case, case.refusal is not None)[0]["ci-ok"] != "skipped"]
         self.assertTrue(any(case.event == "pull_request" for case in admitted))
@@ -1132,6 +1132,34 @@ class Verdict(unittest.TestCase):
         broken = mutate(("${{ !cancelled() && (github.event_name != 'workflow_dispatch'",
                          "${{ always() && (github.event_name != 'workflow_dispatch'"))
         self.assertTrue(all(self.verdict_starts(broken, case, cancelled=True) for case in admitted))
+
+    LEG_STEPS = ("Keep the ordinary run's evidence", "Keep this leg's evidence", "Judge this leg")
+
+    @staticmethod
+    def leg_steps_run(document, **status):
+        """Whether each test job's evidence, upload and verdict steps run in a pull request's leg
+        after earlier steps in that status, by (job, step)."""
+        case = next(case for case in CASES if case.name == "pull request")
+        evaluator = Evaluator(case.context(document), **status)
+        return {(job, step["name"]): runs(step, evaluator, f"{job} {step['name']}")
+                for job in TEST_JOBS for step in document["jobs"][job]["steps"]
+                if step.get("name") in Verdict.LEG_STEPS}
+
+    def test_a_cancelled_leg_keeps_no_evidence_and_a_failed_one_does(self):
+        # They keep a failed test's evidence and verdict, but a cancelled leg runs none of them: each
+        # would hold the newer run of the group until it ended.
+        document = load(CI_TEXT)
+        after_failure = self.leg_steps_run(document, failure=True)
+        self.assertEqual(len(after_failure), len(TEST_JOBS) * len(self.LEG_STEPS), after_failure)
+        self.assertTrue(all(after_failure.values()), after_failure)
+        self.assertFalse(any(self.leg_steps_run(document, cancelled=True).values()))
+        # The controls: each step back under always() runs on a cancelled run, in every test job.
+        for name in self.LEG_STEPS:
+            with self.subTest(step=name):
+                broken = mutate((f"        name: {name}\n        if: ${{{{ !cancelled() }}}}\n",
+                                 f"        name: {name}\n        if: always()\n"))
+                ran = self.leg_steps_run(broken, cancelled=True)
+                self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in TEST_JOBS})
 
     def test_a_staging_dispatch_requires_private_names_and_no_other_run_reads_it(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"private-names": "success"}

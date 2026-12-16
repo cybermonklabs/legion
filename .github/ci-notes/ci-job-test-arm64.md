@@ -47,14 +47,17 @@ Both ordinary and fresh execution use this same frozen configuration.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
 
-`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
+`evidence`, under `!cancelled()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the same layout main's `bazel-test` action wrote for `.github/scripts/go_cpu_record.py`.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
 `evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
 A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
 A leg that runs no `bazel test` writes no ledger, and the daily fresh run keeps its own under `fresh/go-test-events/`.
-The upload, also under `always()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`.
+The upload, also under `!cancelled()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`, and `verdict` judges it under the same condition.
+All three run after a failed test step, which is what they are for, but not once the run is cancelled: a run that a newer push replaced keeps nothing anyone reads, and each step it ran would hold the newer run's start (GitHub creates no job of the newer run until the older one ends).
+A leg cut by its own `timeout-minutes` is cancelled too, so it keeps no artifact; its result is `cancelled`, which fails `ci-ok`, and its log holds Bazel's output up to the cut.
+A single hung test is ended by its own Bazel deadline, and a leg's limit is never below its longest test's deadline plus its setup, so such a test is a `TIMEOUT` in the BEP of a leg that still ends and keeps its evidence.
 A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
 If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
 

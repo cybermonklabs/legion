@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Retained expression/matrix reader regressions and real ci.yaml workflow-field behaviors
-# (concurrency, tests-closed.yaml's join of a closed pull request's group, and the targets job's
-# base step and its MIGRATION_BASE handoff, run through edited-migrations-base.sh over a fixture
-# git remote) evaluated directly through workflow_expressions.py over actual
-# .github/workflows/ci.yaml. Which jobs each route starts is ci-route.test.sh's.
+# (concurrency, and the targets job's base step and its MIGRATION_BASE handoff, run through
+# edited-migrations-base.sh over a fixture git remote) evaluated directly through
+# workflow_expressions.py over actual .github/workflows/ci.yaml. Which jobs each route starts is
+# ci-route.test.sh's.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -24,15 +24,12 @@ REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
 CI_TEXT = CI_PATH.read_text()
 CI_DOC = yaml.safe_load(CI_TEXT)
-TESTS_CLOSED_TEXT = (REPO / ".github/workflows/tests-closed.yaml").read_text()
-TESTS_CLOSED_DOC = yaml.safe_load(TESTS_CLOSED_TEXT)
 
 OLD_SHA = "1111111111111111111111111111111111111111"
 NEW_SHA = "2222222222222222222222222222222222222222"
 EVENT_BASE = "4444444444444444444444444444444444444444"
 NAMED_BASE = "5555555555555555555555555555555555555555"
 GROUP_AHEAD = "6666666666666666666666666666666666666666"
-PULL_HEAD = "7777777777777777777777777777777777777777"
 
 
 def mutate_ci(*replacements):
@@ -58,7 +55,7 @@ def dispatch_inputs(document, event, given=None):
 
 
 def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001", pr_number=1,
-                 head_sha=PULL_HEAD, pull_base=EVENT_BASE, group_base=GROUP_AHEAD, inputs=None, steps=None):
+                 pull_base=EVENT_BASE, group_base=GROUP_AHEAD, inputs=None, steps=None):
     if ref is None:
         ref = {"pull_request": f"refs/pull/{pr_number}/merge",
                "merge_group": f"refs/heads/gh-readonly-queue/main/pr-{pr_number}-{sha}",
@@ -72,8 +69,7 @@ def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001"
             "run_id": str(run_id),
             "run_attempt": "1",
             "event": {
-                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base},
-                                 "head": {"sha": head_sha}},
+                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base}},
                 "merge_group": {"base_sha": group_base},
             },
         },
@@ -233,8 +229,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual("string", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"]["request_id"]["type"])
 
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
-        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, head_sha=NEW_SHA),
-                         (f"ci-pr-42-{NEW_SHA}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), ("ci-42", True))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
         for sha in (OLD_SHA, NEW_SHA):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
@@ -281,64 +276,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         no_schedule = mutate_ci(("github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || ", ""))
         self.assertEqual(eval_concurrency(no_schedule, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          (f"ci-{OLD_SHA}", False))
-
-    @staticmethod
-    def head_group_faults(ci_doc, closed_doc):
-        """What a pull request's grouping gets wrong, over ci.yaml and tests-closed.yaml: each head
-        of a pull request has a group of its own, so a run of a new head waits for no run of an
-        older one (the new run's targets step cancels those); a later event of the same head
-        (ready_for_review, reopened), whose test merge commit can differ, joins that head's group
-        and replaces the run there; another pull request's run of the same head (one branch, two
-        bases) has a group of its own; and tests-closed.yaml joins the closed head's group, by the
-        same string, with cancel-in-progress."""
-        # Each head's test merge commit is its own, as GitHub makes one for each head.
-        merges = {OLD_SHA: "8" * 40, NEW_SHA: "9" * 40}
-
-        def group(number, head, sha=None):
-            return eval_concurrency(ci_doc, "pull_request", pr_number=number, head_sha=head, sha=sha or merges[head])
-        faults = []
-        if group(42, OLD_SHA)[0] == group(42, NEW_SHA)[0]:
-            faults.append("two heads of one pull request share a group")
-        if group(42, NEW_SHA) != group(42, NEW_SHA, sha=GROUP_AHEAD):
-            faults.append("two events of one head are in different groups")
-        if not group(42, NEW_SHA)[1]:
-            faults.append("an event of a head does not replace the older run of that head")
-        if group(42, NEW_SHA)[0] == group(43, NEW_SHA)[0]:
-            faults.append("two pull requests of one head share a group")
-        for number, head in ((42, OLD_SHA), (43, NEW_SHA)):
-            if eval_concurrency(closed_doc, "pull_request", pr_number=number, head_sha=head) != (group(number, head)[0], True):
-                faults.append(f"tests-closed.yaml does not cancel the group of #{number} at {head[:7]}")
-        return faults
-
-    def test_a_pull_requests_runs_are_grouped_by_its_head(self):
-        self.assertEqual(self.head_group_faults(CI_DOC, TESTS_CLOSED_DOC), [])
-        # The broken-copy controls. Keyed on the number alone, ci.yaml's old key, every head of a
-        # pull request shares one group, so a new head's run waits for the old head's run to finish
-        # its cancel, and tests-closed.yaml's join no longer matches; keyed on the head alone, two
-        # pull requests of one branch replace each other's run; keyed on the test merge commit, a
-        # ready_for_review would leave the draft's run of the same head running beside it.
-        key = "format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)"
-        for replacement, faults in (
-            ("github.event.pull_request.number", ["two heads of one pull request share a group",
-                                                  f"tests-closed.yaml does not cancel the group of #42 at {OLD_SHA[:7]}",
-                                                  f"tests-closed.yaml does not cancel the group of #43 at {NEW_SHA[:7]}"]),
-            ("github.event.pull_request.head.sha", ["two pull requests of one head share a group",
-                                                    f"tests-closed.yaml does not cancel the group of #42 at {OLD_SHA[:7]}",
-                                                    f"tests-closed.yaml does not cancel the group of #43 at {NEW_SHA[:7]}"]),
-            ("format('pr-{0}-{1}', github.event.pull_request.number, github.sha)",
-             ["two events of one head are in different groups",
-              f"tests-closed.yaml does not cancel the group of #42 at {OLD_SHA[:7]}",
-              f"tests-closed.yaml does not cancel the group of #43 at {NEW_SHA[:7]}"]),
-        ):
-            with self.subTest(key=replacement):
-                self.assertEqual(self.head_group_faults(mutate_ci((key, replacement)), TESTS_CLOSED_DOC), faults)
-        # tests-closed.yaml's old key, the number alone, joins no group a run of ci.yaml is in.
-        old_closed = yaml.safe_load(TESTS_CLOSED_TEXT.replace(
-            "ci-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}",
-            "ci-${{ github.event.pull_request.number }}"))
-        self.assertEqual(self.head_group_faults(CI_DOC, old_closed),
-                         [f"tests-closed.yaml does not cancel the group of #42 at {OLD_SHA[:7]}",
-                          f"tests-closed.yaml does not cancel the group of #43 at {NEW_SHA[:7]}"])
 
     def test_the_base_step_runs_on_every_route_and_hands_on_migration_base(self):
         staging_ref = "refs/heads/automation/merge-bot/0193b6c4-1111-7000-8000-000000000001/1"
