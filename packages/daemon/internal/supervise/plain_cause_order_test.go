@@ -21,6 +21,7 @@ import (
 // TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask holds the words of that walk for
 // one cause; this test holds their order for each.
 func TestPlainCauseTheCauseSentenceStandsBeforeTheRuntimesDetailWhereverTheTaskOpens(t *testing.T) {
+	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
 	const disk = "Keep large files under $TMPDIR, on the issue's volume."
 	for _, cause := range []struct {
