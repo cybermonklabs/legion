@@ -316,10 +316,14 @@ func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) [
 // (supervise.Deps.PodStarts): one per daemon, on the machines' own clock,
 // under the Kubernetes runtime alone, where every role of an issue runs in the issue's one pod
 // under one memory limit. tmux runs each role in a pane of the host's, with no pod for two loads
-// to meet in, so it gets none and no start waits.
-func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
+// to meet in, so it gets none and no start waits. settle, where it is not zero, is how long after
+// its agent's registration a load holds the pod (overrides.podLoadSettle).
+func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *supervise.PodStarts {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil
+	}
+	if settle != 0 {
+		return supervise.NewPodStartsSettling(clock, settle)
 	}
 	return supervise.NewPodStarts(clock)
 }
