@@ -234,6 +234,65 @@ func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testin
 	}
 }
 
+// A role that is none of Legion's is told the type of its step (runtime.RoleTypeVariable), which
+// picks the skills it loads: a role the deployment defines is told its `type`, on Claude Code as
+// on Oh My Pi, and a role an issue's plan defines is told the plan's type. A role of the plan with
+// no type is told none, as is each of Legion's own roles, which loads its own row.
+func TestARoleThatIsNoneOfLegionsIsToldTheTypeOfItsStep(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Roles: []config.Role{
+			{Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview},
+			{Name: "sketcher", Type: "design", GitHubApp: config.RoleAppReview},
+		},
+		WorkerBackends: map[claim.Role]runtime.Backend{"checker": runtime.BackendClaude},
+	}
+	planned := map[claim.Role]record.PlanRole{
+		"prober":  {Issue: "S1-2", Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."},
+		"drafter": {Issue: "S1-2", Role: "drafter", Model: "m-one", Prompt: "# Drafter\n\nDraft the change."},
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
+		roleOf: cfg.RoleOf, deployed: deploymentApps(cfg.Roles), backendFor: cfg.BackendFor,
+		planRole: func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+			defined, found := planned[role]
+			return defined, found && issue == "S1-2", nil
+		}}
+	for _, tc := range []struct {
+		role    claim.Role
+		backend runtime.Backend
+		told    bool
+		want    string
+	}{
+		{role: "checker", backend: runtime.BackendClaude, told: true, want: "testing"},
+		{role: "sketcher", backend: runtime.BackendOmp, told: true, want: "design"},
+		{role: "prober", backend: runtime.BackendOmp, told: true, want: "testing"},
+		{role: "drafter", backend: runtime.BackendOmp},
+		{role: claim.RoleTester, backend: runtime.BackendOmp},
+		{role: claim.RoleImplementer, backend: runtime.BackendOmp},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			token, err := claim.NewToken("s1", "S1-2", tc.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: tc.role})
+			if err != nil {
+				t.Fatalf("the %s's spawn spec: %v", tc.role, err)
+			}
+			if spec.Backend != tc.backend {
+				t.Errorf("the %s launches on %q, want %q", tc.role, spec.Backend, tc.backend)
+			}
+			if got, told := spec.Env[runtime.RoleTypeVariable]; told != tc.told || got != tc.want {
+				t.Errorf("the %s is told %s=%q (told %t), want %q (told %t)", tc.role, runtime.RoleTypeVariable, got, told, tc.want, tc.told)
+			}
+		})
+	}
+}
+
 // A claim the cheap terms of the stale-plugin rule settle never asks whether its launch installs
 // a plugin, which under Kubernetes can read the plan of the claim's issue from the store
 // (noPluginInstall over roleBackends). A claim on this daemon's contract, one in an update round

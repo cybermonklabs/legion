@@ -1098,6 +1098,9 @@ Nor is the name one Legion gives a second or later agent of another role, that r
 The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` of its steps is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
+Each launch of the role tells it its type in `LEGION_ROLE_TYPE`.
+On Oh My Pi and on Claude Code, the role loads the skills of the row of Legion's role of that type: `planning` the planner's, `implementation` the implementer's, `testing` the tester's and `review` the reviewer's.
+A role of the `design` type or of a type `role_types` adds loads the implementer's Legion skills alone.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
 The role part of the agent's prompt is the daemon's `roles/pod.md`, the role's `prompt_file` and the daemon's `roles/core/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
 The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
@@ -1278,6 +1281,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |
 | `LEGION_ROLE` | sets | The role the pane runs. |
 | `LEGION_ROLE_PROFILE` | sets | `rebuilt` on every launch: the role catalog the daemon records for that launch, so a Claude Code claim whose recorded transcript ran another catalog starts a fresh session rather than keep its earlier system prompt. |
+| `LEGION_ROLE_TYPE` | sets | The type of the step of a role that is none of Legion's, a role the deployment defines or one the issue's plan defines, told only where the role has a type: the agent loads the skills of the row of Legion's role of that type (`planning` the planner's, `implementation` the implementer's, `testing` the tester's, `review` the reviewer's), and a role of another type loads the implementer's Legion skills alone. |
 | `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
@@ -1396,7 +1400,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   session it resumes), the git
   identity a launch sets (`JJ_USER`, `GIT_AUTHOR_NAME`, …), the identities of the issue's roles that
   every workflow launch sets for the push step (`LEGION_ROLE_IDENTITIES`), the catalog every launch
-  sets (`LEGION_ROLE_PROFILE`), the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
+  sets (`LEGION_ROLE_PROFILE`), the step type a launch of a deployment or plan role sets (`LEGION_ROLE_TYPE`),
+  the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
   the secrets every launch gets as a file of its own (`ENVOY_TOKEN_FILE`,
   `LEGION_GIT_ORIGIN_CA_FILE`, `LEGION_PRIVATE_NAME_RULES_FILE`, `NATS_NKEY_SEED_FILE`), the variables that place
   the session a resume reads (`OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN`,
@@ -1657,7 +1662,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
-  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE` or `LEGION_GIT_BASE_URL`; the boot refuses those
+  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE`, `LEGION_ROLE_TYPE` or `LEGION_GIT_BASE_URL`; the
+  boot refuses those
   again, and also a key named for a variable every pane carries and a key whose `_FILE` pointer
   every pane carries.
   The shim exports every provider key into the environment of the agent it starts (Oh My Pi, or
