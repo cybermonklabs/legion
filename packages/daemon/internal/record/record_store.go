@@ -889,7 +889,8 @@ type Store interface {
 	// Dispatch event log shows that the write never landed (intake's SettleOwnWrites), an
 	// acceptance's set-back cannot be queued so its request is never sent, or a real event of the
 	// issue past the reading takes it. A row another transaction commits while the insert waits on
-	// it is answered as the zero row, which is no write's own (OwnWriteAsker.SameWrite).
+	// it holds the reading as well, and is answered as it stands. tx runs at read committed
+	// (intake.WriteOwnStatus names it): at repeatable read that insert fails to serialize instead.
 	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
 	// DropOwnWriteAsker deletes asker's row, by its issue, reading and operation, where it stands,
 	// once its write is known never to land, so no event of it comes: Dispatch refused that very
