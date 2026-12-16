@@ -3671,6 +3671,8 @@ the contracting migration — one that drops, renames or narrows — ships no ea
 - A narrowing — a type made smaller, a nullable column made `not null`, a check added
   — ships behind a release that writes only the values the narrower shape admits, and narrows in the release after it.
 
+- An index the earlier release reads is dropped no earlier than the release after the one that stops reading it, and by the store once the process serves rather than by a migration ("Retired indexes", below).
+
 No migration is an exception to that rule: a change that cannot be written that way is split into releases that can, so no release stops every server process.
 `0113`, `0117` and `20261111210103` below were each deployed with no server of the earlier release running, under an exception this rule no longer has (`20261111210103` ships in `legion-envoy-v30.11.0`), and a deployment still on a release before one of them crosses it once that way, before it runs more than one replica.
 So a release from a build below `20261111210103` onto this one or any later one is stop-the-world: stop every server process of the old release, then start the new one.
@@ -6045,6 +6047,61 @@ They bound each migration's lock waits and statement time and lint its text
 that one-release gap is the author's to reason about, and the two-build test (Two builds at once, above) boots the previous release on this tree's schema and drives it.
 The [default migration lock timeout](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) (`pgmigrate.LockTimeout`) also bites harder under a rolling update than under `Recreate`, which stops the previous pods before the new one boots:
 while a deployment rolls, the old build's connections are still open and still holding locks on the tables the migration wants, so a migration that applies cleanly against an idle database can fail the new pod's boot.
+
+### Retired indexes
+
+An index that no statement of a release reads any longer is dropped by a later release, never by a migration.
+The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
+The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, `internal/dispatch/store/retired_indexes.go`), and each of its processes drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
+A recurring rebuild of the database's indexes rebuilds no listed index (`store.IndexRetired`, which takes the index's schema and name as the catalog spells them, unquoted, joined by a dot).
+
+The drop runs in the background once the registry has admitted the process and it serves, so it never holds the boot or readiness.
+It is `DROP INDEX CONCURRENTLY IF EXISTS`, run through the migration runner's concurrent-index path (`pgmigrate.Locking.ExecIndexDrop`) on one connection of the shared pool, under the advisory key `store.IndexRetirementLockKey`, so two processes of a roll never drop one index at once.
+It holds off no read and no write of the table.
+Each of its lock waits is bounded by `pgmigrate.IndexBuildLockTimeout` (five minutes) and watched by the runner's lock watch, so a vacuum or a concurrent rebuild of the table holds it up for at most that bound; the attempt is then deferred and tried again a minute later (`api.IndexRetirementRetry`).
+A drop that a stop, a crash or a restart of the database cuts short leaves the index standing, not valid, and the next attempt, of this process or the next one to boot, finishes it.
+
+The removal also drops each verified leftover of a concurrent rebuild of the retired index, such as REINDEX CONCURRENTLY leaves under the names `<index>_ccnew` and `<index>_ccold`: an index of the same table whose definition is the retired index's under its own name (`pg_get_indexdef`), and which is not valid, ready and live.
+A name alone identifies no leftover, and a valid index is never dropped.
+While any index build of the table is in progress (`pg_stat_progress_create_index`), the removal drops no leftover, since the build may own an index the catalog reads as not valid, and tries again a minute later.
+
+The removal writes these lines:
+
+- `dispatch: dropping a retired index concurrently` and `dispatch: dropped a retired index`, with the index and how long its drop took.
+
+- `dispatch: the retirement of an index is deferred behind maintenance of its table; trying again later`, at WARN, with the timed-out lock wait or the index builds in progress; a lock wait that timed out is also diagnosed with its holders, as a migration's is.
+
+- `dispatch: another session holds the index retirement's advisory lock …`, at INFO, while another process retires the same indexes.
+
+- `dispatch: retired the indexes this release no longer reads`, with the indexes dropped, once the removal is complete; a process that finds nothing retired standing writes nothing.
+
+Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server does once it serves.
+
+**`embeddings_cosine` is retired.**
+It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
+No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ("Search", below).
+Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
+
+The release that drops it deploys in this order:
+
+1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
+
+2. The deployment proves that every process of a build before that release has ended: for each such container, the runtime's exit record and the kubelet's record of the container's death, bound to the container's identity and its pod's build, read from the cluster's node logs.
+   A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails goes on serving (`processes.Registration`), and an idle one scans nothing.
+   Unknown or contradictory state stops the release.
+
+3. While the release rolls out, no controller template or rollback target names a build before the reader release.
+
+A rollback onto the release before this one needs nothing: that release neither reads nor builds the graph.
+A rollback onto a build before that release needs the graph back first, since that build's search at a past time walks it and, without it, reads and sorts every comment and document vector:
+first replace every process of this release with the release before it, since a process of this release drops the graph again;
+then build the graph concurrently, which holds off no read or write;
+then start the earlier build only once the catalog reads the graph valid, ready and live (`pg_index`).
+
+```sql
+create index concurrently if not exists embeddings_cosine on public.embeddings
+  using hnsw (embedding vector_cosine_ops) where embedding is not null;
+```
 
 ### Giving a project to another owner
 

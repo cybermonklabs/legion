@@ -973,6 +973,88 @@ func TestExecIndexBuildDropsItsLeftoverAndBuilds(t *testing.T) {
 	}
 }
 
+// The statement IndexDrop writes is one concurrentIndex admits, as a drop: so ExecIndexDrop runs
+// exactly the statement a marked migration's drop of the same index runs, with nothing read from
+// its text. The names include ones that need quoting, which Postgres would otherwise fold to lower
+// case or refuse, and a drop with no schema, which finds its index on RESET's search_path.
+func TestAnIndexDropsStatementIsADropConcurrentIndexAdmits(t *testing.T) {
+	t.Parallel()
+	for _, drop := range []IndexDrop{
+		{Name: "plain", Schema: "public", Index: "things_kind"},
+		{Name: "no schema", Index: "things_kind"},
+		{Name: "quoted", Schema: "Odd Schema", Index: `Things "Kind"`},
+	} {
+		t.Run(drop.Name, func(t *testing.T) {
+			t.Parallel()
+			migration, held := drop.migration()
+			if migration.Name != drop.Name || !migration.NonTransactional {
+				t.Fatalf("migration = %+v, want one named %q and marked non-transactional", migration, drop.Name)
+			}
+			parsed, err := concurrentIndex(migration.SQL)
+			if err != nil {
+				t.Fatalf("concurrentIndex(%q) = %v, want the drop admitted", migration.SQL, err)
+			}
+			if parsed != held || !held.Drop {
+				t.Fatalf("concurrentIndex(%q) = %+v, want %+v, a drop, what the drop hands the runner", migration.SQL, parsed, held)
+			}
+		})
+	}
+}
+
+// ExecIndexDrop drops its index under the index build's bound, as ExecNonTransactional drops one
+// for a marked migration: behind a holder of SHARE UPDATE EXCLUSIVE on the table it gives up at
+// the Locking's IndexBuildTimeout, 300 ms here, with a *LockTimeoutError marked Drop that names
+// that bound, and drops nothing; once the holder has ended, the next attempt drops the index, and
+// an attempt after that finds none and returns nil. The table's other index stands throughout. The
+// Locking's clock is a fake the row never moves, so the lock watch never dials the database.
+func TestExecIndexDropDropsItsIndexAndGivesUpAtTheIndexBuildBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	conn := connect(t, ctx, url)
+	if _, err := conn.Exec(ctx, "create table things (kind text, other text); create index things_kind on things (kind); create index things_other on things (other)"); err != nil {
+		t.Fatal(err)
+	}
+	kind, other := indexState(t, ctx, conn, "things_kind"), indexState(t, ctx, conn, "things_other")
+	holder := connect(t, ctx, url)
+	tx, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, "lock table things in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	drop := IndexDrop{Name: "things_kind retirement", Schema: "public", Index: "things_kind"}
+	short := Locking{IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
+	err = short.ExecIndexDrop(ctx, conn, drop, nil)
+	var timedOut *LockTimeoutError
+	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout || !timedOut.Drop {
+		t.Fatalf("ExecIndexDrop behind the holder = %v, want a *LockTimeoutError marked Drop whose Timeout is %v", err, short.IndexBuildTimeout)
+	}
+	if want := "(the concurrent drop's 300ms)"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not name the drop's bound as %q", err, want)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != kind {
+		t.Fatalf("after the timed-out drop things_kind = %+v, want it as it was (%+v): the drop waited for its lock before it touched the index", got, kind)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []string{"the drop once the holder has ended", "the drop again, once the index is gone"} {
+		if err := (Locking{Clock: fake}).ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+			t.Fatalf("%s: ExecIndexDrop = %v, want nil", run, err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+			t.Fatalf("after %s things_kind is %+v, want no relation of that name", run, got)
+		}
+		if got := indexState(t, ctx, conn, "things_other"); got.OID == 0 || got != other {
+			t.Fatalf("after %s things_other is %+v, want it untouched (%+v)", run, got, other)
+		}
+	}
+}
+
 // The DROP of the runner's own leftover takes locks too. One that outlasts lock_timeout must come
 // back as a *LockTimeoutError, which is what RetryLockTimeouts finds with errors.As and retries,
 // and it must be the drop's own: the error carries the wrapping only the drop adds. The drop waits

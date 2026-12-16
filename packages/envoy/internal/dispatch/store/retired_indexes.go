@@ -1,0 +1,258 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// An index a release retires is one no statement of the release reads any longer. A build of the
+// release before may still read it, and two builds serve one database while a release rolls, so
+// the index is dropped only by the release after the one that stopped reading it, and only once
+// every process of the earlier builds has stopped: what the deployment proves before that release
+// deploys (cmd/dispatch/README.md, "Retired indexes"). A rollback onto a build that reads it builds
+// it again first, with the statement each entry's build part writes.
+//
+// embeddings_cosine, which migration 0072 builds, is the HNSW graph of the vectors of every kind in
+// embeddings. No statement of this build reads it: the issue, ask and message meaning arms walk
+// the graph of their own kind (migrations 20261206023335 to 20261206023337), and no meaning
+// statement holds a comment or document arm, which no other graph serves (api's
+// searchMeaningUnindexedKinds, and a search at a past time finds those kinds by their words alone).
+// Each write of a vector still inserts into it, and its vacuum and rebuilds read all of it.
+//
+// The drop runs after the process serves, in the background (RetireIndexes), and never in a
+// migration: a DROP INDEX CONCURRENTLY waits for every transaction that holds a lock on the table,
+// and for a SHARE UPDATE EXCLUSIVE lock that a vacuum or a concurrent rebuild of the table holds
+// for hours, so in a migration it could hold a boot past its rollout. Migration 0072 still builds
+// the graph on a new database, so the test harnesses and the seed retire it after their
+// migrations, as a booted server does.
+
+// retiredIndex is one index a release retires: its table, its name, and the definition by which
+// RetireIndexes knows a leftover of a concurrent rebuild of it.
+type retiredIndex struct {
+	schema, table, name string
+	// definition is pg_get_indexdef's text of the index with %I where its name stands, which
+	// format() fills with the name of the index it is compared with: a leftover of REINDEX
+	// CONCURRENTLY (<name>_ccnew, <name>_ccold) is the index under another name.
+	definition string
+	// build is the text after the table of the statement that builds the index: the access
+	// method, the column and its operator class, and the predicate, as the migration wrote them.
+	build string
+}
+
+// retiredIndexes is every index this release retires.
+var retiredIndexes = []retiredIndex{{
+	schema:     "public",
+	table:      "embeddings",
+	name:       "embeddings_cosine",
+	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
+	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
+}}
+
+// qualified is the schema-qualified name of the index name of r's table, as IndexRetired reads one.
+func (r retiredIndex) qualified(name string) string {
+	return r.schema + "." + name
+}
+
+// qualifiedTable is r's table, quoted, schema and table, for a statement or a regclass.
+func (r retiredIndex) qualifiedTable() string {
+	return pgx.Identifier{r.schema, r.table}.Sanitize()
+}
+
+// RetiredIndexes is the schema-qualified name of every index this release retires, in the form
+// IndexRetired reads: the schema and the index as the catalog spells them (pg_namespace.nspname and
+// pg_class.relname), unquoted, joined by a dot. A recurring rebuild of the database's indexes
+// rebuilds none of them.
+func RetiredIndexes() []string {
+	return nil
+}
+
+// IndexRetired reports whether qualifiedName, an index's schema and name as the catalog spells
+// them (pg_namespace.nspname and pg_class.relname), unquoted and joined by a dot, names an index
+// this release retires (RetiredIndexes). A recurring rebuild of the database's indexes asks it of
+// each index it finds and starts no rebuild of one it answers true for. A name without its schema
+// is no retired index's.
+func IndexRetired(qualifiedName string) bool {
+	return slices.Contains([]string(nil), qualifiedName)
+}
+
+// IndexRetirementLockKey is the session-level advisory key RetireIndexes holds, on the one
+// connection its drops run on, for as long as it drops: "RETIREIX" as a 64-bit key, which no
+// hashtext key reaches, for the reason processes.registryLock gives. A second process that finds it
+// held drops nothing (ErrIndexRetirementHeld), so two processes of a roll never drop one index at
+// once.
+const IndexRetirementLockKey int64 = 0x5245544952454958
+
+// indexRetirementKeyName is how an error names IndexRetirementLockKey.
+const indexRetirementKeyName = "the index retirement's advisory lock"
+
+// ErrIndexRetirementHeld is what RetireIndexes answers, having dropped nothing, where another
+// session holds IndexRetirementLockKey: another process retiring the same indexes.
+var ErrIndexRetirementHeld = errors.New("another session holds the index retirement's advisory lock (store.IndexRetirementLockKey), so this process drops nothing now")
+
+// ErrIndexRetirementDeferred is what RetireIndexes answers, joined to the reason, where it left a
+// retired index or a leftover of one standing for a later try: one of its drops waited past
+// pgmigrate.IndexBuildLockTimeout for a lock another session holds (a *pgmigrate.LockTimeoutError,
+// which errors.As finds in the answer), or an index build of the retired index's table is in
+// progress, which may own a leftover the catalog reads as not valid.
+var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
+
+// RetireIndexes drops each index this release retires (retiredIndexes) and each verified leftover of
+// one, and answers the schema-qualified name of each index it dropped. The server runs it in the
+// background once it serves (api.RunIndexRetirement), and storetest's template, processestest's
+// databases and the seed run it after their migrations. Where nothing is owed, as on every
+// database once retirement has run, it answers after one read of the catalog on a connection of the
+// shared pool, taking no key.
+//
+// Otherwise it runs on one connection of the shared pool under IndexRetirementLockKey, taken as
+// the search index build takes its own (acquireIndexBuildSession), and answers
+// ErrIndexRetirementHeld, dropping nothing, where another session holds it. It ends that connection
+// as the build ends its own (finishIndexBuildSession): it frees the key, closes the connection and
+// logs the holders of a lock a drop timed out on.
+//
+// Each drop is DROP INDEX CONCURRENTLY IF EXISTS, through the migration runner's concurrent-index
+// path (pgmigrate.Locking.ExecIndexDrop), which writes no row lock and holds off no read or write of
+// the table: it takes SHARE UPDATE EXCLUSIVE on the table, marks the index not valid, waits for
+// every transaction that holds a lock on the table, marks it dead, which ends its upkeep by writes,
+// waits again and drops it. The runner bounds each of its lock waits by pgmigrate.IndexBuildLockTimeout
+// and watches them as it watches a migration's, so a maintenance statement that holds the table, a
+// vacuum or a concurrent rebuild, holds the drop up for at most that bound; the drop then answers
+// ErrIndexRetirementDeferred joined to its *pgmigrate.LockTimeoutError, and the next try drops it.
+// A drop that is cut short after it marked the index not valid (a lock timeout in its later waits,
+// a stop of the process or a restart of the database) leaves the index standing, not valid, and the
+// next try's drop of the same name finishes it.
+//
+// For each retired index it drops the index of the retired name on the retired table whatever the
+// catalog reads of it, valid or left not valid by a drop that was cut short. It then drops each
+// leftover of a concurrent rebuild of it: an index of the same table, of another name, whose
+// definition is the retired index's (pg_get_indexdef, with its own name) and which is not valid,
+// ready and live, as REINDEX CONCURRENTLY leaves its new index (<name>_ccnew) where it failed
+// before its swap and the old one (<name>_ccold) where it failed after. A name alone identifies no
+// leftover: an index of another definition, a per-kind graph or a leftover of one among them, is
+// never dropped, and neither is a valid index. And while any index build of the table is in
+// progress (pg_stat_progress_create_index, a row whose table this login cannot read counted as
+// one), it drops no leftover, since the build may own the index the catalog reads as not valid,
+// and answers ErrIndexRetirementDeferred, naming the builds, for a later try.
+func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
+	return nil, nil
+}
+
+// indexRetirementOwedSQL answers whether the table $1 names holds the retired index $2 or an index
+// whose definition is $3's with its own name that is not valid, ready and live: whether
+// retireIndex has work on it. A table that is not there owes nothing.
+const indexRetirementOwedSQL = `select exists (
+	select from pg_index i join pg_class c on c.oid = i.indexrelid
+	where i.indrelid = to_regclass($1)
+	  and (c.relname = $2
+	    or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($3, c.relname))))`
+
+// indexRetirementOwed reads, on a connection of the shared pool, whether any retired index or a
+// leftover of one stands.
+func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
+	for _, index := range retiredIndexes {
+		var owed bool
+		if err := s.Pool.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
+			return false, fmt.Errorf("read whether the retired index %s stands: %w", index.qualified(index.name), err)
+		}
+		if owed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// retireIndex drops index and each verified leftover of it on conn, which holds
+// IndexRetirementLockKey, under locking (RetireIndexes says which and how).
+func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex) (dropped []string, err error) {
+	var stands, readable bool
+	err = conn.QueryRow(ctx, `select true, `+searchIndexReadable+`
+		from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass($1) and c.relname = $2`, index.qualifiedTable(), index.name).Scan(&stands, &readable)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
+	}
+	if stands {
+		what := "retired index"
+		if !readable {
+			what = "retired index a cut-short drop left not valid"
+		}
+		if err := dropRetiredIndex(ctx, conn, locking, index, index.name, what); err != nil {
+			return nil, err
+		}
+		dropped = append(dropped, index.qualified(index.name))
+	}
+	leftovers, builds, err := readLeftovers(ctx, conn, index)
+	if err != nil {
+		return dropped, err
+	}
+	if len(leftovers) != 0 && len(builds) != 0 {
+		return dropped, fmt.Errorf("%w: the leftovers %s of %s wait while an index build of %s is in progress (%s)",
+			ErrIndexRetirementDeferred, strings.Join(leftovers, ", "), index.qualified(index.name), index.qualifiedTable(), strings.Join(builds, "; "))
+	}
+	for _, leftover := range leftovers {
+		if err := dropRetiredIndex(ctx, conn, locking, index, leftover, "leftover of a concurrent rebuild"); err != nil {
+			return dropped, err
+		}
+		dropped = append(dropped, index.qualified(leftover))
+	}
+	return dropped, nil
+}
+
+// readLeftoversSQL reads, in one statement, the name of each index of the table $1 names, other
+// than $2, whose definition is $3's with its own name and which is not valid, ready and live; and
+// each index build in progress in this database on that table, or on a table this login cannot
+// read (relid null), with its backend, its phase and the index it builds.
+const readLeftoversSQL = `select
+	coalesce((select array_agg(c.relname::text order by c.relname)
+		from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass($1) and c.relname <> $2
+		  and not (` + searchIndexReadable + `)
+		  and pg_get_indexdef(i.indexrelid) = format($3, c.relname)), '{}'),
+	coalesce((select array_agg(format('pid %s, %s, index %s', p.pid, coalesce(p.phase, 'phase unreadable'),
+			coalesce(p.index_relid::regclass::text, 'unreadable')) order by p.pid)
+		from pg_stat_progress_create_index p
+		where p.datid = (select oid from pg_database where datname = current_database())
+		  and (p.relid is null or p.relid = to_regclass($1))), '{}')`
+
+// readLeftovers reads index's leftovers on its table and the index builds in progress there
+// (readLeftoversSQL).
+func readLeftovers(ctx context.Context, conn *pgx.Conn, index retiredIndex) (leftovers, builds []string, err error) {
+	if err := conn.QueryRow(ctx, readLeftoversSQL, index.qualifiedTable(), index.name, index.definition).Scan(&leftovers, &builds); err != nil {
+		return nil, nil, fmt.Errorf("read the leftovers of the retired index %s: %w", index.qualified(index.name), err)
+	}
+	return leftovers, builds, nil
+}
+
+// dropRetiredIndex drops the index name of index's table on conn through the runner's concurrent
+// drop (pgmigrate.Locking.ExecIndexDrop), logging its start, as what, and its end with how long it
+// took. A lock wait that timed out answers ErrIndexRetirementDeferred joined to the runner's
+// *pgmigrate.LockTimeoutError.
+func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, name, what string) error {
+	qualified := index.qualified(name)
+	started := time.Now()
+	slog.Info(indexRetirementDropLine, "index", qualified, "as", what)
+	drop := pgmigrate.IndexDrop{Name: "index retirement " + qualified, Schema: index.schema, Index: name}
+	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+		var timedOut *pgmigrate.LockTimeoutError
+		if errors.As(err, &timedOut) {
+			return fmt.Errorf("%w: %w", ErrIndexRetirementDeferred, err)
+		}
+		return fmt.Errorf("drop the retired index %s: %w", qualified, err)
+	}
+	slog.Info(indexRetirementDroppedLine, "index", qualified, "took", time.Since(started).String())
+	return nil
+}
+
+// The two lines RetireIndexes writes for each index it drops: the drop's start and its end.
+const (
+	indexRetirementDropLine    = "dispatch: dropping a retired index concurrently"
+	indexRetirementDroppedLine = "dispatch: dropped a retired index"
+)
