@@ -9788,7 +9788,7 @@ const identifierNoCgroupMemoryLimit = 1 << 62
 func identifierSoftMemoryLimit(read func(path string) ([]byte, error)) (soft, container uint64, path string, err error) {
 	path = identifierCgroupV2MemoryMax
 	raw, err := read(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if err != nil {
 		path = identifierCgroupV1MemoryLimit
 		if raw, err = read(path); err != nil {
 			return 0, 0, path, fmt.Errorf("%s is absent, and %w", identifierCgroupV2MemoryMax, err)
@@ -9808,7 +9808,7 @@ func identifierSoftMemoryLimit(read func(path string) ([]byte, error)) (soft, co
 	if container >= identifierNoCgroupMemoryLimit {
 		return 0, 0, path, nil
 	}
-	return container * 4 / 5, container, path, nil
+	return container, container, path, nil
 }
 
 // identifierSetSoftMemoryLimit sets the soft memory limit identifierSoftMemoryLimit gives on this
