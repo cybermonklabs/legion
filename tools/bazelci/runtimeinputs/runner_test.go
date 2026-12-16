@@ -166,8 +166,11 @@ func TestRunnerIncludesFormatterBytes(t *testing.T) {
 // e2e shards' locale, weed and wget, leakguard_test's tput and yes, ci_leg_test's df; and every
 // other program the PATH-shim observation saw run, from a call it could tie to a test or not
 // (getopt, lsb_release, stdbuf and tree among them), since a test that starts a program with an
-// environment of its own hides the test's name from it. ldd, which the runner itself runs, is
-// TestRunnerKeysTheLddItRuns's. The list is kept here, apart from runnerTools, on purpose: it is
+// environment of its own hides the test's name from it. mise is not among them although the
+// observation saw it run: stage1_skeleton_test runs it only when the first tmux on PATH is a script
+// (stage1-skeleton.sh:175-183), which the observation's own tmux shim was, and CI's first tmux is a
+// binary. ldd, which the runner itself runs, is TestRunnerKeysTheLddItRuns's. The list is kept
+// here, apart from runnerTools, on purpose: it is
 // what fails when a name a test runs is dropped from runnerTools, which a copy read from
 // runnerTools could never do.
 var censusPrograms = []string{
