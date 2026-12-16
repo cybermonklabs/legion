@@ -7,10 +7,10 @@
 - **`main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
 
-- **A pull request labelled `priority` merges first.**
-  The `targets` step "Check this change against every approved or queued priority pull request" fails a change that would conflict with an approved or queued priority pull request: wait for it to merge.
-  Read that step's log and the `targets` and `ci-ok` results; there is no separate conflict check run.
-  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict.
+- **Enqueue a pull request labelled `priority` as soon as it is approved, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; it needs the "Jump to the front of the queue" permission (`jump_merge_queue`).**
+  If GitHub refuses the jump, enqueue it without the option and ask someone with that permission to move it to the front.
+  The queue removes an entry that no longer merges onto the entries ahead of it.
+  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
 
 - **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
   Read `legion-remote-test.md` beside it, and write no Job runner of your own.

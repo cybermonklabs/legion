@@ -154,7 +154,7 @@ A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
-The priority check and pr-title's payload reader use that same range through .github/scripts/merge-group-entries.sh.
+pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
@@ -192,14 +192,12 @@ The slow-tag check asks about the whole graph, so it runs in `targets`, which al
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 
-The priority-conflicts step fails `targets` on a new conflict with an approved or queued `priority` pull request.
-It does not fail on a conflict already present between that pull request and main.
 The merge-group cancellation step reclaims replaced groups on their first attempt; the separate merge-group-removed workflow handles a group leaving without a replacement.
 Changelog-fragment warnings remain a nonblocking step of `targets`.
 The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
 `targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
-`targets` uses `actions: write` for queue cancellation, `pull-requests: read` for priority conflicts and `contents: read` for checkout.
+`targets` uses `actions: write` for queue cancellation, `id-token: write` for the remote cache that serves the selection's tools, and `contents: read` for checkout.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.
 
 ## The selection and the verdict

@@ -119,8 +119,6 @@ jobs:
       contents: read
       # The cancel act (.github/scripts/cancel-started-act.sh) cancels the runs the queue replaced.
       actions: write
-      # priority-conflicts.sh reads the open pull requests labelled priority.
-      pull-requests: read
       # The remote cache serves the tools the selection runs (ci-executed and the Go builder),
       # which a cold job built from nothing on every run, before any leg could start.
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -188,13 +186,6 @@ jobs:
           else
             .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
           fi
-      # A staging dispatch is checked like a merge group, from the run's base.
-      # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
-      - name: Check this change against every approved or queued priority pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BOT_STAGING: ${{ inputs.merge-bot-staging }}
-        run: MIGRATION_BASE=$(cat "$RUNNER_TEMP/ci-targets/base.txt") .github/scripts/priority-conflicts.sh
       - name: Warn about added changelog fragments
         if: github.event_name == 'pull_request'
         continue-on-error: true
