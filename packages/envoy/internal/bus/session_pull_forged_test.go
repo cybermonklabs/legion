@@ -60,6 +60,7 @@ func rowWait(t *testing.T) context.Context {
 	t.Helper()
 	deadline, bounded := t.Deadline()
 	if !bounded {
+		// No shared wait: under -timeout 0 a day stands for no deadline, which a flush refuses.
 		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 		t.Cleanup(cancel)
 		return ctx
@@ -68,6 +69,7 @@ func rowWait(t *testing.T) context.Context {
 		t.Fatalf("the test binary's deadline leaves %s, not more than rowWaitMargin (%s): raise -timeout",
 			time.Until(deadline).Round(time.Millisecond), rowWaitMargin)
 	}
+	// No shared wait: the parent of rowWait's deadline, the binary's deadline less rowWaitMargin.
 	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-rowWaitMargin))
 	t.Cleanup(cancel)
 	return ctx

@@ -7,6 +7,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 // connectedAnswerWithin is how long Connected may take while nats.go holds its connection's lock.
@@ -24,7 +25,7 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 	// wall-clock bound.
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bustest.Answered(t, bus.WithName(t.Name()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -345,6 +345,7 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 			cfg := create.cfg
 			start := time.Now()
 			fake := clocktest.New(start)
+			// No shared wait: the call's wait runs on the row's fake clock, which the row moves.
 			wait, releaseWait := fakeWait(t.Context(), fake)
 			defer releaseWait()
 
@@ -360,6 +361,7 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 			t.Parallel()
 			_, client, relay := deniedRelayedClient(t, create.own, create.own)
 			cfg := create.cfg
+			// No shared wait: the call's wait runs on a fake clock the row never moves.
 			wait, releaseWait := fakeWait(t.Context(), clocktest.New(time.Now()))
 			defer releaseWait()
 
@@ -388,7 +390,7 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 // own error.
 func TestACreateBeforeTheFirstConnectEndsAtOnceWithItsOwnError(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
+	client, err := Connect([]string{"nats://127.0.0.1:1"}, answered(t, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())...)
 	if err != nil {
 		t.Fatalf("connect in the background: %v", err)
 	}
@@ -396,6 +398,7 @@ func TestACreateBeforeTheFirstConnectEndsAtOnceWithItsOwnError(t *testing.T) {
 	if version := client.Conn.ConnectedServerVersion(); version != "" {
 		t.Fatalf("a connection that never connected reports server version %q, want none, and this row holds nothing", version)
 	}
+	// No shared wait: each call's wait runs on a fake clock the row never moves.
 	wait, releaseWait := fakeWait(t.Context(), clocktest.New(time.Now()))
 	defer releaseWait()
 	cfg := nats.ConsumerConfig{Durable: "unconnected", AckPolicy: nats.AckExplicitPolicy}
@@ -434,6 +437,7 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 		cfg := config
 		start := time.Now()
 		fake := clocktest.New(start)
+		// No shared wait: the call's wait runs on the row's fake clock, which the row moves.
 		wait, releaseWait := fakeWait(t.Context(), fake)
 		defer releaseWait()
 
@@ -460,6 +464,7 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 		if _, err := js.AddConsumer(stream, &cfg); err != nil {
 			t.Fatalf("the admin creates the consumer: %v", err)
 		}
+		// No shared wait: the call's wait runs on a fake clock the row never moves.
 		wait, releaseWait := fakeWait(t.Context(), clocktest.New(time.Now()))
 		defer releaseWait()
 
@@ -505,6 +510,7 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 
 			relay.Arm(1)
 			requireLeft, err := besideRefusal(t, relay, client, update, lostWaitEnds(t, fake, start.Add(RequestTimeout)), func() error {
+				// No shared wait: the start waits on the client's fake clock, which the row moves.
 				_, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
 				return err
 			})

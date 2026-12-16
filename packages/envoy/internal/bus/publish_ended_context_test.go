@@ -73,8 +73,10 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				TraceID:        "trace-ended-context",
 			}
 
+			// No shared wait: a deadline already past is the subject of this half of the row.
 			past, cancelPast := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 			defer cancelPast()
+			// No shared wait: a context cancelled before its publish, the other half's subject.
 			cancelled, cancel := context.WithTimeout(context.Background(), time.Minute)
 			cancel()
 			for _, ended := range []struct {
@@ -147,8 +149,10 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		return conn.PublishMsg(msg)
 	}
 
+	// No shared wait: a deadline already past is the subject of this half of the row.
 	past, cancelPast := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancelPast()
+	// No shared wait: a context cancelled before its call, the other half's subject.
 	cancelled, cancel := context.WithTimeout(context.Background(), time.Minute)
 	cancel()
 	for _, ended := range []struct {
@@ -174,6 +178,7 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	// span), so the publish happens and the flush that follows finds the window spent. The error is
 	// the spent window's, and not ErrWindowEndedBeforePublish, which would tell the listener the
 	// forward never left this process.
+	// No shared wait: the window's 100 ms, which ends during the publish, is the subject.
 	// A window, not a wait: the window must end while the publish is being made, and 100 ms is how
 	// long it lasts.
 	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)

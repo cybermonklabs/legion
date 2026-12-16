@@ -44,6 +44,7 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 // bound but the bus's, as a program with no test deadline, the fixturebuckets command, needs; a
 // test takes ProvisionURL, whose waits are the test's.
 func Provision(conn *natsgo.Conn, replicas int) error {
+	// No shared wait: Provision takes no t (fixturebuckets calls it); its test callers lie outside bus.
 	return provision(context.Background(), conn, replicas, createCopied)
 }
 

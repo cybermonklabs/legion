@@ -25,17 +25,18 @@ import (
 func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	owner, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
 	const sessionID = "ses_lost_pull_before_wait"
+	// No shared wait: the parent of ownWait, the create's and pull's deadline before the give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0)
@@ -64,8 +65,9 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 	}
 	t.Cleanup(hold.Restore)
 	answered := make(chan error, 1)
+	nextCtx := testwait.Context(t)
 	go func() {
-		_, err := pull.Next(context.Background())
+		_, err := pull.Next(nextCtx)
 		answered <- err
 	}()
 	var at time.Time

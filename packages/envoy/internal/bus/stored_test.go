@@ -22,7 +22,7 @@ import (
 // it is nats.ErrMsgNotFound, and with no stream nats.ErrStreamNotFound.
 func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -73,7 +73,7 @@ var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
 func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri})
+	client, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -127,6 +127,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
 	}
 
+	// No shared wait: the 300 ms the silent subscriber is given is the subject of this answer.
 	// A window, not a wait: the silent subscriber must not answer, and 300 ms is how long the
 	// request waits for it before its context ends it.
 	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)

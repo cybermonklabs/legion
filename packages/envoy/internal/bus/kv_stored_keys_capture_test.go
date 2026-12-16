@@ -56,7 +56,7 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
 	ctx := testwait.Context(t)
-	client, err := Connect(cluster.URLs())
+	client, err := Connect(cluster.URLs(), answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

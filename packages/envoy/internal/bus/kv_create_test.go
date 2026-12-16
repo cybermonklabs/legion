@@ -109,12 +109,12 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	}
 
 	t.Run("a connection that has not connected", func(t *testing.T) {
-		client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
+		client, err := Connect([]string{"nats://127.0.0.1:1"}, answered(t, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())...)
 		if err != nil {
 			t.Fatalf("connect in the background: %v", err)
 		}
 		t.Cleanup(client.Close)
-		unconnected, err := client.Conn.JetStream()
+		unconnected, err := client.Conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}

@@ -512,7 +512,7 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 			t.Parallel()
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			t.Cleanup(hold.Restore)
-			client, err := ConnectOwningStream([]string{hold.URL()}, append([]ConnectOption{WithReplicas(1)}, row.options...)...)
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, append([]ConnectOption{WithReplicas(1)}, row.options...)...)...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -614,7 +614,7 @@ func TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop(t *t
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
 		t.Cleanup(hold.Restore)
-		client, err := ConnectOwningStream([]string{hold.URL()}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond))
+		client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond))...)
 		if err != nil {
 			t.Fatalf("connect through the hold: %v", err)
 		}

@@ -63,6 +63,7 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 					if form.rooms {
 						rig.openRooms(t, url)
 					}
+					// No shared wait: the parent of the cell's own deadline, before the give-up.
 					own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, ownWaitSpare))
 					defer cancel()
 					run(&stateCell{rig: rig, form: form, own: own}, t)
