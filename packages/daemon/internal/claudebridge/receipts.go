@@ -912,11 +912,11 @@ func (b *bridge) lastingDrop(d delivery) string {
 
 // announceRehand takes the seen deliveries at the queue's head (seen): a frame Claude Code dropped
 // unrun at the cancel of a stop that did not take (giveBack), Envoy's redelivery of a line answered
-// not taken (answerNotTaken, answerUnechoed, unstopped), a claude-envoy 7.3.0 line the bridge
-// hands over once more (offerAgain), or a line refused at its bound that it writes once more
-// (answerUnechoed). A new row id is safe only where Claude Code can no longer take the line it has:
-// once a line is in its stdin it reads it, unless it dies, and runs it, unless it drops it; a turn
-// an interrupt ended may even put its input back to run again.
+// not taken (answerNotTaken, answerUnechoed, unstopped), a line of claude-envoy 7.3.0 to 10.0.6
+// the bridge hands over once more (offerAgain), or a line refused at its bound that it writes once
+// more (answerUnechoed). A new row id is safe only where Claude Code can no longer take the line
+// it has: once a line is in its stdin it reads it, unless it dies, and runs it, unless it drops
+// it; a turn an interrupt ended may even put its input back to run again.
 //
 //   - Where that line did not leave Claude Code's queue unrun (gone), it may still run: nothing
 //     more of d is written, and d waits for that line's evidence, held undecided (awaitRead).

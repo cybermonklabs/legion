@@ -20,8 +20,8 @@ const (
 )
 
 const (
-	// legacyStopBound is the bound of a stop whose line states no wait, as claude-envoy 7.3.0's
-	// does: that plugin gives the stop up at 3.5 s and drops an answer that comes later.
+	// legacyStopBound is the bound of a stop whose line states no wait, as claude-envoy 7.3.0 to
+	// 10.0.6 write it: those releases give the stop up at 3.5 s and drop an answer that comes later.
 	legacyStopBound = 3 * time.Second
 	// stopAnswerRoom is the part of the wait a stop's line states that the bridge leaves for its
 	// answer to reach the plugin.
@@ -222,13 +222,13 @@ func (b *bridge) holdIntents(p *turnStop, records []JournalRecord) {
 }
 
 // withdrawQueuedFirst takes out of the bridge's queue each person's Send p captured whose line
-// the journal holds saved behind undecided input (delivery.line), and each claude-envoy 7.3.0
-// card of a Send the bridge holds no attempt of that came before p (withdrawCards), and answers
-// p's withdrawal of them, nil where there is none. Their withdrawn records join the records p
-// makes durable before its cancels and interrupt, so that no restart hands them over (restoreHeld
-// and answeredAsCard read withdrawals): they are withdrawn, and p names them, once those records
-// are durable (withdrawRecorded). Any other queued line waits for the step's result, which decides
-// whether p withdraws it at all (withdrawForStop).
+// the journal holds saved behind undecided input (delivery.line), and each card of claude-envoy
+// 7.3.0 to 10.0.6 of a Send the bridge holds no attempt of that came before p (withdrawCards), and
+// answers p's withdrawal of them, nil where there is none. Their withdrawn records join the
+// records p makes durable before its cancels and interrupt, so that no restart hands them over
+// (restoreHeld and answeredAsCard read withdrawals): they are withdrawn, and p names them, once
+// those records are durable (withdrawRecorded). Any other queued line waits for the step's result,
+// which decides whether p withdraws it at all (withdrawForStop).
 func (b *bridge) withdrawQueuedFirst(p *turnStop) *pendingWithdrawal {
 	w := &pendingWithdrawal{p: p, reason: stopReason(p)}
 	b.withdrawCards(w)
@@ -248,17 +248,17 @@ func (b *bridge) withdrawQueuedFirst(p *turnStop) *pendingWithdrawal {
 	return w
 }
 
-// withdrawCards adds to w each claude-envoy 7.3.0 card of a Send the bridge holds no attempt of
-// that came before w's stop: each held while Dispatch's record of its Send is read
+// withdrawCards adds to w each card of claude-envoy 7.3.0 to 10.0.6 of a Send the bridge holds no
+// attempt of that came before w's stop: each held while Dispatch's record of its Send is read
 // (readCardWithdrawal), whose wait it ends, the read under way and any wait before the next ending
 // in nothing (cardReadEnded), and each that waits in the queue (queuedCard), which it takes out. A
 // card names its Send only in its envelope, so a stop that matches queued lines by Dispatch message
 // misses it, and the card, read or handed over after the stop, would run the Send. The bridge
-// holds nothing else of such a Send, and that plugin keeps no withdrawal record of its own, so the
-// stop withdraws each card as a saved line, once its withdrawn record is durable. Before any read of
-// the transcript has succeeded, Claude Code may have run a card's Send before a restart, which only
-// such a read can show: each card then waits under the stop's intent (cardIntents), a held one in
-// the queue, for a read that decides it (answeredTargetedCard).
+// holds nothing else of such a Send, and those releases keep no withdrawal record of their own, so
+// the stop withdraws each card as a saved line, once its withdrawn record is durable. Before any
+// read of the transcript has succeeded, Claude Code may have run a card's Send before a restart,
+// which only such a read can show: each card then waits under the stop's intent (cardIntents), a
+// held one in the queue, for a read that decides it (answeredTargetedCard).
 func (b *bridge) withdrawCards(w *pendingWithdrawal) {
 	if b.native == nil {
 		for _, id := range slices.Sorted(maps.Keys(b.cardReads)) {
@@ -292,10 +292,10 @@ func (b *bridge) withdrawCards(w *pendingWithdrawal) {
 	}
 }
 
-// cardIntents is p's intent to withdraw each claude-envoy 7.3.0 card that withdrawCards leaves
-// waiting for a read of the transcript, none having succeeded: each card held while Dispatch's
-// record of its Send is read, and each queued card of a Send the bridge holds no attempt of
-// (queuedCard). A restart that finds the intent decides the card as this bridge does.
+// cardIntents is p's intent to withdraw each card of claude-envoy 7.3.0 to 10.0.6 that
+// withdrawCards leaves waiting for a read of the transcript, none having succeeded: each card held
+// while Dispatch's record of its Send is read, and each queued card of a Send the bridge holds no
+// attempt of (queuedCard). A restart that finds the intent decides the card as this bridge does.
 func (b *bridge) cardIntents(p *turnStop) []JournalRecord {
 	if b.native != nil {
 		return nil
@@ -316,10 +316,10 @@ func (b *bridge) cardIntents(p *turnStop) []JournalRecord {
 	return records
 }
 
-// queuedCard is the Send of which d, a queued line, is claude-envoy 7.3.0's card, and whether a
-// stop withdraws it: a card answeredAsCard would read Dispatch's record for or hand over, of a Send
-// the bridge holds no attempt of (heldAttempt), that no stop withdrew, and of which the loaded
-// transcript holds no row (ranAsAttempt).
+// queuedCard is the Send of which d, a queued line, is a card of claude-envoy 7.3.0 to 10.0.6, and
+// whether a stop withdraws it: a card answeredAsCard would read Dispatch's record for or hand over,
+// of a Send the bridge holds no attempt of (heldAttempt), that no stop withdrew, and of which the
+// loaded transcript holds no row (ranAsAttempt).
 func (b *bridge) queuedCard(d delivery) (delivery, bool) {
 	send, ok := cardSend(d)
 	if !ok {
@@ -332,8 +332,9 @@ func (b *bridge) queuedCard(d delivery) (delivery, bool) {
 	return send, true
 }
 
-// cardSend is the person's Send of which d is claude-envoy 7.3.0's card, and whether d is one: a
-// line with no message and no UUID of its own whose envelope names the Send (legacyCardMessage).
+// cardSend is the person's Send of which d is a card of claude-envoy 7.3.0 to 10.0.6, and whether d
+// is one: a line with no message and no UUID of its own whose envelope names the Send
+// (legacyCardMessage).
 func cardSend(d delivery) (delivery, bool) {
 	if !d.derived || d.message != "" {
 		return delivery{}, false
@@ -346,9 +347,9 @@ func cardSend(d delivery) (delivery, bool) {
 }
 
 // handedSendOf is the person's Send d, a frame the bridge handed over, is a delivery of, and
-// whether it is one: as sendOf, and claude-envoy 7.3.0's card (cardSend), which a stop cancels,
-// targets with its intent and withdraws as it does any person's Send it handed over. Without its
-// intent a restart that finds no row of the card hands it over again.
+// whether it is one: as sendOf, and a card of claude-envoy 7.3.0 to 10.0.6 (cardSend), which a stop
+// cancels, targets with its intent and withdraws as it does any person's Send it handed over.
+// Without its intent a restart that finds no row of the card hands it over again.
 func (b *bridge) handedSendOf(d delivery) (delivery, bool) {
 	if send, ok := b.sendOf(d); ok {
 		return send, true
@@ -618,7 +619,7 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 // (recordsFirst); any other delivery is answered not taken. A Send the bridge answered
 // transcript_unread, whose owed mark alone keeps the frame, is such a line too (lateDropped). A
 // withdrawal p's answer cannot name reaches Dispatch as one made after a stop's bound does: through
-// the line's own answer, or for a claude-envoy 7.3.0 Send through the bridge's reply
+// the line's own answer, or for a Send of claude-envoy 7.3.0 to 10.0.6 through the bridge's reply
 // (withdrawRecorded). Where p did not take (released), each such line goes back to the queue
 // instead, to be handed over again in its order (giveBack), under a row id of the bridge's own,
 // since Claude Code skips a line whose uuid it has read (announceRehand); until its released record is
@@ -806,12 +807,12 @@ type recordedFrame struct {
 // recorded, before it is written: that frame is never handed over, whatever its record does next,
 // so Claude Code has nothing of the step to interrupt. The frame is p's as the frame of a step
 // Claude Code never took is (settleStop): a person's Send is withdrawn, named in p's answer, and any
-// other delivery is answered not taken. A claude-envoy 7.3.0 card is a person's Send there, known
-// by its envelope (handedSendOf), and is withdrawn as a saved line once its withdrawn record is
-// durable, since its handover record may have reached the journal's file (markFiled): answered
-// not taken, the relay would offer it again and the bridge would hand it over. It records what a
-// press records of the Sends it holds no frame of (recordUnpressed). The turn the frame was to be
-// a step of then ends.
+// other delivery is answered not taken. A card of claude-envoy 7.3.0 to 10.0.6 is a person's Send
+// there, known by its envelope (handedSendOf), and is withdrawn as a saved line once its withdrawn
+// record is durable, since its handover record may have reached the journal's file (markFiled):
+// answered not taken, the relay would offer it again and the bridge would hand it over. It
+// records what a press records of the Sends it holds no frame of (recordUnpressed). The turn the
+// frame was to be a step of then ends.
 func (b *bridge) stopRecording(p *turnStop) {
 	f := b.recordingFrame
 	b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
@@ -831,7 +832,7 @@ func (b *bridge) stopRecording(p *turnStop) {
 // its step's frame was being recorded, or it stopped its turn, whose own result came before its
 // deferred interrupt), what its press would have recorded of Sends no step of it holds: its intent
 // for each Send a restart left owed, held from now (recordIntents), and the withdrawal of each
-// claude-envoy 7.3.0 card of a Send the bridge holds no attempt of that came before it
+// card of claude-envoy 7.3.0 to 10.0.6 of a Send the bridge holds no attempt of that came before it
 // (withdrawCards), made once its record is durable. Without them a read that decides an owed Send
 // hands it over again after the stop, and a card runs after it. p then counts as pressed.
 func (b *bridge) recordUnpressed(p *turnStop) {
@@ -1329,8 +1330,8 @@ func (b *bridge) captured(p *turnStop) []delivery {
 // own turn. A line whose withdrawal must be durable first (recordsFirst) is taken out of its list
 // and withdrawn only once its record is (recordFirst). Where p has answered already, at its bound
 // while a read decided these (answerWhileReading), each withdrawal is late, unnamed: one of a line
-// whose client keeps no withdrawal record of its own, claude-envoy 7.3.0's, waits for its record
-// too, so the bridge then posts it to Dispatch (withdrawRecorded).
+// whose client keeps no withdrawal record of its own, as claude-envoy 7.3.0 to 10.0.6 keep none,
+// waits for its record too, so the bridge then posts it to Dispatch (withdrawRecorded).
 func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 	captured := b.captured(p)
 	refused := b.refusedBefore(p)
@@ -1345,8 +1346,9 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 		return
 	}
 	pending := &pendingWithdrawal{p: p, reason: stopReason(p), expired: p.answer != nil}
-	// A frame the bridge handed over may be claude-envoy 7.3.0's card (handedSendOf); a queued
-	// card of a Send the bridge holds an attempt of is answered from that attempt instead.
+	// A frame the bridge handed over may be a card of claude-envoy 7.3.0 to 10.0.6
+	// (handedSendOf); a queued card of a Send the bridge holds an attempt of is answered from that
+	// attempt instead.
 	withdrawWith := func(sendOf func(delivery) (delivery, bool)) func(delivery) bool {
 		return func(d delivery) bool {
 			send, ok := sendOf(d)
@@ -1428,11 +1430,12 @@ func (b *bridge) nameWithdrawn(p *turnStop, message string) {
 // without that record. That is a frame the bridge handed over, whose handover the journal holds
 // (offered); a line saved behind undecided input, whose frame the journal holds (delivery.line);
 // one whose handover or held record reached the journal's local file with no durable answer
-// (filed); and claude-envoy 7.3.0's line where the journal has no store, as under tmux: that
-// plugin keeps no withdrawal record of its own, so told of a withdrawal the journal then lost, it
-// would settle the line and the stop's answer would name the Send, while the next bridge, finding
-// no record, hands the Send's card over. Any other line of the current plugin, which keeps the
-// withdrawal itself and has no record in the journal's file, is withdrawn at once.
+// (filed); and a line of claude-envoy 7.3.0 to 10.0.6 where the journal has no store, as under
+// tmux: those releases keep no withdrawal record of their own, so told of a withdrawal the
+// journal then lost, such a client would settle the line and the stop's answer would name the
+// Send, while the next bridge, finding no record, hands the Send's card over. Any other line of
+// the current plugin, which keeps the withdrawal itself and has no record in the journal's file,
+// is withdrawn at once.
 func (b *bridge) recordsFirst(d delivery) bool {
 	_, handed := b.offered[d.uuid]
 	_, filed := b.filed[JournalAttempt{ID: d.id, UUID: d.uuid}]
@@ -1472,9 +1475,9 @@ func (w *pendingWithdrawal) withdrawal() sendWithdrawal {
 	return sendWithdrawal{stop: w.p.id, reason: w.reason}
 }
 
-// withheldLine is a line a withdrawal holds, d, with the Send it is a delivery of. read marks
-// claude-envoy 7.3.0's card that a stop took while Dispatch's record of its Send was read
-// (withdrawCards), which goes back to that read if the stop gives it back (giveBack).
+// withheldLine is a line a withdrawal holds, d, with the Send it is a delivery of. read marks a
+// card of claude-envoy 7.3.0 to 10.0.6 that a stop took while Dispatch's record of its Send was
+// read (withdrawCards), which goes back to that read if the stop gives it back (giveBack).
 type withheldLine struct {
 	d, send delivery
 	read    bool
@@ -1564,7 +1567,8 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 		b.answerStop(p, p.outcome, p.withdrawn, nil)
 	}
 	if w.expired {
-		// The client of a marked line posts its withdrawal itself; claude-envoy 7.3.0 keeps none.
+		// The client of a marked line posts its withdrawal itself; claude-envoy 7.3.0 to 10.0.6
+		// keep none.
 		var unmarked []JournalRecord
 		for _, l := range w.lines {
 			if !l.d.receipts {

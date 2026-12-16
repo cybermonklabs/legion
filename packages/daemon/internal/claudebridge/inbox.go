@@ -478,9 +478,9 @@ func (in *inbox) close() {
 	_ = os.RemoveAll(in.dir)
 }
 
-// cardField is one field of an object in the envelope of a claude-envoy 7.3.0 card: required, or
-// left out where its value is empty; and an object, whose own fields follow on the lines after it,
-// indented deeper, or else a value on its own line.
+// cardField is one field of an object in the envelope of a card of claude-envoy 7.3.0 to 10.0.6:
+// required, or left out where its value is empty; and an object, whose own fields follow on the
+// lines after it, indented deeper, or else a value on its own line.
 type cardField struct {
 	key      string
 	required bool
@@ -489,7 +489,7 @@ type cardField struct {
 
 var (
 	// legacyEnvelope is the envelope's header and legacyEvent its Dispatch event's, in the order
-	// that client's renderer (renderInbound) writes them, through the object that holds the
+	// those releases' renderer (renderInbound) writes them, through the object that holds the
 	// message.
 	legacyEnvelope = []cardField{{key: "to"}, {key: "from", required: true}, {key: "at", required: true},
 		{key: "id", required: true}, {key: "kept_at"}, {key: "by"}, {key: "urgency"}, {key: "expects_reply"},
@@ -499,12 +499,13 @@ var (
 		{key: "relation"}, {key: "named"}, {key: "payload", required: true, object: true}}
 )
 
-// legacyCardMessage is the Dispatch message that a line of claude-envoy 7.3.0's card path, of wire
-// id id and content content, names, and whether it names one. That client writes a person's
-// message as a card once it has recorded the message's attempt as handled, on a line with no
-// message and no UUID whose id is the Envoy event's: the card's envelope is the one place it names
-// the message. Its renderer lays the envelope out in TOON, two spaces an indent, and quotes and
-// escapes every string that holds a line break, so each field is one line and the header is fixed:
+// legacyCardMessage is the Dispatch message that a line of the card path of claude-envoy 7.3.0 to
+// 10.0.6, of wire id id and content content, names, and whether it names one. Those releases write
+// a person's message as a card once they have recorded the message's attempt as handled, on a line
+// with no message and no UUID whose id is the Envoy event's: the card's envelope is the one place
+// it names the message. Their renderer lays the envelope out in TOON, two spaces an indent, and
+// quotes and escapes every string that holds a line break, so each field is one line and the
+// header is fixed:
 //
 //	envoy:
 //	  to, from, at, id, kept_at, by, urgency, expects_reply, re, supersedes, reply_with, reply_role
@@ -613,8 +614,8 @@ func toonString(value string) (string, bool) {
 }
 
 // noticeHeader opens the notice an Envoy relay writes once it gives a frame up, after the frame's
-// third failed delivery: claude-envoy 7.3.0's and the current plugin's alike lay it out in TOON
-// with its notice and the frame's event id first (failureNoticeFields, encode5 in
+// third failed delivery: claude-envoy 7.3.0 to 10.0.6 and the current plugin alike lay it out in
+// TOON with its notice and the frame's event id first (failureNoticeFields, encode5 in
 // dist/envoy-channel.js; packages/envoy-client/src/delivery-ledger.ts).
 const noticeHeader = "envoy:\n  notice: message not shown\n  event_id: "
 
