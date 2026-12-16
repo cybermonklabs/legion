@@ -79,8 +79,9 @@ func PluginFloor() int { return entryNumber(claimRegistrationViewContract) }
 // Floor rule: DaemonAPIFloor, above, is the oldest contract whose issue pods this daemon can still
 // run roles in, and DaemonAPIFirstFloor the contract every pod made before the record counts as
 // made at: the first floor stands for every daemon before that change. A pod keeps working on
-// the image and settings it was made with for its whole life, however old, until a release of it
-// (the idle release, a close); only a kind of drift that breaks it, or a record below the floor,
+// the image and settings it was made with until it is next made: by a backlog and a todo, by a
+// close, or, for a pod on an older image, by the daemon's quiet replacement (internal/daemon's
+// quietReplacement); only a kind of drift that breaks it, or a record below the floor,
 // gets it an update round. So a change raises the floor, to its own contract, when a pod made by
 // an older daemon can no longer run a role under this one: for example a break in that pod's
 // launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi

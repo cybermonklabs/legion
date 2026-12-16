@@ -389,8 +389,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 //
 // Every other state keeps its reading (record's restingStates). A claim in ready the rule does
 // not name — one that stepped inside the bound, holds a task, has a start on its way, whose own
-// session's report explains its quiet, or that is not the worker of its issue's phase, such as
-// an architect — is work under way, and so is every claim in queued, launch_uncertain,
+// session's report explains its quiet, or that is not the worker of an open step of its issue,
+// such as an architect — is work under way, and so is every claim in queued, launch_uncertain,
 // launching, shim_connected, registered or working. A bound of zero or less is the setting off,
 // the admission nobody registered a bound with: then no claim is judged, nothing is read, and
 // the set is every tree with a claim at work by its state (record.TreeQuiet.AtWork), which is

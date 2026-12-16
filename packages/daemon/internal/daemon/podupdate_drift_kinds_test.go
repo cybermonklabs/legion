@@ -2,8 +2,9 @@ package daemon
 
 // The round decision reads the kind of each reason a pod's drift gives (runtime.DriftKind), never
 // its phrase: a pod whose drift is only of kinds that drain and that no start waits on opens no
-// update round, and is replaced only at a quiet moment (podupdate_quiet_test.go), which these
-// rigs never reach: no role in them reports that nothing of its own runs. Only a kind that breaks, or one a start
+// update round. A pod on an older image is then replaced only at a quiet moment
+// (podupdate_quiet_test.go), which these rigs never reach: no role in them reports that nothing of
+// its own runs. Only a kind that breaks, or one a start
 // waits on (podupdate_waiting_start_test.go), opens an update round (dispatch://INFRA-4754 R1, R3,
 // R4). A round still open at a boot over drift that only drains ends with no replacement.
 

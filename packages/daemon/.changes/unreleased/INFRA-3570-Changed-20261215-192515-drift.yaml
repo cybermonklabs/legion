@@ -3,16 +3,20 @@ body: |-
   A new image now reaches a running issue's pod. A pod on an older image, with no drift that breaks
   it, is replaced once it is quiet: no turn of the issue runs, every role in the pod reports
   nothing of its own running, and no claim is in a decision. The daemon first saves the workspace
-  to the issue's saved branches through a role's shim, the reviewer's last, and the roles started
-  in the next pod are put back on the work the save pushed. A save that fails keeps the pod, and the
-  next try waits until a role of the issue starts or runs a turn, or an hour after a save that could
-  not be made. Such a replacement asks no role anything, opens no update round, and counts against
+  to the issue's saved branches through a role's shim, the reviewer's last; where no role process
+  runs in the pod, the pod's launcher reads the workspace and a clean workspace counts as saved.
+  Only a replacement that goes ahead has the roles started in the next pod put back on the work the
+  save pushed; one that a turn or a busy role stops deletes the branches its save pushed. A save
+  that fails keeps the pod and tells the issue's architect, and the next try waits until a role of
+  the issue starts or runs a turn, or an hour after a save that could not be made. Such a
+  replacement asks no role anything, opens no update round, logs its own line, and counts against
   `pod_update_rounds_per_minute`. Other drift that drains still waits for the pod to be next made.
 
   The silence sweep judges the worker of each open step of an issue, whatever phase the issue's
   record names: the silence repair, the controller tick's silent list and the stalled-tree measure
   no longer pass over a silent worker because the issue reads a phase such as accepting, and an
-  architect silent over an open acceptance of any task of its plan is told that acceptance again.
+  architect silent over an open acceptance of any task of its plan is told that acceptance again,
+  each acceptance judged by its own run, however recently another task's run started.
 time: 2026-12-15T19:25:15Z
 custom:
   Issue: INFRA-3570

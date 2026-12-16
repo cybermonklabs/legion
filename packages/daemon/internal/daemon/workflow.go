@@ -2939,6 +2939,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
+	supervision.saveIssueWorkspace, supervision.deleteSavedRefs = w.saveIssueWorkspace, w.deleteSavedRefs
 	if w.pauses != nil {
 		// The flag is read again at each sweep, so a pause made or ended through a
 		// daemon of an earlier release during an upgrade, which takes no project hold, reaches this
@@ -2949,25 +2950,64 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
-// openRuns is, for each of issues that holds one, the run of a step that started and has not
-// ended whose start wrote the latest moment, read in one read-only transaction: what the silence
-// sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
-	open := make(map[string]record.Run, len(issues))
+// openRuns is, for each of issues that holds one, every run of a step that started and has not
+// ended, read in one read-only transaction: what the silence sweep keys an idle owner's facts on,
+// one for each run of the owner's (supervision.openRuns, ownersSilent).
+func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string][]record.Run, error) {
+	open := make(map[string][]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		runs, err := w.records.OpenRuns(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
 		for _, run := range runs {
-			issue := run.Ref.Issue()
-			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[issue] = run
-			}
+			open[run.Ref.Issue()] = append(open[run.Ref.Issue()], run)
 		}
 		return nil
 	})
 	return open, err
+}
+
+// saveIssueWorkspace is the outbox's save of issue's workspace (outbox.saveWorkspace) over the
+// issue as the store records it now: supervision.saveIssueWorkspace.
+func (w *workflowRuntime) saveIssueWorkspace(ctx context.Context, key string) (runtime.SavedWork, error) {
+	issue, err := w.recordedIssue(ctx, key)
+	if err != nil {
+		return runtime.SavedWork{}, err
+	}
+	if issue == nil {
+		return runtime.SavedWork{}, fmt.Errorf("save the workspace of %s: the record holds no such issue", key)
+	}
+	return w.outbox.saveWorkspace(ctx, *issue)
+}
+
+// deleteSavedRefs deletes each of refs, a saved branch of issue (workspace.SavedRef), from the
+// repository the issue's record holds, through the implement App (servedClient):
+// supervision.deleteSavedRefs. A branch GitHub no longer holds (404 or 422) is deleted already.
+func (w *workflowRuntime) deleteSavedRefs(ctx context.Context, key string, refs []string) error {
+	issue, err := w.recordedIssue(ctx, key)
+	if err != nil {
+		return err
+	}
+	if issue == nil {
+		return fmt.Errorf("delete the saved branches of %s: the record holds no such issue", key)
+	}
+	recorded, err := ghrepo.Parse("the repository of "+key, issue.Repo)
+	if err != nil {
+		return fmt.Errorf("delete the saved branches of %s: %w", key, err)
+	}
+	github, _, err := w.servedClient(ctx, recorded)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, ref := range refs {
+		err := github.Delete(ctx, "/git/refs/"+githubrest.RefPath(strings.TrimPrefix(ref, "refs/")))
+		if err != nil && !githubAnswered(err, http.StatusNotFound) && !githubAnswered(err, http.StatusUnprocessableEntity) {
+			failed = append(failed, fmt.Errorf("delete %s: %w", ref, err))
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // messageMarked is workflow.Config.MessageMarked: the claim token's machine is told the mark a

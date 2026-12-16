@@ -31,10 +31,11 @@ var (
 // one they cannot, which breaks. A pod whose drift only drains — its image, its reservation, the
 // operator's volumes and mounts, its disk, its sandbox, a role's overlays, its leak check digest,
 // an owner the daemon newly serves, an exchange identity its roles still trade with — keeps
-// working on what it was made with until the daemon finds it quiet: no turn runs and no role
-// reports work of its own running. The daemon then saves its workspace and replaces it, with no
-// round (internal/daemon's quietReplacement), and the next pod is built from the configuration
-// then. For a kind that breaks the daemon opens an update round over the pod.
+// working on what it was made with until it is next made. A pod on an older image is next made
+// when the daemon finds it quiet: no turn runs and no role reports work of its own running. The
+// daemon then saves its workspace and replaces it, with no round (internal/daemon's
+// quietReplacement), and the next pod is built from the configuration then. Every other kind
+// that drains waits for the next pod. For a kind that breaks the daemon opens an update round over the pod.
 // The round asks each role in it to do the steps of its update message (supervise.UpdateTask) and
 // answer (api's claims/ready-for-update), and replaces the pod once every asked role has
 // answered, no turn runs and no claim's activity report holds it (internal/daemon's
@@ -132,8 +133,8 @@ type podShapeRecord struct {
 // and its next pod asks for the memory. A change of the microVM block's runtime class, guest
 // memory, storage class, keep_volume or metadata endpoint drifts each microVM issue pod and no
 // other, and a change of an issue's sandbox drifts that issue's pod, from null to a microVM or
-// back: drift of the sandbox kind, which drains, so each such pod keeps working until the daemon
-// replaces it at a quiet moment and its next pod takes the new block. A change of the block's runtime class, guest memory,
+// back: drift of the sandbox kind, which drains, so each such pod keeps working until it is next
+// made, and its next pod takes the new block. A change of the block's runtime class, guest memory,
 // metadata endpoint or compute class, or of the project's type, has the controller's next launch
 // that installs nothing replace its pod, and a change of the block's storage class or keep_volume
 // alone does not (relaunch, roundCovers).
@@ -414,7 +415,8 @@ func podImageDrift(s *sandbox, want string) bool {
 // against the floor (floorDrift). The daemon opens an update round over the pod for a kind that
 // breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built without,
 // which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound); a pod
-// whose drift only drains otherwise keeps working until its quiet replacement. The two facets whose
+// whose drift only drains otherwise keeps working until it is next made, by the quiet replacement
+// where its image drifted. The two facets whose
 // worker cannot be reached at all stay a launch's business and are never a round's (movedInPod).
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it

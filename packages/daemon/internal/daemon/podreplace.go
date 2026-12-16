@@ -54,6 +54,11 @@ type replacementRecord struct {
 	Why     string      `json:"why,omitempty"`
 	Role    claim.Role  `json:"role,omitempty"`
 	At      time.Time   `json:"at"`
+	// Quiet is a quiet replacement's record (podquiet.go), which holds its issue's walk while it
+	// stands (finishReplacements), and Saved the branches its save pushed, which a replacement that
+	// took nothing deletes (forgetQuietSave).
+	Quiet bool     `json:"quiet,omitempty"`
+	Saved []string `json:"saved,omitempty"`
 	heldRead
 }
 
@@ -114,7 +119,7 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty())
 	held.Confirmed = read.confirmed
 	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
-		Role: read.role, At: read.at.UTC(), heldRead: held})
+		Role: read.role, At: read.at.UTC(), Quiet: read.quiet, Saved: read.saved, heldRead: held})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -153,7 +158,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed, quiet: r.Quiet, saved: r.Saved}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
@@ -573,8 +578,10 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 		}
 		ofRound := rec.Round != ""
 		// holds is whether the record holds its issue's rounds at this sweep while it stands: a
-		// record whose round is over holds nothing, since no round is left to decide (roundOver).
-		holds := ofRound && !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round)
+		// record whose round is over holds nothing, since no round is left to decide (roundOver),
+		// but a quiet replacement's, whose round no claim records, holds its issue while it stands,
+		// so no sweep saves and replaces the same pod again beside it.
+		holds := ofRound && (rec.Quiet || !s.roundOver(r.Issue, claimsOf(claims, r.Issue), rec.Round))
 		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", rec.Round}
 		if went[r.Operation] {
 			s.log.Info("supervise: the finish of a record decided at this sweep took this record of a replacement of the issue's pod with it", attrs...)
@@ -617,6 +624,9 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 			decide(decided, keys, targetDecided{})
 		case state == runtime.ActNotMade:
 			s.log.Info("supervise: a recorded replacement of the issue's pod took nothing: its target is still in use, the pod running as the issue's own or the Sandbox of the volume running a pod on it; its record is forgotten", attrs...)
+			if rec.Quiet {
+				s.forgetQuietSave(ctx, r.Issue, rec.read(r.PodUID))
+			}
 		case !ofRound:
 			taken := rec.taken(r)
 			finish, err := s.finishReplacement(ctx, r.Operation, r.Issue, r.PodUID, false, launchMessage(taken), "claim", taken.Claim, "why", taken.Why)

@@ -1,21 +1,26 @@
 package daemon
 
-// A pod whose drift only drains (its image, among others) is replaced at a quiet moment: no turn
-// of the issue runs, every claim with a process in the pod reports nothing of its own running
-// since its last turn began, and no machine is deciding. Its workspace is saved first, through a
-// role's shim, and the replacement goes through the round's own call (replaceForRound): its record,
-// its last word under the pod's launch turn, and its finish. A save that fails keeps the pod.
+// A pod on an older image whose drift breaks nothing is replaced at a quiet moment: no turn of the
+// issue runs, every claim with a process in the pod reports nothing of its own running since its
+// last turn began, and no machine is deciding. Its workspace is saved first, through a role's
+// shim, or through the pod's launcher where no role process runs, and the replacement goes through
+// the round's own call (replaceForRound): its record, its last word under the pod's launch turn,
+// and its finish. A save that fails keeps the pod. Every other kind of drift that drains waits for
+// the pod to be next made.
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -156,9 +161,10 @@ func TestADriftedPodWithABackgroundWriterIsReplacedOnlyOnceTheWriterStops(t *tes
 	rig.wantSavedThenReplaced("the sweep after the implementer reported nothing running")
 }
 
-// A save that fails keeps the pod: the save is asked through each role in the pod, the pod is not
-// replaced, and the sweeps after it ask no second save while no role of the issue has started or
-// run a turn since.
+// A save that fails keeps the pod: the save is asked through each role in the pod, in token order,
+// the pod is not replaced, the architect is told what the save hit and when the daemon saves again,
+// and the sweeps after it ask no second save while no role of the issue has started or run a turn
+// since.
 func TestAFailedSaveKeepsTheDriftedPod(t *testing.T) {
 	t.Parallel()
 	rig := quietRig(t)
@@ -167,12 +173,185 @@ func TestAFailedSaveKeepsTheDriftedPod(t *testing.T) {
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.sweepsSettled(1)
 	first := rig.methodsOf("SaveWorkspaceWork", "ReplacePod")
-	if len(first) == 0 || slices.Contains(first, "ReplacePod") {
-		t.Fatalf("a sweep over a quiet drifted pod whose save fails called the runtime %v, want a save and no replacement", first)
+	if slices.Contains(first, "ReplacePod") {
+		t.Fatalf("a sweep over a quiet drifted pod whose save fails called the runtime %v, want no replacement", first)
+	}
+	var asked []claim.Token
+	for _, call := range rig.rt.CallsOf("SaveWorkspaceWork") {
+		asked = append(asked, call.Token)
+	}
+	want := []claim.Token{rig.tokens[claim.RoleImplementer], rig.tokens[claim.RoleTester]}
+	slices.Sort(want)
+	if !slices.Equal(asked, want) {
+		t.Fatalf("the failed save asked %v, want each role of the pod once in token order, %v", asked, want)
+	}
+	notice := rig.keptNotice()
+	for _, part := range []string{"that save failed", "holds saved work no restore put back", "starts or runs a turn, or one hour after this failure"} {
+		if !strings.Contains(notice, part) {
+			t.Fatalf("the architect's notice of the failed save is %q, want it to hold %q", notice, part)
+		}
+	}
+	if strings.Contains(notice, "round") {
+		t.Fatalf("the architect's notice of the failed save is %q, which names a round no claim was in", notice)
 	}
 	rig.sweepsSettled(2)
 	if got := rig.methodsOf("SaveWorkspaceWork", "ReplacePod"); !slices.Equal(got, first) {
 		t.Fatalf("the two sweeps after a failed save called the runtime %v in all, want %v: the keep holds the next save back", got, first)
+	}
+}
+
+// keptNotice is the body of the one workspace-kept notice the rig's issue's outbox holds.
+func (r *podUpdateRig) keptNotice() string {
+	r.t.Helper()
+	var reason string
+	if err := r.pool.QueryRow(r.ctx, `select coalesce(payload->>'reason', '') from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'workspace-kept'`,
+		podUpdateIssue).Scan(&reason); err != nil {
+		r.t.Fatalf("read the workspace-kept notice of %s: %v", podUpdateIssue, err)
+	}
+	return reason
+}
+
+// savedWorkGeneration is the generation the issue's record marks as restoring saved work.
+func (r *podUpdateRig) savedWorkGeneration() int64 {
+	r.t.Helper()
+	var generation int64
+	if err := r.pool.QueryRow(r.ctx, `select saved_work_generation from issues where key = $1`, podUpdateIssue).Scan(&generation); err != nil {
+		r.t.Fatalf("read the saved work generation of %s: %v", podUpdateIssue, err)
+	}
+	return generation
+}
+
+// recordDeletes has the rig's supervision record each saved branch it deletes
+// (supervision.deleteSavedRefs) in place of GitHub's delete.
+func (r *podUpdateRig) recordDeletes() *[]string {
+	var deleted []string
+	r.s.deleteSavedRefs = func(_ context.Context, _ string, refs []string) error {
+		deleted = append(deleted, refs...)
+		return nil
+	}
+	return &deleted
+}
+
+// savedRef is the one saved branch the quiet tests script a save to push.
+var savedRef = shimwire.SavedRef{Ref: "refs/heads/legion-saved/" + podUpdateIssue + "/legion-1", Commit: "0123456789abcdef0123456789abcdef01234567"}
+
+// turnDuringSave is the rig's runtime with a turn of a role started while the save runs: during
+// runs once the fake has answered the save, before the save returns to the sweep.
+type turnDuringSave struct {
+	*fake.Runtime
+	during func()
+}
+
+func (r turnDuringSave) SaveWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.SavedWork, error) {
+	saved, err := r.Runtime.SaveWorkspaceWork(ctx, issue, token, mergedHeads)
+	r.during()
+	return saved, err
+}
+
+// A turn that starts while the save runs refuses the replacement at its last word: nothing is
+// replaced, the issue's record keeps no mark that would restore the save at a later launch, and the
+// branch the save pushed is deleted. The control is the same save with no turn, which marks and
+// deletes nothing (TestAQuietReplacementThatSavedWorkHasItRestoredInTheNextPod).
+func TestATurnDuringTheSaveLeavesNoMarkAndNoSavedBranch(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.rt.ScriptSavedWork(podUpdateIssue, []shimwire.SavedRef{savedRef})
+	deleted := rig.recordDeletes()
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.s.runtime = turnDuringSave{Runtime: rig.rt, during: func() {
+		rig.clock.advance(time.Second)
+		rig.envoyTurn(claim.RoleTester)
+	}}
+	rig.tick()
+	if replaced := rig.replacements(); len(replaced) != 0 {
+		t.Fatalf("a turn that started during the save left the replacements %+v, want none", replaced)
+	}
+	if generation := rig.savedWorkGeneration(); generation != 0 {
+		t.Fatalf("a refused quiet replacement left the saved work generation %d, want no mark", generation)
+	}
+	if !slices.Equal(*deleted, []string{savedRef.Ref}) {
+		t.Fatalf("a refused quiet replacement deleted the branches %v, want the one its save pushed, %s", *deleted, savedRef.Ref)
+	}
+}
+
+// The reviewer's shim is asked last: beside the implementer, the save goes through the
+// implementer's shim, whichever token sorts first.
+func TestTheQuietSaveAsksTheReviewerAfterAnotherRole(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t, readyWorker(claim.RoleReviewer), readyWorker(claim.RoleImplementer))
+	rig.reportsNothingRunning(claim.RoleReviewer)
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.sweepsSettled(1)
+	rig.wantSavedThenReplaced("a sweep over a quiet pod of the reviewer and the implementer")
+	if saved := rig.rt.CallsOf("SaveWorkspaceWork")[0].Token; saved != rig.tokens[claim.RoleImplementer] {
+		t.Fatalf("the save went through %s, want the implementer's claim %s before the reviewer's", saved, rig.tokens[claim.RoleImplementer])
+	}
+}
+
+// A project's pause holds a quiet pod: nothing is saved or replaced while the pause stands.
+func TestAPauseHoldsTheQuietReplacement(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: func() (int64, bool) { return 1, true }},
+		readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.driftsBy(driftOf(runtime.DriftImage))
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.sweepsSettled(2)
+	rig.wantUntouched("two sweeps over a quiet pod of a paused project")
+}
+
+// A reading whose repository record could not be read decides nothing: the issue may have left the
+// pod's repository, so the pod is neither saved nor replaced.
+func TestAnUnreadRepositoryRecordHoldsTheQuietReplacement(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
+		return "", errors.New("the store did not answer")
+	}
+	rig.sweepsSettled(2)
+	rig.wantUntouched("two sweeps whose read of the issue's repository failed")
+}
+
+// A drifted pod whose one claim failed runs no role process: the backlog's save reads its
+// workspace through the pod's launcher, and the pod is replaced by issue.
+func TestAQuietPodWithNoRoleProcessIsSavedThroughItsLauncherAndReplacedByIssue(t *testing.T) {
+	t.Parallel()
+	failed := podUpdateRole{role: claim.RoleTester, state: supervise.StateFailed, session: true, inPod: true, contract: api.DaemonAPIVersion()}
+	rig := quietRig(t, failed)
+	var saved []string
+	rig.s.saveIssueWorkspace = func(_ context.Context, issue string) (runtime.SavedWork, error) {
+		saved = append(saved, issue)
+		return runtime.SavedWork{PodUID: podUpdatePod}, nil
+	}
+	rig.sweepsSettled(1)
+	if !slices.Equal(saved, []string{podUpdateIssue}) {
+		t.Fatalf("the quiet replacement of a pod with no role process saved %v, want the backlog's save of %s", saved, podUpdateIssue)
+	}
+	if byIssue := rig.rt.CallsOf("ReplaceIssuePod"); len(byIssue) != 1 || byIssue[0].Issue != podUpdateIssue {
+		t.Fatalf("the quiet replacement of a pod with no role process replaced by issue %+v, want one replacement of %s", byIssue, podUpdateIssue)
+	}
+}
+
+// Each quiet replacement takes one of the sweep's openings: under pod_update_rounds_per_minute 1,
+// a sweep over two quiet pods on an older image replaces one.
+func TestQuietReplacementsAreChargedToTheRoundsPerMinute(t *testing.T) {
+	t.Parallel()
+	keys := []string{"LEGION-1", "LEGION-2"}
+	rig := newLimitRig(t, keys...)
+	for _, key := range keys {
+		rig.driftsBy(key, driftOf(runtime.DriftImage))
+		c := rig.claimOf(key, claim.RoleArchitect)
+		if known, err := rig.sup.store.PutClaimActivity(rig.ctx, c.Token, c.Generation, claim.SessionActivity{At: rig.clock.Now().UTC()}); err != nil || !known {
+			t.Fatalf("report that nothing of %s's architect runs: known %v, %v", key, known, err)
+		}
+	}
+	rig.s.cfg.PodUpdateRoundsPerMinute = new(1)
+	rig.tick()
+	if replaced := rig.rt.CallsOf("ReplacePod"); len(replaced) != 1 {
+		t.Fatalf("a sweep over two quiet pods under one opening a minute replaced %d pods, want one", len(replaced))
 	}
 }
 
@@ -182,17 +361,46 @@ func TestAFailedSaveKeepsTheDriftedPod(t *testing.T) {
 func TestAQuietReplacementThatSavedWorkHasItRestoredInTheNextPod(t *testing.T) {
 	t.Parallel()
 	rig := quietRig(t)
-	rig.rt.ScriptSavedWork(podUpdateIssue, []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/" + podUpdateIssue + "/legion-1",
-		Commit: "0123456789abcdef0123456789abcdef01234567"}})
+	rig.rt.ScriptSavedWork(podUpdateIssue, []shimwire.SavedRef{savedRef})
+	deleted := rig.recordDeletes()
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.sweepsSettled(1)
 	rig.wantSavedThenReplaced("a sweep over a quiet pod whose save pushed work")
-	var generation int64
-	if err := rig.pool.QueryRow(rig.ctx, `select saved_work_generation from issues where key = $1`, podUpdateIssue).Scan(&generation); err != nil {
-		t.Fatalf("read the saved work generation of %s: %v", podUpdateIssue, err)
-	}
-	if generation != 1 {
+	if generation := rig.savedWorkGeneration(); generation != 1 {
 		t.Fatalf("after a save that pushed work the issue's saved work generation is %d, want 1, the generation its next launch restores", generation)
+	}
+	if len(*deleted) != 0 {
+		t.Fatalf("a quiet replacement that took the pod deleted the saved branches %v, which the next pod's launches restore", *deleted)
+	}
+}
+
+// busyActs is the rig's runtime with the pod's launch turn held by another act, so each read of a
+// recorded act answers runtime.ErrTurnBusy.
+type busyActs struct{ *fake.Runtime }
+
+func (busyActs) ReadAct(context.Context, string, runtime.RecordedAct, func(context.Context, runtime.ActState) error) error {
+	return runtime.ErrTurnBusy
+}
+
+// A quiet replacement whose record stands holds its issue: while the read of its act cannot be
+// made, the sweeps after it save nothing and replace nothing again. The control is a quiet record
+// read as a round's, whose round no claim records, which holds nothing.
+func TestAStandingQuietReplacementRecordHoldsItsIssue(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t)
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.rt.FailReplacePod(errors.New("the cluster refused the suspension"))
+	rig.sweepsSettled(1)
+	want := []string{"SaveWorkspaceWork", "ReplacePod"}
+	if got := rig.methodsOf("SaveWorkspaceWork", "ReplacePod"); !slices.Equal(got, want) {
+		t.Fatalf("premise: the first sweep called the runtime %v, want %v, the replacement call failing", got, want)
+	}
+	rig.rt.FailReplacePod(nil)
+	rig.s.runtime = busyActs{rig.rt}
+	rig.sweepsSettled(2)
+	if got := rig.methodsOf("SaveWorkspaceWork", "ReplacePod"); !slices.Equal(got, want) {
+		t.Fatalf("two sweeps while the quiet replacement's record stands called the runtime %v in all, want nothing after %v", got, want)
 	}
 }

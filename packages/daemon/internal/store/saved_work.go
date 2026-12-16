@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // MarkSavedWork marks the current generation of issue, of the project whose token is project
@@ -13,12 +15,14 @@ import (
 // column with its own record (record.Postgres.BacklogSaved). An issue the project does not record
 // is an error: its save would be restored by nothing.
 func (s *Store) MarkSavedWork(ctx context.Context, project, issue string) error {
-	tag, err := s.pool.Exec(ctx, `update issues set saved_work_generation = generation where key = $2 and lower(project) = $1`, project, issue)
-	if err != nil {
-		return fmt.Errorf("mark the saved work of %s: %w", issue, err)
-	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("mark the saved work of %s: the project %s records no such issue", issue, project)
-	}
-	return nil
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update issues set saved_work_generation = generation where key = $2 and lower(project) = $1`, project, issue)
+		if err != nil {
+			return fmt.Errorf("mark the saved work of %s: %w", issue, err)
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("mark the saved work of %s: the project %s records no such issue", issue, project)
+		}
+		return nil
+	})
 }

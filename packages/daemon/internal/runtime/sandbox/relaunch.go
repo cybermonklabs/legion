@@ -99,7 +99,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // the ServiceAccount it runs as, the role's overlays, the secrets broker's enrollment,
 // its leak check digest or the GitHub owners its gh volume projects a directory for
 // (PodDrift) — is kept, whatever its age, and this role is started in it. Such a pod keeps working
-// until a release of it where its drift only drains, and is replaced by an update round where the
+// until it is next made where its drift only drains (the daemon replaces one on an older image at
+// a quiet moment, internal/daemon's quietReplacement), and is replaced by an update round where the
 // drift is of a kind that breaks it; the round first asks every role in it to do the steps of its
 // update message (supervise.UpdateTask) and answer, and then ends the pod (ReplacePod): replacing
 // it at a launch would end every role's turn in it and delete the issue's disk with everything
