@@ -441,7 +441,11 @@ func TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds(t *testing.T) {
 // due exactly at the budget still runs. Where step 1's last pause wakes a second late, as a pause
 // on the wall clock wakes after its moment, that pause spends the second too and takes the run
 // past the end of its budget: step 1 returns its fourth attempt's lock timeout, after 4 attempts,
-// and makes no fifth, so the start fails there and no step 2 begins. Where step 1's one attempt
+// and makes no fifth, so the start fails there and no step 2 begins. The test wakes it late by
+// setting the retry's clock a second ahead of the fake (clocktest.WithNow) and then moving the
+// fake to the pause's moment. A move of the fake alone a second past that moment does not do it:
+// the move fires the pause at its moment, and the retry can read the fake there before the move
+// goes on, so on a loaded machine the pause spends the budget exactly. Where step 1's one attempt
 // succeeds after 10 min on the clock, as a long index build does, it spends nothing, and step 2
 // makes the five attempts of a whole budget, with pauses of 2 s, 4 s, 8 s and 10 s; a budget that
 // counted the time since the run began fails that row, since step 2 would then make none. The
@@ -458,9 +462,10 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 		// forRun says the Locking runs one budget for both steps (ForRun).
 		forRun bool
 		// step1Pauses are the pauses step 1 arms after its timed-out attempts, before the attempt
-		// that succeeds where step 1 makes it; step1LateWake is how long past its moment the test
-		// wakes step 1's last pause; and step1Last is how long that succeeding attempt takes on
-		// the clock.
+		// that succeeds where step 1 makes it; step1LateWake is how far ahead of the fake the test
+		// sets the retry's clock before it moves the fake to step 1's last pause, so that pause
+		// wakes that long past its moment; and step1Last is how long that succeeding attempt takes
+		// on the clock.
 		step1Pauses   []time.Duration
 		step1LateWake time.Duration
 		step1Last     time.Duration
@@ -482,7 +487,9 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			t.Parallel()
 			start := time.Unix(0, 0).UTC()
 			fake := clocktest.New(start)
-			run := Locking{RetryBudget: 24 * time.Second, Clock: fake}
+			var late atomic.Int64
+			retry := clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(late.Load())) })
+			run := Locking{RetryBudget: 24 * time.Second, Clock: retry}
 			if row.forRun {
 				run = run.ForRun()
 			}
@@ -507,7 +514,7 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				due := at.Add(pause)
 				awaitRetryPause(t, fake, step1Done, fmt.Sprintf("step 1's pause of %v after attempt %d", pause, i+1), due)
 				if i == len(row.step1Pauses)-1 {
-					due = due.Add(row.step1LateWake)
+					late.Store(int64(row.step1LateWake))
 				}
 				// Forward only: the attempt the last pause wakes moves the fake on (driveRetry).
 				fake.Advance(due.Sub(fake.Now()))
