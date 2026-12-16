@@ -2983,115 +2983,140 @@ test(`a page of ${builds.a} against the server of ${builds.b} reads its referenc
 // SLOW(>=2s): an issue written through A with a document removed, restores tried and a check's
 // state settled by A's check states settler, A stopped, and three pages of B, each waiting on its
 // own content: the Activity tab, the margin's Pinned and the new issue page's History. The settle
-// is what a rollback after a release that appends `check.state_changed` would meet: B, as
-// `legion-envoy-v37.0.0`, knows no such type, and its Activity tab fails on one stored in the log.
+// is what a rollback after a release that appends `check.state_changed` would meet: a B before the
+// check states work, as `legion-envoy-v37.0.0`, knows no such type, and its Activity tab fails on
+// one stored in the log. B is stopped from before the issue exists until A has stopped and the
+// issue's events of that type are counted: a B with that work settles check states in its own
+// settler and appends the event itself, and no column of a stored event names the process that
+// appended it (its actor is the one system actor both builds append as), so only a window in
+// which A alone ran tells the events A appended.
 test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed, whose restores it was asked for and whose check state it settled, with no failed region`, async ({
   browser,
 }) => {
   test.setTimeout(150_000);
   if (noRollbackBuild !== undefined) console.log(noRollbackBuild);
   test.skip(noRollbackBuild !== undefined, noRollbackBuild);
-  const onA = { process: "a" } as const;
-  await createProject({ key: "XB", name: "Cross build" }, onA);
-  const issue = await createIssue(
-    { project: "XB", spec: "# Rollback\n\nThe spec.\n", title: "Rolled back" },
-    onA
-  );
-  const notes = await createIssueArtifact(
-    issue.key,
-    { content: "# Notes\n\nWritten before the rollback.\n", name: "Notes" },
-    onA
-  );
-  const spare = await createIssueArtifact(issue.key, { content: "", name: "Spare" }, onA);
-  const pinned = await createComment(
-    issue.key,
-    { body: "A comment pinned before the rollback." },
-    onA
-  );
-  const ask = await createAsk(
-    issue.key,
-    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
-    { ...onA, actor: seedAgent, as: "agent" }
-  );
-  const read = await getAsk(ask.id, onA);
-  await answerAsk(
-    ask.id,
-    { expected_edited_at: read.ask.edited_at, selected: ["Ship"], text: "Ship." },
-    onA
-  );
-  // A check state A settles: a `before_merge` check in the issue's Verification document, and an
-  // open pull request head attributed to the issue, staged with psql as the acceptance runs stage
-  // one (`e2e/acceptance/ci-check.sh`). The head's row marks the issue owed, and A's settler,
-  // which runs in every process of this tree, computes k1's state there - no, for no_result - and
-  // stores it. B's build has no settler.
-  const head = "c0ffee5e2d9c1b8a7f6e5d4c3b2a1f0e9d8c7b6a";
-  await createIssueArtifact(
-    issue.key,
-    {
-      content:
-        'How the rollback is proved.\n\n:::check{#k1 negative_control="Break the rollback and the row fails."}\nThe rollback draws every page.\n:::\n',
-      name: "verification.md",
-    },
-    onA
-  );
-  await sql(`
-    insert into pull_request_heads
-      (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
-    values ('acme/rollback', 70, ${sqlLiteral(head)}, 'open', ${sqlLiteral(issue.key)}, 'title_body',
-            ${sqlLiteral(`${issue.key} the rollback`)}, 14, now())
-  `);
-  await expect
-    .poll(
-      () =>
-        sql(`
-          select coalesce((select state || '/' || reason from check_states
-                           where issue_key = ${sqlLiteral(issue.key)} and head_sha = ${sqlLiteral(head)}
-                             and check_block_id = 'k1'), 'none')
-                 || ' ' || (select count(*) from check_states_owed
-                            where issue_key = ${sqlLiteral(issue.key)} and due_at <= now())
-        `),
-      {
-        message: `${builds.a}'s settler stored k1's state at the head and left no due mark of ${issue.key}`,
-        timeout: 30_000,
-      }
-    )
-    .toBe("no/no_result 0");
-  // The way back a person has on A: a delete of the untouched document, and a restore of it and
-  // of the written one through both routes. What A answers each is A's own rows' to hold; here it
-  // is the data the rollback meets, so each answer is recorded and none is held.
-  const asAlice = { ...(await userHeaders("alice", "a")), ...pinnedTo("a") };
-  const answers: string[] = [];
-  for (const [method, path] of [
-    ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
-    ["POST", `/api/v1/artifacts/${spare.artifact.id}/restores`],
-    ["POST", `/api/v2/artifacts/${spare.artifact.id}/restores`],
-    ["POST", `/api/v1/artifacts/${notes.artifact.id}/restores`],
-    ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
-  ] as const) {
-    const answer = await fetch(new URL(path, baseUrl), {
-      body: method === "POST" ? "{}" : undefined,
-      headers: { ...asAlice, "Content-Type": "application/json" },
-      method,
-    });
-    answers.push(`${method} ${path}: ${answer.status}`);
-  }
-  test.info().annotations.push({ description: answers.join("; "), type: "A's answers" });
-  const events = await getIssueEvents(issue.key, {}, onA);
-  const state = (await getMyState("alice"))[issue.key];
-  await putIssueState(
-    issue.key,
-    {
-      dismissed: [
-        `pinned_items:comment:${pinned.id}`,
-        ...events.map((event) => `pinned_items:event:${event.id}`),
-      ],
-      seq: (state?.seq ?? 0) + 1,
-    },
-    { login: "alice", process: "a" }
-  );
-
-  await stopProcess("a");
+  const stoppedB =
+    `${builds.b} is stopped from before the issue exists until ${builds.a} has stopped and the ` +
+    "issue's check.state_changed events are counted: a build that settles check states appends " +
+    "that event in its own settler, and no column of a stored event names the process that " +
+    `appended it, so only a window in which ${builds.a} alone ran counts the events it appended`;
+  console.log(stoppedB);
+  test.info().annotations.push({ description: stoppedB, type: "B stopped" });
+  await stopProcess("b");
   try {
+    const onA = { process: "a" } as const;
+    await createProject({ key: "XB", name: "Cross build" }, onA);
+    const issue = await createIssue(
+      { project: "XB", spec: "# Rollback\n\nThe spec.\n", title: "Rolled back" },
+      onA
+    );
+    const notes = await createIssueArtifact(
+      issue.key,
+      { content: "# Notes\n\nWritten before the rollback.\n", name: "Notes" },
+      onA
+    );
+    const spare = await createIssueArtifact(issue.key, { content: "", name: "Spare" }, onA);
+    const pinned = await createComment(
+      issue.key,
+      { body: "A comment pinned before the rollback." },
+      onA
+    );
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+      { ...onA, actor: seedAgent, as: "agent" }
+    );
+    const read = await getAsk(ask.id, onA);
+    await answerAsk(
+      ask.id,
+      { expected_edited_at: read.ask.edited_at, selected: ["Ship"], text: "Ship." },
+      onA
+    );
+    // A check state A settles: a `before_merge` check in the issue's Verification document, and
+    // an open pull request head attributed to the issue, staged with psql as the acceptance runs
+    // stage one (`e2e/acceptance/ci-check.sh`). The head's row marks the issue owed, and A's
+    // settler, which runs in every process of this tree, computes k1's state there - no, for
+    // no_result - and stores it. B is stopped, so its settler, where its build has one, takes no
+    // part.
+    const head = "c0ffee5e2d9c1b8a7f6e5d4c3b2a1f0e9d8c7b6a";
+    await createIssueArtifact(
+      issue.key,
+      {
+        content:
+          'How the rollback is proved.\n\n:::check{#k1 negative_control="Break the rollback and the row fails."}\nThe rollback draws every page.\n:::\n',
+        name: "verification.md",
+      },
+      onA
+    );
+    await sql(`
+      insert into pull_request_heads
+        (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
+      values ('acme/rollback', 70, ${sqlLiteral(head)}, 'open', ${sqlLiteral(issue.key)}, 'title_body',
+              ${sqlLiteral(`${issue.key} the rollback`)}, 14, now())
+    `);
+    await expect
+      .poll(
+        () =>
+          sql(`
+            select coalesce((select state || '/' || reason from check_states
+                             where issue_key = ${sqlLiteral(issue.key)} and head_sha = ${sqlLiteral(head)}
+                               and check_block_id = 'k1'), 'none')
+                   || ' ' || (select count(*) from check_states_owed
+                              where issue_key = ${sqlLiteral(issue.key)} and due_at <= now())
+          `),
+        {
+          message: `${builds.a}'s settler stored k1's state at the head and left no due mark of ${issue.key}`,
+          timeout: 30_000,
+        }
+      )
+      .toBe("no/no_result 0");
+    // The way back a person has on A: a delete of the untouched document, and a restore of it and
+    // of the written one through both routes. What A answers each is A's own rows' to hold; here
+    // it is the data the rollback meets, so each answer is recorded and none is held.
+    const asAlice = { ...(await userHeaders("alice", "a")), ...pinnedTo("a") };
+    const answers: string[] = [];
+    for (const [method, path] of [
+      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
+      ["POST", `/api/v1/artifacts/${spare.artifact.id}/restores`],
+      ["POST", `/api/v2/artifacts/${spare.artifact.id}/restores`],
+      ["POST", `/api/v1/artifacts/${notes.artifact.id}/restores`],
+      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
+    ] as const) {
+      const answer = await fetch(new URL(path, baseUrl), {
+        body: method === "POST" ? "{}" : undefined,
+        headers: { ...asAlice, "Content-Type": "application/json" },
+        method,
+      });
+      answers.push(`${method} ${path}: ${answer.status}`);
+    }
+    test.info().annotations.push({ description: answers.join("; "), type: "A's answers" });
+    const events = await getIssueEvents(issue.key, {}, onA);
+    const state = (await getMyState("alice"))[issue.key];
+    await putIssueState(
+      issue.key,
+      {
+        dismissed: [
+          `pinned_items:comment:${pinned.id}`,
+          ...events.map((event) => `pinned_items:event:${event.id}`),
+        ],
+        seq: (state?.seq ?? 0) + 1,
+      },
+      { login: "alice", process: "a" }
+    );
+
+    await stopProcess("a");
+    // What the pages meet: no check.state_changed in the log, the settle's state stored without
+    // one (`api/check_states.go`, publish). No process but A has run since the issue was created,
+    // and A has stopped, so each such event is one A appended.
+    expect(
+      await sql(
+        `select count(*) from events where issue_key = ${sqlLiteral(issue.key)} and type = 'check.state_changed'`
+      ),
+      `the check.state_changed events of ${issue.key} that ${builds.a}'s settle appended`
+    ).toBe("0");
+    await startProcess("b");
+
     const tabs = await splitContext(browser, "b", "b");
     try {
       const page = await tabs.newPage();
@@ -3120,14 +3145,6 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     } finally {
       await outline.close();
     }
-    // What the pages met: no check.state_changed in the log, the settle's state stored without
-    // one (`api/check_states.go`, publish).
-    expect(
-      await sql(
-        `select count(*) from events where issue_key = ${sqlLiteral(issue.key)} and type = 'check.state_changed'`
-      ),
-      `the check.state_changed events of ${issue.key} that ${builds.a}'s settle appended`
-    ).toBe("0");
   } finally {
     await restoreProcesses();
   }
