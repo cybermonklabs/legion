@@ -87,6 +87,7 @@ import {
   catalogIndex,
   changedWindowMarkdown,
   chooseKeptList,
+  ciRecordPut,
   claimCommitCase,
   claimDriveSpec,
   cohortBackends,
@@ -125,6 +126,7 @@ import {
   fillBatchOf,
   fillsSettled,
   firstAdmitted,
+  furtherProblems,
   goDurationMs,
   HOLDS,
   historyReplacedClosed,
@@ -188,6 +190,8 @@ import {
   prepareQuietOwners,
   probeSend,
   productionPathTableProblems,
+  RECONCILE_HEAD_REFUSAL,
+  RECONCILE_HEADS,
   RECORD_WATCH_REFUSAL,
   REFUSAL_LINES,
   type ReadError,
@@ -1065,6 +1069,7 @@ const ROW_TABLES: Record<string, string> = {
   "comment-watermark-unowned": "comment_watermarks",
   "publisher-hold-row": "duty_holds",
   "github-snippet-row": "github_repository_generations",
+  "head-row": "pull_request_heads",
 };
 
 /**
@@ -1404,6 +1409,10 @@ const HEAD_STATEMENTS: Record<string, string> = {
   // The head's authority write, tried with a 1 ms lock_timeout until the row is free (TryWrite).
   "github-snippet-row":
     "update github_repository_generations set generation = generation + 1 where $3 or repository_id = any($1::bigint[]) or repository = any($2::text[])",
+  // The head's check-states settle, waiting for a held head row in tries (RunHolding); a head row's
+  // other writers at the head are tries that wait for nothing.
+  "head-row":
+    "update pull_request_heads set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open' returning coalesce(ci_gave_up_sha = head_sha, false)",
   "meaning-owner":
     "select pg_advisory_lock_shared(hashtextextended('meaning_vectors:' || $1::text || '/' || split_part($2::text, '#', 1), 0))",
 };
@@ -3307,6 +3316,25 @@ test("a target the run did not drive fails the head: an R1 group with no work in
  * waits (api/comment_delivery.go), as the drive's reach and its control counts select it.
  */
 const BASE_SITE_STATEMENTS: Record<string, string> = {
+  // Main's writers of a head row (31c43bc4), each waiting for the held row in its statement.
+  "record-watch-write":
+    "with expiry as ( update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz) where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open' returning issue_key ) select check_states_owe_pull_request($1, $2) where $5::boolean",
+  "check-states-expiry":
+    "update pull_request_heads set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open' returning coalesce(ci_gave_up_sha = head_sha, false)",
+  "reconcile-advance-expiry":
+    "update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz, now() + make_interval(secs => $5::float8)) where repo = $1 and number = $2 and head_sha = $3",
+  "reconcile-leave-expired":
+    "update pull_request_heads set ci_read_sha = null, ci_record_expires_at = coalesce(ci_record_expires_at, now()) where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz returning ci_record_expires_at",
+  "reconcile-give-up":
+    "update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3 where repo = $1 and number = $2 and head_sha = $3",
+  "reconcile-clear-expiry":
+    "update pull_request_heads set ci_record_expires_at = null, ci_read_sha = case when $5::boolean then null else ci_read_sha end where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz",
+  "reconcile-keep-expiry":
+    "update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz) where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)",
+  "reconcile-leave-unread":
+    "update pull_request_heads set ci_read_sha = null where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha = $3",
+  "reconcile-stamp-read":
+    "update pull_request_heads set ci_read_sha = $3, ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz) where repo = $1 and number = $2 and head_sha = $3 and (ci_read_sha is distinct from $3 or ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz))",
   "mention-claim-refresh":
     "update comment_deliveries d set claimed_at = now() from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[]) as queued(comment_id, target, attempt, claimed_at)",
   "mention-claim-release":
@@ -23357,4 +23385,258 @@ test("A-moves A1b: the check-states expiry site holds the head row, stages its d
   }, 5);
   await Bun.sleep(30);
   await expect(failing.stop()).rejects.toThrow("the mark was refused");
+});
+
+// Main's (31c43bc4) statements of the CI reconcile's head writes, as pg_stat_activity shows them;
+// the head's are the same texts sent as tries.
+const RECONCILE_STATEMENTS: Record<string, string> = {
+  "reconcile-advance-expiry":
+    "\n\t\tupdate pull_request_heads\n\t\tset ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz, now() + make_interval(secs => $5::float8))\n\t\twhere repo = $1 and number = $2 and head_sha = $3\n\t",
+  "reconcile-leave-expired":
+    "\n\t\tupdate pull_request_heads set ci_read_sha = null, ci_record_expires_at = coalesce(ci_record_expires_at, now())\n\t\twhere repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz\n\t\treturning ci_record_expires_at\n\t",
+  "reconcile-give-up":
+    "\n\t\tupdate pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3\n\t\twhere repo = $1 and number = $2 and head_sha = $3\n\t",
+  "reconcile-clear-expiry":
+    "\n\t\tupdate pull_request_heads set ci_record_expires_at = null,\n\t\t  ci_read_sha = case when $5::boolean then null else ci_read_sha end\n\t\twhere repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz\n\t",
+  "reconcile-keep-expiry":
+    "\n\t\tupdate pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)\n\t\twhere repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)\n\t",
+  "reconcile-leave-unread":
+    "\n\t\tupdate pull_request_heads set ci_read_sha = null\n\t\twhere repo = $1 and number = $2 and head_sha = $3 and ci_read_sha = $3\n\t",
+  "reconcile-stamp-read":
+    "\n\t\tupdate pull_request_heads set ci_read_sha = $3, ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)\n\t\twhere repo = $1 and number = $2 and head_sha = $3\n\t\t  and (ci_read_sha is distinct from $3 or ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz))\n\t",
+};
+
+// The write= each reconcile write's held-row line names (cireconcile noteHeadWrite's failed text
+// at the A-moves head).
+const RECONCILE_WRITES: Record<string, string> = {
+  "reconcile-advance-expiry": "ci reconcile did not move on when a head's CI record expires",
+  "reconcile-leave-expired": "ci reconcile did not leave unread a head whose CI record is gone",
+  "reconcile-give-up": "ci reconcile did not stamp a head it gave up",
+  "reconcile-clear-expiry": "ci reconcile did not clear when a head's CI record expires",
+  "reconcile-keep-expiry": "ci reconcile did not keep when a head's CI record expires",
+  "reconcile-leave-unread": "ci reconcile did not leave unread a head whose record carries nothing",
+  "reconcile-stamp-read": "ci reconcile did not stamp a head it took up",
+};
+
+// The other writers of the same row a reconcile drive can meet: the CI record watch's and the
+// settle's expiry.
+const RECONCILE_NEIGHBOURS = [
+  "with expiry as (\n\tupdate pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)\n\twhere lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'",
+  "\n\t\t\t\t\tupdate pull_request_heads\n\t\t\t\t\tset ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)",
+];
+
+test("A-moves reconcile: each CI reconcile site holds its staged head's row, boots its reconcile intake under the hold, is told by its own write's refusal line and statement alone, and proves the write after the release", () => {
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "P-1", intakeNumber: "200011", intakeHeadSha: "abc" },
+  };
+  const ids = Object.keys(RECONCILE_STATEMENTS);
+  for (const id of ids) {
+    const site = SITES.find((candidate) => candidate.id === id);
+    if (site === undefined) throw new Error(`no ${id} site`);
+    expect([id, site.lock, site.rowKey?.(c), site.setup, site.afterHold, site.on]).toEqual([
+      id,
+      "head-row",
+      ["short-transactions/intake", "200011"],
+      ["issue", "reconcile-head"],
+      ["reconcile-intake"],
+      undefined,
+    ]);
+    expect(RECONCILE_HEADS[id]).toBeDefined();
+    const writer = (site.writer ?? []).map((pattern) => new RegExp(pattern, "i"));
+    const statement = RECONCILE_STATEMENTS[id] ?? "";
+    expect([id, writer.some((pattern) => pattern.test(statement))]).toEqual([id, true]);
+    for (const [other, text] of Object.entries(RECONCILE_STATEMENTS))
+      if (other !== id)
+        expect([id, other, writer.some((pattern) => pattern.test(text))]).toEqual([
+          id,
+          other,
+          false,
+        ]);
+    for (const text of RECONCILE_NEIGHBOURS)
+      expect([id, text.slice(0, 40), writer.some((pattern) => pattern.test(text))]).toEqual([
+        id,
+        text.slice(0, 40),
+        false,
+      ]);
+    const write = site.tries?.site ?? "";
+    expect([id, write]).toEqual([id, RECONCILE_WRITES[id]]);
+    const line = `time=2026-12-16T10:00:01Z level=INFO msg="${RECONCILE_HEAD_REFUSAL}" write="${write}" repository=short-transactions/intake pr=200011 sha=abc`;
+    expect(tryRefusals(line).map((one) => [one.site, one.owner])).toEqual([
+      [write, site.tries?.owner(c) ?? ""],
+    ]);
+    expect(site.tries?.owner(c)).toBe("short-transactions/intake#200011");
+    const proof = site.proof(c, null);
+    if (!("sql" in proof)) throw new Error(`${id}'s proof reads no row`);
+    expect(proof.params).toEqual(["short-transactions/intake", "200011", "abc"]);
+  }
+  const proofs = ids.map((id) => {
+    const proof = SITES.find((candidate) => candidate.id === id)?.proof(c, null);
+    // rowProof reads its statement as `select exists (...) as ok`.
+    return proof !== undefined && "sql" in proof
+      ? proof.sql
+          .split("and ")
+          .at(-1)
+          ?.replace(/\) as ok$/, "")
+          .trim()
+      : "";
+  });
+  expect(proofs).toEqual([
+    "ci_record_expires_at > now()",
+    "ci_read_sha is null",
+    "ci_gave_up_sha = head_sha",
+    "ci_record_expires_at is null",
+    "ci_record_expires_at is not null",
+    "ci_read_sha is null",
+    "ci_read_sha = head_sha",
+  ]);
+
+  const link = SITES.find((candidate) => candidate.id === "reconcile-head-link-read");
+  if (link === undefined) throw new Error("no reconcile-head-link-read site");
+  expect([
+    link.lock,
+    link.key(c),
+    link.setup,
+    link.afterHold,
+    link.tries,
+    link.readWitness,
+  ]).toEqual([
+    "head-link-read",
+    "pull-request-link-read:short-transactions/intake#200011",
+    ["issue", "reconcile-head"],
+    ["reconcile-intake"],
+    undefined,
+    "pull_request_heads",
+  ]);
+  expect(RECONCILE_HEADS["reconcile-head-link-read"]?.github).toBe("empty");
+
+  // Each head is staged so that a pass's first write of its row is its site's own.
+  expect(RECONCILE_HEADS).toEqual({
+    "reconcile-advance-expiry": {
+      stamped: false,
+      takenUp: false,
+      expiry: "passed",
+      record: "plain",
+      github: null,
+    },
+    "reconcile-leave-expired": {
+      stamped: true,
+      takenUp: false,
+      expiry: "passed",
+      record: null,
+      github: null,
+    },
+    "reconcile-give-up": {
+      stamped: false,
+      takenUp: true,
+      expiry: null,
+      record: null,
+      github: null,
+    },
+    "reconcile-clear-expiry": {
+      stamped: false,
+      takenUp: true,
+      expiry: "ahead",
+      record: null,
+      github: "failing",
+    },
+    "reconcile-keep-expiry": {
+      stamped: false,
+      takenUp: true,
+      expiry: null,
+      record: "plain",
+      github: "failing",
+    },
+    "reconcile-leave-unread": {
+      stamped: true,
+      takenUp: true,
+      expiry: "ahead",
+      record: "plain",
+      github: "empty",
+    },
+    "reconcile-stamp-read": {
+      stamped: false,
+      takenUp: true,
+      expiry: null,
+      record: "carried",
+      github: "empty",
+    },
+    "reconcile-head-link-read": {
+      stamped: false,
+      takenUp: true,
+      expiry: "ahead",
+      record: null,
+      github: "empty",
+    },
+  });
+  // A carried record holds the webhook mark, written past MarkWindow, and a completed check run.
+  const carried = JSON.parse(ciRecordPut(200011, "abc", "carried").body);
+  expect([carried.webhook, Object.keys(carried.checks).length]).toEqual([true, 1]);
+  expect(Date.now() - carried.webhook_at).toBeGreaterThan(3_600_000);
+
+  const put = ciRecordPut(200011, "abc");
+  expect(put.subject).toBe("$KV.envoy_ci_state.short-transactions.intake.pr200011.abc");
+  expect(JSON.parse(put.body)).toMatchObject({
+    number: "200011",
+    sha: "abc",
+    checks: {},
+    suites: {},
+  });
+  expect(JSON.parse(put.body).webhook).toBeUndefined();
+});
+
+test("A-moves no-wait: every try site's drive runs a further pass with no new input, which fails where the work's recorded state changed, none was recorded, or the held row was written again", () => {
+  const tried = SITES.filter((site) => site.tries !== undefined).map((site) => site.id);
+  expect(tried.length).toBeGreaterThan(10);
+  expect(
+    SITES.filter((site) => site.tries !== undefined && site.further === undefined).map(
+      (site) => site.id
+    )
+  ).toEqual([]);
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "P-1", intakeNumber: "200013", intakeHeadSha: "abc", comment: "c-1" },
+  };
+  for (const id of tried) {
+    const further = SITES.find((site) => site.id === id)?.further;
+    const state = further?.state(c);
+    expect([id, /\bas state\b/.test(state?.sql ?? "")]).toEqual([id, true]);
+    expect([id, (further?.passMs ?? 0) >= 10_000]).toEqual([id, true]);
+  }
+  // A reconcile site's further pass outlasts a whole pass of its intake.
+  expect(SITES.find((site) => site.id === "reconcile-give-up")?.further?.passMs).toBe(20_000);
+  expect(furtherProblems('{"a":1}', '{"a":1}', 0)).toEqual([]);
+  expect(furtherProblems('{"a":1}', '{"a":1}', null)).toEqual([]);
+  expect(furtherProblems('{"a":1}', '{"a":2}', 0)).toEqual([
+    'the further pass, with no new input, changed the work\'s recorded state ({"a":1} then {"a":2})',
+  ]);
+  expect(furtherProblems(null, null, null)).toEqual([
+    "the further pass found no recorded state of the work the later pass committed",
+  ]);
+  expect(furtherProblems('{"a":1}', '{"a":1}', 2)).toEqual([
+    "the further pass wrote the held row again: 2 committed writes",
+  ]);
+});
+
+test("A-moves A3: a pass site's protected read after its probe's answer is still its witness, the proof's completion ending the invocation; a request site's read after its answer is none", () => {
+  const cases = [
+    ["reconcile-head-link-read", "pull_request_heads", false],
+    ["existing-external-issue", "issues", true],
+  ] as const;
+  for (const [id, table, missing] of cases) {
+    const n = sites().findIndex((candidate) => candidate.id === id);
+    const record = wait(site(id), [headTry(n) as Tx]) as unknown as WaitRecord;
+    const seen = record.read_witness?.seen_us ?? 0;
+    expect([id, seen > 0, readWitnessMissing(record, table)]).toEqual([id, true, false]);
+    if (record.answer === null) throw new Error(`${id} has no answer`);
+    record.answer = { ...record.answer, end_us: seen - 1 };
+    record.completion = { ok: true, detail: "found", t_us: seen + 1_000_000 };
+    expect([id, readWitnessMissing(record, table)]).toEqual([id, missing]);
+  }
 });

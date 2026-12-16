@@ -7403,6 +7403,50 @@ mark every document and item owed a block index and windows (`refs/rebuild.go:14
 flood the window-write path, an R1 group. Its Go test is
 `TestTheRebuildAndTheExcerptMarkingWaitForTheirOwnersOutsideTheirTransactions`.
 
+### Drives of the A-moves waits
+
+The A-moves change takes main `31c43bc4`'s remaining waits out of their transactions (A1-A11).
+Each drive below runs a base arm at main with the role's 5 s `transaction_timeout`, where the
+writer waits inside its transaction and is cut by a 25P04 that the PostgreSQL log ties to its
+backend and statement. It also runs a head arm, where the writer either waits outside its
+transaction in tries of about 2 s, or is a try. A try never waits: the reach is the server's own
+log line for that site and owner (`REFUSAL_LINES`), and the next pass, put or settle writes the
+row after the release.
+
+| Drive | Lock | Head's writer | Completion proof |
+| --- | --- | --- | --- |
+| `check-states-publish` (A1) | `owner`, the issue | the settler's publish, owner taken before `BEGIN` | the issue's due mark settled |
+| `head-row-drop` (A4) | `head-link-read` | the intake's drop of a second spelling's row | the head on the first spelling, the second dropped |
+| `github-authority-repository` (A9) | `github-snippet-row` | the intake's end of a snippet generation | the delivery's `github_authority` effect |
+| `record-watch-write` (A6) | `head-row` | the CI record watch, a try; its refusal marks the issues | the expiry written by the next put (`Site.afterRelease`) |
+| `check-states-expiry` (A1b) | `head-row` | the settle's `recordCIExpiry`, tries before its transaction | the expiry, which the setup cleared, stored again |
+| `reconcile-advance-expiry`, `-leave-expired` | `head-row` | the CI reconcile's check of due heads, a try | the deadline moved on; the stamp cleared |
+| `reconcile-give-up` (A2), `-clear-expiry`, `-keep-expiry` | `head-row` | the reconcile's give-up stamp, and its writes after a failed read, each a try | the head given up; the deadline cleared; the deadline kept |
+| `reconcile-leave-unread`, `-stamp-read` | `head-row` | the reconcile's writes after a read that leaves no carrying record, or one that leaves the carrying record standing (a process's first pass reads a carried head too), each a try | the stamp cleared; the stamp written |
+| `reconcile-head-link-read` (A3) | `head-link-read` | the reconcile's write of GitHub's answer, waiting at session level | its final check's read of the head seen on the lock's own backend (`Site.readWitness`), and the pass gone on past the lock |
+
+Only the intake reads the CI bucket. The measured server runs with NATS off, so its check-states
+settle stores no expiry, and in a race for an issue's lease it nearly always wins. So the expiry
+drive links its head from 8 more issues (`ci-linked-issues`, URLs unique by the letter case of
+the scheme and host) and marks all nine in one commit. It marks them again every 1.5 s until the
+proof is read (`Site.restageMs`).
+
+A CI reconcile drive stages its head with no intake and no auxiliary server with NATS running
+(`reconcile-head`, `RECONCILE_HEADS`). It then boots an intake under the hold
+(`reconcile-intake`) with `DISPATCH_TEST_CI_RECONCILE_INTERVAL=15s` and
+`DISPATCH_TEST_CI_RECONCILE_AT_START=1`, so the pass's first write of the row is the site's own.
+The interval is also each pass's own bound, so it stands past the role's 5 s: at main, the 25P04
+ends a write that waits for the row, not the pass's deadline.
+The loopback GitHub answers that head's commit by the site's own rule (`Phase.commitAnswers`: a
+502, or no runs and no suites; any other commit gets a 404 for its suites). The heads the other
+intake drives stage are stamped as given up and carry the int4 maximum as their attribution rule,
+so neither the CI reconcile nor the delivery reconcile writes them in the drive's place.
+
+`markDueWithoutBucket` is not driven. It runs only in a pass whose CI record writer cannot bind:
+NATS is configured but not connected, at a boot that holds the App key. At the head it passes a
+held row over (`for update skip locked`) and logs no refusal, so its drive would have neither a
+waiter nor a line to reach by.
+
 ### Additional distinct entry points
 
 `project-proven-sessions` creates a project for each attempt before its held PUT.

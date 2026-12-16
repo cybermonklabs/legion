@@ -5567,6 +5567,8 @@ type SetupName =
   | "intake-head-record-put"
   | "ci-verification"
   | "ci-linked-issues"
+  | "reconcile-head"
+  | "reconcile-intake"
   | "intake-shipped"
   | "intake-run"
   | "published-controller"
@@ -5776,6 +5778,13 @@ interface Site {
    * reads no CI record), where every process of a deployment would write.
    */
   restageMs?: number;
+  /**
+   * A no-wait site's further pass (v33): once a later pass has committed the work the held one
+   * left, one further pass of the writer runs with no new input and writes nothing again
+   * (furtherPass). state reads the work's recorded values and times as one text; passMs is how
+   * long the drive lets the writer run, its own period with a margin, so at least one pass runs.
+   */
+  further?: { state: (c: SiteContext) => { sql: string; params: string[] }; passMs: number };
   /**
    * The Go test at main's tip that is the site's baseline where the base has no code path for it
    * (baseAbsent): it reads the waiting backend's transaction age and fails there over 5 s. Null
@@ -6056,6 +6065,14 @@ const INTAKE_PR_CHECKS_WORKFLOW = ".github/workflows/pr-checks.yml";
 const INTAKE_RELEASE_JOB = "lock-wait-release / lock-wait-release";
 const INTAKE_AUTHOR = "octocat";
 const INTAKE_APPLICATION = "short-transactions-intake";
+
+/**
+ * How often a reconcile intake runs the CI reconcile pass, a test process's setting. The interval
+ * is also each pass's own bound (cireconcile Reconciler.PassTimeout), so it stands past the role's
+ * 5 s transaction_timeout and the hold after the reach: at main a write waiting for a held row is
+ * then ended by the 25P04, not by its pass's deadline.
+ */
+const INTAKE_RECONCILE_EVERY_S = 15;
 
 /**
  * The merge window's boot (park-link-reads): its application name, the head commit of
@@ -9826,6 +9843,7 @@ export const SITES: Site[] = [
     waitingApplication: INTAKE_APPLICATION,
     writer: ["\\bupdate\\s+pull_request_heads\\s+set\\s+ci_record_expires_at\\b"],
     tries: { site: "record-watch", owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}` },
+    further: { state: headRowState, passMs: 10_000 },
     // The next put of the record, which the watch writes once the row is free.
     afterRelease: (c) => ({ subject: c.o.publishSubject ?? "", body: c.o.publishBody ?? "" }),
     request: (c) => ({
@@ -9873,6 +9891,80 @@ export const SITES: Site[] = [
         [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
       ),
   },
+  reconcileHeadSite({
+    id: "reconcile-advance-expiry",
+    site: "cireconcile.Reconciler.advanceExpiry, the CI reconcile's move on of a head's deadline whose record is still in the bucket (cireconcile/pass.go checkExpired)",
+    write: "ci reconcile did not move on when a head's CI record expires",
+    writer:
+      "\\bset\\s+ci_record_expires_at\\s*=\\s*greatest\\(ci_record_expires_at,\\s*\\$4::timestamptz,\\s*now\\(\\)",
+    proof: { what: "the head's deadline moved on past now", where: "ci_record_expires_at > now()" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-leave-expired",
+    site: "cireconcile.Reconciler.leaveExpired, the CI reconcile's clear of the stamp of a head whose record is gone (cireconcile/pass.go checkExpired)",
+    write: "ci reconcile did not leave unread a head whose CI record is gone",
+    writer: "\\bset\\s+ci_read_sha\\s*=\\s*null,\\s*ci_record_expires_at\\s*=\\s*coalesce\\(",
+    proof: { what: "the head's stamp cleared", where: "ci_read_sha is null" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-give-up",
+    site: "cireconcile.Reconciler.stampGivenUp, the CI reconcile's stamp of a head whose read GitHub refused for good (cireconcile/pass.go giveUp), with its mark of the pull request's issues in one transaction",
+    write: "ci reconcile did not stamp a head it gave up",
+    writer: "\\bset\\s+ci_read_sha\\s*=\\s*\\$3,\\s*ci_gave_up_sha\\s*=\\s*\\$3\\b",
+    proof: { what: "the head stamped given up", where: "ci_gave_up_sha = head_sha" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-clear-expiry",
+    site: "cireconcile.Reconciler.clearExpiry, the CI reconcile's clear of the deadline of a head it read nothing of and whose record the bucket does not hold (cireconcile/pass.go leftUnstamped)",
+    write: "ci reconcile did not clear when a head's CI record expires",
+    writer: "\\bset\\s+ci_record_expires_at\\s*=\\s*null,\\s*ci_read_sha\\s*=\\s*case\\b",
+    proof: { what: "the head's deadline cleared", where: "ci_record_expires_at is null" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-keep-expiry",
+    site: "cireconcile.Reconciler.keepExpiry, the CI reconcile's move of a head's deadline to its record's expiry where it read nothing of the head (cireconcile/pass.go leftUnstamped)",
+    write: "ci reconcile did not keep when a head's CI record expires",
+    writer:
+      "\\bset\\s+ci_record_expires_at\\s*=\\s*greatest\\(ci_record_expires_at,\\s*\\$4::timestamptz\\)\\s+where\\s+repo\\s*=\\s*\\$1\\b",
+    proof: { what: "the head's deadline kept", where: "ci_record_expires_at is not null" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-leave-unread",
+    site: "cireconcile.Reconciler.leaveUnread, the CI reconcile's clear of the stamp of a stamped head whose read left a record that carries nothing (cireconcile/pass.go takeUpHead)",
+    write: "ci reconcile did not leave unread a head whose record carries nothing",
+    writer: "\\bset\\s+ci_read_sha\\s*=\\s*null\\s+where\\s+repo\\s*=\\s*\\$1\\b",
+    proof: { what: "the head's stamp cleared", where: "ci_read_sha is null" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-stamp-read",
+    site: "cireconcile.Reconciler.stampRead, the CI reconcile's stamp of an unread head whose records carry it on by themselves, with no call to GitHub (cireconcile/pass.go takeUpHead)",
+    write: "ci reconcile did not stamp a head it took up",
+    writer: "\\bset\\s+ci_read_sha\\s*=\\s*\\$3,\\s*ci_record_expires_at\\s*=\\s*greatest\\(",
+    proof: { what: "the head stamped read at its head", where: "ci_read_sha = head_sha" },
+  }),
+  {
+    id: "reconcile-head-link-read",
+    site: "cireconcile.Reconciler.writeUnderHeadLock, the CI reconcile's write of what GitHub answered of a head under its pull request's head link read lock (cireconcile/pass.go takeUpHead, delivery.HoldPullRequestHead): at main the lock is taken inside a transaction, at the head waited for at session level outside any",
+    lock: "head-link-read",
+    key: (c) => `pull-request-link-read:${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    setup: ["issue", "reconcile-head"],
+    afterHold: ["reconcile-intake"],
+    reach: "pass",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    // Under the lock the pass writes to the NATS server alone; its protected database work is the
+    // final check's read of the pull request's rows on the lock's own backend (stillCurrent).
+    readWitness: "pull_request_heads",
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the pass went on past the lock: the deadline of the head, whose record the bucket does not hold, cleared",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and ci_record_expires_at is null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  },
   {
     id: "github-authority-repository",
     site: "delivery.Intake.endGitHubAuthority, a GitHub repository event's end of the repository's snippet generation through the intake (delivery/github_authority.go, store.EndGitHubAuthority): at main the row is waited for inside its transaction, at the head before BEGIN and written NOWAIT (RunHolding, TryWrite)",
@@ -9909,6 +10001,13 @@ export const SITES: Site[] = [
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-owner-commit"] ?? null,
     tries: { site: "commit", owner: issueOwnerKey },
+    further: {
+      state: (c) => ({
+        sql: "select md5(to_jsonb(e)::text) as state from embeddings e where e.kind = 'issue' and e.id = $1",
+        params: [c.o.key ?? ""],
+      }),
+      passMs: 15_000,
+    },
     reach: "pass",
     eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
@@ -9969,6 +10068,13 @@ export const SITES: Site[] = [
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-owner-window-write"] ?? null,
     tries: { site: "window-write", owner: commentOwnerKey },
+    further: {
+      state: (c) => ({
+        sql: "select md5(to_jsonb(s)::text) as state from comment_block_state s where s.comment_id = $1::uuid",
+        params: [c.o.comment ?? ""],
+      }),
+      passMs: 15_000,
+    },
     reach: "boot",
     eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
@@ -9991,6 +10097,15 @@ export const SITES: Site[] = [
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-attach-try"] ?? null,
     tries: { site: "attach", owner: (c) => c.o.project ?? "" },
+    further: {
+      state: () => ({
+        sql: `select string_agg(c.relname || ':' || c.oid, ',' order by c.relname) as state
+              from pg_inherits h join pg_class c on c.oid = h.inhrelid
+              where h.inhparent = 'public.meaning_vectors'::regclass`,
+        params: [],
+      }),
+      passMs: 15_000,
+    },
     reach: "pass",
     eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
@@ -10016,6 +10131,16 @@ export const SITES: Site[] = [
     afterHold: ["drifted-task-progress"],
     mainBaseline: MAIN_WAITS_BASELINES["meaning-task-progress-try"] ?? null,
     tries: { site: "task-progress", owner: (c) => c.o.key ?? "" },
+    further: {
+      state: (c) => ({
+        sql: `select jsonb_build_object('done', i.tasks_done, 'total', i.tasks_total, 'version', i.tasks_version,
+                'rules', (select jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text) from issue_task_progress_rules r
+                          where r.issue_key = i.key))::text as state
+              from issues i where i.key = $1`,
+        params: [c.o.key ?? ""],
+      }),
+      passMs: 15_000,
+    },
     reach: "boot",
     eventual: true,
     request: () => ({ method: "BOOT", path: "boot task-progress reconciliation", as: "agent" }),
@@ -10038,6 +10163,14 @@ export const SITES: Site[] = [
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-repair-try"] ?? null,
     tries: { site: "repair", owner: issueOwnerKey },
+    further: {
+      state: (c) => ({
+        sql: `select md5(coalesce((select jsonb_agg(to_jsonb(v) order by to_jsonb(v)::text)::text
+                from meaning_vectors v where v.kind = 'issue' and v.id = $1), '')) as state`,
+        params: [c.o.key ?? ""],
+      }),
+      passMs: 15_000,
+    },
     reach: "pass",
     eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
@@ -10305,9 +10438,6 @@ interface IntakeServer {
  * reconcile takes as GitHub's refusal for good (permanentVerifyFailure).
  */
 export type IntakeCommitAnswer = "failing" | "empty";
-
-/** How often a reconcile intake runs the CI reconcile pass, a test process's setting. */
-const INTAKE_RECONCILE_EVERY_S = 5;
 
 /**
  * intakeServer is the phase's intake server (IntakeServer), booted the first time a claim site or
@@ -11905,6 +12035,195 @@ const LOCK_WAIT_PRODUCTION_VERIFICATION =
 /** The CI job CI_CHECK_VERIFICATION's check names, of which the CI record holds no run. */
 const CI_CHECK_JOB = "recipe-ci";
 
+/** A new pull request number of INTAKE_REPO and head commit, for a head a setup stages. */
+function stagedHead(): { number: number; sha: string } {
+  const number = 200000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+  const sha = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+  return { number, sha };
+}
+
+/**
+ * The recorded state of a staged head's row, every column of it (Site.further): what a write of
+ * the CI record watch, the check-states settle or the CI reconcile leaves on it.
+ */
+function headRowState(c: SiteContext): { sql: string; params: string[] } {
+  return {
+    sql: "select to_jsonb(h)::text as state from pull_request_heads h where h.repo = $1 and h.number = $2::int",
+    params: [INTAKE_REPO, c.o.intakeNumber ?? ""],
+  };
+}
+
+/**
+ * The put of a CI record of head sha of INTAKE_REPO's pull request number into the CI bucket,
+ * as the listener writes one (cistore.Key: owner.repo.pr<number>.<commit>). A "plain" record
+ * holds no check run, so it carries nothing on by itself; a "carried" one holds the webhook mark
+ * and CI_CHECK_JOB's completed run, which carries its head (cistore carries), its mark written two
+ * hours ago, past MarkWindow, so no reconcile pass takes it for a listener that marks records
+ * (besideMarks) and stops reading stamped heads.
+ */
+export function ciRecordPut(
+  number: number,
+  sha: string,
+  kind: "plain" | "carried" = "plain"
+): { subject: string; body: string } {
+  const now = Date.now();
+  return {
+    subject: `$KV.envoy_ci_state.${INTAKE_OWNER}.${INTAKE_NAME}.pr${number}.${sha}`,
+    body: JSON.stringify({
+      owner: INTAKE_OWNER,
+      repo: INTAKE_NAME,
+      number: String(number),
+      sha,
+      checks:
+        kind === "plain"
+          ? {}
+          : {
+              [CI_CHECK_JOB]: {
+                name: CI_CHECK_JOB,
+                check_run_id: 7001,
+                url: `https://github.com/${INTAKE_REPO}/runs/7001`,
+                status: "completed",
+                conclusion: "success",
+                observed_at: new Date(now - 7_200_000).toISOString(),
+              },
+            },
+      suites: {},
+      last_event_at: Math.floor(now / 1000),
+      generation: 1,
+      emitted_count: 0,
+      settled_emitted: false,
+      ...(kind === "carried" ? { webhook: true, webhook_at: now - 7_200_000 } : {}),
+    }),
+  };
+}
+
+/**
+ * A head row staged for one CI reconcile writer (setup reconcile-head): whether it is stamped
+ * read at its head (ci_read_sha); whether a pass takes it up (its event an hour old, past
+ * UnreadGrace, else a day ahead); its deadline (ci_record_expires_at), passed a minute ago, a day
+ * ahead, or none; its CI record in the bucket (ciRecordPut's kind), or none; and how the loopback
+ * answers its CI reads, null for the default, GitHub's refusal for good (IntakeCommitAnswer).
+ */
+export interface ReconcileHead {
+  stamped: boolean;
+  takenUp: boolean;
+  expiry: "passed" | "ahead" | null;
+  record: "plain" | "carried" | null;
+  github: IntakeCommitAnswer | null;
+}
+
+/**
+ * The head each CI reconcile site stages, the state from which a pass's first write of the row is
+ * the site's own: a due head whose record is still there moves its deadline on (advanceExpiry)
+ * and a stamped one whose record is gone loses its stamp (leaveExpired), both before any read of
+ * GitHub (checkExpired); an unread head GitHub refuses for good is given up (stampGivenUp); one
+ * whose read fails clears its deadline where the bucket holds no record (clearExpiry) and keeps
+ * its record's where it does (keepExpiry); a stamped head whose read leaves no record that
+ * carries it loses its stamp (leaveUnread), since beside a listener that writes no webhook mark
+ * the pass reads stamped heads too once it has read the bucket's marks (knowsTheLastHour), and
+ * its record that carries nothing leaves its further pass a deadline already kept to write; and a
+ * read that GitHub answers is written under the head link read lock (writeUnderHeadLock), after
+ * which a head with no record has its deadline cleared. An unread head whose record carries it is
+ * stamped read (stampRead); at a process's first pass, which reads such a head from GitHub too
+ * (readStart's readCarried), only once a read that gives it up nothing leaves its record carrying
+ * it, so GitHub answers its commit empty.
+ */
+export const RECONCILE_HEADS: Record<string, ReconcileHead> = {
+  "reconcile-advance-expiry": {
+    stamped: false,
+    takenUp: false,
+    expiry: "passed",
+    record: "plain",
+    github: null,
+  },
+  "reconcile-leave-expired": {
+    stamped: true,
+    takenUp: false,
+    expiry: "passed",
+    record: null,
+    github: null,
+  },
+  "reconcile-give-up": { stamped: false, takenUp: true, expiry: null, record: null, github: null },
+  "reconcile-clear-expiry": {
+    stamped: false,
+    takenUp: true,
+    expiry: "ahead",
+    record: null,
+    github: "failing",
+  },
+  "reconcile-keep-expiry": {
+    stamped: false,
+    takenUp: true,
+    expiry: null,
+    record: "plain",
+    github: "failing",
+  },
+  "reconcile-leave-unread": {
+    stamped: true,
+    takenUp: true,
+    expiry: "ahead",
+    record: "plain",
+    github: "empty",
+  },
+  "reconcile-stamp-read": {
+    stamped: false,
+    takenUp: true,
+    expiry: null,
+    record: "carried",
+    github: "empty",
+  },
+  "reconcile-head-link-read": {
+    stamped: false,
+    takenUp: true,
+    expiry: "ahead",
+    record: null,
+    github: "empty",
+  },
+};
+
+/**
+ * reconcileHeadSite is the drive of one write the CI reconcile pass makes to a head row: the
+ * holder holds the row of the head staged for it (RECONCILE_HEADS), and an intake whose pass runs
+ * at its start boots under the hold (reconcile-intake). At main the write waits for the row in its
+ * statement; at the head it is a try (store.Pool.TryExec, store.TryWrite) whose refusal the pass
+ * logs (RECONCILE_HEAD_REFUSAL, write= naming it), leaving the write to its next pass. The site
+ * names no server (Site.on): the intake that serves a site's requests boots before its setup.
+ */
+function reconcileHeadSite(spec: {
+  id: string;
+  site: string;
+  write: string;
+  writer: string;
+  proof: { what: string; where: string };
+}): Site {
+  return {
+    id: spec.id,
+    site: spec.site,
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "reconcile-head"],
+    afterHold: ["reconcile-intake"],
+    reach: "pass",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: [spec.writer],
+    tries: { site: spec.write, owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}` },
+    further: { state: headRowState, passMs: (INTAKE_RECONCILE_EVERY_S + 5) * 1000 },
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        spec.proof.what,
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and ${spec.proof.where}`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  };
+}
+
 /**
  * How many more issues ci-linked-issues makes, each linking the head's pull request. Every
  * process runs the check-states settler, and the first to take an issue's lease settles it; the
@@ -12256,6 +12575,8 @@ export interface WaitRecord {
   paused_attempts?: WaitRecord[];
   /** The no-wait site's three invocations (the cursor's drive), null for every other site. */
   no_wait?: NoWaitRecord | null;
+  /** A no-wait site's further pass at the head (Site.further, furtherPass). */
+  further?: FurtherPassRecord;
   /**
    * A claim site's delivery and effect, and every committed write of that claim's row the row
    * capture recorded from the hold on: the server's claim, committed with its effect's write
@@ -13816,9 +14137,12 @@ export function contentionVerdict(
     const witness = record.read_witness ?? null;
     const ended = witness?.activity?.at(-1);
     const releasedUs = record.marks.find((mark) => mark.what === "released")?.t_us ?? Infinity;
-    // A resumed process and a boot answer before their work: the proof's completion ends them.
+    // A resumed process, a boot and a loop's pass answer before their work (a pass site's request
+    // is no part of it): the proof's completion ends them.
     const endUs =
-      record.request.method === "RESUME" || record.request.method === "BOOT"
+      record.request.method === "RESUME" ||
+      record.request.method === "BOOT" ||
+      SITES.find((site) => site.id === record.id)?.reach === "pass"
         ? (record.completion?.t_us ?? Number.NEGATIVE_INFINITY)
         : (record.answer?.end_us ?? Number.NEGATIVE_INFINITY);
     const followed =
@@ -18494,15 +18818,60 @@ export async function setupSite(
         status: 200,
         detail: `staged: the CI record put under ${c.o.publishSubject}, the watch's expiry written and cleared, and no due mark of ${checkStatesKeys(c).join(", ")}`,
       });
+    } else if (name === "reconcile-head") {
+      // The head the site's CI reconcile writer meets first (RECONCILE_HEADS), staged with no
+      // intake and no auxiliary server with NATS running, so neither a reconcile pass nor a CI
+      // record watch writes the row before the hold: the intake that runs the pass boots under
+      // it (reconcile-intake). The loopback's answer of its CI reads is set before that boot,
+      // since the pass's first run comes as the intake starts.
+      const spec = RECONCILE_HEADS[site.id];
+      if (spec === undefined) throw new Error(`no reconcile head is staged for ${site.id}`);
+      await stopIntake(phase);
+      if (phase.aux?.nats === true) {
+        await phase.aux.booted.stop();
+        phase.aux = null;
+      }
+      const { number, sha } = stagedHead();
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at, checked_at,
+          ci_read_sha, ci_record_expires_at, attribution_rule)
+        values (${INTAKE_REPO}, ${number}, ${sha}, ${`reconcile-${number}`}, 'main', 'open', ${c.o.key ?? ""},
+          ${`${c.o.key} recipe`}, ${`https://github.com/${INTAKE_REPO}/pull/${number}`},
+          clock_timestamp() + ${spec.takenUp ? "-1 hour" : "1 day"}::interval, clock_timestamp(),
+          ${spec.stamped ? sha : null},
+          case ${spec.expiry ?? ""}::text when 'passed' then clock_timestamp() - interval '1 minute'
+            when 'ahead' then clock_timestamp() + interval '1 day' end,
+          2147483647)`;
+      if (spec.github !== null) phase.commitAnswers.set(sha, spec.github);
+      if (spec.record !== null) {
+        if (phase.natsUrl === undefined) throw new Error("no --nats-url publishes the CI record");
+        const put = ciRecordPut(number, sha, spec.record);
+        const sent = await natsPublish(phase.natsUrl, put.subject, [put.body]);
+        if (sent.status !== 200) throw new Error(`the CI record was not put: ${sent.error ?? ""}`);
+      }
+      c.o.intakeNumber = String(number);
+      c.o.intakeHeadSha = sha;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${number}'s open head at ${sha} (${JSON.stringify(spec)})`,
+      });
+    } else if (name === "reconcile-intake") {
+      // The intake whose CI reconcile runs at its start, booted under the hold so its first pass
+      // meets the held row; it stops with the drive, so its passes reach no later site's rows.
+      await intakeServer(phase, false, true);
+      resources.cleanups.push(() => stopIntake(phase));
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `booted: an intake whose CI reconcile runs at its start and every ${INTAKE_RECONCILE_EVERY_S} s`,
+      });
     } else if (name === "intake-head-record") {
       // An open head of a pull request of INTAKE_REPO attributed to the setup's issue, and the put
-      // of its CI record into the CI bucket (cistore.Key: owner.repo.pr<number>.<commit>), as the
-      // listener writes it, which the intake's CI record watch applies (recordWatch.apply).
+      // of its CI record into the CI bucket (ciRecordPut), as the listener writes it, which the
+      // intake's CI record watch applies (recordWatch.apply).
       await intakeServer(phase);
-      const number = 200000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
-      const sha = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
-        byte.toString(16).padStart(2, "0")
-      ).join("");
+      const { number, sha } = stagedHead();
       // Neither reconcile of the intake takes the row up, so no write of theirs stands in the
       // drive's place: it is stamped as the CI reconcile stamps a head it gave up (ci_read_sha and
       // ci_gave_up_sha at its head, giveUp), which neither of its reads of the heads nor its check
@@ -18517,19 +18886,9 @@ export async function setupSite(
           ${sha}, ${sha}, 2147483647)`;
       c.o.intakeNumber = String(number);
       c.o.intakeHeadSha = sha;
-      c.o.publishSubject = `$KV.envoy_ci_state.${INTAKE_OWNER}.${INTAKE_NAME}.pr${number}.${sha}`;
-      c.o.publishBody = JSON.stringify({
-        owner: INTAKE_OWNER,
-        repo: INTAKE_NAME,
-        number: String(number),
-        sha,
-        checks: {},
-        suites: {},
-        last_event_at: Math.floor(Date.now() / 1000),
-        generation: 1,
-        emitted_count: 0,
-        settled_emitted: false,
-      });
+      const put = ciRecordPut(number, sha);
+      c.o.publishSubject = put.subject;
+      c.o.publishBody = put.body;
       record.setup.push({
         name,
         status: 200,
@@ -18637,6 +18996,78 @@ export async function setupSite(
       );
     }
   }
+}
+
+/** A no-wait site's further pass (furtherPass): its window, the state read at each end, and why
+ *  it fails, where it does. */
+export interface FurtherPassRecord {
+  from_us: number;
+  to_us: number;
+  before: string | null;
+  after: string | null;
+  /** The committed writes of the held row in the window, for a row lock; null for another lock. */
+  row_writes: number | null;
+  problems: string[];
+}
+
+/**
+ * furtherPass runs a no-wait site's further pass (Site.further, v33) once a later pass committed
+ * the work the held one left: it reads the work's recorded state, lets the writer run passMs with
+ * no new input, and reads it again. The pass fails where no state was recorded, where the state
+ * changed, and, for a row lock (rowLock, the row capture's table and key), where the held row
+ * has any committed write in the window. It reads on the administrative login, as the row
+ * capture is read.
+ */
+export async function furtherPass(
+  stage: SQL,
+  further: NonNullable<Site["further"]>,
+  c: SiteContext,
+  rowLock: { table: string; key: string } | null
+): Promise<FurtherPassRecord> {
+  const read = async (): Promise<string | null> => {
+    const query = further.state(c);
+    const rows: { state: string | null }[] = await stage.unsafe(query.sql, query.params);
+    return rows[0]?.state ?? null;
+  };
+  const from_us = nowMicros();
+  const before = await read();
+  await Bun.sleep(further.passMs);
+  const after = await read();
+  let row_writes: number | null = null;
+  if (rowLock !== null) {
+    const rows: { n: number }[] = await stage`
+      select count(*)::int as n from public.short_transactions_rows r
+      where r.at >= to_timestamp(${from_us / 1_000_000}) and r.relation = ${rowLock.table}
+        and not exists (select 1 from jsonb_each_text(${rowLock.key}::text::jsonb) expected
+                        where r.row->>expected.key is distinct from expected.value)`;
+    row_writes = rows[0]?.n ?? 0;
+  }
+  return {
+    from_us,
+    to_us: nowMicros(),
+    before,
+    after,
+    row_writes,
+    problems: furtherProblems(before, after, row_writes),
+  };
+}
+
+/** Why a further pass fails (furtherPass): no recorded state, a changed one, or a row written. */
+export function furtherProblems(
+  before: string | null,
+  after: string | null,
+  rowWrites: number | null
+): string[] {
+  const problems: string[] = [];
+  if (before === null)
+    problems.push("the further pass found no recorded state of the work the later pass committed");
+  else if (after !== before)
+    problems.push(
+      `the further pass, with no new input, changed the work's recorded state (${before} then ${after ?? "none"})`
+    );
+  if (rowWrites !== null && rowWrites > 0)
+    problems.push(`the further pass wrote the held row again: ${rowWrites} committed writes`);
+  return problems;
 }
 
 /** proofHolds reads a site's proof once: its statement's `ok`, or what the answer said. */
@@ -21928,6 +22359,19 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
                           where r.row->>expected.key is distinct from expected.value)
         order by r.at
         limit 100`;
+    }
+    // A no-wait site at the head: one further pass with no new input writes nothing again.
+    if (site.further !== undefined && phase.arm === "head" && record.completion?.ok === true) {
+      record.further = await furtherPass(
+        phase.stage,
+        site.further,
+        c,
+        record.row_lock === undefined || record.row_lock === null
+          ? null
+          : { table: record.row_lock.table, key: record.row_lock.key }
+      );
+      record.failures.push(...record.further.problems);
+      mark("further pass");
     }
     if (site.delivery !== undefined) {
       const delivery = site.delivery(c);
