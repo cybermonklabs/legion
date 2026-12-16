@@ -174,7 +174,8 @@
 //
 // GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
 // the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection.
+// Authorization for admission and rechecks only the browser credential during the connection. A
+// room of a document of a project that person cannot see answers 404 as a room no document has.
 //
 // # Live socket: subscriptions and close codes
 //

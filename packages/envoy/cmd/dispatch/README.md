@@ -8309,6 +8309,13 @@ Each item below names a status and code, then its meaning.
 Each item below names a status and code, then its meaning.
 The [reference reads](../../internal/dispatch/api/references.go) check that the document is readable before they read a block's text or its pin, so a document-lifecycle refusal precedes the pinned-block answers below.
 
+- `404 ARTIFACT_NOT_FOUND`, `404 ISSUE_NOT_FOUND`, `404 PROJECT_NOT_FOUND`
+
+  A route whose path names a document (by its id, by its issue's or its project's slug, or as one of an issue's or a project's documents) answers a document of a project its caller cannot see as it answers a document, an issue or a project that does not exist, before it reads the request's body or runs its handler (`withinSeenDocument`, `internal/dispatch/api/document_project.go`).
+  Who can see a project is `access.Resolve`'s one rule: the project's owner and the people its access list names, every full member for a public project, and for an agent credential what its person sees and its list covers, so a personal token, whose list names no project, sees no private project.
+  The document socket (`GET /ws/doc/{room}`) answers such a room `404` as it answers a room no document has.
+  A file of an agent's conversation belongs to no project and is not held to this check.
+
 - `404 TARGET_NOT_FOUND`
 
   The quote requested by an anchor or document edit is absent, or the block id a block read (`GET /api/v1/artifacts/{id}/blocks/{block_id}`) names is not in the live document.
