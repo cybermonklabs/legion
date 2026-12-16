@@ -770,10 +770,15 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	}
 	// boundFor is argumentsFor read once for each binding of each set: the forms that share a
 	// binding (meaningScoped and meaningJoined, their several forms, the related-item check's
-	// scoped pairs) bind the same BM25 read and the same values.
-	read := map[[2]int][]any{}
+	// scoped pairs) bind the same BM25 read and the same values. Its memo is keyed by the binding
+	// and the set as their own types, so no other pair of numbers can name an entry.
+	type boundKey struct {
+		binding presentMeaningBinding
+		set     searchKinds
+	}
+	read := map[boundKey][]any{}
 	boundFor := func(binding presentMeaningBinding, set searchKinds) []any {
-		key := [2]int{int(binding), int(set)}
+		key := boundKey{binding: binding, set: set}
 		if arguments, done := read[key]; done {
 			return arguments
 		}

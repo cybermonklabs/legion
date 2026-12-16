@@ -228,20 +228,26 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 }
 
 // MoveAtEachArm moves the fake to each deadline as it is armed, earliest first, on a goroutine of
-// its own, until t's cleanup: it reads what is armed again at each change of it (armedReading), as
-// the waits on what is armed do, and moves the fake by Set to the earliest deadline pending. Each
-// wait on the fake therefore ends at its arm, with the fake at the moment the wait named. A move
-// waits for each timer's function as Set's does, so the fake must hold no timer whose function
-// waits for the test. The cleanup stops the goroutine and returns once it has.
+// its own, until t's cleanup: at each change of what is armed (armedReading), as the waits on what
+// is armed read it, it moves the fake by SetWhen to the earliest deadline pending, so no arm or
+// move of another goroutine lands between its reading and its move. Each wait on the fake therefore
+// ends at its arm, with the fake at the moment the wait named. A move waits for each timer's
+// function as Set's does, so the fake must hold no timer whose function waits for the test. The
+// cleanup stops the goroutine and returns once it has.
 func (c *Fake) MoveAtEachArm(t testing.TB) {
 	t.Helper()
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stopped)
 		for {
-			armed, _, changed := c.armedReading()
-			if len(armed) > 0 {
-				c.Set(armed[0])
+			// The channel is read before the move, so an arm after the move closes the one waited on.
+			_, _, changed := c.armedReading()
+			if _, moved := c.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 {
+					return time.Time{}, false
+				}
+				return armed[0], true
+			}); moved {
 				continue
 			}
 			select {
