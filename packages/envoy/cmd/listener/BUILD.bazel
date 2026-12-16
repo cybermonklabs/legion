@@ -839,6 +839,11 @@ go_tagged_test(
 # side (twobuild_test.go). They start their NATS servers in the process and read no database. They
 # build the listener and its envoy_twobuild build with the host go (cmdtest, no
 # ENVOY_TEST_BINARIES, which declares no envoy_twobuild build), so they run outside the sandbox.
+# Their bounds are on time (a take-over within 10 s of a graceful stop, 15 s of a kill), so they
+# run alone (exclusive) on the x86_64 runner those bounds were measured on. One row after another,
+# they wait out leases, ack waits and a 140 s standby, past a pull request's ten minutes, so they
+# run in merge groups, the daily run and a dispatch of test-x86_64 (merge-group-placement), as
+# .github/ci/test-times.json holds no row for slow to rest on.
 # keep
 go_tagged_test(
     name = "listener_multiprocess_test",
@@ -848,8 +853,11 @@ go_tagged_test(
     services = [],
     tag = "multiprocess",
     tags = [
+        "exclusive",
+        "merge-group-placement",
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
