@@ -98,13 +98,14 @@ A fork's pull request is skipped, by the same-event id pair
 actions/checkout refuses a fork's head under `pull_request_target`, and the job's verdict would let
 a fork's author probe the list one guess at a time. The name is an expression whose condition is
 the job's `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's
-head carries no `private-names` check from this workflow. Once the ruleset requires the name, a
-fork's pull request therefore waits out of the queue until its branch is taken into this
-repository, unless a job of its own workflow files carries the name: rule 9 refuses that in its
-ci-ok while the pull request leaves the rule as main has it, and the review of its workflow files
-holds back one that does not. Until the ruleset requires the name, a fork's change gets the public
-rules alone before it merges (its own pull-request jobs and the merge group's), and no term of the
-list is checked against it.
+head carries no `private-names` check from this workflow. Main's ruleset requires `ci-ok` and
+`pr-title` alone. If it also required `private-names`, a fork's pull request would wait out of the
+queue unless a job of its own workflow files carried the name: rule 9 refuses that in its ci-ok
+while the pull request leaves the rule as main has it, and the review of its workflow files holds
+back one that does not. That ruleset change would end the route of CONTRIBUTING.md, "Pull requests
+from a fork", where the queue takes a fork's approved head as it is. Until the ruleset requires the
+name, a fork's change gets the public rules alone before it merges (its own pull-request jobs and
+the merge group's), and no term of the list is checked against it.
 
 ## What is checked when
 

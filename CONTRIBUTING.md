@@ -59,26 +59,31 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 ## Pull requests from a fork
 
 You can contribute without write access to this repository.
-Fork it, make your change on a branch of your fork, build and test it with the commands in `README.md`, and open a pull request against `main`.
+Fork it and make your change on a branch of your fork.
+Build and test it with the commands in `README.md`.
+Then open a pull request against `main`.
+Below, the head is the newest commit of your pull request.
 
-- GitHub holds each workflow run of a pull request from a fork until someone with write access approves it.
-  The project's Legion controller reads the whole diff of each new head and, within 24 hours of the push, approves the held runs or posts a comment that says what in the diff stops the approval.
-  Each new push gets a new decision.
+- GitHub holds each workflow run of a pull request from an outside contributor until someone with write access approves it.
+  The project's Legion controller reads the whole diff of the head, and either approves the held runs or posts a comment that says what in the diff stops the approval.
+  It decides within 24 hours of the pull request's opening, and within 24 hours of each later push.
 
 - A run from a fork gets no secret, no token that writes and no remote cache.
-  GitHub gives it a read-only token and none of the repository's secrets, so its Bazel jobs build and test without the shared Bazel remote cache and take longer than a run of a branch of this repository.
-  It can read GitHub's Actions cache of `main`, and it saves entries for its own pull request alone.
+  GitHub gives it a read-only token and none of the repository's secrets.
+  So its Bazel jobs build and test without the shared Bazel remote cache, and they take longer than a run of a branch of this repository.
+  The run can read GitHub's Actions cache of `main`, and it saves entries for its own pull request alone.
 
-- A change under `.github/` is never run from a fork.
+- The controller approves no run of a change under `.github/`, and says so in a comment.
   A pull request's run uses the workflow files of that pull request, so such a change could change what the run does and where it runs.
-  The controller approves no run of it and says so in a comment.
-  If the project wants the change, a Legion implementer reads your change as text and makes it again on a branch of this repository, in a pull request that credits you and links yours.
-  That pull request gets the review and the approval below, and yours is closed once it merges.
+  If the project wants the change, a Legion implementer reads your change as text and makes it again on a branch of this repository.
+  Its pull request credits you and links yours, and it gets the review and the approval below.
+  Yours is closed once it merges.
 
-- A Legion reviewer reads each head whose runs pass, and posts its review as a comment, never as an approval.
+- A Legion reviewer reads each head whose checks pass, and posts its review as a comment, never as an approval.
   Then the repository's owner, `sjawhar` on GitHub, approves that exact head or asks for changes.
-  No agent approves or merges your pull request before the owner approves its current head, and a merge also needs each approval that `.github/CODEOWNERS` asks for.
-  The controller then adds that head to the merge queue, whose merge group tests it as it tests every change, with this repository's secrets and caches.
+  No agent approves or merges your pull request before the owner approves its current head.
+  A merge also needs each approval that `.github/CODEOWNERS` asks for.
+  The controller then adds that head to GitHub's merge queue, which tests it together with the changes ahead of it, with this repository's secrets and caches.
   A push after the owner's approval needs a new review and a new approval.
 
-- A pull request from a fork cannot take labels from its author: a maintainer adds any label that its review asks for.
+- An outside contributor cannot add labels: a maintainer adds any label that the review asks for.
