@@ -2,171 +2,98 @@ package session
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateAnswerKV is the known-session bucket's legacy handle whose jetstream twin (lateAnswerJS)
-// freezes the server's answers just before the first write through it goes out, until release:
-// the server stores that write, and its answer reaches the store only once the test lets it.
-type lateAnswerKV struct {
-	natsgo.KeyValue
-	t     testing.TB
-	srv   *testnats.Server
-	held  atomic.Bool
-	once  sync.Once
-	thaws chan func()
-}
+// rowServeWait is the serve wait the rows open their stores with (WithKnownSessionServeWait): not
+// the held client's default timeout (the time left to the test's give-up), not nats.go's five
+// seconds and not knownBucketServeWait, so a handle read back with it took the store's wait and no
+// other.
+const rowServeWait = 7 * time.Minute
 
-// hold freezes the server's answers once, and hands the test the function that lets them go.
-func (kv *lateAnswerKV) hold() {
-	if !kv.held.CompareAndSwap(false, true) {
-		return
-	}
-	thaw := kv.srv.FreezeReplies(kv.t)
-	kv.thaws <- func() { kv.once.Do(thaw) }
-}
-
-// lateAnswer is how long the server's answer to a write or a watch create is held once the server
-// has stored the write or made the consumer: past the five seconds nats.go gives a request whose
-// context names no deadline, measured from a moment after the request went out, and far inside
-// lateAnswerServeWait.
-const lateAnswer = 6 * time.Second
-
-// lateAnswerServeWait is the serve wait the rows open their store with (WithKnownSessionServeWait):
-// far past lateAnswer, so a stall of the machine between the request and the row's release of its
-// answer cannot end the wait first. Production's own, knownBucketServeWait, is read apart, with no
-// clock (TestAKnownSessionStoreOpenedWithNoServeWaitGivesItsHandleKnownBucketServeWait).
-const lateAnswerServeWait = 2 * time.Minute
-
-// writeAnsweredLate records record through known with no deadline while the server's answer to it
-// is held lateAnswer past the server's store of it, and answers what the write answered. The span
-// starts once the server holds the write (StoredOn, read beside the frozen relay), so the hold is
-// measured from after the request went out.
-func writeAnsweredLate(t *testing.T, srv *testnats.Server, conn *natsgo.Conn, known *KnownSessions, record KnownSession) error {
+// openServing is a known-session store opened on conn with rowServeWait as its serve wait, whose
+// bucket its open opened (requireKnownBucket).
+func openServing(t *testing.T, conn *natsgo.Conn) *KnownSessions {
 	t.Helper()
-	late := &lateAnswerKV{KeyValue: rawKnown(t, conn), t: t, srv: srv, thaws: make(chan func(), 1)}
-	useKnownKV(t, known, late)
-	answered := make(chan error, 1)
-	go func() { answered <- known.RecordWithin(context.Background(), record) }()
-	release := testwait.Receive(t, "the write to reach the twin, which freezes the server's answers", late.thaws)
-	t.Cleanup(release)
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the server to store the write whose answer it holds", func() (uint64, bool) {
-		stored := srv.StoredOn(t, ctx, "KV_"+bus.KnownSessionBucket, "$KV."+bus.KnownSessionBucket+"."+record.SessionID)
-		return stored, stored > 0
-	})
-	testwait.Span(t, lateAnswer, "the row's subject is how long the store waits for an answer on nats.go's wall clock, which no fact of the test's reaches")
-	release()
-	return testwait.Receive(t, "the write's own answer", answered)
-}
-
-// openForLateAnswer is a known-session store on a server of its own that admits a client with no
-// credential, as StoredOn and ConsumersOn read it, opened on a bus client's connection
-// (lateAnswerClient), as the listener's is: on the wall clock, with no request wait, as no deployed
-// client has one, and with lateAnswerServeWait as its serve wait. It refuses a lateAnswer that does
-// not fall past nats.go's five seconds, and a store whose open did not open its bucket
-// (requireKnownBucket), which a row would otherwise meet as a nil watcher.
-func openForLateAnswer(t *testing.T) (*testnats.Server, *natsgo.Conn, *KnownSessions) {
-	t.Helper()
-	if lateAnswer <= 5*time.Second {
-		t.Fatalf("the late answer, %s, must fall past nats.go's 5s", lateAnswer)
-	}
-	srv, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	conn := lateAnswerClient(t, uri)
 	logs := &logtest.Buffer{}
-	known := openKnownOn(t, conn, time.Now, WithKnownSessionServeWait(lateAnswerServeWait),
+	known := openKnownOn(t, conn, stillNow(), WithKnownSessionServeWait(rowServeWait),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	requireKnownBucket(t, known, logs)
-	return srv, conn, known
+	return known
 }
 
-// lateAnswerClient is the connection of a bus client to uri that keeps the wall clock and sets no
-// request wait, so a watcher's create takes the store's serve wait and not a client's, and whose
-// bucket reads and start steps wait until the test's give-up. The store's open sends the serving
-// handle's STREAM.INFO under the client's bucket-read timeout (bus.WithBucketReadTimeout), which no
-// option of the store's reaches and which is bus.RequestTimeout's 10 s, on the client's clock, for
-// a client that sets none: on the wall clock, for this one. The connection is a fixture's
-// (bustest.Fixture), so the store creates its bucket (bus.EnsureKeyValue), and that create's
-// handle open is sent again until it is answered, under the client's start hang guard
-// (bus.WithStartHangGuard), 36 s on the wall clock for a client that sets none. A held client
-// (bustest.HeldClient) would also set a request wait.
-func lateAnswerClient(t *testing.T, uri string) *natsgo.Conn {
+// requireServeWait requires kv, the store's bucket handle, to give rowServeWait to each call whose
+// context names no deadline: its jetstream handle's default timeout, read back from nats.go itself
+// (jetstream.JetStream.Options), the bound nats.go gives such a call in place of its own five
+// seconds, a write's acknowledgement among them; and the wait a reopen of the bucket reads
+// (bus.KeyValue.DefaultWait).
+func requireServeWait(t *testing.T, what string, kv bus.KeyValue) {
 	t.Helper()
-	return bustest.Fixture(bustest.Client(t, uri, bus.WithBucketReadTimeout(testwait.UntilGiveUp(t)),
-		bus.WithStartHangGuard(testwait.UntilGiveUp(t))).Connection())
+	if got := kv.Streams().Options().DefaultTimeout; got != rowServeWait {
+		t.Fatalf("%s: the jetstream handle's default timeout is %s, want the store's serve wait, %s", what, got, rowServeWait)
+	}
+	if got := kv.DefaultWait(); got != rowServeWait {
+		t.Fatalf("%s: the handle's wait is %s, want the store's serve wait, %s", what, got, rowServeWait)
+	}
 }
 
 // A store opened with no serve wait of its own, as every deployment's is, takes
-// knownBucketServeWait (knownSessionsDefaults), and its handle waits the store's serve wait
-// (bus.KeyValue.DefaultWait), before and after its watcher moves: the wait the rows below hold
-// their answers inside, read with no clock. The store here is openKnownOn's, whose serve wait is
-// the test's give-up, so the handle is read against the store's own serve wait.
-func TestAKnownSessionStoreOpenedWithNoServeWaitGivesItsHandleKnownBucketServeWait(t *testing.T) {
+// knownBucketServeWait (knownSessionsDefaults). The store's serve wait is its bucket handle's
+// default timeout, so a write or a read whose context names no deadline, as the store's own sweep's
+// do, waits it and not nats.go's five seconds; and the handle the store's watcher opens again
+// (kvwatch.Watcher.Rewatch, which a reconnect's repair runs) carries it too. The store is on a held
+// client (bustest.HeldClient), whose own default timeout is the time left to the test's give-up:
+// the store's wait, given after the client's, is the one the handle takes.
+func TestAKnownSessionStoresServeWaitIsItsHandlesDefaultTimeoutBeforeAndAfterItsWatcherMoves(t *testing.T) {
 	t.Parallel()
 	if got := knownSessionsDefaults().serveWait; got != knownBucketServeWait {
 		t.Fatalf("a store opened with no serve wait of its own waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
 	}
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	conn := lateAnswerClient(t, uri)
-	logs := &logtest.Buffer{}
-	known := openKnownOn(t, conn, time.Now, WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
-	requireKnownBucket(t, known, logs)
-	if got := known.watch().KV().DefaultWait(); got != known.serveWait {
-		t.Fatalf("the store's handle waits %s, want the store's serve wait, %s", got, known.serveWait)
-	}
+	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
+	known := openServing(t, conn)
+	requireServeWait(t, "the store's handle", known.watch().KV())
 	if err := known.watch().Rewatch(testwait.Context(t), conn); err != nil {
 		t.Fatalf("move the store's watcher: %v", err)
 	}
 	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the moved watcher's first read: %v", err)
 	}
-	if got := known.watch().KV().DefaultWait(); got != known.serveWait {
-		t.Fatalf("after the watcher's move the store's handle waits %s, want the store's serve wait, %s", got, known.serveWait)
-	}
+	requireServeWait(t, "after the watcher's move, the store's handle", known.watch().KV())
 }
 
-// A write whose caller's context names no deadline, as the store's own sweep's do, waits the
-// store's serve wait for each bucket call's answer, as the store's handle promises
-// (openKnownBucket), and not nats.go's own five seconds: the server stores the write and its
-// answer reaches the store lateAnswer later.
-func TestAKnownSessionWriteWhoseCallerNamesNoDeadlineWaitsTheServeWaitForItsAnswer(t *testing.T) {
-	t.Parallel()
-	srv, conn, known := openForLateAnswer(t)
-	record := KnownSession{SessionID: "ses_known_late_answer", Topics: []string{"notifications.team.late_answer"}}
-	if err := writeAnsweredLate(t, srv, conn, known, record); err != nil {
-		t.Fatalf("a write with no deadline whose answer came %s after the server stored it, inside the %s serve wait: %v", lateAnswer, lateAnswerServeWait, err)
-	}
-	requireKnownTopics(t, "the store after the late answer", known, record.SessionID, record.Topics)
+// createRig is a known-session store on a bus client whose clock is a fake the row moves
+// (bus.WithClock) and which sets no request wait, as no deployed client does, so a watcher's create
+// through the store's handle is held to the handle's wait, the store's serve wait, on that clock
+// (bus.KeyValue.watchWithin); and the server's relay, which the row freezes so the create draws no
+// answer. The connection is a fixture's (bustest.Fixture), so the store creates its bucket.
+type createRig struct {
+	srv   *testnats.Server
+	clock *clocktest.Fake
+	known *KnownSessions
 }
 
-// The same holds after the store's watcher moves its handle (kvwatch.Watcher.Rewatch, which a
-// reconnect's repair runs): the bucket opened again carries the serve wait too.
-func TestAKnownSessionWriteWithNoDeadlineWaitsTheServeWaitAfterItsWatcherMoves(t *testing.T) {
-	t.Parallel()
-	srv, conn, known := openForLateAnswer(t)
-	if err := known.watch().Rewatch(testwait.Context(t), conn); err != nil {
-		t.Fatalf("move the store's watcher: %v", err)
-	}
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the moved watcher's first read: %v", err)
-	}
-	record := KnownSession{SessionID: "ses_known_late_after_move", Topics: []string{"notifications.team.late_after_move"}}
-	if err := writeAnsweredLate(t, srv, conn, known, record); err != nil {
-		t.Fatalf("a write with no deadline after the move, whose answer came %s after the server stored it: %v", lateAnswer, err)
-	}
-	requireKnownTopics(t, "the store after the late answer", known, record.SessionID, record.Topics)
+func newCreateRig(t *testing.T) createRig {
+	t.Helper()
+	srv, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
+	clock := clocktest.New(time.Now())
+	conn := bustest.Fixture(bustest.Client(t, uri, bus.WithClock(clock)).Connection())
+	return createRig{srv: srv, clock: clock, known: openServing(t, conn)}
 }
 
 // watchAnswer is what a watch create answered: its watcher, or its error.
@@ -175,40 +102,95 @@ type watchAnswer struct {
 	err     error
 }
 
-// A watch the store's handle creates with no deadline of its own, as its cache watcher's is, waits
-// the store's serve wait for the server's answer to its consumer create, as the store's handle
-// promises (knownBucketServeWait's documentation), and not nats.go's own five seconds: the server
-// makes the consumer and its answer reaches the store lateAnswer later. The span starts once the
-// server has made the consumer (ConsumersOn, read beside the frozen relay), so the hold is measured
-// from after the create went out.
-func TestAKnownSessionWatchCreatedWithNoDeadlineWaitsTheServeWaitForItsAnswer(t *testing.T) {
-	t.Parallel()
-	srv, _, known := openForLateAnswer(t)
+// createUnanswered starts a watch of keys through the store's handle under ctx, with the server's
+// answers frozen, and returns once the server has made the consumer (ConsumersOn, read beside the
+// frozen relay) and the create's bound is armed on the client's clock at the store's serve wait.
+// The watch's answer arrives on the channel; the answers are let go at the test's end.
+func (r createRig) createUnanswered(t *testing.T, ctx context.Context, keys string) <-chan watchAnswer {
+	t.Helper()
 	stream := "KV_" + bus.KnownSessionBucket
-	ctx := testwait.Context(t)
-	before := srv.ConsumersOn(t, ctx, stream)
-	thaw := srv.FreezeReplies(t)
+	before := r.srv.ConsumersOn(t, testwait.Context(t), stream)
+	thaw := r.srv.FreezeReplies(t)
 	var once sync.Once
-	release := func() { once.Do(thaw) }
-	t.Cleanup(release)
-	created := make(chan watchAnswer, 1)
-	// The watch's context names no deadline, the row's subject; the test cancels it at its end, so
-	// the watcher it made ends with the test.
-	watchCtx, cancelWatch := context.WithCancel(context.Background())
-	t.Cleanup(cancelWatch)
+	t.Cleanup(func() { once.Do(thaw) })
+	armedFor := r.clock.Now().Add(rowServeWait)
+	answered := make(chan watchAnswer, 1)
 	go func() {
-		watcher, err := known.watch().KV().WatchKeys(watchCtx, ">")
-		created <- watchAnswer{watcher: watcher, err: err}
+		watcher, err := r.known.watch().KV().WatchKeys(ctx, keys)
+		answered <- watchAnswer{watcher: watcher, err: err}
 	}()
 	testwait.Until(t, "the server to make the consumer whose create's answer it holds", func() (int, bool) {
-		consumers := srv.ConsumersOn(t, ctx, stream)
+		consumers := r.srv.ConsumersOn(t, testwait.Context(t), stream)
 		return consumers, consumers > before
 	})
-	testwait.Span(t, lateAnswer, "the row's subject is how long the store waits for an answer on nats.go's wall clock, which no fact of the test's reaches")
-	release()
-	answer := testwait.Receive(t, "the watch's own answer", created)
-	if answer.err != nil {
-		t.Fatalf("a watch created with no deadline, whose answer came %s after the server made its consumer, inside the %s serve wait: %v", lateAnswer, lateAnswerServeWait, answer.err)
+	r.clock.AwaitArmedAt(t, "the watch create's bound, the store's serve wait on the client's clock", armedFor)
+	return answered
+}
+
+// A watch the store's handle creates with no deadline of its own, as its cache watcher's is, ends
+// at the store's serve wait on the owning client's clock, and not before: one nanosecond short of
+// it the create is still waiting for the answer the server holds, and at it the create ends with an
+// error that names the wait and wraps context.DeadlineExceeded. The context nats.go is given is
+// shown a deadline (clock.WithShownDeadline), so nats.go gives the create no five seconds of its
+// own; the row moves only the fake clock.
+func TestAKnownSessionWatchCreateWithNoDeadlineEndsAtTheServeWaitOnTheClientsClock(t *testing.T) {
+	t.Parallel()
+	r := newCreateRig(t)
+	watchCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	answered := r.createUnanswered(t, watchCtx, ">")
+	r.clock.Advance(rowServeWait - time.Nanosecond)
+	select {
+	case answer := <-answered:
+		t.Fatalf("the watch create ended one nanosecond short of the store's %s serve wait: %v", rowServeWait, answer.err)
+	default:
 	}
-	t.Cleanup(func() { _ = answer.watcher.Stop() })
+	r.clock.Advance(time.Nanosecond)
+	answer := testwait.Receive(t, "the watch create's end at the store's serve wait", answered)
+	if !errors.Is(answer.err, context.DeadlineExceeded) || !strings.Contains(answer.err.Error(), "drew no answer within "+rowServeWait.String()) {
+		t.Fatalf("the watch create at the store's %s serve wait answered %v, want no answer within it (context.DeadlineExceeded)", rowServeWait, answer.err)
+	}
+}
+
+// A caller that cancels its watch while the create waits ends the create as a cancellation, at
+// once, not as a timeout: the serve wait is the create's bound, and the caller's context still ends
+// it first. The fake clock does not move.
+func TestAKnownSessionWatchCreateCancelledByItsCallerEndsAsACancellation(t *testing.T) {
+	t.Parallel()
+	r := newCreateRig(t)
+	watchCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	answered := r.createUnanswered(t, watchCtx, ">")
+	cancel()
+	answer := testwait.Receive(t, "the cancelled watch create's end", answered)
+	if !errors.Is(answer.err, context.Canceled) || errors.Is(answer.err, context.DeadlineExceeded) {
+		t.Fatalf("the watch create its caller cancelled answered %v, want context.Canceled and no timeout", answer.err)
+	}
+}
+
+// The serve wait bounds the create alone, never the watcher it built: a watcher whose create was
+// answered keeps delivering after the client's clock has moved past the store's serve wait, as the
+// store's cache watcher lives for the store's life.
+func TestAKnownSessionWatcherOutlivesTheServeWaitThatBoundItsCreate(t *testing.T) {
+	t.Parallel()
+	r := newCreateRig(t)
+	const sessionID = "ses_known_outlived"
+	watchCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	watcher, err := r.known.watch().KV().WatchKeys(watchCtx, sessionID)
+	if err != nil {
+		t.Fatalf("create the watch: %v", err)
+	}
+	t.Cleanup(func() { _ = watcher.Stop() })
+	if first := testwait.Receive(t, "the watch's first delivery, which ends with no key", watcher.Updates()); first != nil {
+		t.Fatalf("the watch's first delivery is %s, want the end of an empty first read", first.Key())
+	}
+	r.clock.Advance(rowServeWait + time.Minute)
+	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.outlived"}}); err != nil {
+		t.Fatalf("record the session: %v", err)
+	}
+	entry := testwait.Receive(t, "the watcher's delivery of the record written after the serve wait passed", watcher.Updates())
+	if entry == nil || entry.Key() != sessionID || entry.Operation() != jetstream.KeyValuePut {
+		t.Fatalf("after the serve wait passed the watcher delivered %v, want the put of %s", entry, sessionID)
+	}
 }

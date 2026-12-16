@@ -301,24 +301,3 @@ func (j *lateSessionWriteJS) sent(ctx context.Context, key string) context.Conte
 	}
 	return ctx
 }
-
-func (kv *lateAnswerKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return &lateAnswerJS{KeyValue: inner, kv: kv}
-}
-
-// lateAnswerJS is lateAnswerKV's jetstream twin: the first create or update through it holds the
-// server's answers for the wrapper's delay from just before it is sent (lateAnswerKV.hold).
-type lateAnswerJS struct {
-	jetstream.KeyValue
-	kv *lateAnswerKV
-}
-
-func (j *lateAnswerJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	j.kv.hold()
-	return j.KeyValue.Create(ctx, key, value, opts...)
-}
-
-func (j *lateAnswerJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	j.kv.hold()
-	return j.KeyValue.Update(ctx, key, value, revision)
-}
