@@ -1668,12 +1668,13 @@ case "$command" in
     leak_guard 'the pin push' -- "release-pin/$tag" "$message"
     blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$GITHUB_SHA/" |
       git hash-object -w --stdin) || fail_error "writing the moved $pins failed"
-    index=$(mktemp -d)
-    on_exit_remove "$index"
-    index=$index/index
-    GIT_INDEX_FILE=$index git read-tree "$GITHUB_SHA" || fail_error "reading the tree of $GITHUB_SHA failed"
-    GIT_INDEX_FILE=$index git update-index --cacheinfo "$mode,$blob,$pins" || fail_error "moving $pins in the index failed"
-    tree=$(GIT_INDEX_FILE=$index git write-tree) || fail_error "writing the tree failed"
+    scratch=$(mktemp -d)
+    on_exit_remove "$scratch"
+    GIT_INDEX_FILE=$scratch/index git read-tree "$GITHUB_SHA" || fail_error "reading the tree of $GITHUB_SHA failed"
+    GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$mode,$blob,$pins" || fail_error "moving $pins in the index failed"
+    tree=$(GIT_INDEX_FILE=$scratch/index git write-tree) || fail_error "writing the tree failed"
+    # Gone before the push, so nothing of this command is on disk while it pushes.
+    rm -rf -- "$scratch"
     # The release commit's own date for both dates: a re-run writes the same commit, which the
     # branch already holds, so its push changes nothing rather than being refused.
     date=$(git log -1 --format=%cI "$GITHUB_SHA") || fail_error "reading the date of $GITHUB_SHA failed"
