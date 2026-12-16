@@ -999,3 +999,171 @@ func TestADispatchThatNeverAnswersTheCountOf0HoldsTheExitOnlyUntilTheStopBound(t
 	clock.raise(bound)
 	r.done <- testwait.Receive(t, "Run to return once its stop bound passed", r.done)
 }
+
+// heldTargets is the reports that hold a Send whose line names message, and attempt where it is
+// nonzero, awaiting_take and that clear it.
+func heldTargets(message string, attempt HeldAttempt) (awaiting, cleared heldCall) {
+	target := heldCall{method: "Message", message: message}
+	if attempt != (HeldAttempt{}) {
+		target = heldCall{method: "Attempt", attempt: attempt}
+	}
+	awaiting, cleared = target, target
+	awaiting.reason = HeldAwaitingTake
+	return awaiting, cleared
+}
+
+// heldOnlyOn is whether every attempt or message report calls holds is one of reports.
+func heldOnlyOn(calls []heldCall, reports ...heldCall) bool {
+	return !slices.ContainsFunc(calls, func(c heldCall) bool {
+		return (c.method == "Attempt" || c.method == "Message") && !slices.Contains(reports, c)
+	})
+}
+
+// counted is whether calls hold a session count above 0.
+func counted(calls []heldCall) bool {
+	return slices.ContainsFunc(calls, func(c heldCall) bool { return c.method == "Session" && c.count > 0 })
+}
+
+// A person's Send whose client takes no receipts, as claude-envoy 7.3.0, 9.x and 10.0.0 write it,
+// is held awaiting_take from its handover on: such a client accepts the Send at Dispatch before it
+// writes the line and posts no written receipt, so only the hold keeps the Send from reading
+// delivered. The hold reaches the reporter before the line reaches Claude Code, outside the
+// session's count, stays while the take's record waits for its sync, and ends once that record is
+// durable and a sync covers the Send's row. A marked Send's client holds it itself: it gets no
+// report before its take.
+func TestAnUnmarkedSendIsHeldFromItsHandoverUntilItsDurableTake(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		line   func(t *testing.T) (map[string]any, HeldAttempt)
+		marked bool
+	}{
+		{name: "claude-envoy 7.3.0's line", line: func(*testing.T) (map[string]any, HeldAttempt) {
+			return releasedSendLine("dispatch-send", sendScript), HeldAttempt{}
+		}},
+		{name: "an unmarked attempt's line", line: func(t *testing.T) (map[string]any, HeldAttempt) {
+			line, attempt := guardedSend(t, "send", "dispatch-send", 1, sendScript)
+			delete(line, "take_receipts")
+			return line, attempt
+		}},
+		{name: "a marked line", marked: true, line: func(*testing.T) (map[string]any, HeldAttempt) {
+			return marked("send", dispatchUUID, sendScript), HeldAttempt{}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held, files := &fakeHeld{}, &journalFiles{}
+			files.holdSyncs(t)
+			r := heldRig(t, held, files, nil, nil, nil)
+			journalStarts(t, files)
+			line, attempt := row.line(t)
+			id, uuid := line["id"].(string), heldTag("dispatch-send")
+			if u, ok := line["uuid"].(string); ok {
+				uuid = u
+			}
+			awaiting, cleared := heldTargets("dispatch-send", attempt)
+			inbox := r.dialInbox()
+			inbox.writeLine(line)
+			handover := heldSyncOf(t, r, files, JournalHandover, uuid)
+			if !row.marked {
+				r.reported(held, awaiting)
+			}
+			if n := r.writes(uuid); n != 0 {
+				t.Fatalf("the Send reached Claude Code %d times before its handover was durable", n)
+			}
+			handover.free()
+			take := heldSyncOf(t, r, files, JournalTake, uuid)
+			inbox.noAnswer()
+			allowed := []heldCall{awaiting}
+			if row.marked {
+				allowed = nil
+			}
+			if calls := held.taken(); !heldOnlyOn(calls, allowed...) || counted(calls) {
+				t.Fatalf("before the take was durable the reporter took:\n%s\nwant only %+v, and no session count", heldCallsString(calls), allowed)
+			}
+			freeHeldSyncs(files)
+			take.free()
+			if row.marked {
+				r.takenOnceSynced(inbox, id)
+				return
+			}
+			if got := inbox.answer(); got != (InboxAnswer{ID: id, OK: true}) {
+				t.Fatalf("the Send got %+v, want taken", got)
+			}
+			calls := r.reported(held, cleared)
+			if !heldOnlyOn(calls, awaiting, cleared) || counted(calls) || slices.Index(calls, awaiting) > slices.Index(calls, cleared) {
+				t.Fatalf("the reporter took:\n%s\nwant the Send held awaiting_take, then cleared, and no session count", heldCallsString(calls))
+			}
+		})
+	}
+}
+
+// A person's Send whose client takes no receipts that arrives while another Send's turn runs waits
+// in the bridge's queue for that turn, and is held awaiting_take for its whole wait, before it
+// reaches Claude Code and outside the session's count, so the session shows only its running turn.
+// Nothing clears that hold while it waits: only its own durable take does.
+func TestAnUnmarkedSendQueuedBehindARunningTurnIsHeldForItsWholeWait(t *testing.T) {
+	held := &fakeHeld{}
+	r := heldRig(t, held, &journalFiles{}, nil, nil, nil)
+	first := r.dialInbox()
+	first.writeLine(releasedSendLine("dispatch-first", "script queued,started,init,echo,gate:run,assistant,completed,result:self:1"))
+	r.waitFor("the first Send to reach Claude Code", func() bool { return r.writes(heldTag("dispatch-first")) == 1 })
+	send := r.dialInbox()
+	send.writeLine(releasedSendLine("dispatch-send", sendScript))
+	r.queued("dispatch-send")
+	awaiting, cleared := heldTargets("dispatch-send", HeldAttempt{})
+	r.reported(held, awaiting)
+	if n := r.writes(heldTag("dispatch-send")); n != 0 {
+		t.Fatalf("the queued Send reached Claude Code %d times while the first Send's turn ran", n)
+	}
+	send.noAnswer()
+	if calls := held.taken(); slices.Contains(calls, cleared) || counted(calls) {
+		t.Fatalf("while the queued Send waited the reporter took:\n%s\nwant its hold kept and no session count", heldCallsString(calls))
+	}
+	r.release("run")
+	if got := first.answer(); got != (InboxAnswer{ID: "dispatch-first", OK: true}) {
+		t.Fatalf("the first Send got %+v, want taken", got)
+	}
+	if got := send.answer(); got != (InboxAnswer{ID: "dispatch-send", OK: true}) {
+		t.Fatalf("the queued Send got %+v, want taken", got)
+	}
+	calls := r.reported(held, cleared)
+	if r.journalHolds(JournalTake, heldTag("dispatch-send")) == nil || counted(calls) {
+		t.Fatalf("the queued Send's hold ended with no durable take, or a session count was reported:\n%s", heldCallsString(calls))
+	}
+}
+
+// The durable take of a person's Send whose client takes no receipts ends its hold only once a sync
+// covers the Send's row: that client posts no written receipt, so a take whose row Claude Code has
+// not written yet keeps the waiting line rather than delivered. The bridge reads the transcript
+// again on its clock while the row is missing, and the read that finds it ends the hold once synced.
+func TestAnUnmarkedSendsTakeKeepsItsHoldUntilASyncCoversItsRow(t *testing.T) {
+	held, clock := &fakeHeld{}, &stopClock{}
+	r := heldRig(t, held, &journalFiles{}, clock, nil, nil)
+	inbox := r.dialInbox()
+	inbox.writeLine(releasedSendLine("dispatch-send", "script queued,started,init,echo:lost,assistant,completed,result:self:1,gate:row,row"))
+	if got := inbox.answer(); got != (InboxAnswer{ID: "dispatch-send", OK: true}) {
+		t.Fatalf("the Send got %+v, want taken by its echo", got)
+	}
+	if r.journalHolds(JournalTake, heldTag("dispatch-send")) == nil {
+		t.Fatal("the Send was answered taken with no durable take")
+	}
+	awaiting, cleared := heldTargets("dispatch-send", HeldAttempt{})
+	r.reported(held, awaiting)
+	reads := func() int { return strings.Count(r.log.String(), "bytes of the native transcript in") }
+	before := reads()
+	clock.raise(rereadDelay)
+	r.logged("the native transcript is read again for a Send an owed mark keeps, or a take whose row waits for its sync")
+	r.waitFor("the read again to end", func() bool { return reads() > before })
+	if calls := held.taken(); slices.Contains(calls, cleared) {
+		t.Fatalf("the hold ended while the Send's row was missing:\n%s", heldCallsString(calls))
+	}
+	r.release("row")
+	r.waitFor("Claude Code to write the Send's row", func() bool {
+		data, _ := os.ReadFile(r.transcriptPath())
+		return strings.Contains(string(data), `"uuid":"`+heldTag("dispatch-send")+`"`)
+	})
+	clock.raise(3 * rereadDelay)
+	calls := r.reported(held, cleared)
+	if counted(calls) {
+		t.Fatalf("a Send awaiting its take was counted in the session's holds:\n%s", heldCallsString(calls))
+	}
+}

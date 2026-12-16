@@ -1,5 +1,7 @@
 package claudebridge
 
+import "slices"
+
 // The bridge reports held Sends through heldreport.go. It clears an attempt only after durable
 // positive take evidence; other final answers retire the local count and leave Dispatch to clear
 // the attempt in its settlement transaction. An undecided answer keeps both holds, and so does a
@@ -58,17 +60,92 @@ func (b *bridge) hold(d delivery, reason HeldReason) {
 }
 
 // unhold ends d's hold, d's take being durable, and re-reports the frames that waited behind it
-// (reportAwaitingTake).
+// (reportAwaitingTake). A person's Send whose client takes no receipts keeps its hold until a sync
+// covers its row (awaitRow).
 func (b *bridge) unhold(d delivery) {
 	if b.cfg.Held == nil {
 		return
 	}
-	key := JournalAttempt{ID: d.id, UUID: d.uuid}
-	if s, ok := b.heldSends[key]; ok {
+	if s, ok := b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}]; ok && !b.awaitRow(d) {
 		b.reportHeld(s, HeldNone)
 		b.retireHeld(d)
 	}
 	b.reportAwaitingTake()
+}
+
+// unmarkedSend is whether d is a line of a person's Send whose client takes no receipts. Such a
+// client accepts the Send at Dispatch before it writes the line and posts no written receipt, so
+// Dispatch shows the Send delivered from that acceptance on, unless the bridge reports it held.
+func unmarkedSend(d delivery) bool {
+	return d.message != "" && !d.receipts
+}
+
+// holdUnmarked reports d held awaiting_take where d is a line unmarkedSend names that the bridge
+// holds for no reason yet: it waits in the bridge's queue, behind a running turn at most, or has
+// been handed over, and only its durable take ends that hold (unhold). awaiting_take shows the
+// waiting line alone and leaves the session's count as it is.
+func (b *bridge) holdUnmarked(d delivery) {
+	if !unmarkedSend(d) {
+		return
+	}
+	if _, held := b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}]; !held {
+		b.hold(d, HeldAwaitingTake)
+	}
+}
+
+// holdUnmarkedQueue holds each queued line holdUnmarked holds, once a loaded snapshot of the
+// transcript has decided the queue: before that, the snapshot may answer a line from the
+// transcript with no handover, superseded among them, and no take would clear its hold. While a
+// frame holds the queue the lines wait behind it instead (holdBehind).
+func (b *bridge) holdUnmarkedQueue() {
+	if b.cfg.Held == nil || b.native == nil || b.framesHold() {
+		return
+	}
+	for _, d := range b.queue {
+		b.holdUnmarked(d)
+	}
+}
+
+// awaitRow keeps d, a line unmarkedSend names whose take is durable, held awaiting_take until a
+// sync covers the row its take rests on (rowOf), and answers whether it does: its client posts no
+// written receipt, so only that hold keeps the Send from reading delivered while Claude Code's
+// record of it may still be lost. A row no sync can cover any more keeps the hold for Dispatch's
+// settlement, as does the missing row of a take an earlier bridge handed over, since the Claude
+// Code that took it is gone; any other is read for until a read finds it (rereadOwed), and its
+// sync ends the hold (endRowWaits).
+func (b *bridge) awaitRow(d delivery) bool {
+	if !unmarkedSend(d) {
+		return false
+	}
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
+	synced, found, lost := b.rows.rowSync(b.rowOf(a))
+	if synced {
+		return false
+	}
+	b.hold(d, HeldAwaitingTake)
+	if s := b.attempts[a]; lost || !found && s != nil && s.earlier {
+		return true
+	}
+	if !slices.ContainsFunc(b.rowWaits, func(w delivery) bool { return w.id == d.id && w.uuid == d.uuid }) {
+		b.rowWaits = append(b.rowWaits, d)
+	}
+	if !found {
+		b.readFromNow()
+	}
+	b.rereadOwed()
+	return true
+}
+
+// endRowWaits ends the hold of each Send of rowWaits whose row a sync has covered, and stops
+// waiting for each whose row no sync can cover any more, which keeps its hold.
+func (b *bridge) endRowWaits() {
+	b.rowWaits = slices.DeleteFunc(b.rowWaits, func(d delivery) bool {
+		synced, _, lost := b.rows.rowSync(b.rowOf(JournalAttempt{ID: d.id, UUID: d.uuid}))
+		if synced {
+			b.dropHold(d)
+		}
+		return synced || lost
+	})
 }
 
 // dropHold ends d's hold where the bridge reported one, for a frame it no longer holds undecided

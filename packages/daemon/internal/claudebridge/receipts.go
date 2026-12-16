@@ -350,16 +350,19 @@ func (b *bridge) recordUntold(d delivery) {
 		durable: b.rereadOwed, unwritable: keepTrying})
 }
 
-// syncedTakeWaits is whether a person's Send held for its row's sync (holdUnsynced), or a settled
-// line the journal owes (publishReceipts), waits for a read to find its row or a sync to cover it.
+// syncedTakeWaits is whether a person's Send held for its row's sync (holdUnsynced, awaitRow), or a
+// settled line the journal owes (publishReceipts), waits for a read to find its row or a sync to
+// cover it.
 func (b *bridge) syncedTakeWaits() bool {
-	return slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool {
-		synced, _, lost := b.rows.rowSync(b.rowOf(w.attempt()))
+	waits := func(a JournalAttempt) bool {
+		synced, _, lost := b.rows.rowSync(b.rowOf(a))
 		return !synced && !lost
-	}) || b.journal != nil && slices.ContainsFunc(b.journal.Receipts(), func(r JournalReceipt) bool {
-		synced, _, lost := b.rows.rowSync(b.rowOf(r.Attempt))
-		return r.Of == JournalAckSettled && !synced && !lost
-	})
+	}
+	return slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool { return waits(w.attempt()) }) ||
+		slices.ContainsFunc(b.rowWaits, func(d delivery) bool { return waits(JournalAttempt{ID: d.id, UUID: d.uuid}) }) ||
+		b.journal != nil && slices.ContainsFunc(b.journal.Receipts(), func(r JournalReceipt) bool {
+			return r.Of == JournalAckSettled && waits(r.Attempt)
+		})
 }
 
 // syncWait is a person's Send whose take is durable and whose row no sync covered when it was

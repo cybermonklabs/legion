@@ -509,6 +509,9 @@ type bridge struct {
 	// rowFoundWaits is each take a restart decided whose own row its read found and no sync had
 	// covered yet, until one does (recordRowsFound).
 	rowFoundWaits []delivery
+	// rowWaits is each person's Send of a client that takes no receipts whose take is durable and
+	// whose row no sync covered yet, held until one does (awaitRow).
+	rowWaits []delivery
 	// stoppedTakes is each frame Claude Code took while a stop of its turn was pending, whose row's
 	// recovery record the read after the next result makes (observeTakenRows).
 	stoppedTakes []stoppedTake
@@ -847,6 +850,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.journalOpenEnded(o)
 		case <-b.rows.changed:
 			b.endSyncWaits()
+			b.endRowWaits()
 			b.recordRowsFound()
 			b.publishReceipts()
 		case <-b.syncBound():
@@ -1099,7 +1103,8 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // stop either withdraws the frame, and the line with it, or gives the frame back to run once. Any
 // other line whose client saw Claude Code's row of it (row_seen) is never queued either:
 // answerSeen answers it. Nor is a line of a person's Send told that whether it arrived cannot be
-// told, once evidence decided Claude Code did not take it (answeredUntold).
+// told, once evidence decided Claude Code did not take it (answeredUntold). A queued line of a
+// person's Send whose client takes no receipts is reported held from then on (holdUnmarkedQueue).
 //
 // Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
 // one the session's transcript records, or one of a UUID already waiting, is answered and never
@@ -1176,6 +1181,7 @@ func (b *bridge) deliver(d delivery) {
 	if b.announceRehand(); !slices.ContainsFunc(b.queue, func(q delivery) bool { return q.seq == d.seq }) {
 		return
 	}
+	b.holdUnmarkedQueue()
 	switch {
 	// A frame the bridge handed over as a step of its own that Claude Code never started is no
 	// running turn: what a later delivery waits behind is input Claude Code has not decided.
@@ -1210,10 +1216,12 @@ func (b *bridge) sendable() bool {
 
 // startQueued starts a turn with the oldest queued delivery where nothing holds it: no turn runs,
 // startup is over, and the delivery can be sent (sendable). A seen delivery at the queue's head is
-// announced, or held, first (announceRehand).
+// announced, or held, first (announceRehand), and each queued line is reported held for what it
+// waits behind (holdBehind, holdUnmarkedQueue).
 func (b *bridge) startQueued() {
 	b.announceRehand()
 	b.holdBehind()
+	b.holdUnmarkedQueue()
 	if b.turn == "" && !b.holdingStartup() && b.sendable() {
 		b.sendQueued()
 	}
@@ -1238,7 +1246,8 @@ func (b *bridge) sendQueued() {
 // while the Send's frame was being recorded, is never handed over. Where nothing sendable is left
 // after such lines, orElse ends the turn running, if one is. A delivery whose uuid this Claude
 // Code has read (seen) goes to it under its row (delivery.row), and waits at the queue's head until
-// its client acknowledges that row (announceRehand).
+// its client acknowledges that row (announceRehand). A line of a person's Send whose client takes
+// no receipts is held from its handover on, where nothing held it before (holdUnmarked).
 func (b *bridge) sendNext(orElse func()) {
 	for len(b.queue) > 0 && (b.answeredWithdrawn(b.queue[0]) || b.answeredNotice(b.queue[0]) || b.answeredAsCard(b.queue[0])) {
 		b.queue[0] = delivery{}
@@ -1283,6 +1292,7 @@ func (b *bridge) sendNext(orElse func()) {
 		b.handTo(d, line, input, nil)
 		return
 	}
+	b.holdUnmarked(d)
 	if seen {
 		b.rehanding = nil
 		b.log.Printf("Envoy delivery %s, a line of whose uuid Claude Code has read, is handed over again under row %s", d.id, d.row)

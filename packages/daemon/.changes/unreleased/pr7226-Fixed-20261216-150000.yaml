@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Claude Code bridge reports a person's Send held `awaiting_take` when its line carries no take_receipts mark, as claude-envoy 7.3.0, 9.x and 10.0.0 write it, from the moment the bridge queues the line, behind a running turn or at its handover, until its take is durable and an fsync covers its row. Such a plugin accepts the Send at Dispatch before it writes the line and posts no written receipt, so the person's card read "Delivered" while the Send still waited behind a running turn or had not been taken. The hold shows the waiting line alone and counts in no session's holds; a marked line is held as before.
+time: 2026-12-16T15:00:00Z
+custom:
+  Issue: pr7226
