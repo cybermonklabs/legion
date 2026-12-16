@@ -60,7 +60,7 @@ type natsServer interface {
 
 func TestHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildListener(t)
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
@@ -160,7 +160,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 // no relay subject, and is refused a publish its grant does not hold.
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildListener(t)
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
@@ -302,7 +302,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 // session consumer's call is refused.
 func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildListener(t)
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
@@ -486,6 +486,31 @@ func buildEnvoyCommand(t *testing.T, name string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
 }
 
+// listenerHeldWait is the store wait of the listener these tests build (buildListener): past
+// core_natslive_test's 1,500 s deadline (BUILD.bazel), so a test's own wait ends first and names
+// what it waited for. No test here reads it.
+const listenerHeldWait = 2 * time.Hour
+
+// buildListener builds packages/envoy/cmd/listener as buildEnvoyCommand does, with its test build's
+// store wait at listenerHeldWait ("-X main.storeRequestWaitBuild"; cmd/listener main.go says what
+// it reaches: each store call, the start's hang guard, the bucket reads, the health check's bus
+// checks and the reads and forwards that bound themselves through storeRequestWaitOr). A listener
+// process takes no test's give-up, so those production bounds, 10 s on each store call and 3 s on a
+// health check among them, would end a call a test needs answered on a loaded runner. Its route
+// budget (main.sendRequestBudgetBuild) keeps production's 3.5 s: with that held too,
+// TestListenerHostPermissionsOnRealServers's /v1/messages/send did not answer before the test's
+// deadline: the test answers the relay frame only after the send returns. Each refusal a test here
+// reads is the server's, which the listener reads as soon as the server sends it
+// (bus.ErrPublishDenied, a grant refusal's no_grant and a durable's "subscribe refused" alike).
+func buildListener(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "envoy-listener",
+		Dir:   filepath.Join("..", "..", "cmd", "listener"),
+		Flags: []string{"-ldflags", "-X main.storeRequestWaitBuild=" + listenerHeldWait.String()},
+	})
+}
+
 // startGrantServer runs image with one nkey user holding grant as the server's whole authorization
 // a listener or a session connects as, beside the operator who provisions it (provisionAsOperator),
 // and returns the user's seed, the server and its client URL.
@@ -532,7 +557,7 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 		_, err := js.AccountInfo()
 		return err, err == nil
 	})
-	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
+	require.NoError(t, bustest.Provision(testwait.Context(t), conn, 1), "provision %s with the buckets a listener copies", uri)
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment

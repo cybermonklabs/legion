@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // MarkerStream is the stream Provision leaves on a server it provisioned, which marks the server as
@@ -40,8 +42,18 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 // which creates none of those buckets. It acts once per server: a server that holds the marker
 // already is left as it is, so a test that deletes a bucket and starts a listener again on the same
 // server finds the bucket still missing.
-func Provision(conn *natsgo.Conn, replicas int) error {
-	js, err := conn.JetStream()
+//
+// Each of its requests and each bucket's create waits for the server's answer until ctx's
+// deadline when ctx holds one: a test passes testwait.Context, so a server a loaded runner answers
+// late is waited for, and one that never answers fails the test at its give-up. Under a ctx with no
+// deadline, as the fixturebuckets command passes, nats.go's own 5 s request wait and the bus's 36 s
+// hang guard stand.
+func Provision(ctx context.Context, conn *natsgo.Conn, replicas int) error {
+	var opts []natsgo.JSOpt
+	if deadline, ok := ctx.Deadline(); ok {
+		opts = append(opts, natsgo.MaxWait(time.Until(deadline)))
+	}
+	js, err := conn.JetStream(opts...)
 	if err != nil {
 		return err
 	}
@@ -51,7 +63,7 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
 	}
 	for _, bucket := range bus.CopiedBuckets() {
-		if _, err := bus.CreateCopiedBucket(context.Background(), conn, js, bucket, replicas); err != nil {
+		if _, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, replicas); err != nil {
 			return fmt.Errorf("create %s: %w", bucket, err)
 		}
 	}
@@ -63,13 +75,14 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 
 // ProvisionURL is Provision of the server at uri, a test's own, through a connection of its own
 // (testnats.Connect, with opts) that it closes before it returns, so the server's connections are
-// as the test left them. A server that admits no client without a credential is given one in opts
-// (testnats.SeedOption). A failed provisioning fails t.
+// as the test left them, waiting on the test's deadline (testwait.Context). A server that admits no
+// client without a credential is given one in opts (testnats.SeedOption). A failed provisioning
+// fails t.
 func ProvisionURL(t testing.TB, uri string, replicas int, opts ...natsgo.Option) {
 	t.Helper()
 	conn := testnats.Connect(t, uri, opts...)
 	defer conn.Close()
-	if err := Provision(conn, replicas); err != nil {
+	if err := Provision(testwait.Context(t), conn, replicas); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}
 }

@@ -661,7 +661,14 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		d.env = append(d.env, options.addressed(d.base)...)
 	}
 	if d.natsURL != "" {
-		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
+		// The provisioning's connect and requests wait for the server until the test's give-up
+		// (testwait.Context's deadline), not the bus's 36 s and 10 s, which a loaded runner can pass;
+		// under -timeout 0 the context holds no deadline and the bus's waits stand.
+		settings := testnatsstream.Settings{Environment: environLookup(d.env)}
+		if end, bounded := testwait.Context(t).Deadline(); bounded {
+			settings.GiveUp = end
+		}
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, settings); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
 	}
