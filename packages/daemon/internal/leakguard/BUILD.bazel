@@ -134,7 +134,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":leakguard"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
@@ -188,10 +187,7 @@ go_test_part(
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",
     ],
     deadline = 900,
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_PREPUSH_STRACE",
-    ],
+    env_inherit = ["LEGION_PREPUSH_STRACE"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

@@ -91,6 +91,16 @@ Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper p
 `.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
 `.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
 
+## The tar-build image is published before the worker pins it
+
+`.github/tar-build/tar-build.Dockerfile` carries only the tar stage's Alpine 3.24.4 base and its apk package list.
+The worker keeps source compilation, builder setup and every tar assertion, and its tar stage starts from the tar-build image's digest with no `apk add` of its own.
+So the tar stage fetches no Alpine package, and the packages it builds tar with change only when the row's digest does; the stage still holds the image's `musl-dev` to `ARG MUSL_VERSION`.
+Other stages are unchanged: the go-base stage still installs git with `apk add`.
+`image-publish.yaml`'s `tar-build-image` job calls `.github/workflows/ci-image-build.yaml` as the browser and pgvector-textsearch jobs do, for its one registered platform, `linux/amd64`.
+No test builds the recipe: `//.github/scripts:check_ci_images_package` (rule 10 of `.github/scripts/check-ci-images.sh`) refuses a tree whose recipe hash differs from the label of the image at the row's digest, so a change to the recipe lands only with the digest of an image built from it.
+The recipe has a directory of its own: `ci_images.recipe_sha256` hashes every file of a recipe's directory, so a tar-build Dockerfile beside the browser's would move the browser image's recipe hash, and with it the browser digest every browser job pins.
+
 ## Why the workflow has build-only and attest-only calls
 
 `release.yaml` calls this workflow twice in one run.
