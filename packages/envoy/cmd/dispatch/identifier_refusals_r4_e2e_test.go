@@ -388,8 +388,72 @@ func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBu
 	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
 	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
 	observed.Clocks = clocks
-	observed.RequestEffects = window.end(t)
+	observed.RequestEffects = r4WindowRoute(window.end(t), req.Method, req.Path)
 	return ans, observed, logs
+}
+
+// TestIdentifierNativeCommentWindowPairsItsListenerCallsThroughTheRoute holds a native comment
+// window, ended through r4WindowRoute as r4NativeSendObserved and r4NativePostMentionAndMessage end
+// theirs, to the comment route's two goroutines (identifierCommentSendsApart). A resolve-error
+// comment's calls, the mention sender's registry read landing among the answer's interests reads at
+// another place on each side, compare equal; the same window ended without the route, as endFronts
+// leaves it, pairs its calls by index and differs at listener-calls[1]. With the route, interests
+// reads out of the answer's order, an extra registry read, a send B did not make and a call of
+// neither goroutine still fail.
+func TestIdentifierNativeCommentWindowPairsItsListenerCallsThroughTheRoute(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	listener := func(method, path, rawQuery string, query map[string]any) map[string]any {
+		uri := path
+		if rawQuery != "" {
+			uri += "?" + rawQuery
+		}
+		return identifierProbeCall(method, path, http.StatusOK, &identifierCapturedRequest{
+			Host: "127.0.0.1:1", EscapedPath: path, RawQuery: rawQuery, RequestURI: uri, Query: query, Header: map[string]any{},
+		})
+	}
+	interests := func(subject string) map[string]any {
+		return listener(http.MethodGet, "/v1/interests/", "subject="+url.QueryEscape(subject), map[string]any{"subject": []any{subject}})
+	}
+	registry := listener(http.MethodGet, "/v1/registry/r4-p05-re-ordinary", "include=unresponsive,stopped", map[string]any{"include": []any{"unresponsive,stopped"}})
+	issue := interests("notifications.dispatch.issue.IDRF-2.comment.created")
+	project := interests("notifications.dispatch.issue.IDRF.IDRF-2.comment.created")
+	send := listener(http.MethodPost, "/v1/messages/send", "", nil)
+	stray := listener(http.MethodGet, "/v1/sessions", "include=unresponsive", map[string]any{"include": []any{"unresponsive"}})
+	window := func(win identifierTimeWindow, routed bool, calls ...map[string]any) identifierObservedAnswer {
+		delta := &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Window: win,
+			Calls:        map[string][]map[string]any{"listener": calls},
+			EffectConfig: &identifierEffectConfig{ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart}},
+		}
+		if routed {
+			delta = r4WindowRoute(delta, http.MethodPost, "/api/v1/issues/IDRF-2/comments")
+		}
+		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: delta}
+	}
+	compare := func(b, h identifierObservedAnswer) identifierComparisonResult {
+		return compareIdentifierAnswersUnrecorded(b, h, identifierComparisonConfig{Mode: compareBToH})
+	}
+	b := window(lWin, true, registry, issue, project, registry)
+	if result := compare(b, window(rWin, true, registry, registry, issue, project)); !result.Equal {
+		t.Fatalf("the two goroutines' calls in another interleaving did not compare equal through the route: %v", result.Differences)
+	}
+	unrouted := compare(window(lWin, false, registry, issue, project, registry), window(rWin, false, registry, registry, issue, project))
+	if !slices.ContainsFunc(unrouted.Differences, func(d string) bool { return strings.HasPrefix(d, "effect:listener-calls[1].") }) {
+		t.Fatalf("a window without the route did not differ at listener-calls[1], so this controls nothing: %v", unrouted.Differences)
+	}
+	for name, h := range map[string]identifierObservedAnswer{
+		"interests-reads-out-of-the-answer's-order": window(rWin, true, registry, registry, project, issue),
+		"an-extra-registry-read":                    window(rWin, true, registry, registry, issue, project, registry),
+		"a-send-B-did-not-make":                     window(rWin, true, registry, registry, send, issue, project),
+		"a-call-of-neither-goroutine":               window(rWin, true, registry, registry, issue, project, stray),
+	} {
+		if compare(b, h).Equal {
+			t.Errorf("%s: compared equal", name)
+		}
+	}
 }
 
 // r4NativeAssertCompareTriple fails the case on each failure of the comparisons of its head

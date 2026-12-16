@@ -1203,13 +1203,14 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		"mentions": []map[string]any{{"target": target}},
 	})
 	commentWindow := beginR4Window(t, s.Pool, s.Role+" "+tag+" comment")
-	cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+	commentReq := identifierBuiltRequest{
 		Method:     http.MethodPost,
 		Path:       "/api/v1/issues/" + issueKey + "/comments",
 		Body:       string(cmtBody),
 		Credential: credPersonCookie,
 		UserAgent:  h.nextUserAgent("cmt-" + tag + "-" + s.Role),
-	})
+	}
+	cAns, _, _ := s.sendBuilt(t, commentReq)
 	if cAns.status != http.StatusCreated {
 		t.Fatalf("%s %s create comment status=%d", s.Role, tag, cAns.status)
 	}
@@ -1229,7 +1230,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		t.Fatalf("%s %s comment_deliveries.resolve_error is empty", s.Role, tag)
 	}
 	resolveErr = *resPtr
-	commentEffects := commentWindow.end(t)
+	commentEffects := r4WindowRoute(commentWindow.end(t), commentReq.Method, commentReq.Path)
 
 	msgBody, _ := json.Marshal(map[string]any{
 		"body":     "message " + tag,
