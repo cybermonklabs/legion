@@ -281,7 +281,7 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 	testwait.Until(t, "the retirement's drop to wait behind the maintenance", func() (int32, bool) {
 		var pid int32
 		err := store.Pool.QueryRow(ctx, `select pid from pg_stat_activity
-			where query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting).Scan(&pid)
+			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting).Scan(&pid)
 		return pid, err == nil
 	})
 	writer := connectForTest(t, ctx, store)
