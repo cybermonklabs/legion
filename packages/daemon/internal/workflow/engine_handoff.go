@@ -159,8 +159,9 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // unused (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps
 // the refusal under the report's key (intake.ApplyFact): the same report again is answered
 // HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key. A deployment
-// role's fail uses the target at once; the tester names it with no verdict, and the testing move
-// reads it again only if the check states fail the tester's step (namedReturn).
+// role's fail uses the target at once, and so does the fail of a tester whose test record carries
+// no check states serial; any other tester names it with no verdict, and the testing move reads it
+// again only if the check states fail the tester's step (namedReturn).
 func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported phase.Phase, current bool) (record.TaskPlace, *intake.Refusal) {
 	if fact.ReturnTo <= 0 {
 		return record.TaskPlace{}, nil
@@ -550,10 +551,11 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{}, e.implementationReady(ctx, tx, s, row, pr)
 	case phase.Testing:
-		// The move reads no verdict: the check states Dispatch published at the tested head decide,
-		// once the daemon holds them through the serial its test record names. Outside a join a fail
-		// they decide returns the work to the step the completion named (row.ReturnTo), or, where it
-		// named none, as every failed step that names none does: to the first implementation step
+		// A test record that carries a check states serial is decided by the states Dispatch
+		// published at the tested head, once the daemon holds them through that serial, and one that
+		// carries none by the tester's verdict (verdictMove). Outside a join a fail returns the work
+		// to the step the completion named (row.ReturnTo), or, where it named none, as every failed
+		// step that names none does: to the first implementation step
 		// before it in the walk's task (transition's returnOf), or to implementing for a run with no
 		// plan rows. At a join the decision is the tester's report of its step (reportJoined), and
 		// the join moves once each of its steps has reported. The step named was judged above

@@ -11,13 +11,33 @@ func TestAJoinIsRefusedUntilJoinsAreEnabled(t *testing.T) {
 		t.Run(joined, func(t *testing.T) {
 			refusals := Refusals(oneTask("change", "implementer "+joined+" acceptance:owner"), builtin)
 			want := []Refusal{{Task: "change", Reason: "task change runs the steps " + joined + " together, at steps 2 to 3." + notYet}}
+			if joined == "reviewer+tester" {
+				want = append(want, Refusal{Task: "change", Reason: "task change runs the steps reviewer+tester together, at steps 2 to 3, " +
+					"and this release runs a join that holds the tester's step only where that step comes first." + notYet})
+			}
 			if !slices.Equal(refusals, want) {
-				t.Fatalf("joined plan refusals = %+v, want %+v: one refusal for task change, naming the task and the join", refusals, want)
+				t.Fatalf("joined plan refusals = %+v, want %+v: for task change, naming the task and the join, and the order of a join the tester does not lead", refusals, want)
 			}
 			if got := Refusals(oneTask("change", "implementer "+strings.ReplaceAll(joined, "+", " ")+" acceptance:owner"), builtin); len(got) != 0 {
 				t.Fatalf("otherwise identical serial plan refused: %+v", got)
 			}
 		})
+	}
+}
+
+// A join stands at the phase of its first step, and the testing move decides the tester's step
+// only where it stands at testing, so a join that holds the tester's step is refused unless that
+// step comes first: reviewer+tester has the cause, and tester+reviewer, the control, has none.
+func TestAJoinTheTestersStepDoesNotLeadIsRefused(t *testing.T) {
+	const why = ", and this release runs a join that holds the tester's step only where that step comes first."
+	want := Refusal{Task: "change", Reason: "task change runs the steps reviewer+tester together, at steps 2 to 3" + why + notYet}
+	if got := Refusals(oneTask("change", "implementer reviewer+tester acceptance:owner"), builtin); countRefusal(got, want) != 1 {
+		t.Fatalf("the refusals of reviewer+tester are %+v, want them to name %+v once", got, want)
+	}
+	if got := Refusals(oneTask("change", "implementer tester+reviewer acceptance:owner"), builtin); slices.ContainsFunc(got, func(r Refusal) bool {
+		return strings.Contains(r.Reason, why)
+	}) {
+		t.Fatalf("the refusals of tester+reviewer are %+v, want none for the order of its steps", got)
 	}
 }
 

@@ -1449,7 +1449,11 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 		errb.Reset()
 		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		want := "legion config check: projects.OTHER.default_steps: task default runs the steps " + joined +
-			" together, at steps 2 to 3. This release of Legion does not carry it out yet.\n"
+			" together, at steps 2 to 3. This release of Legion does not carry it out yet."
+		if joined == "reviewer+tester" {
+			want += " task default runs the steps reviewer+tester together, at steps 2 to 3, and this release runs a join that holds the tester's step only where that step comes first. This release of Legion does not carry it out yet."
+		}
+		want += "\n"
 		if code != 1 || out.Len() != 0 || errb.String() != want {
 			t.Fatalf("joined default_steps %s: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
 				joined, code, out.String(), errb.String(), want)

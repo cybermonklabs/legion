@@ -137,7 +137,7 @@ func statesDocumentNamed(document string) string {
 // (CHECK_STATES_LEGION_BIN's, or built from this checkout) and the two plugins packed from this
 // checkout, an Oh My Pi profile routed to the testers' stand-in, and the runtime, which starts a
 // real pane for the tester of an issue whose tester is a pane and a placeholder for every other
-// claim.
+// claim, each in the working directory Provision makes for its issue (canonicalWorkspaces).
 func (r *statesProof) startPanes() overrides {
 	t := r.t
 	t.Helper()
@@ -167,6 +167,7 @@ func (r *statesProof) startPanes() overrides {
 	r.writeOmpProfile()
 	r.writeOverlays(work)
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, p.home, p.profile)
+	r.rt.canonicalWorkspaces(liveRepo)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile
 	r.rt.overlays = func(claim.Token) []string { return p.overlays }

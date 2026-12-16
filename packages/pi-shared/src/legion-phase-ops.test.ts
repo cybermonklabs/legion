@@ -1841,9 +1841,15 @@ test("a tester's phase completion sends its verdict, and a pending is refused be
   expect(lookups).toEqual(["implementing tester"]);
   expect(posted.at(-1)).toMatchObject({ summary: "Tests finished.", verdict: "pass" });
   const fresh = runtime({ ...implementer, role: "tester" });
-  await expect(
-    executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "Waiting.", verdict: "pending" })
-  ).rejects.toThrow("TESTER_VERDICT_REQUIRED");
+  const refusal = executePhaseOp(fresh.ops, {
+    op: "handoff_complete",
+    summary: "Waiting.",
+    verdict: "pending",
+  });
+  await expect(refusal).rejects.toThrow("TESTER_VERDICT_REQUIRED");
+  await expect(refusal).rejects.toThrow(
+    "where its test record carries a check states serial, send no verdict; where it carries none, send pass or fail"
+  );
   expect(fresh.routes).toEqual([]);
   expect(fresh.lookups).toEqual([]);
 });
@@ -1875,6 +1881,7 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
     executePhaseOp(ops, {
       op: "handoff_complete",
       summary: "Green.",
+      verdict: "pass",
       wake_at: NEXT_LOOK,
     })
   ).rejects.toThrow(
@@ -1882,18 +1889,6 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
       "handoff_complete's wake_at reports a production check. Send check_opened_at and look_id from the task of the look. A step's completion carries no wake."
     )
   );
-  expect(routes).toEqual([]);
-  expect(lookups).toEqual([]);
-  // A wake beside a tester's verdict is refused for the wake: the daemon reads the tester's
-  // record, so its verdict passes the tool.
-  await expect(
-    executePhaseOp(ops, {
-      op: "handoff_complete",
-      summary: "Green.",
-      verdict: "pass",
-      wake_at: NEXT_LOOK,
-    })
-  ).rejects.toThrow("A step's completion carries no wake.");
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
 });

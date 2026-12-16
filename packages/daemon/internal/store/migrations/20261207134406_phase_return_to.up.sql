@@ -1,6 +1,7 @@
 -- 20261207134406_phase_return_to.up.sql — the step a tester's completion names for its task to
 -- return to, and the implementation inputs it names as failed, kept with the completion until
--- Dispatch's check states decide the testing step.
+-- Dispatch's check states, or the tester's verdict on a test record with no serial, decide the
+-- testing step.
 --
 -- Every daemon of one database moves to this release, and back from it, together. Migration
 -- 20261207134405_phase_verdict_gone rewrites every project's queued phase-finished step notices
@@ -12,10 +13,12 @@
 --
 -- phases.return_to is the place in the issue's running task of the step a completion of the phase
 -- named (record.PhaseRow.ReturnTo, 1 for the task's first step), and 0 where it named none. On the
--- tester's row the move reads no verdict, and it waits for the check states at the head the tester
--- tested, which can arrive as a later state event than the completion. So the step is kept with the
--- completion, and the move reads it when the states fail the step (workflow's decideTesting): the
--- task goes back to it, and with 0 to the first implementation step before the tester. A pass does
+-- tester's row whose test record carries a serial the move reads no verdict, and it waits for the
+-- check states at the head the tester tested, which can arrive as a later state event than the
+-- completion. So the step is kept with the completion, and the move reads it when the states fail
+-- the step (workflow's decideTesting): the task goes back to it, and with 0 to the first
+-- implementation step before the tester. On a record with no serial the tester's fail reads it at
+-- once. A pass does
 -- not use it. A role of the deployment or of the plan names it on its fail, which goes back to that
 -- step at once. The next phase's start clears it with the rest of the handoff (workflow's
 -- clearHandoff), and a new generation clears it too (record.Postgres.ClearGeneration). Every
@@ -23,9 +26,10 @@
 --
 -- phases.failed_tasks is the implementation inputs a completion of the phase named as failed
 -- (record.PhaseRow.FailedTasks, intake.HandoffComplete.FailedTasks), by task id, and the empty
--- array where it named none. A tester sends no verdict, so the inputs it names are kept with the
--- completion as the step is, and the move reads them when the check states decide: on a pass every
--- input of the tester's attestation passes; on a fail the named inputs fail, or every input where
+-- array where it named none. On a record with a serial a tester sends no verdict, so the inputs it
+-- names are kept with the completion as the step is, and the move reads them when the check states
+-- decide, or at once by the verdict on a record with none: on a pass every input of the tester's
+-- attestation passes; on a fail the named inputs fail, or every input where
 -- it named none. The next phase's start and a new generation clear it as they clear return_to. The
 -- column is not null with the default '{}', so every row the table holds, and every write of a
 -- phase row that names no failed_tasks, holds the empty array.

@@ -74,9 +74,10 @@ import (
 // the contract's LegionHandoffCompleteRequest, which the plugins' daemon client
 // (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
 // plugin sends one. ReturnTo is an earlier step's position in the issue's running task, starting
-// at 1. The tester may name one, whatever verdict a plugin below the testing completion contract
-// sent beside it, and the workflow uses it only when the check states fail; a role of the
-// deployment or of the issue's plan names one only with the verdict fail (returnToRefusal). It is
+// at 1. The tester may name one: with its fail where its test record carries no check states
+// serial (testerVerdictRefusal), and otherwise whatever verdict a plugin below the testing
+// completion contract sent beside it; a role of the deployment or of the issue's plan names one
+// only with the verdict fail (returnToRefusal). It is
 // a pointer for the reason PlanRating is, so a completion naming 0 is refused rather than read as
 // naming none.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
@@ -98,8 +99,7 @@ type HandoffCompleteRequest struct {
 	PlanRating *int    `json:"planRating,omitempty"`
 	PlanReason *string `json:"planReason,omitempty"`
 	ReturnTo   *int    `json:"returnTo,omitempty"`
-	// FailedTasks identifies each failed implementation input of an attesting step. A tester names
-	// them with no verdict, and the workflow uses them only if the check states fail its step.
+	// FailedTasks identifies each failed implementation input of an attesting step.
 	FailedTasks []string `json:"failedTasks,omitempty"`
 	// Ready is read only so that the body of a plugin below contract 86 is read: such a plugin
 	// sends `ready` on every call, and readBody refuses a member no field names. What each value
@@ -494,10 +494,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// One phase's completion is identified by where the issue stands — its generation, phase, and
 	// pass through that phase — with the role and what it reported: the handoff record a
 	// file-backed phase names, or the commit every other phase reports, and the verdict of a role
-	// of the deployment. That verdict is the only field such a role may report differently of one
-	// step, and a refusal the workflow commits is recorded as processed, so its corrected pass or
-	// fail must not be answered as that refusal's duplicate. The verdict segment stays empty on
-	// every other completion, even if a tester on an older contract sent a verdict. A retry of a
+	// of the deployment or of a tester whose test record carries no check states serial
+	// (testerVerdictDecides). That verdict is the only field such a role may report differently of
+	// one step, and a refusal the workflow commits is recorded as processed, so its corrected pass
+	// or fail must not be answered as that refusal's duplicate. A retry of a
 	// named record at another commit is the same fact. A different phase or role is a different
 	// fact. The summary is left out: a call that only rewords it does not replace the first
 	// completion.
@@ -627,7 +627,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// itself, and only where the completion attests (completionAttestations). A tester whose check
 	// states decide reports no failure here: the inputs it names are held to the step's current
 	// inputs, and the workflow uses them only if the checks fail. A tester whose verdict decides
-	// names them with its fail alone, as main's tester did.
+	// names them with its fail alone.
 	fails := req.Verdict == "fail" || role == claim.RoleReviewer && (len(req.FailedTasks) > 0 || reportRow.Decision != nil && reportRow.Decision.State == "changes_requested")
 	if role == claim.RoleTester && !testerVerdictDecides {
 		fails = len(req.FailedTasks) > 0
@@ -781,7 +781,8 @@ type completionKey struct {
 
 // at is the key of the completion while its task stands at phase p, pass pass through it, with
 // verdict as the verdict segment: the pass or fail of a role of the deployment or of the issue's
-// plan, and "" for every other completion of this release:
+// plan, or of a tester whose test record carries no check states serial, and "" for every other
+// completion of this release:
 // handoff:<issue>:<tree>:<generation>:<serving>:<who>:<phase>:[<task>:]<pass>:<reported>:<verdict>[:<returnTo>][:failedTasks:<sorted ids>].
 func (k completionKey) at(p phase.Phase, pass int, verdict string) string {
 	task := ""
@@ -901,7 +902,7 @@ const verdictNotTaken = "A completion of a step of Legion's own roles carries no
 // testerVerdictRefusal holds a tester's completion to the source its test record names, and is nil
 // when the completion may go on. verdictDecides says that the record, record of issue, carries no
 // check states serial, so the Dispatch that wrote it publishes no check states and the tester's
-// verdict moves testing, as main's tester's did; verdictIgnored says that the tester's plugin is
+// verdict moves testing; verdictIgnored says that the tester's plugin is
 // below the testing completion contract, whose verdict beside a record with a serial the route
 // ignores. Every refusal is a 400 its caller writes before anything is recorded:
 //

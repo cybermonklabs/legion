@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -104,6 +105,33 @@ func TestANilSerialTestersFailReturnsByItsVerdict(t *testing.T) {
 	}
 }
 
+// A nil-serial tester whose test record names no head completes with no commit, and its verdict
+// still decides its lone step: a pass takes the task to reviewing and starts the reviewer, and a
+// fail returns it to the implementer.
+func TestANilSerialTestersVerdictNamingNoHeadMovesTheTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		verdict string
+		want    phase.Phase
+		starts  claim.Role
+	}{
+		{"pass", phase.Reviewing, claim.RoleReviewer},
+		{"fail", phase.Implementing, claim.RoleImplementer},
+	} {
+		t.Run(tc.verdict, func(t *testing.T) {
+			r := newStatesRig(t, phase.Testing)
+			completion := testerVerdict(t, "LEGION-208", tc.verdict, 0)
+			completion.Claim, completion.Commit = r.tester, ""
+			applyRefusingNothing(t, r.pool, r.engine, completion)
+
+			assertPhase(t, r.pool, tc.want)
+			if starts := len(roleStartsOf(t, r.pool, "LEGION-208", tc.starts)); starts != 1 {
+				t.Fatalf("the tester's %s with no commit started the %s %d times, want once", tc.verdict, tc.starts, starts)
+			}
+		})
+	}
+}
+
 // At a join, a nil-serial tester's part is judged by its verdict: a pass with the reviewer's
 // approval moves the join on to the owner's acceptance, and a fail returns the work once.
 func TestANilSerialJoinedTesterIsJudgedByItsVerdict(t *testing.T) {
@@ -165,6 +193,29 @@ func TestANilSerialTestersAttestationsComeFromItsVerdict(t *testing.T) {
 				t.Fatalf("the tester's attestations are %v, want a %s and b %s", got, tc.a, tc.b)
 			}
 		})
+	}
+}
+
+// A joined nil-serial tester writes its input attestations at its completion, from its verdict,
+// though its report alone moves no join and settleJoin writes none for it: here task c runs
+// tester+reviewer, and the tester's fail naming input a fails a and passes b while the reviewer
+// has not reported.
+func TestANilSerialJoinedTestersAttestationsComeFromItsVerdict(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "review-c"}, needs: []string{"a", "b"},
+			state: record.TaskRunning, place: stepPlace(1)})
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+	fact := completedBy(t, f.issue.Key, claim.RoleTester, "test-c", "c", "fail")
+	fact.Commit, fact.HandoffRecord, fact.FailedTasks = f.heads["c"], "verdict-c", []string{"a"}
+	fact.Verdict, fact.StatesSerial = "fail", nil
+	fact.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester).Entry.Entry
+	mustTake(t, "C's joined fail with no serial naming a", applyFactsRaw(t, f.pool, f.engine)("verdict-c", fact))
+
+	if got := testerVerdicts(t, f); got["a"] != "fail" || got["b"] != "pass" {
+		t.Fatalf("the joined tester's attestations are %v, want a fail and b pass from its verdict", got)
 	}
 }
 

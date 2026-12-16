@@ -230,6 +230,31 @@ func TestATestersVerdictDecidesWhereItsTestRecordCarriesNoSerial(t *testing.T) {
 	}
 }
 
+// A test record that carries no serial and names no head is completed with no commit, as
+// packages/pi-shared/src/handoff-record.ts sends it. Its verdict decides without a head, so the
+// route takes the completion and the verdict moves the issue: a pass to reviewing, a fail back to
+// implementing.
+func TestATestersVerdictNamingNoHeadMovesTheIssueWhereItsTestRecordCarriesNoSerial(t *testing.T) {
+	const issue = "LEGION-208"
+	for _, tc := range []struct {
+		verdict string
+		want    phase.Phase
+	}{
+		{"pass", phase.Reviewing},
+		{"fail", phase.Implementing},
+	} {
+		t.Run(tc.verdict, func(t *testing.T) {
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+			seedIssueAt(t, h, issue, phase.Testing)
+			seedPullRequest(t, h, issue, headSHA)
+			tester := newLiveClaim(t, h, issue, claim.RoleTester)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.", Verdict: tc.verdict,
+				HandoffID: tester.writeUnserialedTestHandoff(1), HandoffVersion: 1}))
+			assertIssuePhase(t, h, tc.want)
+		})
+	}
+}
+
 // Where the tester's test record carries no serial, its verdict decides, and its failed inputs
 // follow the verdict as a review's do: a pass naming one is refused 409 FAILED_TASKS_NEED_FAILURE
 // and records nothing, and a fail naming it is taken, its fact carrying both.

@@ -200,6 +200,44 @@ func TestTheFenceBoundOutlivesARestart(t *testing.T) {
 	assertPhase(t, r.pool, phase.Testing)
 }
 
+// A later completion of the tester leaves the bound an earlier one wrote doing nothing. The tester
+// completes naming test-1 with serial 3, the operator restarts it, and it completes again naming
+// test-2 with serial 5; no state event arrives. The first completion's bound then tells nothing,
+// though the states through its serial never came. The control is the second completion's own
+// bound, which tells the architect once, naming test-2 and serial 5.
+func TestALaterCompletionLeavesTheEarlierFenceBoundDoingNothing(t *testing.T) {
+	t.Parallel()
+	r := newStatesRig(t, phase.Testing)
+	r.complete(headOne, 3)
+	first := r.onlyBound()
+	if result, err := intake.ApplyFact(t.Context(), r.pool, "api", "operator-restart", intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleTester},
+		r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the operator's restart of the tester: %+v, %v", result.Refusal, err)
+	}
+	if result, err := intake.ApplyFact(t.Context(), r.pool, "api", "test-restarted", intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: r.tester, Summary: "Every check passes.",
+		Commit: headOne, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: new(int64(5)),
+	}, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the restarted tester's completion: %+v, %v", result.Refusal, err)
+	}
+	at := slices.IndexFunc(r.fenceBounds(), func(row fenceBoundRow) bool { return row.bound.Record == "test-2" })
+	if at < 0 {
+		t.Fatalf("the outbox holds the bounds %+v, want one of the completion naming test-2", r.fenceBounds())
+	}
+	second := r.fenceBounds()[at]
+
+	r.fireFenceBound(r.engine, first)
+	if told := r.fenceUnmetNotices(); len(told) != 0 {
+		t.Fatalf("the bound of the completion a later one replaced told %+v, want nothing", told)
+	}
+
+	r.fireFenceBound(r.engine, second)
+	if told := r.fenceUnmetNotices(); len(told) != 1 || !strings.Contains(told[0].Reason, "test-2") || !strings.Contains(told[0].Reason, "serial 5") {
+		t.Fatalf("the later completion's bound told %+v, want one notice naming test-2 and serial 5", told)
+	}
+	assertPhase(t, r.pool, phase.Testing)
+}
+
 // At a joint step of the tester and the reviewer, the tester completes naming test record test-1
 // with serial 1, no state event of the issue arrives, and the reviewer approves the tested head.
 // The completion writes the bound. At the bound the architect is told once, naming the record and

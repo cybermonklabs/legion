@@ -38,7 +38,8 @@ body: |-
     A wait at the completion tells the architect once, in a
     `phase-finished` notice whose `reason` names what the move waits for and whose fields `head`,
     `waits_for` and `waiting` carry it; a move back carries the failing checks in `failing`. With no
-    state events, every tested issue stays in `testing`. The setting `TestingLeavesCI` (wired off)
+    state events, a tested issue whose record carries a serial stays in `testing`, and ten minutes
+    after the completion the architect is told once. The setting `TestingLeavesCI` (wired off)
     would leave out the checks a CI job runs. The reviewer's task no longer names `Tester's
     verdict:`, and a `phase-finished` notice no longer carries `verdict`. A step of a role that the
     deployment defines keeps its pass or fail on its phases row, and its `phase-finished` notice
@@ -62,7 +63,6 @@ body: |-
     reopens each tester whose completion stands while its issue is in `testing`) and
     `20261207134406_phase_return_to` (the nullable `phases.return_to` at 0); each header holds its
     way back. Every daemon of one database moves to this release, and back from it, together.
-    Deploy a Dispatch that publishes check states before this daemon.
 time: 2026-11-30T21:23:17Z
 custom:
     Issue: check-states-move

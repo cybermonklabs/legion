@@ -127,9 +127,9 @@ func formerHead(pr *record.PullRequest, row record.PhaseRow, tested string) (hea
 // record is the one witness of the head the tester tested: the pull request's head can have moved
 // while the tester worked (a merge forward asked of the implementer while the issue stays in
 // testing, say), so the move never substitutes that head for the one the tester recorded. The
-// route refuses a tester's completion of testing that names no commit. The repository is the
-// recorded identity, spelled as the record spells it: decideTesting reads the states under its
-// key (ghrepo.Renames.CanonicalKey).
+// route refuses a completion of testing that names no commit where its record carries a serial.
+// The repository is the recorded identity, spelled as the record spells it: decideTesting reads
+// the states under its key (ghrepo.Renames.CanonicalKey).
 func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest) (repo, head string) {
 	repo, head = issue.Repo, row.HandoffCommit
 	if pr != nil {
@@ -142,15 +142,15 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 // role, and "" where it does not: role is the tester, its step runs as testing (at, the phase the
 // copy of issue read for the step's task stands in), and the tester completed that step at the
 // head it tested (testedHead) naming its test record's check states serial. Each later state
-// event decides the move (checkState) and nothing more of the tester is owed. Every completion the
-// route takes in testing names its head and its record's serial, so an empty head or no serial
-// here means no completion the states decide stands, and the tester still works the phase. This
-// is the rule for both readers of a tester's claim that ended: the failure that holds nothing
-// (claimFailed's holdsNothingFor) and the report of the claims nothing will wake (Stranded). The
-// row read is the tester's row of the step at place of task (record.StepRowOf), which for a run
-// with no plan rows, task "" and place 0, is the tester's row of no step. It reads the rows only
-// where role is the tester and at is testing, so a reader that asks it of many claims reads them
-// for those alone.
+// event decides the move (checkState) and nothing more of the tester is owed. A completion the
+// route takes in testing names its head where its record carries a serial, and one whose record
+// carries none is decided by its verdict at once (verdictMove), so an empty head or no serial here
+// means no completion the states decide stands. This is the rule for both readers of a tester's
+// claim that ended: the failure that holds nothing (claimFailed's holdsNothingFor) and the report
+// of the claims nothing will wake (Stranded). The row read is the tester's row of the step at
+// place of task (record.StepRowOf), which for a run with no plan rows, task "" and place 0, is the
+// tester's row of no step. It reads the rows only where role is the tester and at is testing, so a
+// reader that asks it of many claims reads them for those alone.
 func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, at phase.Phase, task string, place int, role claim.Role) (string, error) {
 	if role != claim.RoleTester || at != phase.Testing {
 		return "", nil
@@ -224,12 +224,13 @@ const testingFenceWait = StrandedReleaseWake
 // One source decides each completion, and the record its tester wrote chooses it. A record that
 // carries a check states serial is decided by the states, as below. A record that carries none
 // means Dispatch published no state of that head, and the tester's verdict decides instead
-// (verdictMove), which the route takes in its place (api's handoffRecord,
-// TESTER_VERDICT_REQUIRED). The route refuses a completion of testing that names no head. If such
-// a row reaches the move, it reads no state, moves nothing and sends no notice; the completion's
-// committed fact warns once. With a tested head and a serial the move waits until the daemon
-// holds every state event of the issue from serial 1 through the record's
-// (record.Store.StatesFenceReached), since each event the tester's results caused has a serial at
+// (verdictMove), with or without a tested head, which the route takes in its place (api's
+// handoffRecord, TESTER_VERDICT_REQUIRED). The route refuses a completion of testing whose record
+// carries a serial and names no head. If such a row reaches the move, it reads no state, moves
+// nothing and sends no notice; the completion's committed fact warns once. With a tested head and
+// a serial the move waits until the daemon holds every state event of the issue from serial 1
+// through the record's (record.Store.StatesFenceReached), since each event the tester's results
+// caused has a serial at
 // or below it: below that fence the states held may be the ones from before those results, or
 // lack a state an earlier event set and no later one replaced. A Dispatch that wrote the serial
 // but never sends an event through it would leave that wait with nobody told, so the wait that
@@ -270,23 +271,23 @@ const testingFenceWait = StrandedReleaseWake
 // the owed read with no read where the move still waits for the head (testingWaits); each other
 // fact that leaves the move waiting tells nothing more.
 //
-// At a join of the tester's step with others (record.PlanStep.Together, tester+reviewer), the
-// tester completes with no verdict as at a step of its own, and the move waits and owes its read
-// the same way. Its decision moves nothing by itself: it is the report of the tester's step
-// (reportJoined, naming the step the completion named only for a fail), and the join moves once
-// each of its steps has reported, judging the tester's step again on the states held then
-// (settleJoin, judgeTested).
+// At a join of the tester's step with others (record.PlanStep.Together, tester+reviewer), a
+// tester whose record carries a serial completes with no verdict as at a step of its own, and the
+// move waits and owes its read the same way. Its decision moves nothing by itself: it is the
+// report of the tester's step (reportJoined, naming the step the completion named only for a
+// fail), and the join moves once each of its steps has reported, judging the tester's step again
+// on the states held then (settleJoin, judgeTested).
 func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by testingCause) error {
 	issue := s.issue
+	if row.StatesSerial == nil {
+		return e.verdictMove(ctx, tx, s, row, pr, by)
+	}
 	_, head := testedHead(issue, row, pr)
 	if head == "" {
 		if by == atTesterCompletion {
-			e.warnOnCommit(ctx, "workflow: the testing move has no tested head; the completion route refuses such a completion", "issue", issue.Key)
+			e.warnOnCommit(ctx, "workflow: the testing move has a check states serial and no tested head; the completion route refuses such a completion", "issue", issue.Key)
 		}
 		return nil
-	}
-	if row.StatesSerial == nil {
-		return e.verdictMove(ctx, tx, s, row, pr, by)
 	}
 	judged, err := e.judgeTested(ctx, tx, issue, row, pr)
 	if err != nil {
@@ -347,9 +348,10 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 // named none, to the first implementation step before the tester (transition's returnOf). At a
 // join the decision is the tester's report of its step instead (reportJoined), as a judged
 // completion's is. The tester's input attestations are written here, from the verdict
-// (testerAttestations). Only the completion decides: by names it, and every other fact leaves the
-// row alone, since nothing of this row is still owed. A row with no verdict either, which the
-// route refuses, moves nothing and warns once.
+// (testerAttestations), at a join too, before its report, since the join's settlement writes none
+// for such a tester (settleJoin). Only the completion decides: by names it, and every other fact
+// leaves the row alone, since nothing of this row is still owed. A row with no verdict either,
+// which the route refuses, moves nothing and warns once.
 func (e *Engine) verdictMove(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by testingCause) error {
 	if by != atTesterCompletion {
 		return nil
@@ -360,16 +362,16 @@ func (e *Engine) verdictMove(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 			"issue", s.issue.Key)
 		return nil
 	}
+	s, err := e.testerAttestations(ctx, tx, s, row, fails)
+	if err != nil {
+		return err
+	}
 	if place := s.walk.joinedPlace(claim.RoleTester); place > 0 && s.walk.joins() {
 		returnTo := 0
 		if fails {
 			returnTo = e.namedReturn(ctx, s, row).Position
 		}
 		return e.reportJoined(ctx, tx, s, place, returnTo, pr)
-	}
-	s, err := e.testerAttestations(ctx, tx, s, row, fails)
-	if err != nil {
-		return err
 	}
 	if fails {
 		return e.transition(ctx, tx, s, TriggerTesterFailed, e.namedReturn(ctx, s, row), row, pr, moveWhy{})
@@ -512,7 +514,7 @@ func (m testingMove) notice(row record.PhaseRow) record.Notice {
 }
 
 // namedReturn is the place of the step the tester's completion, row, named for s's task to return
-// to (row.ReturnTo), which a fail of the check states returns the work to, and the zero place
+// to (row.ReturnTo), which a fail returns the work to, and the zero place
 // where it named none, which leaves the walk's default (transition's returnOf). The completion's
 // step was judged against the task's steps where the task stands when it was taken
 // (returnToOf), and is judged again here on s's walk, where the task stands in testing still.

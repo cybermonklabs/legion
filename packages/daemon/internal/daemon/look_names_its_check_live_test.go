@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -93,13 +92,15 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		}
 		l.note("unnamed report: %s; legion state --json: look 1 still open at %s", outcome, got.Check.OpenedAt.Format(time.RFC3339Nano))
 	})
-	l.check("client-look-unnamed-verdict-not-taken", func() {
-		// The same report with the verdict pass is a phase completion that carries a verdict. The
-		// tool refuses it with VERDICT_NOT_TAKEN, and look 1 stays open.
+	l.check("client-look-unnamed-with-a-verdict", func() {
+		// The same report with the verdict pass is a tester's phase completion that carries a
+		// verdict. The tool sends it, since only the daemon's read of the test record can tell
+		// whether the verdict decides, and the daemon refuses it as it refuses the report with none:
+		// no look of the open check serves it. Look 1 stays open.
 		report := l.report(tester)
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
-		if outcome.OK || !strings.HasPrefix(outcome.Message, "VERDICT_NOT_TAKEN") {
-			t.Fatalf("unnamed report with the verdict pass: the client %s, want VERDICT_NOT_TAKEN", outcome)
+		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
+			t.Fatalf("unnamed report with the verdict pass: %v", err)
 		}
 		got := state()
 		if got.Phase != phase.Verifying || got.Check == nil || got.Check.Looks != 1 || !got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) {

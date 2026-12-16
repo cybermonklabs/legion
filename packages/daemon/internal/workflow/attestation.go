@@ -19,9 +19,10 @@ import (
 // completionAttestations validates the complete read before handoff writes anything. The proof
 // is produced by the route's GitHub read, and is fenced against this transaction's source heads,
 // step, entry and join attempt. An unchanged joined read needs no second network operation. A
-// tester gives no verdict: its read is validated here as every attester's is, and the inputs it
-// names failed only for being inputs of its step, but its rows are written when the check states
-// decide its step (testerAttestations), so this returns none of them.
+// tester's read is validated here as every attester's is, and the inputs it names failed only for
+// being inputs of its step, but its rows are written once its step is decided, by the check states
+// or, where its test record carries no serial, by its verdict at its completion
+// (testerAttestations), so this returns none of them.
 func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fact intake.HandoffComplete, current bool) ([]record.Attestation, *intake.Refusal) {
 	if !current || s.plan == nil || !s.plan.TaskAttestations || s.walk.Place.Kind != record.PlaceStep {
 		if len(fact.FailedTasks) > 0 {
@@ -88,14 +89,15 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 	return result, nil
 }
 
-// testerAttestations writes the tester's attestation of each input of its step once the check
-// states at the head it tested decide that step, row being the tester's completion and fails
-// saying the states failed it: every input passes on a pass, whatever inputs the completion named
-// failed; on a fail the inputs it named (record.PhaseRow.FailedTasks) fail and the others pass,
-// and where it named none every input fails. For one input that is the rule a completion's fail
-// follows (intake.AttestationReport); for several, that rule refuses a fail that names none, but a
-// tester's fail is the states', decided after its completion was taken, so nothing can be refused
-// and every input fails. The rows are the
+// testerAttestations writes the tester's attestation of each input of its step once that step is
+// decided, by the check states at the head it tested or, where its test record carries no serial,
+// by its verdict (verdictMove), row being the tester's completion and fails saying the step
+// failed: every input passes on a pass, whatever inputs the completion named failed; on a fail the
+// inputs it named (record.PhaseRow.FailedTasks) fail and the others pass, and where it named none
+// every input fails. For one input that is the rule a completion's fail follows
+// (intake.AttestationReport); for several, that rule refuses a fail that names none, but a fail of
+// the states is decided after the completion was taken, so nothing can be refused and every input
+// fails. The rows are the
 // ones a completion writes (completionAttestations): the read head is the head the tester tested,
 // fenced as the completion was, by the source heads the plan holds now, read directly or through
 // the joined read the completion kept (record.PlanTask.JoinedHead). A source the tester did not
@@ -581,9 +583,9 @@ func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // joinedAttestationNeedsRejoin checks every report held at a joined attestation wait. The lead's
-// pass cannot hide a later step's failure, and an input-head change requires a fresh join. A
-// tester gives no verdict: testerFailed says the check states at the head it tested failed its
-// step (judgeTested).
+// pass cannot hide a later step's failure, and an input-head change requires a fresh join.
+// testerFailed says the tester's step failed (testerFailedAt): by the check states at the head it
+// tested, or by its verdict where its test record carries no serial.
 func joinedAttestationNeedsRejoin(stored *record.StoredPlan, task record.PlanTask, w Walk, rows []record.PhaseRow, testerFailed bool) bool {
 	if stored.Implements(task.Task) {
 		return false

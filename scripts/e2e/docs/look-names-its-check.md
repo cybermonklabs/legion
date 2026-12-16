@@ -20,8 +20,8 @@ The client is `executePhaseOp` with `createLegionDaemonClient`, run under Bun by
 - `control-client-look-unnamed` sends a report without `check_opened_at`.
   It must throw `409 CHECK_LOOK_NOT_SERVED`, and the operator's `legion state --json` must still show look 1 open.
 
-- `client-look-unnamed-verdict-not-taken` sends the same report with the verdict `pass`.
-  A phase completion carries no verdict, so the client must throw `VERDICT_NOT_TAKEN`, and the operator's `legion state --json` must still show look 1 open.
+- `client-look-unnamed-with-a-verdict` sends the same report with the verdict `pass`.
+  The tool sends a tester's verdict on, since only the daemon's read of the test record can tell whether it decides, so the client must throw `409 CHECK_LOOK_NOT_SERVED` as for the report with none, and the operator's `legion state --json` must still show look 1 open.
 
 - `client-look-named` reads the opening time and the look id from the task the fake runtime received, never from the store.
   A `pending` with that `check_opened_at`, that `look_id` and a `wake_at` must answer `{}`.

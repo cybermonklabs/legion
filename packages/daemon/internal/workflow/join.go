@@ -22,11 +22,13 @@ import (
 // the issue at that phase with its own role (pods.RunningColumn, record.RunningOf). Each report is
 // kept where its role keeps it, on its phases row: the tester's completion, its commit, its handoff
 // record and its test record's check states serial, and the reviewer's review, its decision at the
-// head it read. The tester gives no verdict: the check states at the head it tested decide its
-// step, and the testing move's decision is its report (decideTesting). The task keeps which of
-// them the join has taken and the earliest step a failed one named (record.PlanTask.JoinReported,
-// JoinReturnTo). When each step has reported, the join moves once (settleJoin): on to the step
-// after it where each passed on one head, the pull request's, or back, once, to the earliest step
+// head it read. A tester whose test record carries a serial gives no verdict: the check states at
+// the head it tested decide its step. One whose record carries none gives its verdict, which
+// decides its step instead (verdictMove). Either decision is its report (decideTesting). The task
+// keeps which of them the join has taken and the earliest step a failed one named
+// (record.PlanTask.JoinReported, JoinReturnTo). When each step has reported, the join moves once
+// (settleJoin): on to the step after it where each passed on one head, the pull request's, or
+// back, once, to the earliest step
 // the reports name, carrying every report. A step of the join sends the work back with its report
 // alone: a move back from one of them is refused (backwardRefusal), since it would return the task
 // before the others reported.
@@ -311,9 +313,9 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //     reported as the approval it is.
 //
 // The tester's step is judged on the states the daemon holds at its tested head, as the testing
-// move judges it (judgeTested), and never on a verdict, which the tester does not give. Each step
-// of the join ends its run with its own report (nameJoinEnds), passed or failed, the failed ones
-// returning to the step the task returns to.
+// move judges it (judgeTested), or, where its test record carries no serial, on its verdict
+// (joinedStep.passed). Each step of the join ends its run with its own report (nameJoinEnds),
+// passed or failed, the failed ones returning to the step the task returns to.
 func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue, w := s.issue, s.walk
 	if !w.joins() {
@@ -575,7 +577,7 @@ func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.Ph
 // the notice of that step's end (noticeFor), and, for the move of a join that tells one, reports
 // being its steps' phases rows in place order, a phase-finished for each step of the join in its
 // place, with that step's role, the phase its role runs as, its worker's summary and, from a step
-// of a role the deployment defines, its verdict (StepVerdict). The tester gives no verdict: where
+// of a role the deployment defines, its verdict (StepVerdict). No tester's verdict is told: where
 // the move carries the tester's testing move (testing, the move back the held states decide), the
 // tester's notice is that move's notice, naming the tested head and each check that does not pass
 // there (testingMove.notice). The last notice keeps the move's reason, including the pull requests

@@ -830,7 +830,7 @@ export async function executePhaseOp(
       // where it does (VERDICT_NOT_TAKEN). A pending is neither, so no record can take it.
       if (!namesCheck(args) && claim.role === "tester" && args.verdict === "pending") {
         throw new Error(
-          `TESTER_VERDICT_REQUIRED: A tester's phase completion names pass or fail. For a production check report: ${LOOK_REPORT_RULE}`
+          `TESTER_VERDICT_REQUIRED: A tester's phase completion takes no pending: where its test record carries a check states serial, send no verdict; where it carries none, send pass or fail. For a production check report: ${LOOK_REPORT_RULE}`
         );
       }
       if (

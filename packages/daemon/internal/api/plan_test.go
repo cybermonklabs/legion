@@ -1265,10 +1265,15 @@ func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
 			}
 			var refusal PlanRefusal
 			decodeInto(t, answer, &refusal)
-			want := PlanReason{Task: "a", Reason: "task a runs the steps " + joined + " together, at steps 2 to 3. This release of Legion does not carry it out yet."}
-			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
-				refusal.Reasons[0].Task != want.Task || refusal.Reasons[0].Reason != want.Reason {
-				t.Fatalf("joined plan refusal = %+v, want PLAN_REFUSED with the one reason %+v, naming the task and the join", refusal, want)
+			want := []PlanReason{{Task: "a", Reason: "task a runs the steps " + joined + " together, at steps 2 to 3. This release of Legion does not carry it out yet."}}
+			if joined == "reviewer+tester" {
+				want = append(want, PlanReason{Task: "a", Reason: "task a runs the steps reviewer+tester together, at steps 2 to 3, " +
+					"and this release runs a join that holds the tester's step only where that step comes first. This release of Legion does not carry it out yet."})
+			}
+			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != len(want) || !slices.EqualFunc(refusal.Reasons, want, func(got, want PlanReason) bool {
+				return got.Task == want.Task && got.Reason == want.Reason
+			}) {
+				t.Fatalf("joined plan refusal = %+v, want PLAN_REFUSED with the reasons %+v, naming the task and the join", refusal, want)
 			}
 			if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
 				t.Fatalf("refused joined plan persisted versions %+v and tasks %v, want neither", versions, tasks)

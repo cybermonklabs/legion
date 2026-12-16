@@ -58,7 +58,9 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // step of a role that reads a pull request before the task's implementer step, in step order, named
 // by its word as the plan writes it; each step after the implementer's whose role defs
 // (RolesOf) gives the type implementation, in step order; and every join, named by its word as the
-// plan writes it, with another reason where a role is outside runsTogether. Public joins are staged
+// plan writes it, with another reason where a role is outside runsTogether, and one more where it
+// holds the tester's step and does not start with it: a join stands at the phase of its first step,
+// and the testing move decides the tester's step only at testing. Public joins are staged
 // off, while the stored engine still needs that role policy. A task with no implementer that needs
 // other tasks and has no implementation-type step has none of the implementer causes: its steps
 // read the pull request Legion opens for it (readsPullRequest). The owner does the accepting
@@ -143,6 +145,12 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		if slices.ContainsFunc(j.steps, func(step Step) bool { return !runsTogether[step.Role] }) {
 			found.yet(joinRole, t.ID, func() string {
 				return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and this release runs together the steps of the tester and the reviewer alone.",
+					t.ID, quoted(j.word()), j.at, j.last())
+			})
+		}
+		if j.steps[0].Role != "tester" && slices.ContainsFunc(j.steps, func(step Step) bool { return step.Role == "tester" }) {
+			found.yet(joinOrder, t.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and this release runs a join that holds the tester's step only where that step comes first.",
 					t.ID, quoted(j.word()), j.at, j.last())
 			})
 		}

@@ -12,9 +12,7 @@ body: |-
     (`409 FAILED_TASKS_NEED_FAILURE`), and needs no tested head. Its key keeps the verdict segment
     the release before wrote, so a completion that release recorded, sent again naming the same
     record, still answers `409 HANDOFF_ALREADY_RECORDED`, before any of those refusals. The route
-    reads the test record before it judges the verdict. No refusal records anything. The daemon no
-    longer refuses a tester's completion whose record carries no serial
-    (`409 CHECK_STATES_SERIAL_REQUIRED`, entry `20261207081611`, which this entry replaces).
+    reads the test record before it judges the verdict. No refusal records anything.
 time: 2026-12-16T06:44:30Z
 custom:
     Issue: serial-less-tester-verdict

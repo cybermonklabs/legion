@@ -113,6 +113,7 @@ const (
 	implementationAfter
 	joinOff
 	joinRole
+	joinOrder
 	noTaskBlock
 	roleName
 	roleTaken
@@ -150,6 +151,7 @@ var causeWords = [causes]string{
 	implementationAfter:    "steps of the type implementation after the step implementer",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
+	joinOrder:              "joins that hold the tester's step and do not start with it",
 	noTaskBlock:            "plans with no task block",
 	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
 	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
@@ -815,7 +817,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // within a task, missing implementers and steps that read a pull request before their
 // implementer. It also refuses an implementation-type step after the implementer, whose agent
 // does that task's retro, and every public join of steps (Step.Together), with another reason for
-// a join that holds a role outside runsTogether. Types come from RolesOf, including roles the
+// a join that holds a role outside runsTogether and one for a join whose first step is not the
+// tester's where it holds the tester's. Types come from RolesOf, including roles the
 // plan defines.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent

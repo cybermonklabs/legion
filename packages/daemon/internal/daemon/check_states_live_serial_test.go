@@ -100,9 +100,9 @@ var statesSerialRows = []string{"refusal", "state-ready-refusal", "resend", "res
 
 // statesSerialIssues is each issue of the group, by its row.
 var statesSerialIssues = []statesIssueSpec{
-	{row: "refusal", title: "A test record with no serial is refused and written again", document: statesVerification, tester: statesPlayedTester},
-	{row: "refusal", title: "The daemon refuses the tester's tool a test record with no serial", document: statesVerification, tester: statesPaneTester},
-	{row: "state-ready-refusal", title: "A test record with no serial is refused while the states would move its issue", document: statesVerification, tester: statesLatePaneTester},
+	{row: "refusal", title: "A completion with no verdict on a test record with no serial is refused, and its pass moves the issue", document: statesVerification, tester: statesPlayedTester},
+	{row: "refusal", title: "The daemon refuses the tester's tool a completion with no verdict on a test record with no serial", document: statesVerification, tester: statesPaneTester},
+	{row: "state-ready-refusal", title: "A completion with no verdict on a test record with no serial is refused while the states would move its issue", document: statesVerification, tester: statesLatePaneTester},
 	{row: "resend", title: "A completion the release before recorded is not recorded again", document: statesVerification, tester: statesLatePaneTester},
 	{row: "resend-after-pass", title: "A completion the release before passed is not recorded again in reviewing", document: statesVerification, tester: statesLatePaneTester},
 	{row: "resend-after-fail", title: "A completion the release before failed is not recorded again in implementing", document: statesVerification, tester: statesLatePaneTester},
@@ -350,7 +350,8 @@ func (r *statesProof) completionKeys(issue *statesIssue) []string {
 // this read: the issue, its tree's run and its own generation, the serving run (the issue's
 // generation, the one a completion the route takes serves), the role, the issue's phase, its pass,
 // the handoff record and the verdict, pass or fail, which that route required of a tester. This
-// release's route leaves the verdict's segment empty (api's answerCompletion).
+// release's route leaves the verdict's segment empty where the test record carries a serial (api's
+// answerCompletion).
 func (r *statesProof) releaseBeforeKey(issue *statesIssue, verdict string) string {
 	r.t.Helper()
 	var key string

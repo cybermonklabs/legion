@@ -2,27 +2,28 @@
 
 ## Rolling back the release whose testing move follows Dispatch's check states
 
-This release moves an issue out of `testing` by the states Dispatch publishes for the issue's `before_merge` checks as `check.state_changed` events.
-While the issue stands in `testing`, the tester's completion must name the tested head (`TESTED_HEAD_REQUIRED`).
-The route refuses a verdict on a phase completion of Legion's own roles (`VERDICT_NOT_TAKEN`), except that it accepts and ignores a tester's verdict from a plugin below contract entry `20261208004537`.
+This release moves an issue out of `testing` by the states Dispatch publishes for the issue's `before_merge` checks as `check.state_changed` events, where the tester's `test` record carries a check-states serial.
+On such a record, while the issue stands in `testing`, the tester's completion must name the tested head (`TESTED_HEAD_REQUIRED`).
+The route refuses a verdict on a phase completion of Legion's own roles (`VERDICT_NOT_TAKEN`), except a tester's on a `test` record with no serial, and except that it accepts and ignores a tester's verdict from a plugin below contract entry `20261208004537`.
 A role of the deployment still completes its step with pass or fail (`STEP_VERDICT_REQUIRED`), which the workflow records and moves on.
 The daemon keeps the `check_states_serial` of the `test` record the tester's completion names, and the move waits until it holds the issue's state events through that serial.
+When those events have not come ten minutes after the completion, the daemon tells the architect once, keeps the step in `testing` and moves nothing.
 A test record written while its issue had no state event carries serial 0, which passes that wait at once.
-A tester's completion whose `test` record carries no serial, such as one written before Dispatch stored it, is refused (`CHECK_STATES_SERIAL_REQUIRED`) and records nothing: the tester writes the test handoff again, Dispatch stores the serial on it, and the completion that follows moves the issue.
+A tester's completion whose `test` record carries no serial, such as one a Dispatch that publishes no check states writes, is decided by the tester's verdict, as in the release before: a completion with neither a serial nor a verdict is refused (`TESTER_VERDICT_REQUIRED`) and records nothing.
 At the tested head a check with no state holds the move, whatever the other checks read.
 With `TestingLeavesCI` off, as this daemon wires it, a CI check whose job is not known to have ended waits while it has no result at the current head.
 At a former head that check does not pass, since Dispatch reconciles CI only at the current head; the task names the check and both heads.
 When every check passes, the task moves to its next step, `reviewing` in the default steps.
 When the checks no longer hold the move and any check does not pass, the task goes back and names each such check.
 A tester may name the implementation inputs that failed (`failed_tasks`), which the daemon keeps on the tester's row beside its return step.
-When the check states decide, the tester's attestation passes every input on a pass, and on a fail fails the named inputs, or every input where it named none.
+When the check states or that verdict decide, the tester's attestation passes every input on a pass, and on a fail fails the named inputs, or every input where it named none.
 
 **Every daemon of one database moves to this release, and back from it, together.**
 Migration `20261207134405_phase_verdict_gone` rewrites every project's queued phase-finished step notices from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets DisallowUnknownFields and has no `step_verdict` field), and its ways back drop `phases.states_serial`, `phases.return_to` and `phases.failed_tasks`, which this release reads for every project.
 So this is not a rolling upgrade: stop every daemon of the database before the migration, and start the earlier release only after the full set of ways back has run.
 
-**Deploy a Dispatch that publishes check states first, then the daemon.**
-If no `check.state_changed` event reaches the daemon, each tester's completion waits in `testing` and tells the architect once that it waits for Dispatch's states at the tested head, regardless of `TestingLeavesCI`.
+**Dispatch and the daemon deploy in either order.**
+Against a Dispatch that publishes no check states, the `test` records carry no serial and each tester's verdict moves its issue.
 The migration sets every issue's catch-up cursor back to 0 so the first boot reads the event log from the start: before the durable consumers start for each recorded issue that is not done and does not linger, and once they run for every other issue Dispatch's listing names.
 A test record whose states all came before the upgrade can then pass the serial wait without a new event.
 A Dispatch that adds a CI case may deploy first: the daemon keeps the case, reads `yes` or fail as usual, and treats a job whose end it does not know as not ended.

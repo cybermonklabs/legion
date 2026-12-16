@@ -150,7 +150,7 @@ func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
 // reason (task): the report of the step before it that handoff is the row of (Handoff:, Handoff
 // commit:, and a deployment step's report where the start's standing, which names the earlier
 // reports of the step to, does not already name it: deploymentReportInStanding), each sentence
-// after a space. A tester gives no verdict, so the report names none of it. It reads issue's key
+// after a space. It names no tester's verdict. It reads issue's key
 // and no standing, so the start of a step that
 // waits for the join of its task's needs or for its agent keeps it as written (Engine.start), and
 // the start after the wait tells it in its place; the standing of that start names the task's pull

@@ -2152,7 +2152,9 @@ type HandoffComplete struct {
 	// at all, so a fact reaching the workflow always names a run.
 	Generation uint64
 	Summary    string
-	// Verdict is a deployment role's pass or fail at phase.Step; the testing move reads none.
+	// Verdict is a deployment role's pass or fail at phase.Step, and the pass or fail of a tester
+	// whose test record carries no check states serial (StatesSerial), which the testing move
+	// follows.
 	Verdict string
 	// Commit is the commit the completion reports: for the planner, the implementer's implementing
 	// round, the tester and the reviewer the head their handoff record names, empty where a
@@ -2197,12 +2199,13 @@ type HandoffComplete struct {
 	// a plugin before that contract sends no rating, and its retro ends with none.
 	MustRate bool
 	// ReturnTo is the earlier step of the running task that the completion names: 1 is the first
-	// step. The route takes it on a tester's completion, whatever verdict a tester below the
-	// no-verdict contract sent beside it, and on a role of the deployment's fail, and holds it to 1
-	// or above; the workflow refuses a step the task cannot return to (RETURN_REFUSED). A
-	// deployment role's fail goes back to it at once; the tester's is kept on its row with the
-	// completion (record.PhaseRow.ReturnTo) and used if the check states fail the step. With 0 the
-	// workflow reads the return step from the steps' types.
+	// step. The route takes it on a tester's completion, with its fail where its test record
+	// carries no serial and otherwise whatever verdict a tester below the no-verdict contract sent
+	// beside it, and on a role of the deployment's fail, and holds it to 1 or above; the workflow
+	// refuses a step the task cannot return to (RETURN_REFUSED). A deployment role's fail goes back
+	// to it at once, as a no-serial tester's fail does at a step of its own; any other tester's is
+	// kept on its row with the completion (record.PhaseRow.ReturnTo) and used if the check states
+	// fail the step. With 0 the workflow reads the return step from the steps' types.
 	ReturnTo int
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
 	// ServingEntry, or the held task's on the route's fallback): the one value the route's entry
