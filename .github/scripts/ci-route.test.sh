@@ -1117,21 +1117,51 @@ class Verdict(unittest.TestCase):
         failed; cancelled=True, the run was cancelled."""
         return runs(document["jobs"]["ci-ok"], Evaluator(case.context(document), **status), f"ci-ok {case.name}")
 
+    @staticmethod
+    def judge_starts(document, case, **status):
+        """Whether ci-ok's step "Judge every job of this run" runs after earlier steps in that status."""
+        step = next(step for step in document["jobs"]["ci-ok"]["steps"]
+                    if step.get("name") == "Judge every job of this run")
+        return runs(step, Evaluator(case.context(document), **status), f"ci-ok judge {case.name}")
+
+    JOB_IF = "${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch'"
+    JUDGE_IF = "- name: Judge every job of this run\n        if: ${{ github.event_name == 'merge_group' && always() || !cancelled() }}\n"
+
     def test_a_cancelled_run_starts_no_verdict_and_a_failed_one_does(self):
         # A cancelled run starts no ci-ok on a runner, which held the next run of its group until it
         # ended; a run whose job failed or was skipped still starts it, so a failed router or test
-        # fails the verdict.
+        # fails the verdict. A merge group is the exception: main's queue builds one entry at a time
+        # and waits up to 180 minutes for ci-ok, so a merge group cancelled by hand still starts
+        # ci-ok and its judge step, which fail it within minutes.
         document = load(CI_TEXT)
         admitted = [case for case in CASES if started(document, case, case.refusal is not None)[0]["ci-ok"] != "skipped"]
         self.assertTrue(any(case.event == "pull_request" for case in admitted))
+        self.assertTrue(any(case.event == "merge_group" for case in admitted))
         for case in admitted:
             with self.subTest(case=case.name):
                 self.assertTrue(self.verdict_starts(document, case, failure=True))
-                self.assertFalse(self.verdict_starts(document, case, cancelled=True))
-        # The control: ci-ok under always(), as #9174 left it, starts on a cancelled run.
-        broken = mutate(("${{ !cancelled() && (github.event_name != 'workflow_dispatch'",
-                         "${{ always() && (github.event_name != 'workflow_dispatch'"))
-        self.assertTrue(all(self.verdict_starts(broken, case, cancelled=True) for case in admitted))
+                self.assertTrue(self.judge_starts(document, case, failure=True))
+                merge_group = case.event == "merge_group"
+                self.assertEqual(self.verdict_starts(document, case, cancelled=True), merge_group)
+                self.assertEqual(self.judge_starts(document, case, cancelled=True), merge_group)
+        merge_groups = [case for case in admitted if case.event == "merge_group"]
+        others = [case for case in admitted if case.event != "merge_group"]
+        # The controls. The job under always(), as #9174 left it, starts on every cancelled run.
+        broken = mutate((self.JOB_IF, "${{ always() && (github.event_name != 'workflow_dispatch'"))
+        self.assertTrue(all(self.verdict_starts(broken, case, cancelled=True) for case in others))
+        # The job without its merge_group term starts on no cancelled merge group.
+        broken = mutate((self.JOB_IF, "${{ !cancelled() && (github.event_name != 'workflow_dispatch'"))
+        self.assertFalse(any(self.verdict_starts(broken, case, cancelled=True) for case in merge_groups))
+        # The judge step: without its merge_group term it skips on a cancelled merge group; under
+        # success() it skips after a failed job; under always() it runs on every cancelled run.
+        for replacement, status, cases, expect in (
+                ("${{ !cancelled() }}", {"cancelled": True}, merge_groups, False),
+                ("success()", {"failure": True}, admitted, False),
+                ("always()", {"cancelled": True}, others, True)):
+            with self.subTest(judge=replacement):
+                broken = mutate((self.JUDGE_IF, self.JUDGE_IF.replace(
+                    "${{ github.event_name == 'merge_group' && always() || !cancelled() }}", replacement)))
+                self.assertTrue(all(self.judge_starts(broken, case, **status) == expect for case in cases))
 
     LEG_STEPS = ("Keep the ordinary run's evidence", "Keep this leg's evidence", "Judge this leg")
 

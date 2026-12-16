@@ -975,16 +975,18 @@ jobs:
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
   # every route that starts every job, and on no dispatch that names a job or a release; after a
-  # failed job too, but never on a cancelled run (`!cancelled()`). A re-run attempt of a merge
-  # group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs attempt 1
-  # passed, so without the refusal attempt 2 could pass a group the queue already dropped.
+  # failed job too. It does not run on a cancelled run (`!cancelled()`), except a merge group's
+  # (`always()`): main's queue builds one entry at a time and waits up to 180 minutes for this
+  # check, so a merge group cancelled by hand must still post ci-ok's failure. A re-run attempt of
+  # a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs
+  # attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
     needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs, private-names]
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
+    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -1009,7 +1011,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
       - name: Judge every job of this run
-        if: ${{ !cancelled() }}
+        if: ${{ github.event_name == 'merge_group' && always() || !cancelled() }}
         env:
           NEEDS: ${{ toJSON(needs) }}
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
