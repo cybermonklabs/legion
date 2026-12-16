@@ -1947,9 +1947,9 @@ type ownerActTaskSeed struct {
 	hold  record.HoldReason
 }
 
-// seedOwnerActPlan writes the plan of key at generation 1 through the store directly, its tasks
-// standing where the seeds say: each seed with a place running at that step, and held for its hold
-// where its state is held; every other task waiting.
+// seedOwnerActPlan writes the plan of key at generation 1, its tasks standing where the seeds say
+// by the daemon's own writes (recordtest.PutPlan): each seed with a place running at that step, and
+// held for its hold where its state is held; every other task waiting.
 func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTaskSeed) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -1958,36 +1958,19 @@ func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTas
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, seed := range seeds {
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: seed.id, PlanVersion: 1,
-			BlockText: "Task " + seed.id + ".", Needs: seed.needs, State: record.TaskWaiting})
+		task := record.PlanTask{Issue: key, Generation: 1, Task: seed.id, PlanVersion: 1,
+			BlockText: "Task " + seed.id + ".", Needs: seed.needs, State: seed.state, HoldReason: seed.hold}
+		if seed.place != 0 {
+			task.Place = record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}
+		}
+		tasks = append(tasks, task)
 		for i, step := range seed.steps {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: seed.id, Position: i + 1,
 				Role: step.role, AgentKey: step.key, Type: step.typ, Agent: step.agent})
 		}
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		for _, seed := range seeds {
-			if seed.place == 0 {
-				continue
-			}
-			task, _ := stored.TaskOf(seed.id)
-			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
-				return err
-			}
-			if seed.state == record.TaskHeld {
-				if err := records.HoldTask(ctx, tx, task.ID, seed.hold); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}

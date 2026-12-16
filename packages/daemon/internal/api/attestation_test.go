@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -61,10 +61,12 @@ func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust fun
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "tester", Type: plan.TypeTesting, Agent: "tester"})
 		}
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: position, Role: string(role), Type: stepType, Agent: claim.Agent(role), Together: joined})
-		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
+		// The run's row, which takes task attestations, comes before the plan: c starts only once
+		// its needs are done, or passed in a run that takes task attestations (record.Store.StartTask).
+		if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), true); err != nil {
 			return err
 		}
-		if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), true); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
 		for _, id := range []string{"a", "b"} {

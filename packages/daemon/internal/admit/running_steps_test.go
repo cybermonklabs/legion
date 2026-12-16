@@ -423,9 +423,6 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := t.Context(), record.NewStore()
-		if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "b")); err != nil {
-			t.Fatal(err)
-		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,
 			StepTask: "b", StepPlace: 2}); err != nil {
 			t.Fatal(err)

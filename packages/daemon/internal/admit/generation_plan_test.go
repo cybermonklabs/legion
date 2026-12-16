@@ -91,8 +91,9 @@ func ownersPlanRows(t *testing.T, key, root string, generation uint64, task reco
 // seedOwnersPlan replaces the plan of key's run at generation, the default plan its seed wrote
 // where it wrote one, with ownersPlanRows, and answers the plan as the store reads it back. A
 // running or stopped task of an issue the record holds at generation, not done, is placed by the
-// issue's own phase (seedIssueAt), not by task.Place, and a stopped one then takes task's
-// StoppedReason (record.Store.StopTask).
+// issue's own phase (seedIssueAt), not by task.Place, a stopped one then takes task's
+// StoppedReason (record.Store.StopTask), and each then takes task's Counts
+// (record.Store.PutReturnCounts), which a task that waits for that start does not hold.
 func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, task record.PlanTask) *record.StoredPlan {
 	t.Helper()
 	version, tasks, steps := ownersPlanRows(t, key, root, generation, task)
@@ -108,7 +109,7 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 			t.Fatalf("replace the seeded default plan of %s: %v", key, err)
 		}
 		if place {
-			tasks[0].State, tasks[0].Place, tasks[0].StoppedReason = record.TaskWaiting, record.TaskPlace{}, ""
+			tasks[0].State, tasks[0].Place, tasks[0].StoppedReason, tasks[0].Counts = record.TaskWaiting, record.TaskPlace{}, "", record.ReturnCounts{}
 		}
 		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			t.Fatalf("seed the plan of %s at generation %d: %v", key, generation, err)
@@ -120,6 +121,11 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 			if task.State == record.TaskStopped && task.StoppedReason != "" {
 				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), task.StoppedReason); err != nil {
 					t.Fatalf("seed the owner's stopped reason for %s: %v", key, err)
+				}
+			}
+			if c := task.Counts; c.Pass != 0 || c.Rounds != 0 || c.ConflictRounds != 0 || len(c.BackwardMoves) != 0 || c.CapTold != 0 {
+				if err := records.PutReturnCounts(ctx, tx, key, generation, "a", c); err != nil {
+					t.Fatalf("seed the counts of task a of %s at generation %d: %v", key, generation, err)
 				}
 			}
 		}

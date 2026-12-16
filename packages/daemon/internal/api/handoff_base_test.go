@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -79,55 +80,51 @@ func (g *baseGitHub) opens(branch string, pull openPull) {
 
 // seedTasksOfBases gives key, at generation 1, an owner's plan of five tasks, each of one
 // implementer's step: a and b need nothing, c needs b, d needs a and c, and z, the task that
-// merges, needs d. Their starts gave a the issue's own branch, b legion/<KEY>.b, c legion/<KEY>.c
-// and d legion/<KEY>.d (record.Store.AssignTaskBranch), and a, b, c and d stand at their
-// implementer's step while z waits. The completing task's stored run names the implementer's
-// own claim; each other run names its step's agent. So the base of c's pull request is b's branch,
-// d's is its join branch legion/<KEY>.d.join, and a's and b's are the default branch
-// (record.StoredPlan.BaseOf).
+// merges, needs d. Each task before completing in that order is done at its implementer's step,
+// completing runs there, and every task after it waits, since a task starts only once its needs are
+// done (record.Store.StartTask). The tasks started in that order, so a took the issue's own branch
+// and each later one legion/<KEY>.<id>. The completing task's open run names the implementer's own
+// claim; each done task's ended run names its step's agent. So the base of c's pull request is b's
+// branch, legion/<KEY>.b, d's is its join branch legion/<KEY>.d.join, and a's and b's are the
+// default branch (record.StoredPlan.BaseOf).
 func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC)}
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
+	state, place := record.TaskDone, first
 	for i, task := range []struct {
 		id    string
 		needs []string
 	}{{"a", nil}, {"b", nil}, {"c", []string{"b"}}, {"d", []string{"a", "c"}}, {"z", []string{"d"}}} {
 		agent := claim.Agent(fmt.Sprintf("implementer-%d", i+2))
 		if task.id == completing {
-			agent = "implementer"
+			agent, state = "implementer", record.TaskRunning
 		}
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", Needs: task.needs, State: record.TaskWaiting})
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", Needs: task.needs,
+			State: state, Place: place})
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: agent})
+		if task.id == completing {
+			state, place = record.TaskWaiting, record.TaskPlace{}
+		}
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		for _, task := range []string{"a", "b", "c", "d"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task)); err != nil {
-				return err
-			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
-	for _, step := range steps {
-		if step.Task == "z" {
+	for i, step := range steps {
+		if tasks[i].State == record.TaskWaiting {
 			continue
 		}
 		token, err := claim.AgentToken(testProject, key, step.Agent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ranStep(t, h, key, step.Task, step.Position, token, true)
+		ranStep(t, h, key, step.Task, step.Position, token, step.Task == completing)
 	}
 }
 

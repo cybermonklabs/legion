@@ -37,9 +37,10 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 		}
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+		second := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
-			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning, Place: second},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskRunning, Place: second},
 			{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Task c.", Needs: []string{"a", "b"}, State: record.TaskWaiting},
 		}
 		steps := []record.PlanStep{
@@ -49,18 +50,10 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 			{Issue: key, Generation: 1, Task: "b", Position: 2, Role: "critic", Type: "review", Agent: "critic"},
 			{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-3"},
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
-		var branch string
 		for _, task := range []string{"a", "b"} {
-			var err error
-			if branch, err = records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task)); err != nil {
-				return err
-			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-				return err
-			}
 			role := claim.Role("checker")
 			if task == "b" {
 				role = "critic"
@@ -69,7 +62,7 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 			if err != nil {
 				return err
 			}
-			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), second,
 				record.RunStart{Claim: token, StartedAt: v.GivenAt, Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: task, Step: 2, Kind: record.PlaceStep, Role: string(role), Agent: string(token), Generation: 1, StartedAt: &v.GivenAt}
 				}}); err != nil {
@@ -77,7 +70,7 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 			}
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 45,
-			Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
+			Branch: tasks[1].Branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
 			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}); err != nil {
 			return err
 		}

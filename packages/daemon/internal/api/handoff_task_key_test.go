@@ -10,45 +10,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // taskStanding is where one task of a seeded plan stands: its state, its place (a step's place
-// from 1, 0 for none) and its pass.
+// from 1, 0 for none, or its merge where merge is set) and its pass.
 type taskStanding struct {
 	task  string
 	state record.TaskState
 	place int
+	merge bool
 	pass  int
 }
 
 // seedTaskPlan gives key, at generation 1, an owner's plan of one task, which runs the steps
 // implementer and tester, each named for its agent as a plan's write names it (record.NameAgents),
-// and stands it as s says, its pass on the task.
+// and stands it as s says, its pass on the task, by the daemon's own writes (recordtest.PutPlan).
 func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
-	tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: s.task, PlanVersion: 1, BlockText: "Task " + s.task + ".", State: record.TaskWaiting}}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: s.task, PlanVersion: 1, BlockText: "Task " + s.task + ".", State: s.state,
+		Counts: record.ReturnCounts{Pass: s.pass}}
+	switch {
+	case s.merge:
+		task.Place = record.TaskPlace{Kind: record.PlaceMerge}
+	case s.place > 0:
+		task.Place = record.TaskPlace{Kind: record.PlaceStep, Position: s.place}
+	}
+	if s.state == record.TaskStopped {
+		task.StoppedReason = "task " + s.task + " of " + key + " was stopped by its owner"
+	}
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 		{Issue: key, Generation: 1, Task: s.task, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: 1, Task: s.task, Position: 2, Role: "tester", Type: "testing"}})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		if s.place > 0 {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, s.task), record.TaskPlace{Kind: record.PlaceStep, Position: s.place}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		if s.state == record.TaskStopped {
-			if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, s.task), "task "+s.task+" of "+key+" was stopped by its owner"); err != nil {
-				return err
-			}
-		}
-		return records.PutReturnCounts(ctx, tx, key, 1, s.task, record.ReturnCounts{Pass: s.pass})
+		return recordtest.PutPlan(ctx, tx, records, v, []record.PlanTask{task}, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}

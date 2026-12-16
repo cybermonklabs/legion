@@ -77,12 +77,7 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 	seedTreeAndMember(t, pool, twoStepsRoot, twoStepsKey, phase.Reviewing, 1, false)
 	takeSlot(t, pool, twoStepsKey)
 	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, twoStepsKey, 1, task)); err != nil {
-				t.Fatalf("give task %s of %s its branch: %v", task, twoStepsKey, err)
-			}
-		}
+		records := record.NewStore()
 		// The open run of each reviewer step, under the claim its start ran it on, with the entry
 		// that start raised at the moment it started.
 		for _, run := range []struct {

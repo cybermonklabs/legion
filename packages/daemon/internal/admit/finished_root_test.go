@@ -424,9 +424,6 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 				}{{"a", ownerA, tc.aReviewed}, {"b", ownerB, tc.bReviewed}} {
 					task := storedTaskID(t, tx, records, child, 1, seed.task)
 					place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-					if _, err := records.AssignTaskBranch(ctx, tx, task); err != nil {
-						t.Fatal(err)
-					}
 					kept := record.StepRecord{Task: seed.task, Step: place.Position, Kind: place.Kind, Role: string(role),
 						Type: "review", Agent: string(seed.owner), Generation: 1}
 					at := fixedNow.Add(-time.Hour)

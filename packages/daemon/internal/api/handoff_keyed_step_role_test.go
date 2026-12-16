@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -55,8 +56,10 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
-		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 	}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
@@ -65,21 +68,8 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 		{Issue: key, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", AgentKey: "k", Agent: "tester"},
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		for _, at := range []struct {
-			task  string
-			place int
-		}{{"a", 1}, {"b", 2}} {
-			task, _ := stored.TaskOf(at.task)
-			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
-				return err
-			}
 		}
 		for _, step := range []struct {
 			task  string
@@ -87,8 +77,7 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 			entry int64
 			text  string
 		}{{"a", claim.RoleTester, 4, "Test task a."}, {"b", claim.RoleReviewer, 2, "Review task b."}} {
-			task, _ := stored.TaskOf(step.task)
-			run, err := records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{
+			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, step.task), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{
 				Claim: keyed.token, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: step.entry, Task: step.text},
 				Record: func(ref record.StepRef) record.StepRecord {
 					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: step.task, Step: 2,
