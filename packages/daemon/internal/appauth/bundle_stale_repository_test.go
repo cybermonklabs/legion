@@ -107,3 +107,25 @@ func TestTheIssuesOwnerFallsBackToTheIssuesRepositoryAlone(t *testing.T) {
 		t.Errorf("the bundle said %q, want fallbackowner/gadgets named as left out", said.String())
 	}
 }
+
+// What the retry reads of a refusal is the refusal itself, never the words it is said in: a
+// deployment's checks read those words in the daemon's log, and a change to them changes no
+// bundle. The case is the first one above, with every reason's words replaced.
+func TestTheRetryReadsTheRefusalAndNotItsWords(t *testing.T) {
+	for cause, reason := range leaveOutReasons {
+		t.Cleanup(func() { leaveOutReasons[cause] = reason })
+		leaveOutReasons[cause] = "a reason in other words"
+	}
+	tokens := &installationTokens{holds: map[string][]string{"wordsowner": {"gadgets", "widgets"}}}
+	credential := GitHubCredential(sourceOf(tokens, installedOnOwners("wordsowner")),
+		servesOneOf("wordsowner/widgets", "wordsowner/gadgets", "wordsowner/gone"), ghrepo.Renames{}, nil, nil,
+		RoleApps{}, claimsOf("wordsowner/gone", "wordsowner/gadgets"), quietBundleLog())
+
+	bundle, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("wordsowner/widgets"))
+	if err != nil {
+		t.Fatalf("credential = %v, want the bundle served whatever words each reason is said in", err)
+	}
+	if got, want := bundleTokens(t, bundle)["wordsowner"], "implement-token-for-wordsowner:gadgets,widgets"; got != want {
+		t.Fatalf("the wordsowner directory holds %q, want %q", got, want)
+	}
+}

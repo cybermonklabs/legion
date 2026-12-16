@@ -757,20 +757,53 @@ const noDirectoryReason = "no directory name"
 // tried again a minute later, where a directory left out on a blip narrows a role's reach with
 // nothing for anyone to read it by.
 func leaveOutReason(err error) string {
+	cause, left := leaveOutCause(err)
+	if !left {
+		return ""
+	}
+	return leaveOutReasons[cause]
+}
+
+// leaveOutCause is which answer about the owner's installation err is, and false for every
+// failure that is no such answer, GitHub's trouble first (TransientError). Every branch reads
+// it, so the words a cause is said in decide nothing.
+func leaveOutCause(err error) (leaveOut, bool) {
 	var trouble *TransientError
 	switch {
 	case errors.As(err, &trouble):
-		return ""
+		return 0, false
 	case errors.Is(err, ErrNotInstalled):
-		return "not installed"
+		return leaveOutNotInstalled, true
 	case errors.Is(err, errInstallationSuspended):
-		return "suspended"
+		return leaveOutSuspended, true
 	case errors.Is(err, errGrantedNone):
-		return "granted none"
+		return leaveOutGrantedNone, true
 	case errors.Is(err, ErrNarrowingRefused):
-		return "narrowing refused"
+		return leaveOutNarrowingRefused, true
 	}
-	return ""
+	return 0, false
+}
+
+// leaveOut is one answer about an owner's installation that leaves that owner's directory out of
+// a bundle (leaveOutCause).
+type leaveOut int
+
+const (
+	leaveOutNotInstalled leaveOut = iota + 1
+	leaveOutSuspended
+	leaveOutGrantedNone
+	leaveOutNarrowingRefused
+)
+
+// leaveOutReasons is how each cause is said on log (sayLeftOut, sayRepositoriesLeftOut). A
+// deployment's checks read these words in the daemon's log, so they are a variable: a test
+// changes one and shows that no bundle changes with it
+// (TestTheRetryReadsTheRefusalAndNotItsWords).
+var leaveOutReasons = map[leaveOut]string{
+	leaveOutNotInstalled:     "not installed",
+	leaveOutSuspended:        "suspended",
+	leaveOutGrantedNone:      "granted none",
+	leaveOutNarrowingRefused: "narrowing refused",
 }
 
 // mintBundle is the bundle layout describes: one mint per scope, shared by every directory that
@@ -788,10 +821,14 @@ func leaveOutReason(err error) string {
 // (LeftOut). Every other failure fails the bundle, naming the role, the App and the owner
 // the lease would have been minted on, and never the token: GitHub's trouble and a rate limit are
 // no answer about the owner. So does any failure of the default directory's own lease, a
-// definitive one included: a role that cannot act on its own issue's repository has nothing to
-// do, and a bundle whose GH_CONFIG_DIR holds no token is no bundle to launch on. So does a mint
-// the caller's own context ended, which says nothing of the owner's installation and must record
-// nothing of it.
+// definitive one included, once the retries below have run: a bundle whose GH_CONFIG_DIR holds
+// no token is no bundle to launch on. Those retries are why the default's lease may name less
+// than the claim: GitHub refusing one repository of it leaves that repository out (heldEntry),
+// and refusing the rest leaves the issue's own repository alone, each said on log. A lease
+// naming the issue's repository alone is the reach every lease had before this narrowing, so the
+// role can still work its own issue; where GitHub refuses even that, the bundle fails. So does a
+// mint the caller's own context ended, which says nothing of the owner's installation and must
+// record nothing of it.
 //
 // An owner whose name is no directory's is left out before any mint (bundleDirs, layout.refused):
 // no lease is asked for it, and it is said beside the others.
@@ -905,10 +942,10 @@ func heldEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLeas
 	kept := make([]string, 0, len(hold.repositories))
 	for _, repository := range hold.repositories {
 		_, err := dirLease{read: hold.read, owner: hold.owner, repositories: []string{repository}}.mint(ctx, tokens, appRole)
-		switch reason := leaveOutReason(err); {
+		switch cause, left := leaveOutCause(err); {
 		case err == nil:
 			kept = append(kept, repository)
-		case reason == "narrowing refused" || reason == "not installed":
+		case left && (cause == leaveOutNarrowingRefused || cause == leaveOutNotInstalled):
 		default:
 			return ghconfig.Rendered{}, err
 		}
