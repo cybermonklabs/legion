@@ -122,16 +122,8 @@ function commentCorpus(): string[] {
     "dispatch x \\ # c",
     lines("dispatch x # c", "echo SECOND"),
     lines("dispatch x # <<'EOF'", "echo SECOND", "EOF"),
-    lines(
-      "dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'",
-      "a",
-      "EOF"
-    ),
-    lines(
-      "dispatch ask --issue X-1 --question-file - <<'EOF' # 'see' 'r'",
-      "a",
-      "EOF"
-    ),
+    lines("dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'", "a", "EOF"),
+    lines("dispatch ask --issue X-1 --question-file - <<'EOF' # 'see' 'r'", "a", "EOF"),
     lines("dispatch x <<-'EOF' # c", "\ta", "\tEOF"),
     lines("dispatch x <<'EOF' # c", "a", "EOF", "echo SECOND"),
     lines("dispatch x <<'EOF'# c", "a", "EOF"),
@@ -204,11 +196,7 @@ describe("a dispatch command's head", () => {
     );
     expect(
       dispatchCommandHead(
-        lines(
-          "dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'",
-          "a question",
-          "EOF"
-        )
+        lines("dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'", "a question", "EOF")
       )
     ).toBe("dispatch ask --issue X-1 --question-file -");
     expect(dispatchCommandHead("dispatch x 'a # b' # c")).toBe("dispatch x 'a # b'");
@@ -259,11 +247,7 @@ describe("a dispatch command's head", () => {
       );
       expect(accepted).toContain(lines("dispatch x <<-'EOF'", "\tEOF\t", "\t\tEOF"));
       expect(accepted).toContain(
-        lines(
-          "dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'",
-          "a",
-          "EOF"
-        )
+        lines("dispatch ask --issue X-1 --question-file - <<'EOF' # see 'r'", "a", "EOF")
       );
       expect(accepted).toContain("dispatch comment --issue X-1 --body hi # see 'r'");
       expect(accepted).toContain("dispatch comment --issue X-1 --body hi # 'see' 'r'");
