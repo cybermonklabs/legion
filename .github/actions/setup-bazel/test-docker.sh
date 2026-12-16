@@ -17,10 +17,12 @@
 #   MASQUERADE rule for its bridge and a container reaches neither the internet nor the runner.
 #   Docker's userland proxy still publishes a container's ports on the runner's loopback, which is
 #   what Testcontainers reads.
-# - No route out of the test: the test joins the cgroup below (bazel/tools/with-tools.sh), whose
-#   egress the one iptables rule rejects, loopback apart. A process it starts inherits the cgroup,
-#   and the kernel matches the whole subtree (xt_cgroup's cgroup_is_descendant), so the rule holds
-#   for every one of them.
+# - No route out of the test: the test joins the cgroup below (bazel/tools/with-tools.sh). The
+#   rule rejects every packet that cgroup's subtree sends but to loopback and to this daemon's own
+#   networks, which hold its containers alone; a process the test starts inherits the cgroup, and
+#   the kernel matches the whole subtree (xt_cgroup's cgroup_is_descendant). Those networks stay
+#   open for the daemon too: with --iptables=false every published port is docker-proxy, the
+#   daemon's child, connecting to the container over the bridge. IPv6 gets the same rule.
 #
 # The cgroup is under the job's own cgroup, since cgroup v2 lets an unprivileged process migrate
 # into a cgroup only when it can write the cgroup.procs of the destination and of the common
@@ -36,9 +38,11 @@ root="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/l
 socket="$root/docker.sock"
 bridge=legiontest0
 # The bridge's own /16 and the pool Docker takes a user-defined network from, both outside the
-# job's own daemon's default pools (172.17-172.31).
+# job's own daemon's default pools (172.17-172.31); together they are local_networks, the one
+# destination beside loopback the rule leaves open.
 bridge_address=10.210.0.1/16
 network_pool=10.211.0.0/16
+local_networks=10.210.0.0/15
 cgroup_name=legion-test-net
 
 # The absolute path of this job's cgroup, and the paths of this script's two children of it: the
@@ -58,7 +62,8 @@ start() {
   # test cgroup, so it may migrate in. The daemon's is root's; nothing unprivileged writes it.
   sudo -n mkdir -p "$dir/tests" "$dir/dockerd"
   sudo -n chown "$(id -u)" "$(dirname "$dir")/cgroup.procs" "$dir/tests" "$dir/tests/cgroup.procs"
-  sudo -n iptables -I OUTPUT -m cgroup --path "$(cgroup_path)" '!' -o lo -j REJECT
+  sudo -n iptables -I OUTPUT -m cgroup --path "$(cgroup_path)" '!' -o lo '!' -d "$local_networks" -j REJECT
+  sudo -n ip6tables -I OUTPUT -m cgroup --path "$(cgroup_path)" '!' -o lo -j REJECT
 
   mkdir -p "$root"
   # Its own empty configuration, so the settings of the machine's own daemon (/etc/docker/daemon.json,
@@ -108,7 +113,8 @@ start() {
 stop() {
   local dir
   dir=$(cgroup_dir)
-  sudo -n iptables -D OUTPUT -m cgroup --path "$(cgroup_path)" '!' -o lo -j REJECT 2> /dev/null || true
+  sudo -n iptables -D OUTPUT -m cgroup --path "$(cgroup_path)" '!' -o lo '!' -d "$local_networks" -j REJECT 2> /dev/null || true
+  sudo -n ip6tables -D OUTPUT -m cgroup --path "$(cgroup_path)" '!' -o lo -j REJECT 2> /dev/null || true
   if [ -f "$root/dockerd.pid" ]; then
     local pid
     pid=$(cat "$root/dockerd.pid")
