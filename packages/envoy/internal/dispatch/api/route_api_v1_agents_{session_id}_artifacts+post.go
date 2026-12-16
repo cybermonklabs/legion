@@ -37,6 +37,6 @@ var _ = declareRoute(routeDecl{
 		// The upload reads JSON or multipart as the issue and project forms do, but a
 		// conversation holds files and images alone, and a JSON upload is always a markdown
 		// document: 400 ARTIFACT_INPUT (agent_artifacts.go). No issue, so no advice.
-		Request: jsonArtifactUpload{}, Multipart: true,
+		Request: jsonAgentArtifactUpload{}, Multipart: true,
 	},
 })

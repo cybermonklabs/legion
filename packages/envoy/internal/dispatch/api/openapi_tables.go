@@ -6,6 +6,7 @@
 package api
 
 import (
+	"maps"
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -259,11 +260,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// An upload refuses `primary` whenever it carries one, JSON or multipart (artifacts.go):
 	// primary is fixed at issue creation. The field is described so a client reading the document
 	// knows what the bytes would have to be, never because one may send them.
-	{reflect.TypeOf(jsonArtifactUpload{}), "primary"}: rawField{Fragment: map[string]any{
-		"type": "boolean",
-		"description": "refused whenever present, JSON or multipart (400 ARTIFACT_INPUT): " +
-			"an artifact is made the issue's spec at issue creation and never by an upload",
-	}},
+	{reflect.TypeOf(jsonArtifactUpload{}), "primary"}:      uploadPrimaryField,
+	{reflect.TypeOf(jsonAgentArtifactUpload{}), "primary"}: uploadPrimaryField,
 	// createBroadcast refuses `idempotency_key` whenever the body carries one (broadcasts.go):
 	// the key is the Idempotency-Key header. The field is described so a client reading the
 	// document knows what the bytes would have to be, never because one may send them.
@@ -352,10 +350,19 @@ var (
 		},
 		"description": "the value the edit began from, or a list of the values the write may go over",
 	}
+
+	// uploadPrimaryField is the `primary` member of an upload's JSON body (rawFieldSchemas).
+	uploadPrimaryField = rawField{Fragment: map[string]any{
+		"type": "boolean",
+		"description": "refused whenever present, JSON or multipart (400 ARTIFACT_INPUT): " +
+			"an artifact is made the issue's spec at issue creation and never by an upload",
+	}}
 )
 
-// openAPIMultipartSchema is shared by the v1 and v2 upload routes. The file is the only
-// required part. Multipart uploads refuse primary and content, so neither is here.
+// openAPIMultipartSchema is the form of the v1 and v2 upload routes. The file is the only
+// required part. Multipart uploads refuse primary and content, so neither is here, and only a
+// route declared WritesContent takes delete_count (openAPIMultipartSchemaFor): an agent's
+// conversation holds no document a count could judge.
 var openAPIMultipartSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
@@ -380,11 +387,6 @@ var openAPIMultipartSchema = map[string]any{
 			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
 				"`precondition` field",
 		},
-		"delete_count": map[string]any{
-			"type": "integer", "minimum": 0,
-			"description": "the document's count of deletes the file was made at, as the JSON body's " +
-				"`delete_count` field",
-		},
 		contracts.DispatchUploadSourceField: map[string]any{
 			"type": "string",
 			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
@@ -392,4 +394,21 @@ var openAPIMultipartSchema = map[string]any{
 		},
 	},
 	"required": []any{"file"},
+}
+
+// openAPIMultipartSchemaFor is the upload form of a route: openAPIMultipartSchema, with
+// delete_count where the route stores the file's content into a document (WritesContent).
+func openAPIMultipartSchemaFor(writesContent bool) map[string]any {
+	if !writesContent {
+		return openAPIMultipartSchema
+	}
+	properties := maps.Clone(openAPIMultipartSchema["properties"].(map[string]any))
+	properties["delete_count"] = map[string]any{
+		"type": "integer", "minimum": 0,
+		"description": "the document's count of deletes the file was made at, as the JSON body's " +
+			"`delete_count` field",
+	}
+	schema := maps.Clone(openAPIMultipartSchema)
+	schema["properties"] = properties
+	return schema
 }

@@ -22,9 +22,10 @@ import (
 // (buildTestServer): the service itself, counting each call of an entry point a write of caller
 // content reaches, by the route the request came in on (routeName) and the document it writes:
 // ReplaceText (an upload over a document reaches it through docs.WriteDocumentText), ApplyOps,
-// RebuildDocument and SetAskBlockText. SeedText is not counted: it makes a new document, which no
-// delete has counted. A call with no route - a detached run, a test's direct call - is not
-// counted either.
+// RebuildDocument and SetAskBlockText. SeedText, which makes a new document no delete has
+// counted, is no content write; it is counted too, under its own name, so a run that only made
+// documents still shows the recorder saw its calls. A call with no route - a detached run, a test's
+// direct call - is seen but counted under no route.
 type contentWriteRecorder struct {
 	*docs.Service
 }
@@ -33,20 +34,31 @@ type contentWriteRecorder struct {
 // document and the entry point.
 type contentWrite struct{ route, document, entry string }
 
-// recordedContentWrites is every counted call of the package's run.
+// seedEntry is the entry point SeedText is counted under: a document's making, no content write.
+const seedEntry = "SeedText"
+
+// recordedContentWrites is every counted call of the package's run, and how many calls the
+// recorder saw in all, with a route or without.
 var recordedContentWrites = struct {
 	sync.Mutex
 	calls map[contentWrite]int
+	seen  int
 }{calls: map[contentWrite]int{}}
 
 func noteContentWrite(ctx context.Context, document, entry string) {
+	recordedContentWrites.Lock()
+	defer recordedContentWrites.Unlock()
+	recordedContentWrites.seen++
 	route := routeName(ctx)
 	if route == "" {
 		return
 	}
-	recordedContentWrites.Lock()
-	defer recordedContentWrites.Unlock()
 	recordedContentWrites.calls[contentWrite{route: route, document: document, entry: entry}]++
+}
+
+func (recorder contentWriteRecorder) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error) {
+	noteContentWrite(ctx, artifactID, seedEntry)
+	return recorder.Service.SeedText(ctx, artifactID, markdown, actor)
 }
 
 func (recorder contentWriteRecorder) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
@@ -69,13 +81,13 @@ func (recorder contentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-// contentWritesUnder is how many counted calls the route made to document.
+// contentWritesUnder is how many content writes the route made to document.
 func contentWritesUnder(route, document string) int {
 	recordedContentWrites.Lock()
 	defer recordedContentWrites.Unlock()
 	total := 0
 	for call, count := range recordedContentWrites.calls {
-		if call.route == route && call.document == document {
+		if call.route == route && call.document == document && call.entry != seedEntry {
 			total += count
 		}
 	}
@@ -102,7 +114,7 @@ func undeclaredContentWrites() []string {
 	defer recordedContentWrites.Unlock()
 	entries := map[string]map[string]bool{}
 	for call := range recordedContentWrites.calls {
-		if declared[call.route] {
+		if declared[call.route] || call.entry == seedEntry {
 			continue
 		}
 		if entries[call.route] == nil {
@@ -115,6 +127,35 @@ func undeclaredContentWrites() []string {
 		undeclared = append(undeclared, fmt.Sprintf("%s reached %s", route, strings.Join(slices.Sorted(maps.Keys(entries[route])), ", ")))
 	}
 	return undeclared
+}
+
+// contentWriteCensus is what the package's run gave the recorder: how many requests reached
+// routes declared WritesContent, how many content writes the recorder counted under them and from
+// how many of those routes, how many routes the table declares, and how many calls the recorder
+// saw in all and named a route for, a document's making among them.
+type contentWriteCensus struct {
+	requested, recorded, writing, declared, seen, routed int
+}
+
+func takeContentWriteCensus() contentWriteCensus {
+	routes := declaredContentWriteRoutes()
+	census := contentWriteCensus{declared: len(routes)}
+	for route := range routes {
+		census.requested += requestsTo(route)
+	}
+	recordedContentWrites.Lock()
+	defer recordedContentWrites.Unlock()
+	census.seen = recordedContentWrites.seen
+	wrote := map[string]bool{}
+	for call, count := range recordedContentWrites.calls {
+		census.routed += count
+		if routes[call.route] && call.entry != seedEntry {
+			census.recorded += count
+			wrote[call.route] = true
+		}
+	}
+	census.writing = len(wrote)
+	return census
 }
 
 // routedDocuments is the document service served's routes write through, under the recorder a
@@ -189,8 +230,10 @@ func (document contentWriteDocument) requestProperties(t *testing.T, schema json
 // Every route the table declares WritesContent takes delete_count, the count of deletes its
 // caller made the content at, in each body it takes, as the committed documents a generated
 // client is written from describe it: the component schema of a JSON body and the form of a
-// multipart one. A content write added later without the field fails here, and one added without
-// the declaration fails TestOnlyDeclaredRoutesWriteContent.
+// multipart one. No other route's body names it, so a route that stores no caller's content in a
+// document, an agent's upload among them, offers no count it would never read. A content write
+// added later without the field fails here, and one added without the declaration fails
+// TestOnlyDeclaredRoutesWriteContent.
 func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	t.Parallel()
 	documents := map[apiVersion]contentWriteDocument{}
@@ -202,14 +245,20 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		documents[version] = document
 	}
 	served := &server{deps: Deps{TestHooksEnabled: true}}
-	declared := 0
+	declared, bodies := 0, 0
 	for _, route := range served.routes() {
+		name := route.Method + " " + route.Pattern
+		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
 		if !route.WritesContent {
+			for media, body := range operation.RequestBody.Content {
+				bodies++
+				if _, named := documents[route.Version].requestProperties(t, body.Schema)["delete_count"]; named {
+					t.Errorf("%s is not declared WritesContent and its %s body names delete_count", name, media)
+				}
+			}
 			continue
 		}
 		declared++
-		name := route.Method + " " + route.Pattern
-		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
 		if !held || len(operation.RequestBody.Content) == 0 {
 			t.Errorf("%s writes content and its committed operation takes no request body", name)
 			continue
@@ -232,10 +281,10 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 			}
 		}
 	}
-	if declared == 0 {
-		t.Fatal("UNKNOWN: the route table declares no route WritesContent, so no route's field was read")
+	if declared == 0 || bodies == 0 {
+		t.Fatalf("UNKNOWN: %d routes declared WritesContent and %d bodies of the others were read, so the field was not held to both", declared, bodies)
 	}
-	t.Logf("%d routes declared WritesContent, each read in the committed documents", declared)
+	t.Logf("%d routes declared WritesContent, each read in the committed documents, and %d request bodies of the other routes", declared, bodies)
 }
 
 // contentWriteProbe is one request TestOnlyDeclaredRoutesWriteContent sends: the route it names,

@@ -176,6 +176,26 @@ type jsonArtifactUpload struct {
 	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the content was made at; absent is 0. An upload over a document at another count is refused 409 and stores nothing."`
 }
 
+// jsonAgentArtifactUpload is the body of an agent's upload, POST /api/v{1,2}/agents/{session_id}/artifacts:
+// an upload's body less delete_count. A conversation holds files and no document
+// (agentOwnsFilesOnly), so nothing an agent's upload stores is judged by a count of deletes.
+type jsonAgentArtifactUpload struct {
+	Name         string                  `json:"name" required:"true"`
+	Content      *string                 `json:"content"`
+	Primary      json.RawMessage         `json:"primary"`
+	Summary      string                  `json:"summary"`
+	Actor        *model.Actor            `json:"actor"`
+	Precondition *model.EditPrecondition `json:"precondition"`
+}
+
+// upload is body as the body every owner's upload is stored from.
+func (body jsonAgentArtifactUpload) upload() jsonArtifactUpload {
+	return jsonArtifactUpload{
+		Name: body.Name, Content: body.Content, Primary: body.Primary, Summary: body.Summary,
+		Actor: body.Actor, Precondition: body.Precondition,
+	}
+}
+
 func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	issueKey := r.PathValue("key")
 	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
@@ -2205,6 +2225,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact, artifact.Name))
 		return
 	}
+	s.pauseContentWrite(r.Context(), artifact.ID)
 	// release ends the conditional edit gate once: right after the commit, which is all a later
 	// conditional edit of this document waits on, so the checks of this edit's new ask blocks
 	// never hold it; on every earlier return, here.
@@ -2218,7 +2239,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		release = sync.OnceFunc(acquired)
 		defer release()
 	}
-	s.pauseContentWrite(r.Context(), artifact.ID)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
