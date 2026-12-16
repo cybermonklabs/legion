@@ -259,6 +259,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 	if err := c.pool.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&exists); err != nil {
 		return false, fmt.Errorf("read whether %s exists: %w", issue, err)
 	}
+	var changed int
 	var changes []model.CheckStateChangedEventPayload
 	if !exists {
 		// An issue nobody has any more has no state to publish, and its marks settle nothing;
@@ -279,14 +280,14 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
-		if changes, err = c.publish(ctx, issue, marks, failures, computed); err != nil {
+		if changed, changes, err = c.publish(ctx, issue, marks, failures, computed); err != nil {
 			return false, err
 		}
 		if c.hooks.stored != nil {
 			c.hooks.stored(issue, changes)
 		}
 	}
-	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "changes", len(changes))
+	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "changes", changed)
 	if err := c.pool.QueryRow(ctx, `select exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())`, issue).Scan(&more); err != nil {
 		return false, fmt.Errorf("read the marks of %s left: %w", issue, err)
 	}
@@ -815,10 +816,11 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // check_states, and the set of checks of each head whose set moved, in check_state_sets, in one
 // transaction under the issue's owner lock; deletes the rows of heads it computed no state at (no
 // open pull request is or was at them) and of checks no longer in a head's set; and deletes the
-// marks the round read, by id. It answers each change it stored in the form check.state_changed
-// carries: a check's state, and the set form for a head whose set of checks moved with no check's
-// state to carry it. A head that names no repository is refused, and the whole transaction rolls
-// back with every mark kept.
+// marks the round read, by id. It answers how many changes it stored and, where a test's stored
+// hook is set (checkStatesHooks.stored), each of them in the form check.state_changed carries: a
+// check's state, and the set form for a head whose set of checks moved with no check's state to
+// carry it. With no hook it builds none of them: production reads the count alone. A head that
+// names no repository is refused, and the whole transaction rolls back with every mark kept.
 //
 // It appends no check.state_changed, in either form, and raises no serial: this release withholds
 // the event (check_states.go's header says why), so every row it writes names no event, event_seq
@@ -837,25 +839,42 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // unless one is already due by then. Neither of those marks notifies: each is due later, and the
 // loop's next pass reads when (nextDue). Only the settler writes check_states and
 // check_state_sets, under the issue's lease, so the rows it reads here are the newest stored.
-func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.CheckStateChangedEventPayload, error) {
+func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, []model.CheckStateChangedEventPayload, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
+		return 0, nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
 	}
 	defer tx.Rollback(ctx)
 	owner := issueOwner(issue)
 	if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	published, sets, err := publishedCheckStates(ctx, tx, issue)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	artifact := computed.artifact
+	observed := c.hooks.stored != nil
+	changed := 0
 	var changes []model.CheckStateChangedEventPayload
-	change := func(payload model.CheckStateChangedEventPayload) error {
-		if payload.Repo == "" {
-			return fmt.Errorf("store check states for %s at %s: the head names no repository", issue, payload.Head)
+	// change counts one change at head: state's, or the set form where state is nil. Only where
+	// the stored hook is set does it build the change's payload.
+	change := func(head *headStates, state *checkStateAt) error {
+		if head.repo == "" {
+			return fmt.Errorf("store check states for %s at %s: the head names no repository", issue, head.head)
+		}
+		changed++
+		if !observed {
+			return nil
+		}
+		payload := model.CheckStateChangedEventPayload{
+			Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
+			PullRequests: head.pullRequests, Checks: head.checks,
+		}
+		if state != nil {
+			check, version, answer := state.check, state.version, state.state
+			payload.Check, payload.CheckVersion, payload.State = &check, &version, &answer
+			payload.Reason, payload.Roles, payload.Results, payload.CICase = state.reason, state.roles, state.results, state.ciCase
 		}
 		changes = append(changes, payload)
 		return nil
@@ -869,17 +888,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			if row, held := published[key]; held && row.sameState(state) {
 				continue
 			}
-			check, version, answer := state.check, state.version, state.state
-			if err := change(model.CheckStateChangedEventPayload{
-				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
-				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-			}); err != nil {
-				return nil, err
+			if err := change(&head, &state); err != nil {
+				return 0, nil, err
 			}
 			stateMoved = true
 			if err := upsertCheckState(ctx, tx, issue, key, artifact, state); err != nil {
-				return nil, err
+				return 0, nil, err
 			}
 		}
 		set := checkSetKey{head.repo, head.head}
@@ -891,15 +905,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		// the new set; with none, the set form tells it, so a reader can tell a head with no check
 		// from a head no settle has reached yet.
 		if !stateMoved {
-			if err := change(model.CheckStateChangedEventPayload{
-				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks,
-			}); err != nil {
-				return nil, err
+			if err := change(&head, nil); err != nil {
+				return 0, nil, err
 			}
 		}
 		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 	}
 	for key := range published {
@@ -908,7 +919,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if _, err := tx.Exec(ctx, `delete from check_states where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = $4`,
 			issue, key.repo, key.head, key.check); err != nil {
-			return nil, fmt.Errorf("delete the published state of %s at %s of %s: %w", key.check, key.head, issue, err)
+			return 0, nil, fmt.Errorf("delete the published state of %s at %s of %s: %w", key.check, key.head, issue, err)
 		}
 	}
 	for set := range sets {
@@ -917,17 +928,17 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if _, err := tx.Exec(ctx, `delete from check_state_sets where issue_key = $1 and repo = $2 and head_sha = $3`,
 			issue, set.repo, set.head); err != nil {
-			return nil, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
+			return 0, nil, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
-		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
+		return 0, nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `
 			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), $3)`,
 			issue, c.retryAfter(failures).Seconds(), failures+1); err != nil {
-			return nil, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
+			return 0, nil, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
 		}
 	}
 	if !computed.expiresAt.IsZero() {
@@ -939,13 +950,13 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				select 1 from check_states_owed owed
 				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`,
 			issue, computed.expiresAt); err != nil {
-			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
+			return 0, nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit the settle of %s: %w", issue, err)
+		return 0, nil, fmt.Errorf("commit the settle of %s: %w", issue, err)
 	}
-	return changes, nil
+	return changed, changes, nil
 }
 
 // retryAfter is how long the mark a failed read of the CI record leaves waits: retry, doubled for

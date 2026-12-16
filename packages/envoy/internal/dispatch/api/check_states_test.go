@@ -120,15 +120,18 @@ func (g *gitHubTrap) logged() []string {
 }
 
 // settlerServerOptions is what a settler's server is built of beside its database: the
-// listener's CI record it reads, and whether it runs no CI reconcile pass.
+// listener's CI record it reads, whether it runs no CI reconcile pass, and the log its settles
+// tell what they stored (storedChanges).
 type settlerServerOptions struct {
 	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool
+	stored            *storedChanges
 }
 
 // newSettlerServer is a server on database, as a second process on the rig's database is, whose
 // GitHub client is a gitHubTrap of its own, App key and all, and whose deps the settler is built
-// of (newCheckStatesSettler, Background.RunCheckStates).
+// of (newCheckStatesSettler, Background.RunCheckStates). Its settles tell options.stored what they
+// stored.
 func newSettlerServer(t *testing.T, database *store.Store, options settlerServerOptions) (*server, *gitHubTrap) {
 	t.Helper()
 	trap, base := newGitHubTrap(t)
@@ -136,14 +139,8 @@ func newSettlerServer(t *testing.T, database *store.Store, options settlerServer
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
 		ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
 	})
-	served.checkStatesHooks = settlerTestHooks(t, database)
+	served.checkStatesHooks = options.stored.hooks()
 	return served, trap
-}
-
-// settlerTestHooks are the hooks of every settler a test builds on database: each tells the
-// database's log of stored changes what its settles stored (storedChangesOf).
-func settlerTestHooks(t *testing.T, database *store.Store) checkStatesHooks {
-	return checkStatesHooks{stored: storedChangesOf(t, database).record}
 }
 
 // checkStatesRig is a Dispatch on a database of its own, whose server, handler, records every
@@ -151,7 +148,8 @@ func settlerTestHooks(t *testing.T, database *store.Store) checkStatesHooks {
 // ciJobRepository, and its issue ACME-1, issue, whose Verification document, verification, a test
 // gives; the listener's CI record on a NATS server of the rig's own (ciRecordRig); and a settler
 // built of the deps of a second server on the same database (newSettlerServer), on a lease
-// connection of the rig's own lease pool.
+// connection of the rig's own lease pool. stored is the log of what every settler of the rig
+// stored.
 type checkStatesRig struct {
 	handler      http.Handler
 	database     *store.Store
@@ -162,6 +160,7 @@ type checkStatesRig struct {
 	verification string
 	callers      *store.LeaseCallers
 	settler      *checkStatesSettler
+	stored       *storedChanges
 }
 
 // checkStatesRigOptions are what a rig is built with beyond its Verification document: whether
@@ -189,7 +188,8 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 	// The settler's reader of the record reads each head under every case spelling of its
 	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).
 	ci.reader = ci.settlerReader()
-	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry})
+	stored := &storedChanges{}
+	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry, stored: stored})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
@@ -199,7 +199,7 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	r := &checkStatesRig{handler: handler, database: database, served: served, github: trap, ci: ci, callers: callers}
+	r := &checkStatesRig{handler: handler, database: database, served: served, github: trap, ci: ci, callers: callers, stored: stored}
 	r.issue = r.fileIssue(t, "A change in several pull requests")
 	if verification != "" {
 		r.verification = r.upload(t, r.issue, verification)
@@ -219,7 +219,7 @@ func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSet
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, settlerTestHooks(t, r.database))
+	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, r.stored.hooks())
 }
 
 // fileIssue files one more issue of project ACME, with no Verification document, and answers it.
@@ -298,25 +298,17 @@ func eventLines(events []checkStatesEvent) []string {
 	return lines
 }
 
-// storedChanges is the log of the changes every settler a test built on one database stored, in
-// the order its settles committed and told them, as that database's event log held their events
-// in a release that appended them.
+// storedChanges is the log of the changes every settler a rig built stored, in the order its
+// settles committed and told them, as the rig's event log held their events in a release that
+// appended them.
 type storedChanges struct {
 	mu      sync.Mutex
 	changes []checkStatesEvent
 }
 
-// storedChangeLogs holds each test database's log of stored changes, by its store.
-var storedChangeLogs sync.Map
-
-// storedChangesOf is database's log of stored changes, made on its first use in t and dropped once
-// t ends.
-func storedChangesOf(t *testing.T, database *store.Store) *storedChanges {
-	log, loaded := storedChangeLogs.LoadOrStore(database, &storedChanges{})
-	if !loaded {
-		t.Cleanup(func() { storedChangeLogs.Delete(database) })
-	}
-	return log.(*storedChanges)
+// hooks are the hooks of a settler whose settles tell the log what they stored.
+func (l *storedChanges) hooks() checkStatesHooks {
+	return checkStatesHooks{stored: l.record}
 }
 
 // record is a settler's stored hook: it adds the changes one settle of issue stored.
@@ -328,23 +320,19 @@ func (l *storedChanges) record(issue string, changes []model.CheckStateChangedEv
 	}
 }
 
-// storedChangeMark is how many changes database's log holds now, which checkStateEventsAfter reads
-// on from.
-func storedChangeMark(t *testing.T, database *store.Store) int64 {
-	log := storedChangesOf(t, database)
-	log.mu.Lock()
-	defer log.mu.Unlock()
-	return int64(len(log.changes))
+// mark is how many changes the log holds now, which after reads on from.
+func (l *storedChanges) mark() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return int64(len(l.changes))
 }
 
-// checkStateEventsAfter is every change database's log holds after the first mark of them
-// (storedChangeMark), in the order the settles told them.
-func checkStateEventsAfter(t *testing.T, database *store.Store, mark int64) []checkStatesEvent {
-	t.Helper()
-	log := storedChangesOf(t, database)
-	log.mu.Lock()
-	defer log.mu.Unlock()
-	return slices.Clone(log.changes[mark:])
+// after is every change the log holds after the first mark of them (mark), in the order the
+// settles told them.
+func (l *storedChanges) after(mark int64) []checkStatesEvent {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.changes[mark:])
 }
 
 // dueCheckStateMarks is how many marks of any issue are due.
@@ -425,14 +413,15 @@ func markIDs(marks []checkStateMark) []int64 {
 // not store.
 func settleOwed(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 	t.Helper()
-	return settleOwedBy(t, rig.database, rig.settler)
+	return settleOwedBy(t, rig.database, rig.stored, rig.settler)
 }
 
-// settleOwedBy is settleOwed with settler's passes, on database.
-func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettler) []checkStatesEvent {
+// settleOwedBy is settleOwed with settler's passes, on database, whose settles tell stored what
+// they stored.
+func settleOwedBy(t *testing.T, database *store.Store, stored *storedChanges, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	ctx := store.WithTransactionTracking(t.Context())
-	after := storedChangeMark(t, database)
+	after := stored.mark()
 	for pass := 0; dueCheckStateMarks(t, database) > 0; pass++ {
 		if pass == 20 {
 			t.Errorf("20 passes of the settler left %d marks due", dueCheckStateMarks(t, database))
@@ -440,19 +429,19 @@ func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettl
 		}
 		settler.pass(ctx)
 	}
-	return checkStateEventsAfter(t, database, after)
+	return stored.after(after)
 }
 
 // settleBy runs one settle of the rig's issue by settler, failing the test unless it ran and
 // left no due mark, and answers the changes it stored.
 func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
-	after := storedChangeMark(t, rig.database)
+	after := rig.stored.mark()
 	ran, failed, owed := settler.settle(store.WithTransactionTracking(t.Context()), rig.issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.issue, ran, failed, owed)
 	}
-	return checkStateEventsAfter(t, rig.database, after)
+	return rig.stored.after(after)
 }
 
 // stateWant is one event a test expects: the check ("" for the set form), the head, the state
@@ -735,17 +724,16 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	return stop
 }
 
-// awaitEvents polls for up to within until the changes database's log holds after the mark after
-// hold one that matches, and answers them; a read begun at or past within fails the test with what
-// it read.
-func awaitEvents(t *testing.T, database *store.Store, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
+// awaitEvents polls for up to within until the changes stored holds after the mark after hold one
+// that matches, and answers them; a read begun at or past within fails the test with what it read.
+func awaitEvents(t *testing.T, stored *storedChanges, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		late := !time.Now().Before(deadline)
-		events := checkStateEventsAfter(t, database, after)
+		events := stored.after(after)
 		if late {
 			t.Fatalf("no matching stored change arrived within %s: %v", within, eventLines(events))
 		}

@@ -154,7 +154,7 @@ func TestATestHandoffOfAnIssueWithNoStateStoresNoSerial(t *testing.T) {
 	handoff := wantCreated(t, "a test handoff of an issue with no state", postHandoff(t, rig.handler, rig.issue, "test", `{"tested":"nothing"}`))
 	id := handoffIDOf(t, handoff)
 	recorded := recordedSeq(t, rig.database, rig.issue, id)
-	if events := checkStateEventsAfter(t, rig.database, 0); len(events) != 0 {
+	if events := rig.stored.after(0); len(events) != 0 {
 		t.Fatalf("the settles stored the changes %v beside handoff.recorded at seq %d, want none", eventLines(events), recorded)
 	}
 	for _, answer := range []struct {

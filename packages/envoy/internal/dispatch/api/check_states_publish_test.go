@@ -55,13 +55,13 @@ func TestAHeadWithNoRepositoryStoresNothing(t *testing.T) {
 	ctx := t.Context()
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
-	if _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
+	if _, _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
 		t.Fatal("a head without a repository was stored, want the settle refused")
 	}
 	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
 		t.Fatal("the refused settle stored the set of the head before the one with no repository, want it rolled back")
 	}
-	changes, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}})
+	_, changes, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}})
 	if err != nil {
 		t.Fatalf("store the corrected settle: %v", err)
 	}
@@ -434,7 +434,7 @@ func TestNoChangeRaisesTheSerialAndATestHandoffCarriesNone(t *testing.T) {
 	settleOwed(t, rig)
 	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH2, "open", rig.issue)
 	settleOwed(t, rig)
-	if stored := checkStateEventsAfter(t, rig.database, 0); len(stored) < 8 {
+	if stored := rig.stored.after(0); len(stored) < 8 {
 		t.Fatalf("the settles stored %d changes, want at least 8: %v", len(stored), eventLines(stored))
 	}
 	if serial, err := checkStatesSerial(context.Background(), rig.database.Pool, rig.issue); err != nil || serial != 0 {
