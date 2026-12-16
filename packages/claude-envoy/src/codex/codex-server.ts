@@ -63,7 +63,7 @@ import { channelConnectionName, installedPluginVersion } from "../installed-buil
 import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
-import { admissionHeld, nativeAdmissionReady } from "./codex-admission"
+import { admissionHeld, nativeAdmissionReady, nativeMessageRows } from "./codex-admission"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -120,7 +120,7 @@ import {
   transcriptCaughtUp,
   transcriptEvents,
 } from "./codex-transcript"
-import { createCodexUserTurnRouter } from "./codex-user-turns"
+import { type CodexUserTurnRouter, createCodexUserTurnRouter } from "./codex-user-turns"
 
 /**
  * The Envoy plugin's MCP server under the Codex CLI: `codex/.codex-plugin/plugin.json`
@@ -1445,6 +1445,8 @@ function startCodexThreadRuntime(
     const takes = codexTakes(stateDirectory, warn)
     await takes.restore(bound.session_id)
     let following: string | undefined
+    /** The session's router once its channel session made it, which hears each turn's end. */
+    let userTurns: CodexUserTurnRouter | undefined
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
       synchronize: async () => {
@@ -1509,6 +1511,14 @@ function startCodexThreadRuntime(
         )
       },
       sessionId: runningSession,
+      nativeRow: async (sessionId, messageId) => {
+        const target = record
+        const transcript =
+          target.session_id === sessionId && target.transcript_path !== null
+            ? target.transcript_path
+            : await findTranscript(target.codex_home, sessionId)
+        return transcript !== null && nativeMessageRows(transcript).has(messageId)
+      },
       taken: (item) => stream?.delivered(item.content, item.dispatchMessageId),
       warn,
     })
@@ -1535,6 +1545,7 @@ function startCodexThreadRuntime(
             takes.observe(thread, event, byteStart)
             if (event.kind === "turn-started") codexDelivery.turnStarted()
             else if (event.kind === "turn-ended") {
+              userTurns?.turnEnded()
               void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
             }
             stream?.event(event)
@@ -1662,8 +1673,8 @@ function startCodexThreadRuntime(
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
         // The server's own reply below freezes the reply's actor, so the one handed here is unused.
-        router: (state, _reply, taken) =>
-          createCodexUserTurnRouter({
+        router: (state, _reply, taken) => {
+          userTurns = createCodexUserTurnRouter({
             ask: async (question) => {
               if (legacy === undefined) await requireActive()
               return askSideQuestion(command(), id.id, question)
@@ -1722,7 +1733,9 @@ function startCodexThreadRuntime(
             wasWritten: (messageId) => stream?.hasWritten(messageId) === true,
             warn,
             log: warn,
-          }),
+          })
+          return userTurns
+        },
         reopen,
         // Cancel a start still flushing through connection redials when this runtime stops.
         startSignal: stopping.signal,

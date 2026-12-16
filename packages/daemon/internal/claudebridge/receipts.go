@@ -30,6 +30,9 @@ import (
 //
 // A settled line goes out only once a sync of the transcript covers its take's row, since Claude
 // Code never syncs it and the client's receipt is its last record of the take (publishReceipts).
+// A marked person's Send gets one for each take answered, also one answered taken because a sync
+// already covered its row (settleSynced): its client posts the write receipt at that line or beside
+// the Send's own row, which Claude Code reports to it only over its mod link.
 // A take that owes one and whose row no sync covered gets a transcript_unread line,
 // {"kind":"transcript_unread","id":"<delivery id>","uuid":"<attempt uuid>","error":"<why>"}, with
 // which its client posts the not-yet-known reply: where no sync can cover the row any more, in
@@ -356,11 +359,13 @@ func (w *syncWait) attempt() JournalAttempt { return JournalAttempt{ID: w.d.id, 
 // receipts is answered so only where a sync covers the row its take rests on (rowOf,
 // transcriptRows): Claude Code never syncs its transcript, and that client keeps the take as its
 // final record, so a take answered before the sync could outlive the row a machine crash drops.
-// It is answered transcript_unread where no sync can cover that row (refuseUnsynced), as is an
-// attempt an earlier bridge handed over whose row the restart's read did not find: the Claude Code
-// that took it is gone, so no later row of it comes. Otherwise it is held until a sync covers the
-// row (holdUnsynced). Every other delivery is answered taken at once. A taken answer names the row
-// id of the bridge's own the attempt went to Claude Code under, where it has one (underRow).
+// That answer waits for the owed mark that makes the take owe its client a settled line
+// (settleSynced). It is answered transcript_unread where no sync can cover that row
+// (refuseUnsynced), as is an attempt an earlier bridge handed over whose row the restart's read did
+// not find: the Claude Code that took it is gone, so no later row of it comes. Otherwise it is held
+// until a sync covers the row (holdUnsynced). Every other delivery is answered taken at once. A
+// taken answer names the row id of the bridge's own the attempt went to Claude Code under, where it
+// has one (underRow).
 func (b *bridge) answerSynced(d delivery) {
 	d = b.underRow(d)
 	if !syncAnswered(d) {
@@ -370,7 +375,7 @@ func (b *bridge) answerSynced(d delivery) {
 	s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]
 	switch synced, found, lost := b.rows.rowSync(b.rowOf(JournalAttempt{ID: d.id, UUID: d.uuid})); {
 	case synced:
-		d.respond(nil)
+		b.settleSynced(d)
 	case lost:
 		b.refuseUnsynced(d, unsyncedLost, false)
 	case !found && s != nil && s.earlier && s.outcome == recoveredTaken:
@@ -380,9 +385,48 @@ func (b *bridge) answerSynced(d delivery) {
 	}
 }
 
+// owedSettled is the owed mark that makes the take of d, a person's Send whose client takes
+// receipts, owe that client a settled line. The take may have no handover record in this journal
+// (a Send taken by its row, or one whose handover a rewrite dropped), so the mark carries what makes
+// the line owed itself.
+func owedSettled(d delivery) JournalRecord {
+	mark := markRecord(JournalOwed, d)
+	mark.DispatchMessageID, mark.ReceiptRequired = d.message, true
+	return mark
+}
+
+// settleSynced answers d taken, a person's Send whose client takes receipts and whose row a sync
+// covered by its take, once the owed mark that makes the journal owe its client a settled line,
+// also to a later bridge, is durable; the line then goes out at once (publishReceipts). That client
+// posts the Send's write receipt at the line or beside the Send's own row, which Claude Code
+// reports to it only over its mod link. The answer waits for the mark, or for the mark's first
+// failure, after which the mark is tried again.
+func (b *bridge) settleSynced(d delivery) {
+	b.log.Printf("Envoy delivery %s is taken, and is answered taken once its owed mark is durable: a sync of the transcript covers its row, so its settled line follows at once", d.id)
+	answered := false
+	answer := func() {
+		if !answered {
+			answered = true
+			d.respond(nil)
+		}
+	}
+	b.rows.pin(d.uuid)
+	b.record(&journalOp{records: []JournalRecord{owedSettled(d)},
+		durable: func() {
+			b.rows.unpin(d.uuid)
+			answer()
+		},
+		unwritable: func(err error) bool {
+			b.log.Printf("the owed mark of Envoy delivery %s waits for the journal: %v", d.id, err)
+			answer()
+			return true
+		}})
+}
+
 // syncAnswered is whether d's answer of its take waits on its row's sync (answerSynced): d is a
 // person's Send whose client takes receipts and waits for that answer. Until its take is answered,
-// a rewrite does not settle it (transcriptRows.pin), since holdUnsynced may still mark it.
+// a rewrite does not settle it (transcriptRows.pin), since holdUnsynced or settleSynced may still
+// mark it.
 func syncAnswered(d delivery) bool {
 	return d.receipts && d.message != "" && d.answer != nil
 }
@@ -402,12 +446,8 @@ func (b *bridge) holdUnsynced(d delivery, found bool) {
 	b.awaitTake(d)
 	w := &syncWait{d: d, bound: b.cfg.clock().After(unreadBound)}
 	b.syncWaits = append(b.syncWaits, w)
-	// The take may have no handover record in this journal (a Send taken by its row, or one whose
-	// handover a rewrite dropped), so the mark carries what makes the settled line owed itself.
-	mark := markRecord(JournalOwed, d)
-	mark.DispatchMessageID, mark.ReceiptRequired = d.message, true
 	b.rows.pin(d.uuid)
-	b.record(&journalOp{records: []JournalRecord{mark},
+	b.record(&journalOp{records: []JournalRecord{owedSettled(d)},
 		durable: func() {
 			b.rows.unpin(d.uuid)
 			b.heldUnsynced(w)

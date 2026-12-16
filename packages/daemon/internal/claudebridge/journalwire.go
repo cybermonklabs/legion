@@ -641,8 +641,8 @@ func (t *transcriptRows) holds(a JournalAttempt) (bool, error) {
 
 // pin keeps the take of uuid from settling in a rewrite (holds) until unpin: the owed mark that
 // makes that take owe its client a settled line is appended only once the take is durable
-// (holdUnsynced), and a rewrite between the two that dropped the take, its row being synced,
-// would leave the mark owing a line of no take, which never goes out.
+// (holdUnsynced, settleSynced), and a rewrite between the two that dropped the take, its row being
+// synced, would leave the mark owing a line of no take, which never goes out.
 func (t *transcriptRows) pin(uuid string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -784,7 +784,7 @@ func (b *bridge) openJournalNow(ctx context.Context) journalOpened {
 
 func (b *bridge) journalOptions(path string) JournalOptions {
 	cfg := b.cfg
-	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) }, Mark: b.rows.mark,
+	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) }, Mark: b.rows.mark, Log: b.log,
 		openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
 }
 

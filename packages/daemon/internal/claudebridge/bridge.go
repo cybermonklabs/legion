@@ -65,9 +65,9 @@ var (
 	errClaudeExited = errors.New("Claude Code has exited")
 	// errNotTaken answers a delivery whose step ended with no take evidence (echoed,
 	// resultLine.takes): Claude Code dropped the message, or may still have taken it, so sending it
-	// again can duplicate it. One with a native UUID of its own gets it only once a read of the
-	// transcript that started after that result has succeeded with no user row of it in the loaded
-	// snapshot (answerUnechoed, settleStop).
+	// again can duplicate it. One with a native UUID of its own gets it only where Claude Code
+	// showed that it dropped the line for good (gone, decideNotTaken): a read of the transcript that
+	// finds no row of it leaves it undecided (answerUnechoed, unfound).
 	errNotTaken = errors.New("Claude Code ended the step without taking the delivery")
 )
 
@@ -131,10 +131,12 @@ type delivery struct {
 	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
 	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
 	// the card names (wireID). dispatchRead marks a card Dispatch's record shows not withdrawn
-	// (readCardWithdrawal), and dispatchBody is its Send's body in that record (WithdrawalRead).
-	card         string
-	dispatchRead bool
-	dispatchBody string
+	// (readCardWithdrawal), dispatchBody is its Send's body in that record, and dispatchUnreached
+	// that record's showing the card's attempt never reached Claude Code (WithdrawalRead).
+	card              string
+	dispatchRead      bool
+	dispatchBody      string
+	dispatchUnreached bool
 	// owned marks a line whose client the bridge has answered already and which sends no other line
 	// of it: claude-envoy 7.3.0's line of a person's Send refused while it was undecided
 	// (holdUndecided) or while it was saved behind undecided input (saveBehind), a marked line
@@ -255,15 +257,17 @@ type bridge struct {
 	// and that time: the rows a journal-keeping run wrote after its newest record count as the
 	// rule's. The first read that succeeds while the journal is open loads them (restoredLoaded),
 	// at every start; a start whose rows hold no such row has none, and the rule takes nothing.
+	// restoredFirst is that read's having loaded rows no restored_rows record held yet: this start
+	// is the first after the run of the bridge that kept no journal (recordRestoredRows).
 	// counting, while a read decides the queue, is each card and Send the rule counts that waits
 	// for that pass to end (decideRestored), and nil otherwise; outnumbered is the reason of each
 	// UUID the rule refused, a line's own or legacy UUID, from that refusal's record on and after a
 	// restart from the journal (indexJournal).
-	restoredLoaded bool
-	restoredAfter  time.Time
-	restored       []restoredRow
-	counting       []delivery
-	outnumbered    map[string]string
+	restoredLoaded, restoredFirst bool
+	restoredAfter                 time.Time
+	restored                      []restoredRow
+	counting                      []delivery
+	outnumbered                   map[string]string
 	// takeRows is the row each take rests on where that row is not its attempt's own
 	// (JournalRecord.Row): a sync of that row answers the take's line, and sends its settled line
 	// (rowOf). The journal's take records give it after a restart (indexJournal).
@@ -459,11 +463,13 @@ type bridge struct {
 	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
 	// recoverRetry the wait for an earlier Claude Code to end before they are, and after them the
 	// wait for the next read of the transcript while an owed mark waits (rereadOwed), the
-	// owedReads'th in a row.
-	attempts     map[JournalAttempt]*attemptState
-	recovered    bool
-	recoverRetry <-chan time.Time
-	owedReads    int
+	// owedReads'th in a row. recoveryReading is the read of the restored transcript under way apart
+	// from the loop (startRecoveryRead), nil where none is.
+	attempts        map[JournalAttempt]*attemptState
+	recovered       bool
+	recoverRetry    <-chan time.Time
+	recoveryReading <-chan recoveryReadEnd
+	owedReads       int
 	// receiptConns is each open receipts connection (receipts.go).
 	receiptConns map[*receiptsWatch]struct{}
 	// wrote is each uuid a line the bridge wrote to this Claude Code carried, its own or a row id
@@ -521,10 +527,11 @@ type bridge struct {
 // The loop never waits on a pipe's reader (output.go), and ending Claude Code is end's, so neither
 // waits on the other. A shim that stops reading holds back Claude Code's output and nothing else
 // (framesHighWater): the loop still takes the shim's input, Envoy's deliveries, Claude Code's exit
-// and its own end. Nor does it wait on the native transcript's read (readNative), which it takes
-// as one more input once the read ends. Once Claude Code has exited and its stdout is read, every
-// Envoy delivery still waiting for its answer is answered with an error, the inbox is removed, and
-// Run returns once the shim has read every frame queued for it.
+// and its own end. Nor does it wait on a read of the transcript, the native transcript's
+// (readNative) or the restart's (startRecoveryRead), each of which it takes as one more input once
+// the read ends. Once Claude Code has exited and its stdout is read, every Envoy delivery still
+// waiting for its answer is answered with an error, the inbox is removed, and Run returns once the
+// shim has read every frame queued for it.
 //
 // Told to stop (ctx), the bridge returns within exitTimeout, Grace + drainTimeout +
 // inboxFlushTimeout + flushTimeout, 4.1 s, its inbox removed by Grace + drainTimeout +
@@ -827,6 +834,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-b.recoverRetry:
 			b.recoverRetry = nil
 			b.recoverJournal()
+		case end := <-b.recoveryReading:
+			b.recoveryReadEnded(end)
 		case end := <-b.withdrawals:
 			b.cardReadEnded(end)
 		case end := <-b.replied:

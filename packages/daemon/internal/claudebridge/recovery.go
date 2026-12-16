@@ -2,17 +2,14 @@ package claudebridge
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -214,13 +211,13 @@ func handoverRow(h *JournalRecord) string {
 
 // recoveryRead is a whole read of the restored transcript for the restart's decisions: the
 // UUIDs that the session's transcript and its sidechain files hold as user rows or fold sources,
-// where those rows lie in each file (found), and the parent of each row. sidechainLast is the
-// latest time a row of a sidechain file carries, and sidechainUndated whether one of them carries
-// a uuid and no time the read can parse.
+// where those rows lie in each file (found), and the UUIDs a row names as its parent (parented).
+// sidechainLast is the latest time a row of a sidechain file carries, and sidechainUndated whether
+// one of them carries a uuid and no time the read can parse.
 type recoveryRead struct {
 	taken            map[string]struct{}
 	found            []transcriptFile
-	parents          map[string]string
+	parented         map[string]struct{}
 	sidechainLast    time.Time
 	sidechainUndated bool
 }
@@ -232,25 +229,11 @@ func (r recoveryRead) holds(uuid string) bool {
 }
 
 // descends answers whether the read holds the attempt uuid's own row, a fold of it, or a row whose
-// parent chain reaches it.
+// parent chain reaches it. A chain that reaches it holds a row whose own parent it is, so a row
+// naming it as its parent answers that without a walk of any chain.
 func (r recoveryRead) descends(uuid string) bool {
-	if r.holds(uuid) {
-		return true
-	}
-	for row := range r.parents {
-		seen := 0
-		for at := row; at != "" && seen <= len(r.parents); seen++ {
-			parent, ok := r.parents[at]
-			if !ok {
-				break
-			}
-			if parent == uuid {
-				return true
-			}
-			at = parent
-		}
-	}
-	return false
+	_, parented := r.parented[uuid]
+	return parented || r.holds(uuid)
 }
 
 // sidechainSince answers whether a sidechain file holds a row written at or after at, or one
@@ -262,10 +245,11 @@ func (r recoveryRead) sidechainSince(at time.Time) bool {
 
 // readForRecovery reads every transcript file of the session under the configuration directory:
 // <config>/projects/<project>/<session>.jsonl and <config>/projects/<project>/<session>/
-// subagents/*.jsonl. Any failure fails the whole read, the listing of a subagents directory's
-// among them, since a sidechain file the read skipped could hold a descendant.
+// subagents/*.jsonl. Any failure fails the whole read, a project it cannot stat and the listing of
+// a subagents directory's among them, since a file the read skipped could hold the delivery's row
+// or a descendant. A project that is gone, or no directory, holds no transcript file.
 func (cfg Config) readForRecovery() (recoveryRead, error) {
-	read := recoveryRead{taken: make(map[string]struct{}), parents: make(map[string]string)}
+	read := recoveryRead{taken: make(map[string]struct{}), parented: make(map[string]struct{})}
 	config, err := claudeConfigDir(cfg.Env)
 	if err != nil {
 		return read, err
@@ -280,7 +264,14 @@ func (cfg Config) readForRecovery() (recoveryRead, error) {
 	}
 	for _, entry := range entries {
 		project := filepath.Join(projects, entry.Name())
-		if info, err := os.Stat(project); err != nil || !info.IsDir() {
+		info, err := os.Stat(project)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return read, err
+		}
+		if !info.IsDir() {
 			continue
 		}
 		if err := read.file(filepath.Join(project, cfg.SessionID+".jsonl"), false); err != nil {
@@ -367,31 +358,30 @@ func (r *recoveryRead) file(path string, sidechain bool) error {
 			}
 		}
 		if row.UUID != "" && row.ParentUUID != "" {
-			r.parents[row.UUID] = row.ParentUUID
+			r.parented[row.ParentUUID] = struct{}{}
 		}
 	}
 }
 
 // recoverJournal decides, once the journal is open, each attempt an earlier bridge handed over
-// that the journal leaves undecided. It waits, reading again rereadDelay apart on the clock,
-// while a Claude Code process a handover names still lives. Once it has decided, it is called
-// again on the clock only to read the transcript while an owed mark waits (rereadOwed,
+// that the journal leaves undecided. It waits, asking again rereadDelay apart on the clock, while
+// a Claude Code process a handover names still lives, and then reads the restored transcript apart
+// from the loop (startRecoveryRead), whose end decides them (decideRestart). Once they are decided,
+// it is called again on the clock only to read the transcript while an owed mark waits (rereadOwed,
 // decideOwed).
 func (b *bridge) recoverJournal() {
 	if b.recovered {
 		b.decideOwed()
 		return
 	}
-	var open []JournalAttempt
-	for a, s := range b.attempts {
-		if s.handover != nil && s.earlier && s.outcome == "" {
-			open = append(open, a)
-		}
-	}
-	b.inHandoverOrder(open)
+	open := b.earlierUndecided()
 	for _, a := range open {
 		h := b.attempts[a].handover
-		if h.ClaudePID == 0 {
+		// A handover that recorded no start names no process the restart can tell from a later one
+		// of its pid, and no later read makes that known, so a wait on it would hold every native
+		// frame for the bridge's life (sendable). Its Claude Code is taken as gone: it ends with the
+		// bridge that started it (setParentDeathSignal), or once the input that bridge held closes.
+		if h.ClaudePID == 0 || h.ClaudeStart == "" {
 			continue
 		}
 		lives, err := b.cfg.processLives(h.ClaudePID, h.ClaudeStart)
@@ -406,16 +396,71 @@ func (b *bridge) recoverJournal() {
 		b.recoverRetry = b.cfg.clock().After(rereadDelay)
 		return
 	}
+	if len(open) == 0 {
+		b.decideRestart(nil, recoveryReadEnd{})
+		return
+	}
+	b.startRecoveryRead()
+}
+
+// earlierUndecided is each attempt an earlier bridge handed over that the journal leaves
+// undecided, in handover order.
+func (b *bridge) earlierUndecided() []JournalAttempt {
+	var open []JournalAttempt
+	for a, s := range b.attempts {
+		if s.handover != nil && s.earlier && s.outcome == "" {
+			open = append(open, a)
+		}
+	}
+	b.inHandoverOrder(open)
+	return open
+}
+
+// recoveryReadEnd is the end of a read of the restored transcript (readForRecovery).
+type recoveryReadEnd struct {
+	read recoveryRead
+	err  error
+}
+
+// startRecoveryRead reads the restored transcript apart from the loop, which takes its end from
+// recoveryReading (recoveryReadEnded), as the native transcript's read is (readNative): a read
+// that waits on a stalled disk or a network filesystem holds back no stop and no output. Run ends
+// without it, and its one send cannot block.
+func (b *bridge) startRecoveryRead() {
+	end := make(chan recoveryReadEnd, 1)
+	b.recoveryReading = end
+	cfg := b.cfg
+	go func() {
+		read, err := cfg.readForRecovery()
+		end <- recoveryReadEnd{read: read, err: err}
+	}()
+}
+
+// recoveryReadEnded takes the end of a read of the restored transcript: the restart's, which
+// decides each attempt an earlier bridge left undecided, or a read for the owed marks a failed read
+// at the restart left (decideOwed).
+func (b *bridge) recoveryReadEnded(end recoveryReadEnd) {
+	b.recoveryReading = nil
+	if !b.recovered {
+		b.decideRestart(b.earlierUndecided(), end)
+		return
+	}
+	b.owedReadEnded(end)
+}
+
+// decideRestart makes the restart's decisions: it queues the lines an earlier bridge saved
+// (restoreHeld), confirms the withdrawals that stand (confirmStanding), and decides each attempt of
+// open on end, the read of the restored transcript made for them.
+func (b *bridge) decideRestart(open []JournalAttempt, end recoveryReadEnd) {
 	b.recovered = true
 	restored := b.restoreHeld()
 	b.confirmStanding()
 	if len(open) > 0 {
-		read, err := b.cfg.readForRecovery()
-		if err == nil {
-			b.rows.found(read.found)
+		if end.err == nil {
+			b.rows.found(end.read.found)
 		}
 		for _, a := range open {
-			b.recoverAttempt(a, read, err)
+			b.recoverAttempt(a, end.read, end.err)
 		}
 		b.recheckQueue()
 	}
@@ -435,36 +480,47 @@ func (b *bridge) inHandoverOrder(attempts []JournalAttempt) {
 	})
 }
 
-// decideOwed reads the transcript again for each owed mark that waits, by what may decide it. The
-// attempts a failed read at the restart left owed went to a Claude Code that is gone, so a read of
-// the main file and the subagent files that succeeds decides each as the restart would have
-// (recoverAttempt): taken on its row or a turn it began, handed over once more where C1 holds, or
-// withdrawn late where a stop meant to withdraw it. A Send this bridge answered transcript_unread
-// went to a Claude Code that still runs and may still hold it queued, so only its row decides it:
-// the read of the native transcript this starts takes it where it finds the row (decideLate), and
-// its absence decides nothing. Then the next read waits on the clock (rereadOwed).
+// decideOwed has the transcript read again for each owed mark that waits, by what may decide it.
+// The attempts a failed read at the restart left owed went to a Claude Code that is gone, so a
+// read of the main file and the subagent files that succeeds decides each as the restart would
+// have (owedReadEnded); one such read runs at a time, apart from the loop (startRecoveryRead). A
+// Send this bridge answered transcript_unread went to a Claude Code that still runs and may still
+// hold it queued, so only its row decides it: the read of the native transcript this starts takes
+// it where it finds the row (decideLate), and its absence decides nothing. Then the next read
+// waits on the clock (rereadOwed).
 func (b *bridge) decideOwed() {
-	if owed := b.owedAttempts(); len(owed) > 0 {
-		read, err := b.cfg.readForRecovery()
-		if err != nil {
-			b.log.Printf("the read of the restored transcript failed again: %v", err)
-		} else {
-			b.rows.found(read.found)
-			b.log.Printf("a read of the restored transcript succeeded: the restart decides the %d attempts its failed read left owed", len(owed))
-			for _, a := range owed {
-				b.attempts[a].outcome = ""
-				b.recoverAttempt(a, read, nil)
-			}
-			b.recheckQueue()
-			b.reportRecovered()
-			b.startQueued()
-		}
+	if b.recoveryReading == nil && len(b.owedAttempts()) > 0 {
+		b.startRecoveryRead()
 	}
 	if b.reading == nil && (b.lateOwedWaits() || b.syncedTakeWaits()) {
 		b.log.Printf("the native transcript is read again for a Send an owed mark keeps, or a settled line whose row waits for its sync")
 		b.readNative()
 	}
 	b.rereadOwed()
+}
+
+// owedReadEnded decides, on end, a read decideOwed started that succeeded, each attempt a failed
+// read at the restart left owed and that still is, as the restart would have (recoverAttempt):
+// taken on its row or a turn it began, handed over once more where C1 holds, or withdrawn late
+// where a stop meant to withdraw it.
+func (b *bridge) owedReadEnded(end recoveryReadEnd) {
+	if end.err != nil {
+		b.log.Printf("the read of the restored transcript failed again: %v", end.err)
+		return
+	}
+	owed := b.owedAttempts()
+	if len(owed) == 0 {
+		return
+	}
+	b.rows.found(end.read.found)
+	b.log.Printf("a read of the restored transcript succeeded: the restart decides the %d attempts its failed read left owed", len(owed))
+	for _, a := range owed {
+		b.attempts[a].outcome = ""
+		b.recoverAttempt(a, end.read, nil)
+	}
+	b.recheckQueue()
+	b.reportRecovered()
+	b.startQueued()
 }
 
 // owedAttempts are the attempts a failed read at the restart left owed, in handover order.
@@ -798,7 +854,11 @@ func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
 // replay hands attempt s's exact frame, d's, over once more, under the row id it went to Claude
 // Code under (handoverRow), which no Claude Code since the restart has read. The frame's own
 // handover record, durable before Claude Code reads it, names this bridge's capture, so the next
-// restart judges the replay by its own evidence (replayBar).
+// restart judges the replay by its own evidence (replayBar). Before it goes out, the first-start
+// rule decides it (takeByRestoredRow): a bridge that kept no journal, as main's during a rollback,
+// may have run the frame since its handover under a row id of its own, which neither the frame's
+// row nor the capture witnesses. That happens when the snapshot loads (answeredNatively), or here
+// where it has loaded already.
 func (b *bridge) replay(s *attemptState, d delivery) {
 	h := s.handover
 	s.outcome = recoveredReplayed
@@ -806,6 +866,9 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 	// claude-envoy 7.3.0 sends its own line of a Send once, under the message's id and tag;
 	// what comes again is the card, which names no attempt to hand over.
 	d.owned = !h.ReceiptRequired && h.DispatchMessageID != "" && h.ID == h.DispatchMessageID && h.UUID == heldTag(h.DispatchMessageID)
+	if b.native != nil && b.takeByRestoredRow(d) {
+		return
+	}
 	b.queue = slices.Insert(b.queue, 0, d)
 	// A frame with a native UUID is written only once a snapshot of the transcript is
 	// loaded (sendable). No inbox line need arrive to start that read, as one does for a
@@ -1390,7 +1453,7 @@ func (b *bridge) cardReadEnded(end cardReadEnd) {
 		delete(b.cardReads, end.id)
 		b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which Dispatch records no stop withdrew", end.id, c.message)
 		for _, card := range c.cards {
-			card.dispatchRead, card.dispatchBody = true, end.read.Body
+			card.dispatchRead, card.dispatchBody, card.dispatchUnreached = true, end.read.Body, end.read.Unreached
 			b.deliver(card)
 		}
 	}
@@ -1486,86 +1549,4 @@ func (b *bridge) recheckQueue() {
 	b.queue = slices.DeleteFunc(b.queue, func(d delivery) bool {
 		return d.line == nil && b.answeredFromJournal(&d)
 	})
-}
-
-// processLives answers whether the process pid still runs with the start identity start
-// (processStart). It is gone only where /proc has no process pid, or has one of another identity:
-// the pid reused later in this boot, or a boot other than the one start names. Any other failure
-// to read it, and a handover that recorded no start, leaves that unknown (err).
-func (cfg Config) processLives(pid int, start string) (bool, error) {
-	boot, err := cfg.bootID()
-	if err != nil {
-		return false, err
-	}
-	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	ticks, err := startTicks(pid, stat)
-	if err != nil {
-		return false, err
-	}
-	if start == "" {
-		return false, fmt.Errorf("the handover recorded no start of process %d, which runs", pid)
-	}
-	return boot+":"+ticks == start, nil
-}
-
-// processStart is the start identity of process pid: the boot's id and the process's start time
-// in clock ticks since boot (/proc/<pid>/stat field 22). Two processes of one boot can start at
-// the same tick, but not with the same pid, so the pid and this identity name one process.
-func (cfg Config) processStart(pid int) (string, error) {
-	boot, err := cfg.bootID()
-	if err != nil {
-		return "", err
-	}
-	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return "", err
-	}
-	ticks, err := startTicks(pid, stat)
-	if err != nil {
-		return "", err
-	}
-	return boot + ":" + ticks, nil
-}
-
-func (cfg Config) bootID() (string, error) {
-	boot, err := cfg.procFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return "", err
-	}
-	id := strings.TrimSpace(string(boot))
-	if id == "" {
-		return "", errors.New("/proc/sys/kernel/random/boot_id is empty")
-	}
-	return id, nil
-}
-
-func (cfg Config) procFile(path string) ([]byte, error) {
-	if cfg.readProc != nil {
-		return cfg.readProc(path)
-	}
-	return os.ReadFile(path)
-}
-
-// startTicks is field 22 of stat, process pid's /proc/<pid>/stat. The command name, field 2, is
-// in parentheses and may hold spaces; the fields after the last ')' are space-separated, the
-// state (field 3) first.
-func startTicks(pid int, stat []byte) (string, error) {
-	end := bytes.LastIndexByte(stat, ')')
-	if end < 0 {
-		return "", fmt.Errorf("/proc/%d/stat has no command name", pid)
-	}
-	fields := strings.Fields(string(stat[end+1:]))
-	if len(fields) < 20 {
-		return "", fmt.Errorf("/proc/%d/stat has %d fields after its command name", pid, len(fields))
-	}
-	if _, err := strconv.ParseUint(fields[19], 10, 64); err != nil {
-		return "", fmt.Errorf("/proc/%d/stat has start time %q: %w", pid, fields[19], err)
-	}
-	return fields[19], nil
 }

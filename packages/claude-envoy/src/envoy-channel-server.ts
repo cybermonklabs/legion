@@ -363,11 +363,19 @@ export interface ChannelWithdrawal {
 /** The Legion bridge's answer that holds a marked line (`InboxHoldCode`, `./legion-inbox`): no
  *  refusal and no take. `decided` resolves once the bridge's `settled` line reports the take, and
  *  rejects with the bridge's refusal (`InboxGiveUpError` at its third). Until then the frame stays
- *  owned: the relay keeps it held with `progress`, and the Send stays not yet known. */
+ *  owned: the relay keeps it held with `progress`, and the Send stays not yet known. A line that
+ *  names no message, a notice or a phase reminder, is shown only once `decided` resolves
+ *  (`untilTaken`). */
 export interface ChannelHold {
   readonly outcome: "held"
   readonly code: "undecided" | "take_unrecorded" | "frame_unrecorded"
   readonly decided: Promise<"taken">
+}
+
+/** Resolves once the line `outcome` answers is taken: at once, unless the bridge holds it
+ *  (`ChannelHold`), and then once its `settled` line takes it, rejecting with its refusal. */
+async function untilTaken(outcome: ChannelNotificationOutcome | undefined): Promise<void> {
+  if (typeof outcome === "object" && outcome.outcome === "held") await outcome.decided
 }
 
 export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal | ChannelHold
@@ -455,11 +463,13 @@ type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): StopQueueMark
   /**
-   * Shows a notice of Envoy's own; a rejection says it was not shown. `addressed` names the
-   * session the notice is for: the notice waits its turn behind every frame queued before it,
-   * and a `/clear` can move this process to another id while it waits, so the id is compared
-   * when the notice's turn comes, and a notice for an id this process no longer serves is
-   * refused rather than shown to the conversation it moved to.
+   * Shows a notice of Envoy's own, and resolves once the session has it: a notice the bridge
+   * holds once its `settled` line takes it (`untilTaken`). A rejection says it was not shown, the
+   * bridge's refusal of a held one included. `addressed` names the session the notice is for:
+   * the notice waits its turn behind every frame queued before it, and a `/clear` can move this
+   * process to another id while it waits, so the id is compared when the notice's turn comes,
+   * and a notice for an id this process no longer serves is refused rather than shown to the
+   * conversation it moved to.
    */
   notice(content: string, addressed?: string): Promise<void>
 }
@@ -2128,15 +2138,17 @@ export function createChannelDelivery(input: {
       }
     },
     notice(content, addressed) {
-      return queued(async () => {
-        if (input.stopping?.() === true) return
+      const written = queued(async () => {
+        if (input.stopping?.() === true) return undefined
         if (addressed !== undefined && addressed !== input.identity.id) {
           throw new Error(
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
-        await input.notifier.notification({ content })
+        return (await input.notifier.notification({ content })) ?? undefined
       })
+      // Outside the queue: the frames queued behind a held notice go on while the bridge decides.
+      return written.then(untilTaken)
     },
     inbox() {
       return [...inbox]
@@ -4438,6 +4450,17 @@ export function restoredNativeUserRows(
   }
 }
 
+/** The phase hook's write of one line into a Legion pane's inbox (`PhaseHookDeps.inbox`): it
+ *  resolves once the line is taken, so a reminder the bridge holds and then refuses rejects as one
+ *  it refused at once, and the hook uncounts it. */
+export function phaseHookInbox(
+  inbox: ChannelNotifier,
+): (text: string, eventId: string) => Promise<void> {
+  return async (text, eventId) => {
+    await untilTaken((await inbox.notification({ content: text, eventId })) ?? undefined)
+  }
+}
+
 /** Start the stdio MCP server Claude Code invokes for this plugin, on the session's envoy.json. With
  * Envoy off it serves no tool (`serveEnvoyOff`, `./envoy-off`). With Envoy on and inbound messages
  * off (`inbound.off`: no NATS server, or its seed refused), it serves the tools, which call the
@@ -4648,12 +4671,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
-          inbox:
-            inbox === undefined
-              ? undefined
-              : async (text, eventId) => {
-                  await inbox.notification({ content: text, eventId })
-                },
+          inbox: inbox === undefined ? undefined : phaseHookInbox(inbox),
           publish: client.publish,
           env: process.env,
           log: phaseLog,

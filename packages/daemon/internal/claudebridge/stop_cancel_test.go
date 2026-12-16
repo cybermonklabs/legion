@@ -1829,16 +1829,28 @@ func handedAgain(t *testing.T, r *rig, receipts *inboxClient, id, uuid string) s
 	return row
 }
 
-// takenUnder reads the answer to the Send id on inbox as the plugin takes a take under row: taken
-// naming row, or take_unrecorded and then its settled line naming row on receipts (settledUnder).
+// takenUnder reads the answer to the person's Send id on inbox as the plugin takes a take under
+// row: taken naming row, or take_unrecorded, and either way then its settled line naming row on
+// receipts (settledUnder).
 func takenUnder(t *testing.T, r *rig, inbox, receipts *inboxClient, id, row string) {
 	t.Helper()
+	if got := inbox.lineFor("the answer of " + id); got.ID != id || !(got.OK && got.RowUUID == row || !got.OK && got.Code == codeTakeUnrecorded) {
+		t.Fatalf("%s got %+v, want taken naming row %s or %s, and then its settled line naming it; the bridge logged:\n%s", id, got, row, codeTakeUnrecorded, r.log)
+	}
+	settledUnder(t, r, receipts, id, row)
+}
+
+// agentTaken reads the answer to the agent's message id on inbox as the plugin takes it: taken
+// naming no row, which owes no settled line (syncAnswered), or take_unrecorded and then its settled
+// line on receipts (settledUnder).
+func agentTaken(t *testing.T, r *rig, inbox, receipts *inboxClient, id string) {
+	t.Helper()
 	switch got := inbox.lineFor("the answer of " + id); {
-	case got.ID == id && got.OK && got.RowUUID == row:
+	case got.ID == id && got.OK && got.RowUUID == "":
 	case got.ID == id && !got.OK && got.Code == codeTakeUnrecorded:
-		settledUnder(t, r, receipts, id, row)
+		settledUnder(t, r, receipts, id, "")
 	default:
-		t.Fatalf("%s got %+v, want taken naming row %s, or %s and then its settled line naming it; the bridge logged:\n%s", id, got, row, codeTakeUnrecorded, r.log)
+		t.Fatalf("%s got %+v, want taken naming no row, or %s and then its settled line; the bridge logged:\n%s", id, got, codeTakeUnrecorded, r.log)
 	}
 }
 
@@ -2170,7 +2182,7 @@ func TestAnAgentsMessageWhosePromptCheckAStopCutRunsUnderARowNoClientIsToldOf(t 
 	fRow := unannouncedRow(t, r, "f")
 	g := r.dialInbox()
 	g.writeLine(rehanded("g", cancelG, "say G ran"))
-	takenUnder(t, r, fc, receipts, "f", "")
+	agentTaken(t, r, fc, receipts, "f")
 	r.takenOnceSynced(g, "g")
 	writtenInOrder(t, r, cancelF, fRow, cancelG)
 	ranOnceUnder(t, r, cancelF, fRow)
@@ -2191,7 +2203,7 @@ func TestAnAgentsMessageAHookDroppedRunsUnderARowNoClientIsToldOf(t *testing.T) 
 	row := unannouncedRow(t, r, "agent")
 	n := r.dialInbox()
 	n.writeLine(rehanded("n", cancelN, sendScript))
-	takenUnder(t, r, inbox, receipts, "agent", "")
+	agentTaken(t, r, inbox, receipts, "agent")
 	r.takenOnceSynced(n, "n")
 	writtenInOrder(t, r, dispatchUUID, row, cancelN)
 	ranOnceUnder(t, r, dispatchUUID, row)
@@ -2223,7 +2235,7 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 	})
 	offered := again.dialInbox()
 	offered.writeLine(agentsMessage("agent", dispatchUUID, "say the agent's message must not be written"))
-	takenUnder(t, again, offered, again.rehandReceipts("receipts"), "agent", "")
+	agentTaken(t, again, offered, again.rehandReceipts("receipts"), "agent")
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(again.recorded()) != 0 }) {
 		t.Fatalf("the restart handed a frame over again, though the message ran under its row:\n%s", claudeRead(again.recorded()))
 	}

@@ -187,7 +187,8 @@ export interface InboxReceiptsHost {
   saveRow(hold: InboxHold, row: string): Promise<void>
   /** Takes the bridge's `settled` line of a hold no frame of this process holds, so no
    *  `ChannelHold.decided` reports it: one `saved` listed, or a watch of a person's Send answered
-   *  `transcript_unread`. It is the bridge's durable take of that line, which `saveTake` saved. */
+   *  taken or `transcript_unread`. It is the bridge's durable take of that line, which `saveTake`
+   *  saved. */
   settled(hold: InboxHold): void
   /** Takes the bridge's `refused` line of such a hold, with its reason: evidence decided Claude
    *  Code did not take that line. `withdrawn` is true where the line says a Stop withdrew it, and
@@ -406,7 +407,10 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * watched: a hold with no `ChannelHold`, saved as any hold is, whose later `settled` or `refused`
  * line, sent once the bridge's later evidence decides its attempt, goes to the host's `settled` or
  * `refused`. A bridge that sends no such line leaves the watch, and its receipts connection, open.
- * A line `receipts.rowSeen` writes is answered as a person's Send's line is. A line that hands a
+ * A line that hands a person's Send over and is answered taken is watched the same way, for the
+ * `settled` line the bridge sends of that take, which goes to the host's `settled` too: only that
+ * line proves the Send's write where Claude Code reports no row of it. A line `receipts.rowSeen`
+ * writes is answered as a person's Send's line is. A line that hands a
  * person's Send over is also marked `rehand_uuid` there: the bridge may hand it over again under a
  * row id of its own, which it announces on a `rehand` line, and writes the line under only once
  * the host saved it (`InboxReceiptsHost.saveRow`) and the line is acknowledged; it names it again
@@ -437,7 +441,7 @@ export function createInboxNotifier(
     readonly id: string
     readonly uuid: string
     /** Undefined for a hold no frame here holds: one restored from the saved turn state, or a
-     *  watch of a person's Send answered `transcript_unread`. */
+     *  watch of a person's Send answered taken or `transcript_unread`. */
     code: InboxHoldCode | undefined
     /** The exact line of a `frame_unrecorded` frame, which `resubmit` writes again. */
     line: string | undefined
@@ -775,8 +779,8 @@ export function createInboxNotifier(
     return { outcome: "held", code, decided: decision.promise }
   }
 
-  /** Watches `id`'s line, a person's Send the bridge answered `transcript_unread`, for the
-   *  `settled` or `refused` line its later evidence sends. */
+  /** Watches `id`'s line, a person's Send the bridge answered taken or `transcript_unread`, for
+   *  the `settled` line of its take, or the `settled` or `refused` line its later evidence sends. */
   const watch = (id: string, uuid: string): void => {
     const key = holdKey(id, uuid)
     if (holds.has(key)) return
@@ -789,7 +793,9 @@ export function createInboxNotifier(
    *  answer to it; `person` is whether it is a person's Send, and `marked` whether the line is
    *  marked `rehand_uuid`, which keeps a receipts connection open until its answer comes. A
    *  person's Send answered taken under another row id (`row_uuid`) is answered taken once the
-   *  host saved that row. */
+   *  host saved that row. A marked line answered taken is watched for the `settled` line the
+   *  bridge sends of its take, which proves the Send's write where Claude Code reports no row of
+   *  it. */
   const deliver = (
     id: string,
     uuid: string,
@@ -815,6 +821,7 @@ export function createInboxNotifier(
     }
     const answered = (answer: Record<string, unknown>, line: string): void => {
       if (answer["ok"] === true) {
+        if (marked) watch(id, uuid)
         const row = person ? rehandedRow(answer["row_uuid"], uuid) : undefined
         if (row === undefined || host === undefined) settle.resolve("taken")
         else host.saveRow([id, uuid], row).then(() => settle.resolve("taken"), settle.reject)

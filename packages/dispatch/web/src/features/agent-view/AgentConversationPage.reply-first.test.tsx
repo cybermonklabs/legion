@@ -285,32 +285,41 @@ test("the live view shows the undecided input as its held line alone, and replay
   }
 });
 
-test("a gone session's undecided input keeps today's late-resume words in the live row", async () => {
-  const read = withdrawnSend(false, {
-    withdrawn_at: undefined,
-    write_receipt: "pending",
-    held_reason: "undecided_input",
-    held_at: "2026-09-27T21:16:17Z",
-  });
-  try {
-    const client = openLiveView(read);
-    expect(await screen.findByText(UNDECIDED_INPUT)).toBeInTheDocument();
-    await act(async () => {
-      seedChunk(client, [`session:${SESSION}`], []);
+// A Send the session was handed and has not decided keeps its live line once the session leaves
+// the live list: the undecided input its held line alone, one awaiting its take the waiting line
+// alone, never the late-resume words.
+for (const reason of ["undecided_input", "awaiting_take"] as const) {
+  test(`a gone session's ${reason} attempt keeps its live line in the live row, not the late-resume words`, async () => {
+    const read = withdrawnSend(false, {
+      withdrawn_at: undefined,
+      write_receipt: "pending",
+      held_reason: reason,
+      held_at: "2026-09-27T21:16:17Z",
     });
-    expect(
-      await screen.findByText(/It may still arrive if the session resumes/)
-    ).toBeInTheDocument();
-    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
-    expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
-  } finally {
-    cleanup();
-  }
-});
+    const line = reason === "undecided_input" ? UNDECIDED_INPUT : WAITING;
+    const other = reason === "undecided_input" ? WAITING : UNDECIDED_INPUT;
+    try {
+      const client = openLiveView(read);
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      await act(async () => {
+        seedChunk(client, [`session:${SESSION}`], []);
+      });
+      await screen.findByTestId("agent-not-listed");
+      expect(screen.getByText(line)).toBeInTheDocument();
+      expect(screen.queryByText(other)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/It may still arrive if the session resumes/)
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+}
 
 // The session's reply that whether the Send arrived cannot be told keeps the not-yet-known text
-// and its held line after the session leaves the live list, where the same hold without the
-// reply reads the late-resume words (the row above).
+// and its held line after the session leaves the live list.
 test("a cannot-tell reply keeps the live row not yet known with its held line, also once the session is gone", async () => {
   const read = withdrawnSend(false, {
     withdrawn_at: undefined,
@@ -540,7 +549,7 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
     const remaining =
       reason === "record_unsaved"
         ? "1 message held: the session's record cannot be saved"
-        : "1 message held: waiting behind an earlier message the session has not confirmed";
+        : "2 messages held, starting with one the session has not confirmed";
     try {
       openLiveView(read, [held]);
       expect(await screen.findByText(notice)).toBeInTheDocument();
@@ -554,7 +563,7 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
         seedChunk(
           client,
           [`session:${SESSION}`],
-          [{ ...agent, held_count: 1, held_reason: reason }]
+          [{ ...agent, held_count: reason === "record_unsaved" ? 1 : 2, held_reason: reason }]
         );
       });
       expect(await screen.findByText(remaining)).toBeInTheDocument();

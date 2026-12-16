@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import comparableLinesFixture from "../fixtures/comparable-lines.json";
 import {
   comparableLines,
   isPendingPictureAddress,
@@ -185,6 +186,18 @@ describe("comparableLines", () => {
     const text = `  Look at this ![blue](${address})  \n\n  and this  \n`;
     expect(comparableLines(text)).toEqual(trimmedLines(text.replace(pictureSyntax(), "")));
   });
+});
+
+// The daemon's Claude Code bridge copies this rule by hand into Go (comparableWords and
+// pictureSyntax, packages/daemon/internal/claudebridge/native_writes.go), and its
+// TestComparableWordsReadsTheContractsFixture reads these same rows: a change to the rule changes
+// the fixture and the Go copy with it.
+describe("comparableLines, as fixtures/comparable-lines.json holds the Go copy to it", () => {
+  for (const row of comparableLinesFixture.cases) {
+    test(row.name, () => {
+      expect(comparableLines(row.text)).toEqual(row.lines);
+    });
+  }
 });
 
 // The line step both sides of the Agents page's comparison share: the body's through

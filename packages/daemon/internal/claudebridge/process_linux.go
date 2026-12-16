@@ -1,0 +1,90 @@
+package claudebridge
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// processLives answers whether the process pid still runs with the start identity start
+// (processStart). It is gone only where /proc has no process pid, or has one of another identity:
+// the pid reused later in this boot, or a boot other than the one start names. Any other failure
+// to read it leaves that unknown (err).
+func (cfg Config) processLives(pid int, start string) (bool, error) {
+	boot, err := cfg.bootID()
+	if err != nil {
+		return false, err
+	}
+	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	ticks, err := startTicks(pid, stat)
+	if err != nil {
+		return false, err
+	}
+	return boot+":"+ticks == start, nil
+}
+
+// processStart is the start identity of process pid: the boot's id and the process's start time
+// in clock ticks since boot (/proc/<pid>/stat field 22). Two processes of one boot can start at
+// the same tick, but not with the same pid, so the pid and this identity name one process.
+func (cfg Config) processStart(pid int) (string, error) {
+	boot, err := cfg.bootID()
+	if err != nil {
+		return "", err
+	}
+	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "", err
+	}
+	ticks, err := startTicks(pid, stat)
+	if err != nil {
+		return "", err
+	}
+	return boot + ":" + ticks, nil
+}
+
+func (cfg Config) bootID() (string, error) {
+	boot, err := cfg.procFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(boot))
+	if id == "" {
+		return "", errors.New("/proc/sys/kernel/random/boot_id is empty")
+	}
+	return id, nil
+}
+
+func (cfg Config) procFile(path string) ([]byte, error) {
+	if cfg.readProc != nil {
+		return cfg.readProc(path)
+	}
+	return os.ReadFile(path)
+}
+
+// startTicks is field 22 of stat, process pid's /proc/<pid>/stat. The command name, field 2, is
+// in parentheses and may hold spaces; the fields after the last ')' are space-separated, the
+// state (field 3) first.
+func startTicks(pid int, stat []byte) (string, error) {
+	end := bytes.LastIndexByte(stat, ')')
+	if end < 0 {
+		return "", fmt.Errorf("/proc/%d/stat has no command name", pid)
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 {
+		return "", fmt.Errorf("/proc/%d/stat has %d fields after its command name", pid, len(fields))
+	}
+	if _, err := strconv.ParseUint(fields[19], 10, 64); err != nil {
+		return "", fmt.Errorf("/proc/%d/stat has start time %q: %w", pid, fields[19], err)
+	}
+	return fields[19], nil
+}

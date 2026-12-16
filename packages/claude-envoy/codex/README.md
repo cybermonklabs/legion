@@ -48,10 +48,12 @@ On Codex CLI 0.154.0, the plugin's synchronous `UserPromptSubmit` hook runs befo
 It atomically claims the Dispatch message id in `codex-admission/<session id>.sqlite`, recording the actual native host's PID and process start identity, not the hook process.
 A live claim or an existing marked native row blocks another admission.
 Only a dead claimant and no marked native row permit readmission.
-The `PostToolUse` inbox take uses the same claim.
+The `PostToolUse` inbox take uses the same claim, which also names the hook process and the inbox line it takes.
+Such a claim holds only while that hook runs or once the hook moved its line to `taken/`, so a hook Codex killed at its 10 s timeout before it took its line leaves a claim that blocks nothing.
 A resumed plugin therefore queues each accepted-but-unwritten Send again, even if the old native queue might still hold it.
 Two native queue entries cannot both pass admission.
 When the `PostToolUse` hook cannot decide a claim, it puts the message back in the waiting lines, in order, and the server queues it later.
+A message a killed hook left in its admission check (`checking/`) goes back to the waiting lines 15 s after the hook took it up, unless a marked native row already holds it.
 The prompt hook stops only a prompt that bears a Send's marker; a prompt with no marker continues, even when the hook fails or a fork has no transcript.
 A resumed terminal (`codex resume`, with a thread id, `--last` or the picker) runs no `SessionStart` hook until the person's next prompt, so the plugin names the session by the transcript that host holds open and starts the session's Envoy side at once.
 A Send accepted before the stop is therefore queued, written and confirmed with no prompt from the person.
@@ -76,6 +78,7 @@ Changes to the hook, its bundle, configuration or trust files invalidate that ve
 After updating the plugin, enable and trust its new `UserPromptSubmit` hook in `/hooks`, then resend any refused Send.
 This is required even if the plugin's older hooks were already trusted.
 An unreadable claim, rollout or process identity is not proof of loss and does not permit readmission.
+A malformed complete rollout line is skipped, as Codex's own rollout loader skips it.
 
 The focused native proof uses the published Codex 0.154.0 binary, an isolated installed plugin, a local model fixture, and a wrapper that can hold the shipped hook's control output after its durable claim.
 With admission enabled, two queued copies produce one native user row, one model request and one blocked admission.

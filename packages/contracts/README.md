@@ -99,7 +99,8 @@ A session report that changes its count or reason appends `session_held.updated`
 The live view replays these fields on reload and shows `Output held: the session record cannot be saved yet` separately from each attempt's delivery explanation, followed by `N messages held.` under `output_and_messages`.
 A live attempt held `undecided_input` reads its held line alone, in place of the waiting line.
 Clearing the session count or changing its reason never hides an unresolved attempt hold.
-A gone or expired attempt keeps its held explanation beside the late-resume warning, not Delivered or Retry.
+Once its session is gone or its receipt expired, an attempt held `undecided_input` or `awaiting_take`, which the session was handed, reads as it did while the session lived, and any other held attempt keeps its held explanation beside the late-resume warning.
+None reads Delivered or offers Retry.
 Older clients report nothing and keep their existing behavior.
 Deploy Dispatch before the reporting bridge; an older server's refusal is a failed report, not a failed delivery.
 

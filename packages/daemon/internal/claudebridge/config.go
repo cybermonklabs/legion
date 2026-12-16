@@ -130,8 +130,8 @@
 // legacy UUID, Claude Code took a line of the message: the exact line, a person's Send or a card,
 // is not written, its take is recorded as resting on that row, and it is answered as any take is:
 // ok:true, or for a person's Send marked take_receipts, ok:true once a sync of the transcript
-// covers the legacy UUID's row, until then code:"take_unrecorded" and a settled line of the exact
-// line once the sync covers it, and code:"transcript_unread" where no sync can cover it. The
+// covers the legacy UUID's row and until then code:"take_unrecorded", each with a settled line
+// of the exact line once the sync covers it, and code:"transcript_unread" where none can. The
 // first-start rule takes a card that nothing else links to a row so by a restored user row, or the
 // queued_command attachment of an input that came mid-turn, whose words are the card's message
 // body as the line rule reads both (comparableLines in packages/contracts: pictures' markdown out,

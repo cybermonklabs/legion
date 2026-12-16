@@ -235,7 +235,10 @@ export function deliveryOutcome(
  *  older protocol's acceptance precedence. The session's reply that whether it has the message
  *  cannot be told (`replyReason`) reads not yet known: below every decided outcome above it, and
  *  above the hold, a gone session, the older acceptance and Dispatch's own expiry, whose words
- *  would say more than is known. */
+ *  would say more than is known. A held attempt reads pending, and once its session is gone or
+ *  Dispatch's expiry passes, unconfirmed, unless the session was handed it and has not decided
+ *  it (`undecided_input`, `awaiting_take`): that one still reads pending, since it may already
+ *  have arrived. */
 export type AttemptOutcome =
   | "none"
   | "withdrawn"
@@ -282,6 +285,8 @@ export function attemptOutcome(
   if (latest.writeReceipt === "written") return "written";
   if (latest.replyReason === "transcript_unread") return "not-yet-known";
   if (latest.heldReason != null) {
+    if (latest.heldReason === "undecided_input" || latest.heldReason === "awaiting_take")
+      return "pending";
     return latest.sessionGone === true || latest.writeReceiptExpiredAt != null
       ? "unconfirmed"
       : "pending";
@@ -327,10 +332,10 @@ export const notYetKnownText =
   "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
 
 /** The lines an attempt reads as on the card and the live row, the first in the waiting line's
- *  place: the undecided input's held line where the attempt is the undecided input and its session
- *  has not left, else `nativeWriteNotice`; then a not-yet-known reply's words, and the held line
- *  of any other hold while the attempt waits or its session left. Empty for an outcome the surface
- *  words itself. */
+ *  place: the undecided input's held line where the attempt is the undecided input and still
+ *  waits, else `nativeWriteNotice`; then a not-yet-known reply's words, and the held line of any
+ *  other hold while the attempt waits or its session left. Empty for an outcome the surface words
+ *  itself. */
 export function attemptLines(
   outcome: AttemptOutcome,
   heldReason: MessageDelivery["held_reason"] | undefined

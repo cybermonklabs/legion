@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // keptCardID, keptCardMessage and keptCardWords are Send S1 of run 20261216T005344Z-e7723dfa1136-64f9
@@ -237,4 +238,139 @@ func TestAKeptCardsHoldOnAProvenSessionsProjectIsRefusedAndTheCardStillReadsDeli
 	}
 	r.logged("Dispatch refused")
 	keptNothingWritten(r)
+}
+
+// unrowedCardID, unrowedMessage and unrowedWords are Send S2 of Row Upgrade case F's sequence: the
+// kept 9.0.2 plugin accepted it while the old pane stopped, after S1, never handed it to Claude
+// Code, and its closing relay answered it with the moved Send's reply, movedReplyID. After the
+// resume that plugin sends S2 back as the card of Envoy event unrowedCardID.
+const (
+	unrowedCardID  = "a4c2e6f8091b2d3e4f5a6b7c8d9e0f1a"
+	unrowedMessage = "3f6a1b2c-4d5e-4f60-8a7b-9c0d1e2f3a4b"
+	unrowedWords   = "Upgrade row case F, Send S2, sent in the stop grace: reply with URFS2-7308136e1f."
+	movedReplyID   = "8e9f0a1b-2c3d-4e5f-8061-728394a5b6c7"
+)
+
+// unrowedRecord is Dispatch's record of S2 as GET /api/v2/messages/{id}?session= answers it: a
+// person's message, body, whose attempt 1 this session accepted under the card's envelope, opened
+// a minute ago, with no write receipt, and answered by this session's moved Send's reply. change,
+// where set, changes the root, the attempt or the reply before the record is laid out.
+func unrowedRecord(body string, change func(root, attempt, reply map[string]any)) []byte {
+	attempt := map[string]any{"attempt": 1, "session_id": sessionID, "envelope_id": unrowedCardID, "state": "sent",
+		"created_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano), "accepted_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"accepted_as": "user_turn", "reply_id": movedReplyID, "write_receipt": nil}
+	reply := map[string]any{"id": movedReplyID, "author": map[string]any{"kind": "session", "id": sessionID},
+		"body": movedAcceptedSendReply, "deliveries": []any{}}
+	root := map[string]any{"id": unrowedMessage, "author": map[string]any{"kind": "user", "id": "upgrade-row"}, "body": body,
+		"deliveries": []any{attempt}, "replies": []any{reply}}
+	if change != nil {
+		change(root, attempt, reply)
+	}
+	data, _ := json.Marshal(root)
+	return data
+}
+
+// unrowedDispatch is a stand-in Dispatch that answers the read of S2 with record and takes every
+// post; reads of any other message are not found.
+func unrowedDispatch(t *testing.T, record []byte) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodPost:
+			w.WriteHeader(http.StatusNoContent)
+		case req.URL.Path == "/api/v2/messages/"+unrowedMessage && req.URL.Query().Get("session") == sessionID:
+			_, _ = w.Write(record)
+		default:
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// unrowedRig is the bridge the upgrade relaunched case F's kept pane onto, whose restored
+// transcript holds rows, reading Dispatch's record of S2 from record: at the first start after the
+// bridge that kept no journal, or, where journal is set, a later one whose journal file it is.
+func unrowedRig(t *testing.T, rows string, record, journal []byte) *rig {
+	t.Helper()
+	dispatch := unrowedDispatch(t, record)
+	files := &journalFiles{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile = files.open
+		cfg.Held = NewHeldReporter(HeldReporterConfig{DispatchURL: dispatch.URL, SessionID: sessionID, HTTP: dispatch.Client(), Log: log.New(cfg.Log, "", 0)})
+		config := envValue(cfg.Env, "CLAUDE_CONFIG_DIR")
+		if journal != nil {
+			withJournal(t, journal, rows)(config)
+			return
+		}
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	return r
+}
+
+// The upgrade of Row Upgrade case F with S2 sent in the old pane's stop grace: the kept plugin
+// accepted S2 and never handed it over, so no row of the restored transcript holds it, and it sends
+// S2 back as a card. At the first start after the bridge that kept no journal, where Dispatch's
+// record shows S2's attempt never reached Claude Code, the card goes as the person's own line: S2's
+// words under its attempt's row id, written once, and the plugin is answered on the card's id. A
+// picture of S2 reaches Claude Code as its link, once, as the card would have carried it. Where any
+// check fails, the card goes as a card, as before: a message no person wrote, an attempt with a
+// write receipt or no acceptance, one answered by another reply, one opened before Envoy's window,
+// a row of the restored transcript that holds S2's words, or a start after the first.
+func TestAtAFirstStartAKeptCardOfAnUnrowedSendGoesAsThePersonsOwnLine(t *testing.T) {
+	card := releasedCardLine(unrowedCardID, keptCardOf(unrowedCardID, unrowedMessage, `"`+unrowedWords+`"`))
+	ownLine := func(t *testing.T, r *rig, words string) {
+		t.Helper()
+		cards := r.dialInbox()
+		cards.writeLine(card)
+		r.stepEnds()
+		cards.deliveryAnswer(unrowedCardID, "", "")
+		r.quiet()
+		recorded := r.recorded()
+		if n := r.writes(heldTag(unrowedMessage)); n != 1 || r.writes(heldTag(unrowedCardID)) != 0 || strings.Count(recorded, words) != 1 || strings.Contains(recorded, "envoy:") {
+			t.Fatalf("Claude Code read S2's own line %d times, want once with its words and no card:\n%s\nthe bridge logged:\n%s", n, recorded, r.log)
+		}
+	}
+	t.Run("the card of an unrowed Send", func(t *testing.T) {
+		ownLine(t, unrowedRig(t, keptRow, unrowedRecord(unrowedWords, nil), nil), unrowedWords)
+	})
+	t.Run("a Send with a picture", func(t *testing.T) {
+		const link = "![screen](dispatch://UPG-2/artifact/screen@v1)"
+		ownLine(t, unrowedRig(t, keptRow, unrowedRecord(unrowedWords+"\n"+link, nil), nil), link)
+	})
+	old := time.Now().Add(-deliveryDuplicateWindow - time.Hour).UTC().Format(time.RFC3339Nano)
+	at, _ := time.Parse(time.RFC3339, "2026-12-16T01:09:11Z")
+	restoredRows, _ := json.Marshal(JournalRecord{Seq: 1, Kind: JournalRestoredRows, At: time.Now(), Rows: []string{keptRowUUID}})
+	for _, row := range []struct {
+		name    string
+		rows    string
+		journal []byte
+		change  func(root, attempt, reply map[string]any)
+	}{
+		{name: "a message no person wrote", change: func(root, _, _ map[string]any) { root["author"] = map[string]any{"kind": "session", "id": "ses_other"} }},
+		{name: "an attempt with a write receipt", change: func(_, attempt, _ map[string]any) { attempt["write_receipt"] = "written" }},
+		{name: "an attempt no session accepted", change: func(_, attempt, _ map[string]any) { attempt["accepted_at"] = nil }},
+		{name: "an attempt answered by another reply", change: func(_, _, reply map[string]any) { reply["body"] = "Done." }},
+		{name: "an attempt opened before Envoy's window", change: func(_, attempt, _ map[string]any) { attempt["created_at"] = old }},
+		{name: "a row of the restored transcript holds its words",
+			rows: keptRow + mintedRow(t, "6b7c8d9e-0f1a-4b2c-8d3e-4f5a6b7c8d9e", "", at.Add(-10*time.Second), textBlock(unrowedWords))},
+		{name: "a start after the first", journal: append(restoredRows, '\n')},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rows := row.rows
+			if rows == "" {
+				rows = keptRow
+			}
+			r := unrowedRig(t, rows, unrowedRecord(unrowedWords, row.change), row.journal)
+			cards := r.dialInbox()
+			cards.writeLine(card)
+			r.stepEnds()
+			cards.deliveryAnswer(unrowedCardID, "", "")
+			r.quiet()
+			if r.writes(heldTag(unrowedCardID)) != 1 || r.writes(heldTag(unrowedMessage)) != 0 {
+				t.Fatalf("Claude Code did not read S2's card once, as a card:\n%s\nthe bridge logged:\n%s", r.recorded(), r.log)
+			}
+		})
+	}
 }

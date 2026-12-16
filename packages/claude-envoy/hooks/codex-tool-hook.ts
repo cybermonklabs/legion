@@ -41,7 +41,7 @@ async function postToolUse(text: string): Promise<void> {
     codexInboxDirectory(pluginData, sessionId),
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
-    (item) => {
+    (item, line) => {
       if (item.dispatchMessageId === undefined) return "take"
       try {
         if (input.transcript_path == null) throw new Error("the native transcript is missing")
@@ -53,6 +53,7 @@ async function postToolUse(text: string): Promise<void> {
           },
           item.dispatchMessageId,
           hookHost(),
+          line,
         )
           ? "take"
           : "skip"
