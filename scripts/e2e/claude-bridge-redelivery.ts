@@ -480,7 +480,10 @@ class Envoy {
     });
     record(this.trace, "receipts.in", ack);
     this.receipts?.write(`${ack}\n`);
-    const ends = receipt.kind === "refused" || receipt.kind === "settled" || receipt.kind === "transcript_unread";
+    const ends =
+      receipt.kind === "refused" ||
+      receipt.kind === "settled" ||
+      receipt.kind === "transcript_unread";
     if (!message.held || !ends) return;
     message.held = false;
     if (receipt.kind === "refused") this.redeliver(message);
@@ -748,7 +751,9 @@ function wentPast(first: Seen, second: Seen): string[] {
       `${second.name} was first answered ${JSON.stringify(second.answers[0] ?? "nothing")}, not undecided while it waited`
     );
   if (second.writes.length !== 1)
-    why.push(`the bridge wrote ${second.name} to Claude Code ${second.writes.length} times, not once`);
+    why.push(
+      `the bridge wrote ${second.name} to Claude Code ${second.writes.length} times, not once`
+    );
   else if (undecided) {
     const after = second.writes[0].ms - undecided.ms;
     if (after < passEarlyMs || after > passLateMs)

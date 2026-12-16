@@ -257,7 +257,12 @@ describe("dispatch-broker.sh", () => {
   const c2 = "TestTheProxyServesAToolRunWithOneTradeForEachRenewal";
   const controller = "TestBrokerDaemonPublishesProjectController";
   const held = "TestAPaneBearerProvesNoBridgeSessionToHeldReports";
-  const modeNames = ["LEGION_E2E_TOKEN_RENEWAL", "LEGION_E2E_PROXY", "LEGION_E2E_HELD", "LEGION_E2E_CONTROLLER"];
+  const modeNames = [
+    "LEGION_E2E_TOKEN_RENEWAL",
+    "LEGION_E2E_PROXY",
+    "LEGION_E2E_HELD",
+    "LEGION_E2E_CONTROLLER",
+  ];
   const goTestNoneRan = [
     ...noTestsRan,
     "ok  \tgithub.com/sjawhar/legion/daemon/internal/daemon\t0.019s [no tests to run]",
@@ -310,7 +315,12 @@ describe("dispatch-broker.sh", () => {
     },
     {
       mode: "LEGION_E2E_CONTROLLER=1, which wins over the other selectors",
-      env: { LEGION_E2E_TOKEN_RENEWAL: "1", LEGION_E2E_PROXY: "1", LEGION_E2E_HELD: "1", LEGION_E2E_CONTROLLER: "1" },
+      env: {
+        LEGION_E2E_TOKEN_RENEWAL: "1",
+        LEGION_E2E_PROXY: "1",
+        LEGION_E2E_HELD: "1",
+        LEGION_E2E_CONTROLLER: "1",
+      },
       tests: [controller],
     },
   ];
