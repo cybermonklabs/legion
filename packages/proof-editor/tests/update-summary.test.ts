@@ -1,13 +1,18 @@
 /**
  * What a kept row's Yjs update changes (`../src/update-summary.ts`): the text it inserts, whether
  * it deletes text, and whether it changes formatting. Updates are captured from real Yjs documents,
- * as a page records them, so no expected byte comes from the code under test.
+ * as a page records them, and the editor's rows from the editor Dispatch builds
+ * (`withMarksEditor`), whose authorship marks, block ids and rewrites of a block are the updates a
+ * page keeps; so no expected byte comes from the code under test.
  */
 
 import { expect, test } from "bun:test";
+import { TextSelection } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 
 import { summarizeUpdate, summarizeUpdates } from "../src/update-summary";
+import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import {
   paragraphText,
   serverWith,
@@ -39,13 +44,152 @@ function updateOf(browser: Y.Doc, change: (browser: Y.Doc) => void): Uint8Array 
   return update;
 }
 
+/** The updates the editor writes for `act` over `seed`, and a copy of its document as it stood
+ *  before them: the document a later page holds where none of them was stored. */
+async function editorUpdates(
+  seed: string | Y.Doc,
+  act: (editor: MarksEditor) => void
+): Promise<{ before: Y.Doc; updates: Uint8Array[] }> {
+  let captured: { before: Y.Doc; updates: Uint8Array[] } | undefined;
+  await withMarksEditor(seed, (editor) => {
+    const before = new Y.Doc();
+    Y.applyUpdate(before, Y.encodeStateAsUpdate(editor.ydoc));
+    const updates: Uint8Array[] = [];
+    const capture = (update: Uint8Array) => updates.push(update);
+    editor.ydoc.on("update", capture);
+    act(editor);
+    editor.ydoc.off("update", capture);
+    captured = { before, updates };
+  });
+  if (captured === undefined || captured.updates.length === 0) {
+    throw new Error("the edit wrote no update");
+  }
+  return captured;
+}
+
+/** The position `offset` characters into the text of top-level block `index`. */
+function inBlock(view: EditorView, index: number, offset: number): number {
+  return view.state.doc.resolve(0).posAtIndex(index) + 1 + offset;
+}
+
+function select(view: EditorView, from: number, to = from): void {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+}
+
+/** Markdown of `text` typed by `author`, as a page's authorship mark writes it. */
+const authored = (author: string, text: string) =>
+  `<span data-proof="authored" data-by="human:${author}">${text}</span>`;
+
 const nothing = {
+  alreadyHeld: false,
   changesFormatting: false,
   deletesText: false,
   exact: true,
   insertedText: "",
   insertsText: false,
 };
+
+// Yjs deletes the formats around text it deletes, the authorship mark's among them, and a block's
+// attributes with the block: neither is the person's formatting.
+test.each([
+  [
+    "a whole run of another author's text",
+    `Before ${authored("bob", "Bob words")} after\n`,
+    "Before ".length,
+    "Before Bob words".length,
+  ],
+  [
+    "text across two authors' runs",
+    `${authored("bob", "Bob words")}${authored("carol", " carol words")}\n`,
+    "Bob ".length,
+    "Bob words carol".length,
+  ],
+  ["a bold word", "Before **bold** after\n", "Before ".length, "Before bold".length],
+] as const)(
+  "deleting %s in the editor deletes text and changes no formatting",
+  async (_name, seed, from, to) => {
+    const { before, updates } = await editorUpdates(seed, ({ press, view }) => {
+      select(view, inBlock(view, 0, from), inBlock(view, 0, to));
+      press("Backspace");
+    });
+
+    expect(summarizeUpdates(updates, before)).toEqual({ ...nothing, deletesText: true });
+  }
+);
+
+// y-prosemirror writes a join, a split and a change of a block's type as a delete of the block's
+// text and an insert of the same text in a new block: read against the document, that text moved.
+test("joining two paragraphs in the editor changes no text and no formatting", async () => {
+  const { before, updates } = await editorUpdates("One\n\nTwo\n", ({ press, view }) => {
+    select(view, inBlock(view, 1, 0));
+    press("Backspace");
+  });
+
+  expect(summarizeUpdates(updates, before)).toEqual(nothing);
+});
+
+test("splitting a paragraph in the editor and typing inserts only the typed text", async () => {
+  const { before, updates } = await editorUpdates("First paragraph text\n", ({ press, view }) => {
+    select(view, inBlock(view, 0, "First ".length));
+    press("Enter");
+    typeText(view, "x");
+  });
+
+  expect(summarizeUpdates(updates, before)).toEqual({
+    ...nothing,
+    insertedText: "x",
+    insertsText: true,
+  });
+});
+
+test("making a paragraph a heading in the editor changes formatting alone", async () => {
+  const { before, updates } = await editorUpdates("One\n", ({ view }) => {
+    const heading = view.state.schema.nodes.heading;
+    if (heading === undefined) throw new Error("the schema has headings");
+    view.dispatch(view.state.tr.setBlockType(1, 1, heading, { level: 2 }));
+  });
+
+  expect(summarizeUpdates(updates, before)).toEqual({ ...nothing, changesFormatting: true });
+});
+
+test("bolding existing text in the editor changes formatting alone", async () => {
+  const { before, updates } = await editorUpdates("One two\n", ({ view }) => {
+    const strong = view.state.schema.marks.strong;
+    if (strong === undefined) throw new Error("the schema has strong");
+    view.dispatch(view.state.tr.addMark(1, 4, strong.create()));
+  });
+
+  expect(summarizeUpdates(updates, before)).toEqual({ ...nothing, changesFormatting: true });
+});
+
+// The editor stamps a block id on a block the server wrote with none, as the person types in it.
+test("typing in a block with no block id inserts the typed text alone, with or without the document", async () => {
+  const server = new Y.Doc();
+  server.clientID = 100;
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("Plain")]);
+  server.getXmlFragment("prosemirror").insert(0, [paragraph]);
+  const { before, updates } = await editorUpdates(browserOf(server), ({ view }) => {
+    select(view, inBlock(view, 0, "Plain".length));
+    typeText(view, "!");
+  });
+  const typed = { ...nothing, insertedText: "!", insertsText: true };
+
+  expect(summarizeUpdates(updates, before)).toEqual(typed);
+  expect(summarizeUpdates(updates)).toEqual(typed);
+});
+
+// The server stored the row's edit and its receipt never reached the page; a restore brings it
+// back. The document holds the text, so the entry inserts none of it again.
+test("an edit the document already holds changes nothing, and says so", async () => {
+  const { before, updates } = await editorUpdates("One\n", ({ view }) => {
+    select(view, inBlock(view, 0, "One".length));
+    typeText(view, " stored");
+  });
+  for (const update of updates) Y.applyUpdate(before, update);
+
+  expect(summarizeUpdates(updates, before)).toEqual({ ...nothing, alreadyHeld: true });
+});
 
 /** The first block of `doc`, an element. */
 function firstBlock(doc: Y.Doc): Y.XmlElement {

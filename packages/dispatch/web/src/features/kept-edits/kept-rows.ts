@@ -152,13 +152,19 @@ export function recordedDocument(rows: readonly KeptRow[]): RowDocument | undefi
 /**
  * What an entry's rows change, in the words the panel says it with. Where the summary is not
  * exact - a delete or a replaced value it read with no document - the sentence says it reads the
- * saved edits alone, and, where `restorable`, that a restore of the document shows the exact
- * effect.
+ * saved edits alone, and that only the live document shows the exact effect; where the document
+ * already holds every edit, it says so.
  */
-export function entryChanges(
-  { changesFormatting, deletesText, exact, insertsText }: KeptEntry["summary"],
-  restorable: boolean
-): string {
+export function entryChanges({
+  alreadyHeld,
+  changesFormatting,
+  deletesText,
+  exact,
+  insertsText,
+}: KeptEntry["summary"]): string {
+  if (alreadyHeld) {
+    return "The document already holds every edit of this entry.";
+  }
   const changes = [
     ...(insertsText ? ["inserts text"] : []),
     ...(deletesText ? ["deletes text"] : []),
@@ -171,11 +177,9 @@ export function entryChanges(
       : changes.length === 0
         ? last
         : `${changes.join(", ")} and ${last}`;
-  if (exact) {
-    return `This entry ${what}.`;
-  }
-  const read = `As far as its saved edits show, this entry ${what}.`;
-  return restorable ? `${read} The exact effect shows once the document is restored.` : read;
+  return exact
+    ? `This entry ${what}.`
+    : `As far as its saved edits show, this entry ${what}. The exact effect shows only against the live document.`;
 }
 
 /**

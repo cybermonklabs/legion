@@ -65,6 +65,7 @@ test("one client's consecutive rows are one entry, with its time range and the t
       from: 1_000,
       keys: rows.map((row) => row.key),
       summary: {
+        alreadyHeld: false,
         changesFormatting: false,
         deletesText: false,
         exact: true,
@@ -120,6 +121,7 @@ test("text the entry typed and deleted again is not shown, and an entry of delet
   expect(keptEntries(typed).map((entry) => entry.summary.insertedText)).toEqual([" keep"]);
   expect(keptEntries(deleting).map((entry) => entry.summary)).toEqual([
     {
+      alreadyHeld: false,
       changesFormatting: false,
       deletesText: true,
       exact: false,
@@ -256,6 +258,21 @@ test("an entry whose rows need an earlier entry's rows does not apply alone", ()
   Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
 
   expect(keptEntries([first, third], current).map((entry) => entry.applies)).toEqual([true, false]);
+});
+
+// The server stored the rows' edits and their receipts never reached the page; a restore brings
+// them back. Applying them again would add nothing, so no Apply is offered, and the entry says the
+// document holds its edits.
+test("an entry whose edits the document already holds does not apply, and says so", () => {
+  const server = serverWith("shared", 100);
+  const rows = rowsOf(server, 7, [(browser) => typeInto(browser, " stored before the delete")]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+  for (const row of rows) Y.applyUpdate(current, row.update);
+
+  expect(
+    keptEntries(rows, current).map((entry) => [entry.applies, entry.summary.alreadyHeld])
+  ).toEqual([[false, true]]);
 });
 
 // One entry can hold a long run: a person typing offline for an hour, or a paste. Its text is

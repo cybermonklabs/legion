@@ -242,13 +242,16 @@ test("a removed document's panel shows each client's run of rows as one entry of
 // One entry typed text, one only deleted text and one only changed formatting: each says what
 // it changes, and only the one that typed text has text to copy. With no document to read them
 // in, a delete names an item and not what it held, so that entry says it reads the saved edits
-// alone, and, where the document can come back, that a restore shows the exact effect.
+// alone; this Dispatch restores no document, so it promises no restore.
 test.each([
   [
     "deleted",
-    "As far as its saved edits show, this entry deletes text. The exact effect shows once the document is restored.",
+    "As far as its saved edits show, this entry deletes text. The exact effect shows only against the live document.",
   ],
-  ["removed", "As far as its saved edits show, this entry deletes text."],
+  [
+    "removed",
+    "As far as its saved edits show, this entry deletes text. The exact effect shows only against the live document.",
+  ],
 ] as const)(
   "each entry of a %s document says what it changes, and only an entry that inserted text offers Copy text",
   async (kind, deletes) => {
@@ -322,10 +325,54 @@ test("an entry that applies to the current document offers Apply, which saves it
     expect(held?.rows[0]?.key).not.toEqual(source?.key);
     await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
 
-    const sent: PendingState = { count: 0, kept: 0, readOnly: false, stored: true };
+    // The applied rows wait to be sent: the connection stays open while any does, and closes once
+    // none waits.
+    const waiting: PendingState = { count: 1, kept: 0, readOnly: false, stored: true };
     expect(transport.connections[1]?.destroyed).toBe(false);
+    act(() => transport.connections[1]?.callbacks.onPending(waiting));
+    expect(transport.connections[1]?.destroyed).toBe(false);
+    const sent: PendingState = { count: 0, kept: 0, readOnly: false, stored: true };
     act(() => transport.connections[1]?.callbacks.onPending(sent));
     await waitFor(() => expect(transport.connections[1]?.destroyed).toBe(true));
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+// The server stored the row's edit and its receipt never reached the page; a restore brings it
+// back. The entry says so, and offers neither Copy text, which would paste the text twice, nor
+// Apply, which would add nothing.
+test("an entry whose edits the live document already holds says so, with no Copy text and no Apply", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  const [stored] = await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " stored before the delete")],
+    0
+  );
+  if (stored === undefined) throw new Error("one row");
+  const restored = new Y.Doc();
+  Y.applyUpdate(restored, Y.encodeStateAsUpdate(server));
+  Y.applyUpdate(restored, stored.update);
+  const transport = scriptedTransport(restored);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+
+    await waitFor(() =>
+      expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(
+        "The document already holds every edit of this entry."
+      )
+    );
+    expect(within(panel).queryByRole("button", { name: "Copy text" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Discard" })).not.toBeNull();
   } finally {
     getArtifactText.mockRestore();
   }

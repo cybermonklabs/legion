@@ -2,10 +2,13 @@ kind: Changed
 body: |-
   Each entry of **Unsent edits that could not be sent** says whether its edits insert text, delete
   text or change formatting, read from the saved edits and, where the page can read it, the
-  document; the editor's own marks and stamps count as neither. Where the page cannot read the
-  document, an entry with a delete says it reads the saved edits alone, and, for a deleted
-  document, that a restore shows the exact effect. **Copy text** shows only on an entry that
-  inserts text. Where the document is there and an entry's edits still fit it, as edits
+  document. The editor's own marks and block ids, the formats that go with deleted text, and text
+  that only moved to another block count as none of these; a move into a block of another type
+  changes formatting. Where the page cannot read the document, an entry with a delete says it
+  reads the saved edits alone and that the exact effect shows only against the live document;
+  where the document already holds every edit of an entry, the entry says so and offers neither
+  **Copy text** nor **Apply to this document**. **Copy text** shows only on an entry that inserts
+  text. Where the document is there and an entry's edits still fit it, as edits
   saved before a delete fit the document once it is restored, the entry offers **Apply to this
   document**: the page saves the edits again as edits of the document at its current count of
   deletes, deletes the old ones in the same browser write, and sends the new ones through a

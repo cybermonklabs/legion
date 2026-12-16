@@ -7,8 +7,8 @@
  * The rows of one client whose sequence numbers follow each other are one entry, with the time
  * range of its rows; a row's client is the one whose id the row is stored under. An entry says what
  * its rows change together (`./update-summary.ts`), and whether they apply, in turn, to the
- * current document without parking, judged as a writable restore judges a row (`addsParking`):
- * Apply to this document is offered only then.
+ * current document without parking, judged as a writable restore judges a row (`addsParking`), and
+ * add something it does not hold: Apply to this document is offered only then.
  */
 
 import type * as Y from "yjs";
@@ -74,16 +74,19 @@ function appliesTo(current: Y.Doc, rows: readonly KeptRow[]): boolean {
 /**
  * The entries of `rows`, one for each run of one client's consecutive rows. `current` is the
  * document as the page holds it at its current count of deletes, where it has one: an entry
- * applies only to it, and its deletes read against it (`summarizeUpdates`).
+ * applies only to it, and what it changes is read against it (`summarizeUpdates`).
  */
 export function keptEntries(rows: readonly KeptRow[], current?: Y.Doc): KeptEntry[] {
-  return entriesOf(rows).map((entry) => ({
-    ...timeRange(entry),
-    applies: current !== undefined && appliesTo(current, entry),
-    keys: entry.map((row) => row.key),
-    summary: summarizeUpdates(
+  return entriesOf(rows).map((entry) => {
+    const summary = summarizeUpdates(
       entry.map((row) => row.update),
       current
-    ),
-  }));
+    );
+    return {
+      ...timeRange(entry),
+      applies: current !== undefined && !summary.alreadyHeld && appliesTo(current, entry),
+      keys: entry.map((row) => row.key),
+      summary,
+    };
+  });
 }

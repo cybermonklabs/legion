@@ -13,5 +13,8 @@ export declare function changesOnlyDerived(transaction: Transaction): boolean;
  *  `nodeName` is undefined (`./sync-wire.mjs`). */
 export declare function derivesAttribute(nodeName: string | undefined, key: string): boolean;
 
+/** Whether the editor stamps attribute `key` on a block, its block id (`./sync-wire.mjs`). */
+export declare function stampsAttribute(key: string): boolean;
+
 /** Reads one length-prefixed field of a Hocuspocus frame, refusing one that overruns the frame. */
 export declare function readField(decoder: Decoder): Uint8Array;
