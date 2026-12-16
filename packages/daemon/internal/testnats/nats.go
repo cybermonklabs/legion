@@ -281,8 +281,8 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// every message the test published before creating it: the "1 messages of history
 		// pending, want 0" of intake's TestAFreshConsumerStartsAtTheNextMessage, run after a test
 		// that made the same durables. nats-server 2.10.29 does the same (consumer.go:962-965,
-		// 4945-4947, 5280-5281), and v2.15.3, the pool's Release, holds each function cited here
-		// unchanged from v2.15.1, at other lines.
+		// 4945-4947, 5280-5281), and v2.15.3 holds each function cited here unchanged from
+		// v2.15.1, at other lines.
 		//
 		// A consumer delete removes the consumer's directory before it answers (jetstream_api.go:
 		// 5835 answers after obs.delete(), which reaches consumer.go:6887's store.Delete(),

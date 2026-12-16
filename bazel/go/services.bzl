@@ -47,7 +47,7 @@ SERVICES = {
         },
         data = [],
     ),
-    # nats-server 2.15.1 with no JetStream and no users, as CI's jobs ran their NATS service for the
+    # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
     # (JOB_URLS). Those suites (pi-legion's, envoy-client's) are its users: they move onto it in
@@ -61,7 +61,7 @@ SERVICES = {
         },
         data = [],
     ),
-    # nats-server 2.15.3 with JetStream and no users (bazel/nats/nats_server.sh): the pool of the
+    # nats-server 2.15.4 with JetStream and no users (bazel/nats/nats_server.sh): the pool of the
     # daemon's NATS fixture (packages/daemon/internal/testnats), which empties the server these two
     # variables name for each test and holds it for one test at a time. For a target whose tests
     # take it one at a time.
