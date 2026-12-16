@@ -266,14 +266,6 @@ jobs:
         run: go build -trimpath ./internal/dispatch/api ./internal/dispatch/docs ./internal/dispatch/model ./internal/dispatch/pmdoc ./internal/dispatch/routes
         working-directory: packages/envoy
 
-      # The API's counted coverage binary, in spec_form_terms_counted_test.go's command.
-      # Only arm64: its reader, api_norace_counted_test, runs in ci.yaml's test-arm64 legs.
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
-      - name: Build the counted test binary of internal/dispatch/api, running no test
-        if: runner.arch == 'ARM64'
-        working-directory: packages/envoy/internal/dispatch/api
-        run: go test -c -o "$RUNNER_TEMP/counted-api.test" -vet=off -covermode=atomic -coverpkg=github.com/sjawhar/envoy/internal/dispatch/api,slices,sort,maps .
-
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
       # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
       # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each

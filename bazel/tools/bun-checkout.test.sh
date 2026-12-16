@@ -112,15 +112,20 @@ fi
 
 # Two publishers of one checkout at once, into a checkout without its members: one publishes, and
 # the other, waiting on the lock, verifies what the first published. The tar first on their PATH
-# records the start and the end of each run and sleeps a second before it, so two publishers that
-# shared no lock would both find the members missing and extract at once, recording
-# "start start end end"; with the lock the record alternates.
+# records the start and the end of each run, and before it runs the real tar it waits until a
+# second run has started or 10 s have passed. So two publishers that shared no lock, which both
+# find the members missing and both reach tar, meet there and record "start start end end"
+# however slowly the second arrives within those 10 s; with the lock the second waits on it, the
+# first run's wait ends at 10 s, and the record alternates.
 mkdir -p "$logs/bin"
 real_tar=$(command -v tar)
 cat >"$logs/bin/tar" <<EOF
 #!/usr/bin/env bash
 echo "start \$\$" >>"$logs/tar-runs"
-sleep 1
+for _ in \$(seq 100); do
+  [ "\$(grep -c '^start ' "$logs/tar-runs")" -ge 2 ] && break
+  sleep 0.1
+done
 status=0
 "$real_tar" "\$@" || status=\$?
 echo "end \$\$" >>"$logs/tar-runs"

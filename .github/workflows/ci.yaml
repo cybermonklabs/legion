@@ -494,8 +494,8 @@ jobs:
           token: ''
           cache: false
       # go-daemon, then go-envoy-test, for the tests that run the host go (api_census_test,
-      # supervise_table_pins_test, legion-carry_test, the textcheck targets, the API's counted
-      # coverage build in api_norace_counted_test, and cmd/cipher's agent-secrets builds):
+      # supervise_table_pins_test, legion-carry_test, the textcheck targets and cmd/cipher's
+      # agent-secrets builds):
       # restored before setup-bazel and any module download, and passed at one fixed path (GOCACHE
       # in the leg's runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
@@ -514,7 +514,7 @@ jobs:
         name: Make the module cache writable for the go-envoy-test restore
         if: steps.restores.outputs.empty != 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - &restore-go-envoy-test
         if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

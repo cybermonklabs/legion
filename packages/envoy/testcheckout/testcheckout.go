@@ -8,8 +8,8 @@
 // then the checkout's own directory of the package: the directory of the checkout's .bazelversion,
 // which the runfiles of every test target link to (//:bazel_pins), joined with the package of
 // the test target Bazel runs ($TEST_TARGET), as bazel/sh/checkout.sh finds the checkout. A copy
-// of the test binary the test starts inherits both, wherever it runs. Such a target reads the
-// checkout in linux-sandbox, which mounts it read-only, or outside the sandbox (no-sandbox).
+// of the test binary the test starts inherits both, wherever it runs. Such a target runs outside
+// the sandbox (its BUILD.bazel tags it no-sandbox), and its data names what the go command reads.
 package testcheckout
 
 import (

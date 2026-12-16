@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Each child runs in isolation. Subtract the setup-only profile from the profile
@@ -49,11 +49,18 @@ func countedWalkLine(walk string, n int, walking, answer string) string {
 // its behalf. Counting only the API would treat slices.Contains as one step,
 // regardless of how many elements it examines. The specform tests separately
 // count document parsing so that its cost does not hide a repeated list walk.
+// api_counted_test_binary's coverpkg in BUILD.bazel names the same packages, and countedWalkRun
+// refuses a profile that counts any other set.
 var countedWalkPackages = []string{"github.com/sjawhar/envoy/internal/dispatch/api", "slices", "sort", "maps"}
 
-// countedWalkBuild is this process's one counted test binary (countedWalkBinary): the first test
-// that counts builds it, into a directory of the process's own that TestMain removes once every
-// test has ended (removeCountedWalkBuild), and each test that counts runs its walks in it.
+// countedWalkBinaryEnv names, under Bazel, the runfiles path of the counted test binary the target
+// declares: :api_counted_test_binary in its data and its $(rlocationpath) here.
+const countedWalkBinaryEnv = "DISPATCH_COUNTED_WALK_BINARY"
+
+// countedWalkBuild is this process's one counted test binary (countedWalkBinary): under go test,
+// the first test that counts builds it, into a directory of the process's own that TestMain removes
+// once every test has ended (removeCountedWalkBuild), and each test that counts runs its walks in
+// it.
 var countedWalkBuild struct {
 	once   sync.Once
 	dir    string
@@ -62,15 +69,34 @@ var countedWalkBuild struct {
 }
 
 // countedWalkBinary is the path of this process's counted test binary: this package's test binary
-// with coverage counters in countedWalkPackages, built by `go test -c` with -covermode=atomic, the
-// one mode a GOFLAGS of -race, which reaches this build, allows. The build reads the environment
-// and none of the flags this build was given (-race, -tags), so in a run with -race on the command
-// line it is a plain build. It reads the packages it counts from their files on disk, through no
-// -overlay (pmdoc's heavy_bodies_test.go found that a coverage build applies none to the packages
-// it puts counters in), so a planted walk is made in the tree. Vet is off: the build is for its
-// binary alone.
+// with coverage counters in countedWalkPackages, as `go test -c` builds it with -covermode=atomic.
+//
+// Under Bazel it is the binary the target declares (countedWalkBinaryEnv), which a build action
+// made (bazel/go/cover_test_binary.bzl), and the test builds none: a target that names none, or
+// whose data lacks it, fails.
+//
+// Under go test it is built here, with -covermode=atomic, the one mode a GOFLAGS of -race, which
+// reaches this build, allows. The build reads the environment and none of the flags this build was
+// given (-race, -tags), so in a run with -race on the command line it is a plain build. It reads
+// the packages it counts from their files on disk, through no -overlay (pmdoc's
+// heavy_bodies_test.go found that a coverage build applies none to the packages it puts counters
+// in), so a planted walk is made in the tree. Vet is off: the build is for its binary alone.
 func countedWalkBinary(t *testing.T) string {
 	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		path := os.Getenv(countedWalkBinaryEnv)
+		if path == "" {
+			t.Fatalf("under Bazel this test runs the counted test binary its target declares, and %s names none: "+
+				"put :api_counted_test_binary in the target's data and its $(rlocationpath) in %s",
+				countedWalkBinaryEnv, countedWalkBinaryEnv)
+		}
+		binary := filepath.Join(srcdir, filepath.FromSlash(path))
+		if _, err := os.Stat(binary); err != nil {
+			t.Fatalf("the counted test binary %s names is not in this target's runfiles, so its data does not hold it: %v",
+				countedWalkBinaryEnv, err)
+		}
+		return binary
+	}
 	build := &countedWalkBuild
 	build.once.Do(func() {
 		dir, err := os.MkdirTemp("", "dispatch-counted-walk-")
@@ -102,17 +128,12 @@ func removeCountedWalkBuild() {
 	}
 }
 
-// countedWalkOutput runs name with args, and env added to the test's own, under ctx, in this
-// package's directory of the checkout (testcheckout.Find): under go test the test's own directory,
-// and under Bazel the checkout's, since the runfiles directory holds no module for `go test -c .`.
-// It returns what the run wrote and why it failed. A run that ctx ends fails with ctx's error.
+// countedWalkOutput runs name with args, and env added to the test's own, under ctx, in the test's
+// working directory: under go test the package's directory, where `go test -c .` builds, and under
+// Bazel its directory of the runfiles, which hold the files the target declares. It returns what
+// the run wrote and why it failed. A run that ctx ends fails with ctx's error.
 func countedWalkOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
-	dir, err := testcheckout.Find()
-	if err != nil {
-		return "", err
-	}
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
@@ -175,22 +196,27 @@ func countedWalkRun(t *testing.T, binary, walk string, n int, walking bool, want
 		t.Fatalf("%s did not write %q: it ran nothing, or a counter changed what it reads, so its count is of another path:\n%s",
 			what, line, out)
 	}
-	statements, err := profileStatements(profile)
+	statements, packages, err := profileStatements(profile)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if counted := slices.Sorted(slices.Values(countedWalkPackages)); !slices.Equal(packages, counted) {
+		t.Fatalf("%s wrote a profile that counts the packages %v, want %v: countedWalkPackages, and under Bazel api_counted_test_binary's coverpkg",
+			what, packages, counted)
 	}
 	return statements
 }
 
-// profileStatements is the statements a coverage profile counts: each block's statements times the
-// times it ran.
-func profileStatements(path string) (uint64, error) {
-	file, err := os.Open(path)
+// profileStatements is the statements a coverage profile counts, each block's statements times the
+// times it ran, and the packages whose blocks it names, each once and sorted.
+func profileStatements(profile string) (uint64, []string, error) {
+	file, err := os.Open(profile)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer file.Close()
 	var total uint64
+	var packages []string
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
 		line := lines.Text()
@@ -198,20 +224,25 @@ func profileStatements(path string) (uint64, error) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 3 {
-			return 0, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", path, line)
+		if len(fields) != 3 || !strings.Contains(fields[0], ":") {
+			return 0, nil, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", profile, line)
+		}
+		block := fields[0][:strings.LastIndex(fields[0], ":")]
+		if pkg := pathpkg.Dir(block); !slices.Contains(packages, pkg) {
+			packages = append(packages, pkg)
 		}
 		statements, err := strconv.ParseUint(fields[1], 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %q: %w", path, line, err)
+			return 0, nil, fmt.Errorf("%s: %q: %w", profile, line, err)
 		}
 		count, err := strconv.ParseUint(fields[2], 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %q: %w", path, line, err)
+			return 0, nil, fmt.Errorf("%s: %q: %w", profile, line, err)
 		}
 		total += statements * count
 	}
-	return total, lines.Err()
+	slices.Sort(packages)
+	return total, packages, lines.Err()
 }
 
 // TestCountedWorkOfOneWalkOfTheList is the run of the counted build that countedWalk counts: it
