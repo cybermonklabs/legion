@@ -1214,10 +1214,15 @@ class Verdict(unittest.TestCase):
         self.assertTrue(all(after_failure.values()), after_failure)
         self.assertFalse(any(self.leg_steps_run(document, cancelled=True).values()))
         # The controls: each step back under always() runs on a cancelled run, in every test job.
+        # The upload carries `id: upload` on the host legs, and test-browser has an upload step of
+        # its own, so both of its places go back.
+        cancelled_if, always_if = "        if: ${{ !cancelled() }}\n", "        if: always()\n"
+        places = {name: [f"        name: {name}\n"] for name in self.LEG_STEPS}
+        places["Keep this leg's evidence"] = ["        name: Keep this leg's evidence\n        id: upload\n",
+                                              "      - name: Keep this leg's evidence\n"]
         for name in self.LEG_STEPS:
             with self.subTest(step=name):
-                broken = mutate((f"        name: {name}\n        if: ${{{{ !cancelled() }}}}\n",
-                                 f"        name: {name}\n        if: always()\n"))
+                broken = mutate(*[(head + cancelled_if, head + always_if) for head in places[name]])
                 ran = self.leg_steps_run(broken, cancelled=True)
                 self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in TEST_JOBS})
 

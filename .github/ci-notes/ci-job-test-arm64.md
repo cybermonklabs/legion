@@ -15,7 +15,7 @@ A validated empty part runs no tests and passes; the result reader itself refuse
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
 The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
-All legs use setup-bazel's shared repository cache and S3 remote cache, with no Bazel disk cache or disk-cache fill.
+All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
 ## Restore ordering
@@ -54,7 +54,7 @@ Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `b
 `evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
 A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
 A leg that runs no `bazel test` writes no ledger, and the daily fresh run keeps its own under `fresh/go-test-events/`.
-The upload, also under `!cancelled()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`, and `verdict` judges it under the same condition.
+The upload and `verdict` run under `!cancelled()` too ([the evidence upload](#the-evidence-upload)).
 All three run after a failed test step, which is what they are for, but not once the run is cancelled: a run that a newer push replaced keeps nothing anyone reads, and each step it ran would hold the newer run's start (GitHub creates no job of the newer run until the older one ends).
 The test step has a limit of its own, the leg's less its setup and `LEG_TAIL_MINUTES` (`targets`' output `ordinary-timeouts`, [the targets notes](ci-job-targets.md#graph-selection-and-partitioning)), and ci-leg.sh stops Bazel itself a minute before it.
 At the step's limit, and on the run's cancel, GitHub's runner sends the step's shell SIGINT, waits 7.5 s, sends SIGTERM, waits 2.5 s, and then kills that shell alone (`CancelAndKillProcessTree` in actions/runner's `ProcessInvoker.cs`, whose Linux kill is `Process.Kill()` on the one process); it signals no other process, so a Bazel client the shell started would keep its server running the tests, and the verdict's `bazel run` would wait for that server until the job's own limit cut the leg.
@@ -69,12 +69,34 @@ A leg cut by its job's own `timeout-minutes` is `cancelled`, so it keeps no arti
 With the test step's own limit below the job's, that takes setup or the steps after the test step running past their measured bounds, or the daily pair: on the scheduled run of main it runs after the test step with no limit of its own and no measured bound, so a pair that stalls past the rest of the pair limit has its leg cut, its upload skipped, and coverage reports the leg UNKNOWN.
 A test's `deadline:` tag gives its leg a limit of the deadline plus setup, 15 minutes of builds and `LEG_TAIL_MINUTES`, so the test step's own limit is at least the deadline and the builds, and a hung test is ended by its own Bazel deadline, a `TIMEOUT` in the BEP of a leg that still keeps its evidence.
 The step's log holds what Bazel prints up to the cut; under `--test_output=errors` that is the output of tests that finished and failed, never of the test still running.
-A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact, and so does a rerun leg that uploaded nothing, which `go_cpu_record.py coverage` reports UNKNOWN by the artifact's time.
-If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part>` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
 Only a complete PASS for every requested label succeeds.
 A FLAKY result or any failed attempt fails the leg.
+
+## The evidence upload
+
+The upload, under `!cancelled()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`; on a cancelled run it skips, with the evidence and verdict steps.
+A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact, and so does a rerun leg that uploaded nothing, which `go_cpu_record.py coverage` reports UNKNOWN by the artifact's time.
+If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
+
+On test-arm64 and test-x86_64 a failed upload fails no leg (`continue-on-error: true`), and the step after it prints a warning that names the artifact and how its upload ended, so a missing artifact is never silent.
+No job of the run reads these artifacts, and `verdict` reads the BEP on the runner, not the artifact.
+Their readers come later. Three say when one is missing:
+`merge-bot-check staging` prints `UNKNOWN: leg … has no bazel-bep-… artifact` and exits 3 (`packages/envoy/cmd/merge-bot-check/native_cache.go`);
+`go_cpu_record.py kept` fails, naming why, for a run that gh gives no leg artifact for;
+and `go_cpu_record.py coverage` reports UNKNOWN for each leg the run's `selection.json` says its route started and that kept no artifact, and for an artifact GitHub made before its leg's latest attempt started.
+Two read around a missing leg and pass, so the run's warning is what names it:
+`bazel/coverage-list.py --from-bep` lists the tests of each leg artifact it finds and fails only when it finds none, so the missing leg's tests are left off the list;
+the test-times table writer (`tools/bazelci/cmd/test-times`) reads every `bep.json` under a run and fails only when there is none, so a leg whose artifact is missing gives its tests no sample from that run.
+In ci.yaml's runs of 2026-12-09 to 2026-12-16, a failed upload was a test leg's only failure once: after the leg's tests passed, GitHub's artifact service answered the upload's finalize call with an HTML page five times, so the leg waited 10.5 minutes before its verdict step printed PASS, and the job failed on the upload (job 153033541491).
+
+The step's limit is 2 minutes.
+Over 1,444 uploads of these two jobs in 112 passing runs of 2026-12-15, the longest took 6 s and 99 percent took 3 s or less.
+The largest leg artifact measured is 58 MB, `bazel-bep-test-x86_64-7` of run 49672638092, which uploaded in 4 s; 2 minutes uploads it at 0.5 MB/s.
+
+test-browser's upload still fails its leg: ci-ok's browser row accounting downloads every `bazel-bep-test-browser-<leg>` and fails without one (`.github/scripts/ci-ok-browser-rows.sh`), so a missing artifact there is a missing test record.
+That step shares the other legs' `with:` (the `upload-with` anchor), not their step.
 
 ## Memory: what Bazel reserves for the largest actions
 
