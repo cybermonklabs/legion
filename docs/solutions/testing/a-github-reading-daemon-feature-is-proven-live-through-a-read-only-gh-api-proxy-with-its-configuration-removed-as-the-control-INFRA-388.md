@@ -26,7 +26,7 @@ related_issues:
   - Answer every non-GET 405, and log every read.
   - The worker never holds a token, and the daemon reads real api.github.com.
 - Build each `source: github` envelope from a real payload with Envoy's own
-  `contracts.GithubEnvelopes` (or copy its golden's shape), never by hand. Envoy publishes no
+  `normalize.GithubEnvelopes` (or copy its golden's shape), never by hand. Envoy publishes no
   `workflow_run` whose `pull_requests` list is non-empty (`normalize.go`), so a hand-made
   envelope can prove a path that production never sends.
 - The negative control removes only the feature's configuration (here `LIVEPROOF_NO_DEPLOY=1`

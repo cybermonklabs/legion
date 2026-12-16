@@ -31,7 +31,7 @@ for that event by name; the default itself is LEGION-114.
 
 ## Where the empty envelope comes from
 
-In `packages/envoy/internal/contracts/normalize.go`, for an event with no case of its own:
+In `packages/envoy/internal/normalize/normalize.go`, for an event with no case of its own:
 
 - `githubKind` falls through to `"comment"`;
 - `githubNumber` returns `""`, so `githubTopic` falls through to

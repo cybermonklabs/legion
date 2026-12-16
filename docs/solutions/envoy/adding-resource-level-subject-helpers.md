@@ -35,7 +35,7 @@ a concrete checklist for adding per-resource topic helpers like `githubResourceS
 4. **Verify formatting**: `gofmt -l packages/envoy/internal/contracts/generated.go` — if it
    prints the filename, the indentation is wrong (spaces instead of tabs)
 5. **TS tests** in `packages/contracts/src/envelope.test.ts`
-6. **Go tests** in `packages/envoy/internal/contracts/normalize_test.go`
+6. **Go tests** in `packages/envoy/internal/normalize/normalize_test.go`
 7. **Filtering proof** in `packages/envoy/internal/routing/match_test.go` — prove the
    wildcard subscription pattern works as intended
 

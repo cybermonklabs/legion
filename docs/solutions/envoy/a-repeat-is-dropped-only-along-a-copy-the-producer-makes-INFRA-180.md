@@ -84,7 +84,7 @@ Two more things the sequence showed:
   left all 39 table cases green. Setting that fixture's own `text` to `""` makes exactly that case
   fail under the same deletion (rule 7).
 
-Recorded against the shipped code at `packages/envoy/internal/contracts/normalize.go`, found by
+Recorded against the shipped code at `packages/envoy/internal/normalize/normalize.go` (then in `internal/contracts`), found by
 the retro's fresh reader and not by any round, as an instance of rule 5: the walk-wide set is built
 from the message's own text **as it arrives**, still carrying Slack's `&amp;`, `&lt;` and `&gt;`,
 while the `rich_text` measurement compares against the same text **decoded**. A read `rich_text`

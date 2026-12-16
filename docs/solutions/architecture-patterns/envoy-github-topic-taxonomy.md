@@ -74,7 +74,7 @@ have no specialized topic in this taxonomy.
 
 | Concern | File |
 |---|---|
-| GitHub envelope routing | `packages/envoy/internal/contracts/normalize.go` |
-| CI observation extraction | `packages/envoy/internal/contracts/normalize.go` |
+| GitHub envelope routing | `packages/envoy/internal/normalize/normalize.go` |
+| CI observation extraction | `packages/envoy/internal/normalize/normalize.go` |
 | CI state and `checks` publication | `packages/envoy/internal/cistore/` |
 | CI webhook ingestion | `packages/envoy/internal/webhook/github.go` |

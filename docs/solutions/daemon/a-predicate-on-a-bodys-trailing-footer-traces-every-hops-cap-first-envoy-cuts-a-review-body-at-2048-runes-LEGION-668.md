@@ -21,7 +21,7 @@ related_issues:
 - Before a daemon predicate keys on text at the end of a body — a Legion footer, a trailer, a
   sentinel — walk the body's path from GitHub to the consumer and read every hop's cap. Envoy's
   normalizer caps the `body` of every comment and review event at 2048 runes
-  (`packages/envoy/internal/contracts/normalize.go`, `capBody` and `addCappedBody`) and marks
+  (`packages/envoy/internal/normalize/normalize.go`, `capBody` and `addCappedBody`) and marks
   `body_truncated: "true"`; `legion_footer: "true"` says only that a footer existed in the
   uncapped body, never which one or what it carried.
 - A positive match on the capped body (set aside unless the footer names X) silently rejects
