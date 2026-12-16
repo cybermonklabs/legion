@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -23,7 +22,7 @@ func auditReads(t *testing.T, handle func(http.ResponseWriter, *http.Request) bo
 			fallback.serve(w, r)
 		}
 	}})
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.audit", PEM: pem}, base)
 	if err != nil {
 		t.Fatal(err)
