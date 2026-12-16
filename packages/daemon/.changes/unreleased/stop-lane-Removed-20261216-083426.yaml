@@ -23,10 +23,13 @@ body: |-
     role, agent or model of its running step's next attempt in the same phase; the running attempt
     is never interrupted.
 
-  Migration 20261215174634 holds each stopped task at its place for a failed claim's hold (its
-  issue held from its phase where no task of it runs), narrows `plan_tasks.state`, drops
-  `plan_tasks.stopped_reason`, and deletes queued `step_stop` and `task-stopped` outbox rows. Its
-  way back adds the column and the state again; the tasks it held stay held.
+  Migration 20261215174634 puts each stopped task of an issue's current run back where it stood,
+  running at its act or waiting at no act, and records it; a stopped task of an earlier run is
+  left. It narrows `plan_tasks.state`, drops `plan_tasks.stopped_reason`, and deletes queued
+  `step_stop` and `task-stopped` outbox rows. The daemon's first boot of this release then moves
+  each recorded issue to backlog, before admission, through the path a person's move takes, and
+  tells the controller; the daemon gains no other move to backlog. The way back adds the column
+  and the state again, and stops each task it recorded that no boot has moved.
 time: 2026-12-16T08:34:26Z
 custom:
     Issue: stop-lane

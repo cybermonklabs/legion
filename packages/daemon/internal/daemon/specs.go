@@ -501,13 +501,16 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 
 // lostRole is the refusal of c's spawn where its role, resolved on its issue, is one the deployment
 // lost (design row 3): a role of the deployment that neither the deployment nor the plan defines
-// now, or a role the plan defines on a model the deployment does not list (s.models, where it lists
-// any). nil for every other claim. supervise fails the claim at once on it (runtime.RoleLost).
+// now, or a role the plan defines on a model the deployment does not list. A role that names no
+// model runs on the deployment's default, which every deployment lists, so it is never lost: the
+// spawn reads the deployment's own rule (stepplan.Deployment.Lists), the rule register_plan judges
+// a plan role's model by and the engine reads for the same step (the workflow's Walk.lostWork).
+// nil for every other claim. supervise fails the claim at once on it (runtime.RoleLost).
 func (s specs) lostRole(c supervise.Claim, resolved claimRole) *runtime.RoleLost {
 	switch {
 	case resolved.source == stepplan.SourceNone && claim.IsDeploymentRole(c.Role):
 		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("neither the deployment nor the plan of %s defines the role %s", c.Issue, c.Role)}
-	case resolved.source == stepplan.SourcePlan && len(s.models) > 0 && !slices.Contains(s.models, resolved.def.Model):
+	case resolved.source == stepplan.SourcePlan && !(stepplan.Deployment{Models: s.models}).Lists(resolved.def.Model):
 		return &runtime.RoleLost{Role: c.Role, Why: fmt.Sprintf("the plan of %s gives the role %s the model %s, which the deployment no longer lists", c.Issue, c.Role, resolved.def.Model)}
 	}
 	return nil

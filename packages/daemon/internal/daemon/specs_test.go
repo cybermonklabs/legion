@@ -127,7 +127,9 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 // once: a role of the deployment that neither the deployment nor the issue's plan defines, and a
 // role the plan defines on a model the deployment's `models` no longer lists. Each refusal names
 // the issue, the role and, for a model, the model. The controls: the plan's role on a model the
-// deployment lists launches, and so does it where the deployment lists no model at all.
+// deployment lists launches, and so does a plan role that names no model, which runs on the
+// deployment's default and is listed on every deployment, one that lists none among them
+// (stepplan.Deployment.Lists, the rule register_plan judges a plan role's model by).
 func TestASpawnOfARoleOrAModelTheDeploymentLostIsRefusedAsLost(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -163,9 +165,17 @@ func TestASpawnOfARoleOrAModelTheDeploymentLostIsRefusedAsLost(t *testing.T) {
 			}
 		})
 	}
-	for _, models := range [][]string{{"m-one", "m-two"}, nil} {
-		if spec, err := launch(models, "m-one", "LEGION-43", "prober"); err != nil || spec.Model != "m-one" {
-			t.Fatalf("the prober's spawn spec under models %v = %+v, %v; want it launched on m-one", models, spec.Model, err)
+	for _, tc := range []struct {
+		models []string
+		model  string
+	}{
+		{models: []string{"m-one", "m-two"}, model: "m-one"},
+		{models: nil},
+		{models: []string{"m-a"}},
+	} {
+		spec, err := launch(tc.models, tc.model, "LEGION-43", "prober")
+		if err != nil || spec.Model != tc.model {
+			t.Fatalf("the prober's spawn spec on the model %q under models %v = %q, %v; want it launched on %q", tc.model, tc.models, spec.Model, err, tc.model)
 		}
 	}
 }

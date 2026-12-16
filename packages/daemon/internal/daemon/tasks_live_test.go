@@ -567,15 +567,15 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 // The versions of the plan of later-version, as the engine's test of the check writes them
 // (TestALaterVersionAddsChangesAndRemovesTasks): version 1 has a, which runs, and g, k and z, which
 // wait; version 2 adds f, which needs nothing and z now needs, changes g's steps and removes k;
-// version 3 changes the steps of the running a, and the control's version 3 changes only the
-// waiting g.
+// version 3 gives the running a's step 1 a role of another phase, which plan.RunningChange refuses,
+// and the control's version 3 changes only the waiting g.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g", "k": "tester:k", "z": "implementer:z"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
 	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "tester:at reviewer:ar", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
 	changeV3G = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g tester:gt", "z": "implementer:z"}}
 )
@@ -583,8 +583,9 @@ var (
 // laterVersion is the check later-version: while a runs its first step, version 2, which adds f,
 // changes the steps of g, which has not started, and removes k, which has not started, is taken:
 // f's first step is given to its agent, g waits with its changed steps, and k is gone, never
-// started. Version 3, which changes the steps of the running a, is refused 409 PLAN_REFUSED with
-// the one reason that names a (stepplan.RunningTaskChanged), and a keeps the steps it started with.
+// started. Version 3, which gives the running a's step 1 a role of another phase, is refused 409
+// PLAN_REFUSED with the one reason that names a (stepplan.RunningTaskChanged), and a keeps the
+// steps it started with. A version that changed a's step 2, which has not started, would be taken.
 func (l *tasksLive) laterVersion() {
 	l.t.Helper()
 	artifact := l.givePlanText(l.planText(changeV1))

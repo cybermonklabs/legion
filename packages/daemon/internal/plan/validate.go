@@ -909,9 +909,10 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		case len(t.Needs) == 0:
 			// A step of the type testing or review judges work: with no step of the type
 			// implementation and no task to attest, it has none (R7 of the amendment,
-			// dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585).
+			// dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585). A task that has
+			// such a step is refused for its own cause below, which a later release lifts.
 			judgesAt := slices.IndexFunc(t.Steps, func(step Step) bool { return judges(defs[step.Role].Type) }) + 1
-			if judgesAt > 0 {
+			if judgesAt > 0 && implementsAt == 0 {
 				found.add(judgesNothing, t.ID, func() string {
 					step := t.Steps[judgesAt-1]
 					return fmt.Sprintf("task %s names %s at step %d, a step of the type %s, and has no step of the type implementation and needs no task, so that step has no work to judge.",
