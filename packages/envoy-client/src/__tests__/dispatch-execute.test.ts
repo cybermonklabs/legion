@@ -37,13 +37,13 @@ import { z } from "zod";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
-import { gatedWrite, uploadIsDocument } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
 import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
+import { uploadIsDocument } from "../dispatch-commands/upload-checks";
 import type { ExecFn } from "../dispatch-cwd";
 import {
   type DispatchToolResult,
@@ -14612,13 +14612,12 @@ describe("executeDispatchTool", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
     const sha256 = (bytes: ArrayBuffer | Uint8Array) =>
       new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-    /** Uploads `bytes` written at `file` under `name`, the bytes AskGate read passed too when
-     *  `gated` says so, and answers the type the upload declared, the sha256 of the bytes it
-     *  sent and the command's answer. */
-    async function upload(name: string, file: string, bytes: Uint8Array, gated: boolean) {
+    /** Uploads `bytes` written at `file` under `name`, and answers the type the upload declared,
+     *  the sha256 of the bytes it sent and the command's answer. */
+    async function upload(name: string, file: string, bytes: Uint8Array) {
       const cwd = makeDirectory();
       writeFileSync(path.join(cwd, file), bytes);
-      return uploadFrom(cwd, name, file, bytes, gated);
+      return uploadFrom(cwd, name, file, bytes);
     }
     /** `upload` from `cwd`, where `bytes` are already written at the file `file` resolves to. Each
      *  request the stub receives is pushed to `requests` as it arrives, before its body is read,
@@ -14628,7 +14627,6 @@ describe("executeDispatchTool", () => {
       name: string,
       file: string,
       bytes: Uint8Array,
-      gated: boolean,
       requests: string[] = []
     ) {
       const declared: string[] = [];
@@ -14686,146 +14684,139 @@ describe("executeDispatchTool", () => {
         env: {},
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
-        ...(gated ? { uploadBytes: bytes } : {}),
       });
       return { declared, sent, text: result.text };
     }
     const text = (body: string) => new TextEncoder().encode(body);
 
-    for (const gated of [false, true]) {
-      const read = gated ? "with the bytes AskGate read" : "read from the path";
-
-      test(`a Markdown name goes up as text/markdown from a .txt path, ${read}`, async () => {
-        const plan = text("# Plan\n\n- [ ] Task one\n");
-        expect(await upload("plan.md", "plan.txt", plan, gated)).toEqual({
-          declared: ["text/markdown"],
-          sent: [sha256(plan)],
-          text:
-            "Uploaded plan.md as version 1, a document " +
-            "(kind doc; artifact slug plan-md; dispatch://DSP-42/artifact/plan-md)",
-        });
-        const draft = text("# Draft\n\n* one\n");
-        expect(await upload("x.markdown", "x.txt", draft, gated)).toEqual({
-          declared: ["text/markdown"],
-          sent: [sha256(draft)],
-          text:
-            "Uploaded x.markdown as version 1, a document " +
-            "(kind doc; artifact slug x-markdown; dispatch://DSP-42/artifact/x-markdown)",
-        });
+    test("a Markdown name goes up as text/markdown from a .txt path", async () => {
+      const plan = text("# Plan\n\n- [ ] Task one\n");
+      expect(await upload("plan.md", "plan.txt", plan)).toEqual({
+        declared: ["text/markdown"],
+        sent: [sha256(plan)],
+        text:
+          "Uploaded plan.md as version 1, a document " +
+          "(kind doc; artifact slug plan-md; dispatch://DSP-42/artifact/plan-md)",
       });
-
-      test(`a name of another extension goes up as its own type from a .md path, ${read}`, async () => {
-        // The reported case (dispatch://INFRA-2946/comment/723f3268-eb1f-487e-b51f-19748db8f585): a
-        // .txt name over a .md path was sent as text/markdown, so Dispatch stored a document and
-        // rewrote its text, and the bytes it kept were not the bytes sent.
-        const cases = text("# Cases\n\n* one\n*  two \n");
-        expect(await upload("cases.txt", "cases.md", cases, gated)).toEqual({
-          declared: ["text/plain;charset=utf-8"],
-          sent: [sha256(cases)],
-          text:
-            "Uploaded cases.txt as version 1, a file " +
-            "(kind file; artifact slug cases-txt; dispatch://DSP-42/artifact/cases-txt)",
-        });
-        const rows = text('{"row_id": 1}\n{"row_id": 2}\n');
-        expect(await upload("rows.jsonl", "rows.md", rows, gated)).toEqual({
-          declared: ["application/octet-stream"],
-          sent: [sha256(rows)],
-          text:
-            "Uploaded rows.jsonl as version 1, a file " +
-            "(kind file; artifact slug rows-jsonl; dispatch://DSP-42/artifact/rows-jsonl)",
-        });
+      const draft = text("# Draft\n\n* one\n");
+      expect(await upload("x.markdown", "x.txt", draft)).toEqual({
+        declared: ["text/markdown"],
+        sent: [sha256(draft)],
+        text:
+          "Uploaded x.markdown as version 1, a document " +
+          "(kind doc; artifact slug x-markdown; dispatch://DSP-42/artifact/x-markdown)",
       });
+    });
 
-      test(`a name with no extension keeps the path's type, as does one that names the path's own, ${read}`, async () => {
-        const rows = text("one\ntwo\n");
-        expect(await upload("rows.txt", "rows.txt", rows, gated)).toEqual({
-          declared: ["text/plain;charset=utf-8"],
-          sent: [sha256(rows)],
-          text:
-            "Uploaded rows.txt as version 1, a file " +
-            "(kind file; artifact slug rows-txt; dispatch://DSP-42/artifact/rows-txt)",
-        });
-        const notes = text("# Notes\n");
-        expect(await upload("Design notes", "notes.md", notes, gated)).toEqual({
-          declared: ["text/markdown"],
-          sent: [sha256(notes)],
-          text:
-            "Uploaded Design notes as version 1, a document " +
-            "(kind doc; artifact slug design-notes; dispatch://DSP-42/artifact/design-notes)",
-        });
-        expect(await upload("chart.png", "chart.png", png, gated)).toEqual({
-          declared: ["image/png"],
-          sent: [sha256(png)],
-          text:
-            "Uploaded chart.png as version 1, a picture " +
-            "(kind image; artifact slug chart-png; dispatch://DSP-42/artifact/chart-png)",
-        });
+    test("a name of another extension goes up as its own type from a .md path", async () => {
+      // A .txt name over a .md path was sent as text/markdown, so Dispatch stored a document and
+      // rewrote its text, and the bytes it kept were not the bytes sent.
+      const cases = text("# Cases\n\n* one\n*  two \n");
+      expect(await upload("cases.txt", "cases.md", cases)).toEqual({
+        declared: ["text/plain;charset=utf-8"],
+        sent: [sha256(cases)],
+        text:
+          "Uploaded cases.txt as version 1, a file " +
+          "(kind file; artifact slug cases-txt; dispatch://DSP-42/artifact/cases-txt)",
       });
-
-      test(`a trailing extension of the digits 0 to 9 alone is no extension, ${read}`, async () => {
-        const rows = text('{"row_id": 1}\n{"row_id": 2}\n');
-        expect(await upload("rows.jsonl.1", "rows.md", rows, gated)).toEqual({
-          declared: ["application/octet-stream"],
-          sent: [sha256(rows)],
-          text:
-            "Uploaded rows.jsonl.1 as version 1, a file " +
-            "(kind file; artifact slug rows-jsonl-1; dispatch://DSP-42/artifact/rows-jsonl-1)",
-        });
-        const plan = text("# Plan\n\n- [ ] Task one\n");
-        expect(await upload("Plan v1.2", "plan.md", plan, gated)).toEqual({
-          declared: ["text/markdown"],
-          sent: [sha256(plan)],
-          text:
-            "Uploaded Plan v1.2 as version 1, a document " +
-            "(kind doc; artifact slug plan-v1-2; dispatch://DSP-42/artifact/plan-v1-2)",
-        });
+      const rows = text('{"row_id": 1}\n{"row_id": 2}\n');
+      expect(await upload("rows.jsonl", "rows.md", rows)).toEqual({
+        declared: ["application/octet-stream"],
+        sent: [sha256(rows)],
+        text:
+          "Uploaded rows.jsonl as version 1, a file " +
+          "(kind file; artifact slug rows-jsonl; dispatch://DSP-42/artifact/rows-jsonl)",
       });
+    });
 
-      // INFRA-4071 R15, review 6011588028: the type comes from the extension that decides
-      // (uploadExtensionOf), never from the whole name, so notes.txt.1 goes up as .txt's type.
-      test(`a name past a trailing extension of the digits 0 to 9 alone goes up as the type of the extension that decides, ${read}`, async () => {
-        const notes = text("one\ntwo\n");
-        const data = text('{"row_id": 1}\n');
-        expect([
-          await upload("notes.txt.1", "notes.txt", notes, gated),
-          await upload("data.json.1", "data.json", data, gated),
-        ]).toEqual([
-          {
-            declared: ["text/plain;charset=utf-8"],
-            sent: [sha256(notes)],
-            text:
-              "Uploaded notes.txt.1 as version 1, a file " +
-              "(kind file; artifact slug notes-txt-1; dispatch://DSP-42/artifact/notes-txt-1)",
-          },
-          {
-            declared: ["application/json;charset=utf-8"],
-            sent: [sha256(data)],
-            text:
-              "Uploaded data.json.1 as version 1, a file " +
-              "(kind file; artifact slug data-json-1; dispatch://DSP-42/artifact/data-json-1)",
-          },
-        ]);
+    test("a name with no extension keeps the path's type, as does one that names the path's own", async () => {
+      const rows = text("one\ntwo\n");
+      expect(await upload("rows.txt", "rows.txt", rows)).toEqual({
+        declared: ["text/plain;charset=utf-8"],
+        sent: [sha256(rows)],
+        text:
+          "Uploaded rows.txt as version 1, a file " +
+          "(kind file; artifact slug rows-txt; dispatch://DSP-42/artifact/rows-txt)",
       });
+      const notes = text("# Notes\n");
+      expect(await upload("Design notes", "notes.md", notes)).toEqual({
+        declared: ["text/markdown"],
+        sent: [sha256(notes)],
+        text:
+          "Uploaded Design notes as version 1, a document " +
+          "(kind doc; artifact slug design-notes; dispatch://DSP-42/artifact/design-notes)",
+      });
+      expect(await upload("chart.png", "chart.png", png)).toEqual({
+        declared: ["image/png"],
+        sent: [sha256(png)],
+        text:
+          "Uploaded chart.png as version 1, a picture " +
+          "(kind image; artifact slug chart-png; dispatch://DSP-42/artifact/chart-png)",
+      });
+    });
 
-      // A name longer than a path the OS takes is still a name: its type comes from its
-      // extension, so the upload reaches Dispatch, which judges the name's length itself.
-      test(`a name of 4,096 characters reaches the upload route, ${read}`, async () => {
-        const name = `${"a".repeat(4092)}.txt`;
-        const notes = text("one\n");
-        const { declared, sent } = await upload(name, "notes.txt", notes, gated);
-        expect({ declared, sent }).toEqual({
+    test("a trailing extension of the digits 0 to 9 alone is no extension", async () => {
+      const rows = text('{"row_id": 1}\n{"row_id": 2}\n');
+      expect(await upload("rows.jsonl.1", "rows.md", rows)).toEqual({
+        declared: ["application/octet-stream"],
+        sent: [sha256(rows)],
+        text:
+          "Uploaded rows.jsonl.1 as version 1, a file " +
+          "(kind file; artifact slug rows-jsonl-1; dispatch://DSP-42/artifact/rows-jsonl-1)",
+      });
+      const plan = text("# Plan\n\n- [ ] Task one\n");
+      expect(await upload("Plan v1.2", "plan.md", plan)).toEqual({
+        declared: ["text/markdown"],
+        sent: [sha256(plan)],
+        text:
+          "Uploaded Plan v1.2 as version 1, a document " +
+          "(kind doc; artifact slug plan-v1-2; dispatch://DSP-42/artifact/plan-v1-2)",
+      });
+    });
+
+    // The type comes from the extension that decides
+    // (uploadExtensionOf), never from the whole name, so notes.txt.1 goes up as .txt's type.
+    test("a name past a trailing extension of the digits 0 to 9 alone goes up as the type of the extension that decides", async () => {
+      const notes = text("one\ntwo\n");
+      const data = text('{"row_id": 1}\n');
+      expect([
+        await upload("notes.txt.1", "notes.txt", notes),
+        await upload("data.json.1", "data.json", data),
+      ]).toEqual([
+        {
           declared: ["text/plain;charset=utf-8"],
           sent: [sha256(notes)],
-        });
-      });
-    }
+          text:
+            "Uploaded notes.txt.1 as version 1, a file " +
+            "(kind file; artifact slug notes-txt-1; dispatch://DSP-42/artifact/notes-txt-1)",
+        },
+        {
+          declared: ["application/json;charset=utf-8"],
+          sent: [sha256(data)],
+          text:
+            "Uploaded data.json.1 as version 1, a file " +
+            "(kind file; artifact slug data-json-1; dispatch://DSP-42/artifact/data-json-1)",
+        },
+      ]);
+    });
 
-    // INFRA-4071, review at 1299d195: an upload declares text/markdown exactly when AskGate holds
-    // it as a document (gatedWrite, the CLI's gate), which reads the name and the path as the
-    // command resolves it, dropping a trailing `/`, `/.` and `x/..`. At 1299d195 the gate read
-    // the path as written, so `--name Plan --path notes.md/` went up as text/markdown, a document
-    // neither gate held. Each pair whose two answers part is named with both.
-    test("declares text/markdown exactly when AskGate holds the upload as a document", async () => {
+    // A name longer than a path the OS takes is still a name: its type comes from its
+    // extension, so the upload reaches Dispatch, which judges the name's length itself.
+    test("a name of 4,096 characters reaches the upload route", async () => {
+      const name = `${"a".repeat(4092)}.txt`;
+      const notes = text("one\n");
+      const { declared, sent } = await upload(name, "notes.txt", notes);
+      expect({ declared, sent }).toEqual({
+        declared: ["text/plain;charset=utf-8"],
+        sent: [sha256(notes)],
+      });
+    });
+
+    // An upload declares text/markdown exactly when uploadIsDocument holds it as a document, which
+    // reads the name and the path as the command resolves it, dropping a trailing `/`, `/.` and
+    // `x/..`, so `--name Plan --path notes.md/` is a document. Each pair whose two answers part is
+    // named with both.
+    test("declares text/markdown exactly when uploadIsDocument holds the upload as a document", async () => {
       const ABSOLUTE = "<cwd>/notes.md/";
       const pairs: Array<[name: string, sent: string]> = [
         ["Plan", "notes.md/"],
@@ -14850,8 +14841,8 @@ describe("executeDispatchTool", () => {
         const cwd = makeDirectory();
         const file = sent === ABSOLUTE ? `${path.join(cwd, "notes.md")}/` : sent;
         writeFileSync(path.resolve(cwd, file), notes);
-        const held = gatedWrite("dispatch_artifact", { issue: "DSP-42", name, path: file }, cwd);
-        const [declared = ""] = (await uploadFrom(cwd, name, file, notes, false)).declared;
+        const held = uploadIsDocument({ name, path: file }, cwd);
+        const [declared = ""] = (await uploadFrom(cwd, name, file, notes)).declared;
         const markdown = declared.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown";
         if (held !== markdown) parted.push({ name, path: sent, held, declared });
       }
@@ -14860,45 +14851,37 @@ describe("executeDispatchTool", () => {
 
     // INFRA-4071 R15, review 6073450576: the digits rule reads the name alone. A name with no
     // extension takes its path's type, and the path counts only when it ends in .md or .markdown
-    // (MARKDOWN_PATH, askgate-marker.ts), which plan.md.1 does not: sent under `a` or `plan`, it is
-    // a file, which AskGate does not hold as a document either.
+    // (MARKDOWN_PATH, upload-checks.ts), which plan.md.1 does not: sent under `a` or `plan`, it is
+    // a file.
     test("a name with no extension sent from plan.md.1 is a file: the path skips no digits", async () => {
       const notes = text("# Notes\n");
       for (const name of ["a", "plan"]) {
-        for (const gated of [false, true]) {
-          const cwd = makeDirectory();
-          writeFileSync(path.join(cwd, "plan.md.1"), notes);
-          expect(uploadIsDocument({ name, path: "plan.md.1" }, cwd)).toBe(false);
-          expect(
-            gatedWrite("dispatch_artifact", { issue: "DSP-42", name, path: "plan.md.1" }, cwd)
-          ).toBe(false);
-          expect(await uploadFrom(cwd, name, "plan.md.1", notes, gated)).toEqual({
-            declared: ["application/octet-stream"],
-            sent: [sha256(notes)],
-            text:
-              `Uploaded ${name} as version 1, a file ` +
-              `(kind file; artifact slug ${name}; dispatch://DSP-42/artifact/${name})`,
-          });
-        }
+        const cwd = makeDirectory();
+        writeFileSync(path.join(cwd, "plan.md.1"), notes);
+        expect(uploadIsDocument({ name, path: "plan.md.1" }, cwd)).toBe(false);
+        expect(await uploadFrom(cwd, name, "plan.md.1", notes)).toEqual({
+          declared: ["application/octet-stream"],
+          sent: [sha256(notes)],
+          text:
+            `Uploaded ${name} as version 1, a file ` +
+            `(kind file; artifact slug ${name}; dispatch://DSP-42/artifact/${name})`,
+        });
       }
     });
 
-    // The names and paths are the tester's matrix (test/upload-type-matrix.ts), which AskGate's
-    // pre-check test reads too. The test holds that the gate and the declared type agree on every
-    // pair.
+    // The names and paths are the tester's matrix (test/upload-type-matrix.ts). The test holds that
+    // uploadIsDocument and the declared type agree on every pair.
     // Every path is read in one working directory, where notes.md/, notes.md/. and notes.md/x/..
-    // resolve to notes.md, and each pair goes up both ways, read from the path and with the bytes
-    // AskGate read; each pair whose two answers part is named with both.
+    // resolve to notes.md; each pair whose two answers part is named with both.
     //
-    // INFRA-4071, review 6012684631 at e0d2289b, more paths: `../notes.md/` resolves to the
-    // notes.md one directory up, `<cwd>/notes.md/.` to notes.md by its absolute path, and `a/b/..`
-    // and `notes.md/..` to the directories a and <cwd>. A directory cannot be read, so with no
-    // bytes of AskGate's the command refuses that upload as it reads the path, before anything
-    // goes up; with AskGate's bytes it sends them, and the two answers agree as on every pair.
-    // The gate and the declared type read one predicate (uploadIsDocument), so their agreement
+    // More paths: `../notes.md/` resolves to the notes.md one directory up, `<cwd>/notes.md/.` to
+    // notes.md by its absolute path, and `a/b/..` and `notes.md/..` to the directories a and
+    // <cwd>. A directory cannot be read, so the command refuses that upload as it reads the path,
+    // before anything goes up.
+    // The predicate and the declared type read one function (uploadIsDocument), so their agreement
     // alone would hold were it to read a path as written: a path that resolves to another is
     // also held exactly as the plain path it resolves to is, and each pair held otherwise is named.
-    test("declares text/markdown exactly when AskGate holds the upload as a document, on the tester's matrix", async () => {
+    test("declares text/markdown exactly when uploadIsDocument holds the upload as a document, on the tester's matrix", async () => {
       const notes = text("# Notes\n");
       // The working directory is one of its own inside the row's, so `../notes.md/` names a file
       // the row wrote.
@@ -14925,63 +14908,52 @@ describe("executeDispatchTool", () => {
         writeFileSync(path.join(cwd, file), notes);
       }
       writeFileSync(path.join(root, "notes.md"), notes);
-      const parted: Array<{
-        name: string;
-        path: string;
-        gated: boolean;
-        held: boolean;
-        declared: string;
-      }> = [];
+      const parted: Array<{ name: string; path: string; held: boolean; declared: string }> = [];
       const moved: Array<{ name: string; path: string; held: boolean }> = [];
       const unrefused: Array<{ name: string; path: string; answer: string; requests: string[] }> =
         [];
       for (const name of UPLOAD_MATRIX_NAMES) {
         for (const file of paths) {
           const shown = file === absolute ? "<cwd>/notes.md/." : file;
-          const held = gatedWrite("dispatch_artifact", { issue: "DSP-42", name, path: file }, cwd);
+          const held = uploadIsDocument({ name, path: file }, cwd);
           const resolved = plain.get(file);
-          if (
-            resolved !== undefined &&
-            gatedWrite("dispatch_artifact", { issue: "DSP-42", name, path: resolved }, cwd) !== held
-          ) {
+          if (resolved !== undefined && uploadIsDocument({ name, path: resolved }, cwd) !== held) {
             moved.push({ name, path: shown, held });
           }
-          for (const gated of [false, true]) {
-            if (!gated && directories.includes(file)) {
-              // The read's own error refuses it, EISDIR or Bun's for a directory ("Directories
-              // cannot be read like files"): the upload rejects, and nothing goes up. A name that is
-              // not Markdown has its file read by the upload, so the read of the names the
-              // owner holds (GET) may go first; no other request leaves.
-              const requests: string[] = [];
-              const answer = await uploadFrom(cwd, name, file, notes, false, requests).then(
-                ({ declared }) => `sent as ${declared.join(", ")}`,
-                (error: unknown) =>
-                  /EISDIR|Directories cannot be read/.test(String(error))
-                    ? undefined
-                    : `rejected with ${String(error)}`
-              );
-              const sentBeyondTheHeldNames = requests.filter(
-                (request) => request !== "GET /api/v1/issues/DSP-42/artifacts"
-              );
-              if (answer !== undefined || sentBeyondTheHeldNames.length > 0) {
-                unrefused.push({ name, path: file, answer: answer ?? "rejected", requests });
-              }
-              continue;
+          if (directories.includes(file)) {
+            // The read's own error refuses it, EISDIR or Bun's for a directory ("Directories
+            // cannot be read like files"): the upload rejects, and nothing goes up. A name that is
+            // not Markdown has its file read by the upload, so the read of the names the
+            // owner holds (GET) may go first; no other request leaves.
+            const requests: string[] = [];
+            const answer = await uploadFrom(cwd, name, file, notes, requests).then(
+              ({ declared }) => `sent as ${declared.join(", ")}`,
+              (error: unknown) =>
+                /EISDIR|Directories cannot be read/.test(String(error))
+                  ? undefined
+                  : `rejected with ${String(error)}`
+            );
+            const sentBeyondTheHeldNames = requests.filter(
+              (request) => request !== "GET /api/v1/issues/DSP-42/artifacts"
+            );
+            if (answer !== undefined || sentBeyondTheHeldNames.length > 0) {
+              unrefused.push({ name, path: file, answer: answer ?? "rejected", requests });
             }
-            const [declared = ""] = (await uploadFrom(cwd, name, file, notes, gated)).declared;
-            const markdown = declared.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown";
-            if (held !== markdown) parted.push({ name, path: shown, gated, held, declared });
+            continue;
           }
+          const [declared = ""] = (await uploadFrom(cwd, name, file, notes)).declared;
+          const markdown = declared.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown";
+          if (held !== markdown) parted.push({ name, path: shown, held, declared });
         }
       }
       expect({ parted, moved, unrefused }).toEqual({ parted: [], moved: [], unrefused: [] });
     });
 
     // A name with no extension takes the type its path gives, so notes.md/ sent from cases.txt is
-    // a file of the bytes sent, which AskGate does not hold either.
+    // a file of the bytes sent.
     test("notes.md/ sent from cases.txt is declared text/plain, a file", async () => {
       const cases = text("# Cases\n");
-      expect(await upload("notes.md/", "cases.txt", cases, false)).toEqual({
+      expect(await upload("notes.md/", "cases.txt", cases)).toEqual({
         declared: ["text/plain;charset=utf-8"],
         sent: [sha256(cases)],
         text:
@@ -14994,7 +14966,7 @@ describe("executeDispatchTool", () => {
     // decides. The command never builds a path of the name for Bun to open, so the upload goes up.
     test("a name holding U+0000 goes up under the type its path gives", async () => {
       const notes = text("# Notes\n");
-      const { declared, sent } = await upload("notes.txt\u0000", "notes.md", notes, false);
+      const { declared, sent } = await upload("notes.txt\u0000", "notes.md", notes);
       expect({ declared, sent }).toEqual({ declared: ["text/markdown"], sent: [sha256(notes)] });
     });
   });
