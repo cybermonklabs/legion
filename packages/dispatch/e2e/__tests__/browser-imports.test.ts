@@ -1,18 +1,25 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
+  bundler,
   dependencies,
   listenerRoots,
   moduleClosure,
+  programOptions,
   renderManifest,
   resolveModule,
   stubRoot,
 } from "../browser-imports";
 
+const readDisk = (path: string) =>
+  existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+
+// Each specifier as TypeScript's Bundler resolution reads it: `./middle.js` names middle.ts,
+// `./lazy.mjs` names lazy.mts, and `./dir` its index.
 const sources: Record<string, string> = {
   "/e2e/row.e2e.ts": `import './side'; export { x } from './middle.js';
-    const a = import('./lazy'); const b = require('./dir');`,
+    const a = import('./lazy.mjs'); const b = require('./dir');`,
   "/e2e/side.ts": "export const s = 1;",
   "/e2e/middle.ts": `export * from './leaf';`,
   "/e2e/leaf.tsx": "export const leaf = 1;",
@@ -36,13 +43,42 @@ test("relative JavaScript specifiers resolve to TypeScript sources before JavaSc
   expect(resolveModule("./middle.js", "/e2e/row.e2e.ts", read)).toBe("/e2e/middle.ts");
 });
 
-test("the workspace alias contributes the referenced e2e module", () => {
+/** tsconfig.base.json's mapping of the harness's package name, rooted at / for these sources. */
+const aliased = () => ({
+  ...bundler,
+  baseUrl: "/",
+  paths: { "@legion/dispatch-e2e/*": ["e2e/*"] },
+});
+
+test("the harness's package name resolves through the program's paths, and fails closed without them", () => {
   const readAlias = (path: string) =>
     path === "/e2e/alias.e2e.ts" ? `import { s } from '@legion/dispatch-e2e/side';` : read(path);
-  expect(moduleClosure(["/e2e/alias.e2e.ts"], readAlias, new Map(), "/e2e")).toEqual([
+  expect(moduleClosure(["/e2e/alias.e2e.ts"], readAlias, new Map(), aliased)).toEqual([
     "/e2e/alias.e2e.ts",
     "/e2e/side.ts",
   ]);
+  expect(() => moduleClosure(["/e2e/alias.e2e.ts"], readAlias)).toThrow(
+    "TypeScript resolves no module for @legion/dispatch-e2e/side"
+  );
+});
+
+test("a workspace package or a runtime module is left to its own label", () => {
+  const readPackages = (path: string) =>
+    path === "/e2e/packages.e2e.ts"
+      ? `import { test } from 'bun:test'; import { api } from '@legion/contracts';`
+      : undefined;
+  expect(moduleClosure(["/e2e/packages.e2e.ts"], readPackages)).toEqual(["/e2e/packages.e2e.ts"]);
+});
+
+test("the package's programs are its tsconfig.json's references, the e2e one taking the rest", () => {
+  const packageDir = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
+  const optionsOf = programOptions(packageDir);
+  const spec = `${packageDir}/e2e/settings.e2e.ts`;
+  expect(optionsOf(spec).paths).toEqual({ "@legion/dispatch-e2e/*": ["./e2e/*"] });
+  expect(resolveModule("@legion/dispatch-e2e/api", spec, readDisk, optionsOf(spec))).toBe(
+    `${packageDir}/e2e/api.ts`
+  );
+  expect(optionsOf(`${packageDir}/no/such/module.ts`)).toBe(optionsOf(spec));
 });
 
 test("missing relative imports and unknown dynamic paths fail closed", () => {

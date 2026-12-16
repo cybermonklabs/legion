@@ -3,7 +3,7 @@
 // Non-module inputs (fixtures, spawned programs, and built web assets) are declared separately.
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as TypeScript from "typescript";
 
@@ -13,25 +13,60 @@ const require = createRequire(import.meta.url);
 const ts: typeof TypeScript = require(process.env.BROWSER_IMPORT_TYPESCRIPT ?? "typescript");
 type Read = (path: string) => string | undefined;
 
-const extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
-const substitutions: Record<string, string[]> = {
-  ".js": [".ts", ".tsx", ".js", ".jsx"],
-  ".jsx": [".tsx", ".jsx"],
-  ".mjs": [".mts", ".mjs"],
-  ".cjs": [".cts", ".cjs"],
+/** The compiler options a module of the package resolves its imports under. */
+export type OptionsOf = (path: string) => TypeScript.CompilerOptions;
+
+/** The package's own resolution when no program is given: tsconfig.base.json's module settings. */
+export const bundler: TypeScript.CompilerOptions = {
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
 };
 
-export function resolveModule(specifier: string, from: string, read: Read): string | undefined {
-  const base = resolve(dirname(from), specifier);
-  const ext = extname(base);
-  const candidates = substitutions[ext]
-    ? substitutions[ext].map((suffix) => base.slice(0, -ext.length) + suffix)
-    : [
-        base,
-        ...extensions.map((suffix) => base + suffix),
-        ...extensions.map((suffix) => join(base, `index${suffix}`)),
-      ];
-  return candidates.find((candidate) => read(candidate) !== undefined);
+/** The file `specifier` names from the module `from`, as TypeScript resolves it under `options`,
+ *  with what Bun's loader also takes: JavaScript and JSON modules, and a `.ts` extension written
+ *  in the specifier. Undefined where TypeScript resolves it to nothing or to a library it finds
+ *  through node_modules (a workspace package, which its own label declares). */
+export function resolveModule(
+  specifier: string,
+  from: string,
+  read: Read,
+  options: TypeScript.CompilerOptions = bundler
+): string | undefined {
+  const { resolvedModule } = ts.resolveModuleName(
+    specifier,
+    from,
+    { ...options, allowJs: true, allowImportingTsExtensions: true, resolveJsonModule: true },
+    { fileExists: (path) => read(path) !== undefined, readFile: read }
+  );
+  if (!resolvedModule || resolvedModule.isExternalLibraryImport) return undefined;
+  return resolvedModule.resolvedFileName;
+}
+
+/** The compiler options of the program each module belongs to: the programs the package's
+ *  tsconfig.json references (web/'s app, test and scripts programs and e2e/), each with the files
+ *  its own tsconfig takes, as tsc -b reads them. A module none of them takes resolves under the
+ *  e2e program's options, which the browser tests themselves run under. */
+export function programOptions(packageDir: string): OptionsOf {
+  const host: TypeScript.ParseConfigFileHost = {
+    ...ts.sys,
+    onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+      throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+    },
+  };
+  const parse = (config: string) => {
+    const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, host);
+    if (!parsed) throw new Error(`${config} does not parse`);
+    return parsed;
+  };
+  const solution = join(packageDir, "tsconfig.json");
+  const programs = (parse(solution).projectReferences ?? []).map((reference) => {
+    const config = ts.resolveProjectReferencePath(reference);
+    const parsed = parse(config);
+    return { config, files: new Set(parsed.fileNames), options: parsed.options };
+  });
+  const e2e = programs.find((program) => program.config === join(packageDir, "e2e/tsconfig.json"));
+  if (!e2e) throw new Error(`${solution} references no e2e/tsconfig.json`);
+  return (path) => (programs.find((program) => program.files.has(path)) ?? e2e).options;
 }
 
 // A computed module path is accepted only inside a callback that Playwright runs in the browser
@@ -217,11 +252,15 @@ export function stubRoot(source: string, path: string): string {
   return roots[0];
 }
 
+/** The harness's own package name, which tsconfig.base.json's `paths` maps into e2e/: an import of
+ *  it that does not resolve there would read as a workspace library and be passed over. */
+const harnessPackage = "@legion/dispatch-e2e/";
+
 export function moduleClosure(
   roots: string[],
   read: Read,
   cache = new Map<string, string[]>(),
-  e2e?: string
+  optionsOf: OptionsOf = () => bundler
 ): string[] {
   const seen = new Set<string>();
   const pending = [...roots];
@@ -235,24 +274,14 @@ export function moduleClosure(
       direct = [];
       if (!path.endsWith(".json")) {
         for (const specifier of dependencies(source, path)) {
-          // The e2e workspace is also addressable by its package alias in tsconfig.base.json.
-          // Other package imports use Bun's install and the existing workspace labels.
-          const alias = "@legion/dispatch-e2e/";
-          if (specifier.startsWith(alias)) {
-            if (!e2e) throw new Error(`${path}: no e2e root for ${specifier}`);
-            const dependency = resolveModule(
-              `./${specifier.slice(alias.length)}`,
-              join(e2e, "_"),
-              read
-            );
-            if (!dependency) throw new Error(`${path}: unresolved e2e module ${specifier}`);
+          const dependency = resolveModule(specifier, path, read, optionsOf(path));
+          if (dependency) {
             direct.push(dependency);
             continue;
           }
-          if (!specifier.startsWith(".")) continue;
-          const dependency = resolveModule(specifier, path, read);
-          if (!dependency) throw new Error(`${path}: unresolved relative module ${specifier}`);
-          direct.push(dependency);
+          // A workspace package or a runtime module (bun:test, node:fs): its own label declares it.
+          if (!specifier.startsWith(".") && !specifier.startsWith(harnessPackage)) continue;
+          throw new Error(`${path}: TypeScript resolves no module for ${specifier}`);
         }
       }
       cache.set(path, direct);
@@ -289,6 +318,7 @@ export function renderManifest(e2e: string): string {
   const read: Read = (path) =>
     existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
   const cache = new Map<string, string[]>();
+  const optionsOf = programOptions(packageDir);
   const label = (path: string): string => {
     const name = relative(packageDir, path);
     if (name.startsWith("../envoy/internal/dispatch/pmdoc/"))
@@ -307,11 +337,11 @@ export function renderManifest(e2e: string): string {
     throw new Error("Missing Playwright config or harness listener table");
   const stub = join(packageDir, stubRoot(configSource, config));
   const real = listenerRoots(listenerSource, listeners).map((specifier) => {
-    const path = resolveModule(specifier, listeners, read);
+    const path = resolveModule(specifier, listeners, read, optionsOf(listeners));
     if (!path) throw new Error(`${listeners}: unresolved listener module ${specifier}`);
     return path;
   });
-  moduleClosure([config, stub, ...real, ...specs], read, cache, e2e);
+  moduleClosure([config, stub, ...real, ...specs], read, cache, optionsOf);
   // Several pmdoc paths map to one existing filegroup; union their edges.
   const graph = new Map<string, Set<string>>();
   for (const [path, direct] of cache) {
