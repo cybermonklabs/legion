@@ -412,6 +412,8 @@ go_srcs(
 filegroup(
     name = "reads_dispatch",
     srcs = [
+        # e2e/__tests__/release-smoke.test.ts runs e2e/acceptance/release-smoke.sh, which runs it.
+        "extract-envoy-image.sh",
         # e2e/__tests__/psql-password.test.ts reads its corpus.
         "fixtures/pg-url.json",
         # e2e/__tests__/local-instance-support.test.ts reads its cases.

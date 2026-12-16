@@ -731,6 +731,26 @@ who has signed in, so the project may name her.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
 
+`e2e/acceptance/release-smoke.sh` is the smoke of one released Dispatch image, for the check `c-release`: it runs the server image a `legion-envoy` tag published on the stack of `e2e/acceptance/with-harness.sh`, reads the digest that stack served, and runs named Playwright rows against it.
+From a checkout that holds the rows, normally the tag's own commit:
+
+```bash
+DATABASE_URL=<a PostgreSQL this run may empty> \
+  packages/dispatch/e2e/acceptance/release-smoke.sh legion-envoy-v<X.Y.Z> \
+  'e2e/<spec>.e2e.ts:<grep>' [--earlier <build directory>]
+```
+
+Each row is a spec file and, after a colon, a Playwright `--grep`.
+The digest wanted is `crane digest` of `<envoy image>:<the tag's commit>`, the index the release pushed for that commit.
+The stack runs that image's `envoy-dispatch` and web app, copied out of it by digest with `packages/envoy/scripts/extract-envoy-image.sh`, since no container runs where the harness runs.
+The digest served is the copied image's where the stack's Dispatch process runs that `envoy-dispatch` (the SHA-256 of its `/proc/<pid>/exe`), reports the image's commit on `/healthz` and serves its entry chunk, and `UNKNOWN` otherwise.
+The rows run only when the digest served is the digest wanted.
+With `--earlier`, a build directory of `packages/envoy/scripts/build-dispatch-build.sh` or of `extract-envoy-image.sh`, the stack is the two-process harness with Dispatch B on that build.
+Before each row, `e2e/acceptance/release-smoke-precondition.spec.ts` then checks that B's page loads that build's entry chunk and sends no `Dispatch-Web-Capabilities`; a row whose precondition fails does not run, and is `UNKNOWN`.
+The run prints one JSON record on stdout: the tag, the digest wanted, the digest served, the earlier build's commit as B's `/healthz` reports it, each row's result and the result.
+It exits 0 only when the digest served is the tag's and every row passes with no skip, 1 when another image served or a row failed or skipped, and 2 when nothing is proved.
+Its two controls: `--serve-digest <another release's digest>` runs that image, and the run fails the digest step; `--no-earlier-page` gives B no web dist of its own, so it serves A's page, and the precondition reports each row `UNKNOWN`.
+
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
