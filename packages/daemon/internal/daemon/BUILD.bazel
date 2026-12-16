@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "test_tags")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
@@ -512,28 +513,25 @@ go_test_part(
     ],
 )
 
-_PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
-    "//:bun.lock",
-    "//:package.json",
-    "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
-    "//packages/envoy-client:tree",
-    "//packages/pi-envoy:tree",
-    "//packages/pi-legion:tree",
-    "//packages/pi-shared:tree",
-    "//patches:tree",
-    "//scripts:bundled-dependencies.ts",
-    "//scripts:daemon-contract.sh",
-    "//scripts/e2e/lib:pack-plugin.sh",
-    "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
-    "//skills:tree",
+# The plugin releases as their own targets pack them (scripts/e2e/lib/pack-plugin.sh, a build
+# output each), and the variables that name them to packedRelease and installProofPlugins
+# (declaredPack, promptreferences_omp_test.go).
+_PLUGIN_PACKS = [
+    "//packages/pi-envoy:release",
+    "//packages/pi-legion:release",
 ]
 
-# The plugin-pack tests: the real Oh My Pi over the packed plugins (`packedRelease` in
-# promptreferences_omp_test.go, shared with the shipped-prompts cases in agentmodels_omp_test.go).
-# Kept off daemon_test, so a Bun, plugin or skill edit does not select daemon_test's long race
-# runs.
+_PLUGIN_PACK_ENV = {
+    "LEGION_TEST_BUILD_PI_ENVOY": "$(rlocationpath //packages/pi-envoy:release)",
+    "LEGION_TEST_BUILD_PI_LEGION": "$(rlocationpath //packages/pi-legion:release)",
+}
+
+# The plugin-pack tests: the declared Oh My Pi (LEGION_TEST_OMP, the pinned x86_64 build) over the
+# packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
+# cases in agentmodels_omp_test.go), which their targets pack, so the test packs nothing and reads
+# no node_modules. It reaches no server and no network, runs in the sandbox, and its pass keys on
+# the pin's and the tarballs' bytes. Kept off daemon_test, so a Bun, plugin or skill edit does not
+# select daemon_test's long race runs.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -542,28 +540,22 @@ go_test_part(
         "-test.run",
         anchored(PLUGIN_PACK),
     ],
-    data = _PLUGIN_PACK_DATA,
+    data = _PLUGIN_PACKS,
     deadline = 900,
     # Not daemon_test's env: the test binaries it names are no data of this part.
-    env = {},
-    env_inherit = ["HOME"],
-    # Not daemon_test's server: the host's Oh My Pi and HOME keep this part out of the sandbox
-    # (no-sandbox, requires-network) and external, where a server of its own would buy no cached
-    # pass, so it reads the job's URLs as every external test does.
+    env = _PLUGIN_PACK_ENV,
+    # Not daemon_test's server: its tests read none.
     services = [],
     # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
+    tools = ["omp"],
 )
 
 # The step-models chain's live tests, which only the e2e build tag compiles
 # (`step_models_live_test.go`, `late_completion_live_test.go` and `live_agent_proof_test.go`'s
 # `installProofPlugins`). The inner is the package's go_test compiled with the tag, and
 # everything it links with it (go_tagged_inner), taken from daemon_plugin_pack_test's inner: the
-# chain reads the plugin-pack files too, and holds no more of daemon_test's data than that, so a
+# chain reads the plugin packs too, and holds no more of daemon_test's data than that, so a
 # change to that data alone does not select this run. Kept off daemon_test for the same reason as
 # the plugin-pack tests.
 # keep
@@ -579,51 +571,60 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # gives the chain an evidence directory of its own in the test's undeclared outputs, which the leg
 # keeps (LEGION_E2E_STEP_MODELS_EVIDENCE, with the daemon's log in it, LEGION_E2E_DAEMON_LOG), and
 # fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
-# it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
-# them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
-# the pinned Oh My Pi, built for linux-x64 alone), and the inner's data
-# (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
-# changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
-# timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
-# leaves a wrapper's inner.
+# it neither failed nor skipped. It carries every attribute of the run, x86_64 among them for the
+# pinned Oh My Pi, built for linux-x64 alone, and the inner's data (bazel/test-inventory.sh);
+# GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it changes to its package's
+# directory. The inner gets no -test.timeout: rules_go sets its Go timeout from the TEST_TIMEOUT
+# deadline.sh exports, the whole deadline, as bazel/go/defs.bzl leaves a wrapper's inner.
+#
+# What the chain runs is declared: a Postgres server of its own for the daemon and Dispatch
+# (services), nats-server processes of the declared releases (testnats), the pinned Oh My Pi,
+# Claude Code and Bun (tools), and the builds it used to make at run time with the host go and the
+# checkout's node_modules, each a build output named in env: the `legion` (LEGION_TEST_BUILD_LEGION,
+# buildProofLegion), the two plugin releases (installProofPlugins), the claude-envoy plugin
+# (LEGION_TEST_BUILD_CLAUDE_ENVOY, buildClaudeEnvoy) and the person's `dispatch` bundle
+# (LEGION_TEST_BUILD_DISPATCH_CLI, personsDispatchCLI). It reads, through the checkout its runfiles
+# link to (testcheckout), scripts/e2e/step-models-check.sh with the two files it runs and
+# packages/pi-legion/agents/deep-worker.md, each in data. So it runs in the sandbox under
+# block-network, reaches no server a job runs, and its passes are cached.
 # keep
-deadline_test(
+with_tools_test(
     name = "daemon_step_models_chain_test",
-    src = "step-models-chain-run.sh",
     args = [
         "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
     ],
-    data = _PLUGIN_PACK_DATA + [
+    data = _PLUGIN_PACKS + [
         ":all_files",
-        ":commands_go_srcs",
         ":daemon_step_models_chain_test_inner",
-        "//:.bun-version",
-        "//:bazel_pins",
-        "//packages/claude-envoy:tree",
+        "//packages/claude-envoy:plugin",
+        "//packages/daemon/cmd/legion",
+        "//packages/envoy-client:dispatch_cli_bundle",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/pi-legion:agents/deep-worker.md",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
     deadline = _STEP_MODELS_CHAIN_DEADLINE,
-    env = {
+    env = _PLUGIN_PACK_ENV | {
         "GO_TEST_RUN_FROM_BAZEL": "1",
         "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_CLAUDE_ENVOY": "$(rlocationpath //packages/claude-envoy:plugin)",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_DISPATCH_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },
-    env_inherit = [
-        "HOME",
-        "LEGION_TEST_PG_DSN",
-        "TESTCONTAINERS_RYUK_DISABLED",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "step-models-chain-run.sh",
+    tools = [
+        "bun",
+        "claude",
+        "omp",
     ],
-    tags = test_tags([
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ]),
 )
 
 # step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
@@ -670,13 +671,4 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
-)
-
-# cmd/legion is built by tests that exercise the host Go workflow.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-    ],
 )

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -153,6 +153,20 @@ bun_script_test(
     ],
     data = _PACK_DATA,
     tags = ["x86_64"],
+)
+
+# The plugin's release tarball, packed as the release packs it (scripts/e2e/lib/pack-plugin.sh), as
+# a build output: a directory holding the one .tgz. //packages/daemon/internal/daemon's real Oh My
+# Pi tests install it (LEGION_TEST_BUILD_PI_ENVOY) rather than pack at run time.
+bun_output(
+    name = "release",
+    srcs = _PACK_DATA + ["//scripts/e2e/lib:pack-plugin.sh"],
+    command = [
+        "bash",
+        "scripts/e2e/lib/pack-plugin.sh",
+        "pi-envoy",
+    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 # The session-stall suites of this package, and the role takeover smoke below, start the natsd,
