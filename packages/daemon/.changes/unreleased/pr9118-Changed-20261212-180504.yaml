@@ -9,11 +9,11 @@ body: |-
   still records each pass with `dispatch plan-approve`, and a blocker that a planner disputes with
   evidence goes to the issue's architect. A parent architect reviews a child's spec and
   Verification versions until it approves one, then only a version that changes a requirement,
-  the verification or the scope, an added or stronger check included. Only a new or changed
-  requirement or a weaker check needs the person's approval; until the design gate stops holding
-  work, any other change that must still go into an approved document closes the gate, so the root
-  architect asks for re-approval and says that the version changes no requirement and weakens no
-  check. A person's later request that changes what an issue delivers goes into its spec as a
+  the verification or the scope, an added or stronger check included. A new or changed requirement
+  or check needs the person's approval, a stronger check as well as a weaker one; any other
+  version of an approved document also closes the design gate, so the root architect makes one
+  only when it cannot wait, and says in the request that it changes no requirement and no check.
+  A person's later request that changes what an issue delivers goes into its spec as a
   changed requirement, and becomes a new issue only when it is work that a person must see or
   decide on its own. A proof delivery merges in rounds, each naming what it delivers and what is
   left, and once its last step has passed the architect records what is left with `report_defect`,
@@ -22,8 +22,11 @@ body: |-
   base, linked on no issue, which the architect takes to its merge, and no other role waits for
   it; where `assign_review` refuses that pull request for every reviewer of the tree, its approval
   comes from a person through a `dispatch ask`. A `ci_check` whose job no
-  required check covers is the implementer's. The implementer records a root-cause plan agreed on
-  Envoy on the plan task's thread. A tester's or reviewer's cleanup keeps out each hunk whose
+  required check covers is the implementer's. After the third round of testing or review that
+  sends the work back, no round starts again: the planner, the tester and the reviewer write one
+  new plan at the root cause, and the implementer, the tester and the reviewer work through it in
+  one pass. The reviewer sends the architect one message of comment links, only in a round that
+  needs its decision or act. A tester's or reviewer's cleanup keeps out each hunk whose
   neutrality is uncertain, and that uncertainty returns no work: a reviewer's deletion the
   procedure is unsure of or finds not neutral stays in and goes to the implementer as a smaller
   finding, unless the line shows a correctness, security or structural defect. The implementer's
