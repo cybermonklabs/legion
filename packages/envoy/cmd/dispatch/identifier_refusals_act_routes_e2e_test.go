@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -146,9 +147,7 @@ func actRowRegisterMount(m actRowMount) {
 			if strings.Contains(prefix, "/unchanged") && credential == "broker-own-session" {
 				forms = actRowFormsPerson
 			}
-			if strings.HasSuffix(m.pattern, "/definitions") {
-				forms = actRowCleanFormsFirst(forms)
-			}
+			forms = actRowCleanFormsFirst(forms)
 			approve := m.approve || strings.Contains(m.pattern, "credential-requests") && (prefix == "state:approved" || prefix == "state:denied")
 			actRowRegisterDefs([]actRowEntryDef{{
 				ID: actRowID(m.method, m.pattern, field, branch), Method: m.method, Pattern: m.pattern,
@@ -158,20 +157,49 @@ func actRowRegisterMount(m actRowMount) {
 	}
 }
 
-// actRowCleanFormsFirst is forms with the ordinary and line-ending forms first. A Define shows the
-// person every word they asked about before (reader_words, definitions.go recordInputs), so a
-// lone-CR form that B accepts and H refuses before either has recorded the word would make B's
-// next answer name a word H's does not.
+// actRowCleanFormsFirst is forms with the ordinary and line-ending forms first. B accepts a lone-CR
+// form that H refuses, so one run before them could leave B's stack holding a row the whole stack
+// shares (a word a Define recorded, a session's graph node, a person's agent pin, a text tree) that
+// H's stack lacks, and B's answer to a clean form, which the B-to-H comparison reads, would then
+// differ from H's by that history alone.
 func actRowCleanFormsFirst(forms []string) []string {
 	var clean, rest []string
 	for _, form := range forms {
-		if form == "ordinary" || form == "lf" || form == "crlf" {
+		if actRowCleanForm(form) {
 			clean = append(clean, form)
 		} else {
 			rest = append(rest, form)
 		}
 	}
 	return append(clean, rest...)
+}
+
+// actRowCleanForm reports whether form is the ordinary form or a line-ending form, the forms with
+// no lone CR.
+func actRowCleanForm(form string) bool {
+	return form == "ordinary" || form == "lf" || form == "crlf"
+}
+
+// TestActRowFormsRunCleanFormsFirst holds every act-row builder to running each of its ordinary,
+// LF and CRLF forms before each of its lone-CR forms (actRowCleanFormsFirst).
+func TestActRowFormsRunCleanFormsFirst(t *testing.T) {
+	t.Parallel()
+	if len(actRowEntryIDs) == 0 {
+		t.Fatal("no act-row builder is registered")
+	}
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	for _, id := range actRowEntryIDs {
+		reg, ok := idRefEntryBuilders[id]
+		if !ok {
+			t.Errorf("act-row entry %s has no registered builder", id)
+			continue
+		}
+		loneCR := slices.IndexFunc(reg.Forms, func(form string) bool { return !actRowCleanForm(form) })
+		if loneCR >= 0 && slices.ContainsFunc(reg.Forms[loneCR:], actRowCleanForm) {
+			t.Errorf("act-row entry %s runs its forms as %v: its lone-CR form %s runs before a clean form", id, reg.Forms, reg.Forms[loneCR])
+		}
+	}
 }
 
 func actRowSetInput(entry identifierInventoryEntry, path string, body map[string]any, session string) identifierBuiltRequest {
