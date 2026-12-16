@@ -293,6 +293,17 @@ function htmlWords(text: string, node: MdNode): string {
   return `${" ".repeat(width)}${value.slice(blanks.length)}`;
 }
 
+/** An item's task state as GFM reads its own box, the one that opens the item's content, on its
+ *  marker line or, where that line holds nothing past the marker, on the next; null for a node
+ *  that is no task. micromark also takes a box that opens a later paragraph of the item, right
+ *  after an empty sub-item, as the item's own (`* [ ] a` / `  * b` / blank / `  *` / `  [x] c`
+ *  reads `a`'s item as checked), where the box's reader and the editor read that box as words. */
+function taskStateOf(text: string, node: MdNode): boolean | null {
+  if (typeof node.checked !== "boolean") return null;
+  const box = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]*\r?\n(?:[ \t]*>)*)?[ \t]*\[([ xX])\](?=[ \t\r\n]|$)/.exec(text.slice(node.position?.start.offset ?? 0));
+  return box === null ? null : box[1] !== " ";
+}
+
 function unitsOf(text: string, tree: MdNode, sourceLines: readonly (number | undefined)[]): Unit[] {
   const starts = lineStarts(text);
   const definitions = definitionsOf(tree);
@@ -302,7 +313,7 @@ function unitsOf(text: string, tree: MdNode, sourceLines: readonly (number | und
     const at = node.position?.start.offset ?? 0;
     const line = sourceLines[lineOf(starts, at)];
     if (line !== undefined)
-      raw.push({ at, checked: node.checked ?? null, container, depth, kind, line, node, quotes, words: own });
+      raw.push({ at, checked: taskStateOf(text, node), container, depth, kind, line, node, quotes, words: own });
   };
   const visit = (node: MdNode, container: MdNode | null, depth: number, quotes: number) => {
     for (const child of node.children ?? []) {
@@ -433,8 +444,9 @@ function plainLinesOf(reading: BoxReading, { lines, removed, separators, inserte
  *  children, so moved items entering/leaving it do not count as a change. For a newline key that
  *  leaves its new item's marker line without words (`captureOnly`, plan v133), every unit of the
  *  split item's later lines must read inside that new item, and a later outside unit the new item
- *  captures refuses. */
-function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: PlainMove, captureOnly: boolean, formed?: readonly { readonly text: string; readonly source: number | undefined }[]): ReadBackRefusal | undefined {
+ *  captures refuses. For Tab and Shift+Tab (`heldBlocks`), the blocks that difference (2)'s empty
+ *  items hold must also keep their kind as Dispatch reads them (`heldBlockRefusal`). */
+function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: PlainMove, captureOnly: boolean, formed?: readonly { readonly text: string; readonly source: number | undefined }[], heldBlocks = false): ReadBackRefusal | undefined {
   const { moved, taken } = move;
   const result = formed ?? plainLinesOf(reading, move);
   const before = reading.units;
@@ -528,6 +540,44 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
   const preserved = new Set([...move.preserved].flatMap((line) => reading.sourceLines[line] ?? []));
   const lost = before.find((unit) => unit.kind === "item" && preserved.has(unit.line) && !afterById.has(unit.id));
   if (lost !== undefined) return { actual: null, expected: readingOf(lost, lost.container), reason: "moved-item-not-preserved", unit: lost.id };
+  if (!heldBlocks || afterText.ownLines.size === 0) return undefined;
+  const chainLines = new Set([...afterText.ownLines.keys()].flatMap((line) => result[line].source ?? []));
+  return heldBlockRefusal(reading, parse, result, movedSources, chainLines);
+}
+
+/** R2's read-back for Tab and Shift+Tab where the result holds a line that the box reads as
+ *  difference (2)'s empty items under an item's words (`chainLines`, by source line). That
+ *  difference keeps the box's own reading where Dispatch's readers read list markers as words: the
+ *  items on that line, and the items they hold or that follow them, read as words of an item above.
+ *  It names no other change, so Dispatch's reading of the result keeps each moved block's kind,
+ *  and no moved item that it read as an item before the key goes into code or HTML there; else the
+ *  key changes nothing. `1. z` / `2.` / `       code`: Tab writes `   1.` under `z`, and Dispatch
+ *  reads `code` as words of `z`, where a fence, HTML, a heading, a table or a break interrupts
+ *  `z`'s words and stays itself. `seeds/tester/v203-closing-fence`, Tab over all its items: the
+ *  box reads `    ` and three backticks as a fence of `Zero` that the next line closes, where
+ *  Dispatch reads a fence of `Alpha` there and the next line as a new fence of `Zero` that runs to
+ *  the end and takes in the sunk `ZedBravo`. */
+function heldBlockRefusal(
+  reading: BoxReading,
+  parse: (text: string) => MdNode,
+  result: readonly { readonly text: string; readonly source: number | undefined }[],
+  moved: ReadonlySet<number>,
+  chainLines: ReadonlySet<number>
+): ReadBackRefusal | undefined {
+  const text = result.map((each) => each.text).join("\n");
+  const starts = lineStarts(text);
+  const sources = result.map((each) => each.source);
+  const units = unitsOf(text, parse(text), sources);
+  const after = new Map(units.map((unit) => [unit.id, unit]));
+  const itemsBefore = new Set(reading.raw.units.flatMap((unit) => (unit.kind === "item" ? [unit.id] : [])));
+  const literal = (line: number) => units.some((unit) => (unit.kind === "code" || unit.kind === "html") &&
+    sources.slice(lineOf(starts, unit.node.position?.start.offset ?? 0), lineOf(starts, Math.max(0, (unit.node.position?.end?.offset ?? 0) - 1)) + 1).includes(line));
+  for (const unit of reading.units) {
+    if (!moved.has(unit.line) || chainLines.has(unit.line) || unit.kind === "paragraph" || unit.kind === "blockquote") continue;
+    const other = after.get(unit.id);
+    if (other?.kind === unit.kind || (unit.kind === "item" && (!itemsBefore.has(unit.id) || !literal(unit.line)))) continue;
+    return { actual: other === undefined ? null : readingOf(other, other.container), expected: readingOf(unit, unit.container), reason: "moved-item-not-preserved", unit: unit.id };
+  }
   return undefined;
 }
 
@@ -810,8 +860,9 @@ const cache = new Map<string, ReadBackRefusal | null>();
  *  move (Tab's first item, Shift+Tab's first level) leaves its touched branches to be visited.
  *  `wordless`: for Enter, the line of `reading.text` that R7's caret ends, where the key leaves
  *  its new item's marker line without words (spec v85): no words of the touched item's first
- *  paragraph stand between the caret and the end of its line, at the end of the item's words or
- *  at the end of a line inside them; undefined otherwise, and for a box-only line. */
+ *  paragraph stand between the caret and the end of its line, nor a backslash hard break outside
+ *  a link (`breakAfter`), at the end of the item's words or at the end of a line inside them;
+ *  undefined otherwise, and for a box-only line. */
 interface KeyModel {
   readonly reading: BoxReading;
   readonly touched: readonly number[];
@@ -926,7 +977,7 @@ function keyModel(
   const caret = words === undefined ? -1 : at;
   const wordless = caret !== -1 && words !== undefined && places[kept.indexOf(touched[0])]?.box === undefined &&
     caret >= (words.children?.[0]?.position?.start.offset ?? words.position?.start.offset ?? caret) &&
-    !wordsAfter(reading.text, words, reading.definitions, caret);
+    !wordsAfter(reading.text, words, reading.definitions, caret) && !breakAfter(reading.text, words, reading.definitions, caret);
   return {
     caret,
     paragraph: words,
@@ -992,6 +1043,20 @@ function wordsAfter(text: string, paragraph: MdNode, definitions: ReadonlyMap<st
   return markdownLeaves(text, paragraph.children ?? [], definitions).some((leaf) =>
     leaf.end > offset && leaf.start < until &&
     (leaf.kind === "text" ? /[^ \t\r\n]/.test(leaf.source.slice(Math.max(0, offset - leaf.start), until - leaf.start)) : leaf.value !== HARD_BREAK && /\S/.test(leaf.value)));
+}
+
+/** Whether a backslash hard break outside every link starts at `offset` of `text` or after it on
+ *  its line, in `paragraph`. The editor's Enter there carries the break into the new item, so the
+ *  key's new marker line holds it (table v45 O2: `- Zed‸\` / `  More` gives `- Zed` / `- \` /
+ *  `  More`); a new marker line under the caret's line would leave the backslash ending the split
+ *  item's words, where it reads as a literal one. A break inside a link stays inside it, and the
+ *  link closes after it. */
+function breakAfter(text: string, paragraph: MdNode, definitions: ReadonlyMap<string, string>, offset: number): boolean {
+  const lineEnd = text.indexOf("\n", offset);
+  const until = lineEnd === -1 ? text.length : lineEnd;
+  return markdownLeaves(text, paragraph.children ?? [], definitions).some((leaf) =>
+    leaf.kind === "atom" && leaf.value === HARD_BREAK && text[leaf.start] === "\\" && leaf.start >= offset && leaf.start < until &&
+    !leaf.marks.some((mark) => mark.startsWith("link:")));
 }
 
 /** The editor's own list items (`editorItems`) right before its key and right after it, and
@@ -1061,7 +1126,7 @@ export function plainMoveAt(
   const decision = newlineChoice(model, move, parse);
   if (decision === undefined) return text;
   const form = decision.form === undefined ? decision.structural
-    : newlineFormAt(decision.structural, decision.form, formRunLines(model, decision.operation, decision.structural, parse))!;
+    : newlineFormAt(decision.structural, decision.form, formRunLines(model, decision.operation, decision.structural, parse), parse)!;
   return form.text;
 }
 
@@ -1290,7 +1355,7 @@ function readBackRefusalFor(
   const move = plainMoveFor(places, spec, model, parse);
   const refusal = spec.key === "Enter"
     ? newlineChoice(model, move, parse)?.refusal
-    : move.moved.size === 0 ? undefined : readBack(reading, parse, move, false);
+    : move.moved.size === 0 ? undefined : readBack(reading, parse, move, false, undefined, true);
   cache.set(key, refusal ?? null);
   return refusal;
 }
@@ -1350,6 +1415,20 @@ function newItemStart(
     content = next;
   }
   return { column: widthOf(line.slice(0, item.markerIndex)) - content, lead, token };
+}
+
+/** O3's task kept under the new empty task above it: its marker line `line`, whose marker `from`
+ *  stands at `marker`, its number counted on to `to` (the new item takes `from`), and how many
+ *  columns its box, and so its content, moves. A number that gains a digit takes as many padding
+ *  spaces fewer, one kept, as `splitCandidate` narrows a kept line's padding; where its padding
+ *  cannot take the digit, the item's later lines move with its content (`9. [ ]` / `   more`
+ *  gives `9. [ ] ` / `10. [ ]` / `    more`). */
+function countedOnBoxLine(line: string, marker: number, from: string, to: string): { readonly line: string; readonly shift: number } {
+  const padding = /^ */.exec(line.slice(marker + from.length))?.[0].length ?? 0;
+  const narrowed = padding < 5 ? Math.min(to.length - from.length, Math.max(0, padding - 1)) : 0;
+  const counted = `${line.slice(0, marker)}${to}${line.slice(marker + from.length + narrowed)}`;
+  const boxAt = (text: string) => widthOf(text.slice(0, text.indexOf("[", marker)));
+  return { line: counted, shift: boxAt(counted) - boxAt(line) };
 }
 
 /** R7: the line that stays where the newline key removes the marker of `item`, an empty item of a
@@ -1553,7 +1632,7 @@ function blockOpenedAt(
   const first = found?.node.children?.[0];
   if (first?.type === "paragraph") {
     const col = words.column ?? lines[words.line].length - indentOf(lines[words.line]).rest.length;
-    if (!allowTask && (typeof found?.node.checked === "boolean" || /^\[[ xX]\][ \t]*$/.test(lines[words.line].slice(col)))) {
+    if (!allowTask && ((found !== undefined && taskStateOf(box.text, found.node) !== null) || /^\[[ xX]\][ \t]*$/.test(lines[words.line].slice(col)))) {
       return { code: false, column: col, html: false, line: words.line };
     }
     return undefined;
@@ -1850,7 +1929,7 @@ function splitCandidate(
     } else ({ head, rest } = marksAtSplit(head, rest, cut));
   }
   const originalFirst = words === undefined ? caret : firstWordOf(reading, words);
-  const taskLead = typeof item.node.checked === "boolean"
+  const taskLead = taskStateOf(reading.text, item.node) !== null
     ? /^(?:[-+*]|\d{1,9}[.)])[ \t]+\[[ xX]\][ \t]*/.exec(reading.text.slice(item.markerAt))?.[0]
     : undefined;
   const first = Math.max(originalFirst, taskLead === undefined ? originalFirst : item.markerAt + taskLead.length);
@@ -1878,7 +1957,7 @@ function splitCandidate(
       lines[sibling.startLine] = `${line.slice(0, sibling.markerIndex)}${token}${line.slice(sibling.markerIndex + sibling.token.length)}`;
     }
   }
-  const isTask = typeof item.node.checked === "boolean";
+  const isTask = taskStateOf(reading.text, item.node) !== null;
   const markerEnd = item.markerIndex + item.token.length;
   // Before the words of an item whose line holds no outer item's marker, the key writes the new
   // empty item above that line and the split item's own line keeps its bytes, only its number
@@ -2402,21 +2481,24 @@ function plainMoveWith(
       newItemEnd = keptLine.length;
       splitEmpty = true;
       moveLaterLines(lines, literalLines, item.startLine + 1, item.endLine, lead, column + item.width, column + token.length + 1, moved);
-    } else if (typeof item.node.checked === "boolean" && /^[ \t]+\[[ xX]\][ \t]*$/.test(originalLines[item.startLine].slice(reading.items[index].markerIndex + item.token.length)) &&
+    } else if (taskStateOf(reading.text, item.node) !== null && /^[ \t]+\[[ xX]\][ \t]*$/.test(originalLines[item.startLine].slice(reading.items[index].markerIndex + item.token.length)) &&
       paragraph !== undefined && paragraph === content[0] && lineOf(lineStarts(reading.text), firstWordOf(reading, paragraph)) === item.startLine + 1 &&
       offset <= firstWordOf(reading, paragraph)) {
       // A task whose box ends its marker line and whose words open on the next line, with the
       // caret before them: O3 writes a new unchecked empty task above it, as above a box alone on
-      // its line, leaves its lines as they were and puts the caret before its first word.
-      const { column, lead } = newItemStart(lines, items, item);
-      const boxLine = originalLines[item.startLine];
-      lines[item.startLine] = `${lead}${" ".repeat(column)}${item.token} [ ] \n${boxLine}`;
+      // its line, counts the kept item on and puts the caret before its first word.
+      const { column, lead, token } = newItemStart(lines, items, item);
+      const kept = countedOnBoxLine(originalLines[item.startLine], reading.items[index].markerIndex, item.token, token);
+      lines[item.startLine] = `${lead}${" ".repeat(column)}${item.token} [ ] \n${kept.line}`;
       moved.add(item.startLine);
       above = true;
-      newItemEnd = boxLine.length + 1 + firstWordOf(reading, paragraph) - lineStarts(reading.text)[item.startLine + 1];
+      const next = item.startLine + 1;
+      if (kept.shift !== 0) moveLaterLines(lines, literalLines, next, item.endLine, lead, column + item.width, column + item.width + kept.shift, moved);
+      const shifted = moved.has(next) ? lines[next].length - originalLines[next].length : 0;
+      newItemEnd = kept.line.length + 1 + firstWordOf(reading, paragraph) - lineStarts(reading.text)[next] + shifted;
     } else if (wordless !== undefined && !empty) {
       const { column, lead, token } = newItemStart(lines, items, item);
-      const task = typeof item.node.checked === "boolean";
+      const task = taskStateOf(reading.text, item.node) !== null;
       const opening = `${lead}${" ".repeat(column)}${token} ${task ? "[ ] " : ""}`;
       inserted.set(wordless, opening);
       newItemEnd = opening.length;
@@ -2486,18 +2568,20 @@ function plainMoveWith(
       // R7's difference (3): a task's box alone on its marker line before later content of its
       // item, which GFM reads as words. The new item, an unchecked empty task at the same indent,
       // goes above it, as the editor's Enter in an empty task puts it, and the line keeps the box
-      // the person wrote, a space after it where none stood so that typed words make the task.
+      // the person wrote, a space after it where none stood so that typed words make the task, its
+      // number counted on (`countedOnBoxLine`).
       // An outer item that starts on that line starts on the new item's line instead, so it holds
       // both.
-      const { column, lead } = newItemStart(lines, items, item);
+      const { column, lead, token } = newItemStart(lines, items, item);
       const boxLine = originalLines[item.startLine];
-      const spaced = boxLine.endsWith("]") ? `${boxLine} ` : boxLine;
       const marker = reading.items[index].markerIndex;
+      const kept = countedOnBoxLine(boxLine.endsWith("]") ? `${boxLine} ` : boxLine, marker, item.token, token);
       lines[item.startLine] = items.some((each) => each.startLine === item.startLine && each.markerIndex < item.markerIndex)
-        ? `${boxLine.slice(0, marker)}${item.token} [ ] \n${lead}${" ".repeat(column)}${spaced.slice(marker)}`
-        : `${lead}${" ".repeat(column)}${item.token} [ ] \n${spaced}`;
+        ? `${boxLine.slice(0, marker)}${item.token} [ ] \n${lead}${" ".repeat(column)}${kept.line.slice(marker)}`
+        : `${lead}${" ".repeat(column)}${item.token} [ ] \n${kept.line}`;
       moved.add(item.startLine);
       above = true;
+      if (kept.shift !== 0) moveLaterLines(lines, literalLines, item.startLine + 1, item.endLine, lead, column + item.width, column + item.width + kept.shift, moved);
     } else {
       if (onContinuation || !empty) return { inserted, lines: originalLines, moved, preserved: new Set(), removed, separators, taken };
       if (item.depth > 1 && last) {
@@ -2917,20 +3001,36 @@ function formRunLines(
   return [...blanked.values()].sort((a, b) => a - b);
 }
 
-function spacedForm(form: NewlineForm, blanks: readonly number[]): NewlineForm {
+function spacedForm(form: NewlineForm, blanks: readonly number[], parse: (text: string) => MdNode): NewlineForm {
   const before = form.text.split("\n");
   const at = new Set(blanks);
   const lines: string[] = [];
   const sources: (number | undefined)[] = [];
   const mapped: number[] = [];
-  const caretLine = lineOf(lineStarts(form.text), form.caret);
+  const starts = lineStarts(form.text);
+  const caretLine = lineOf(starts, form.caret);
   let caret = form.caret;
+  let tree: MdNode | undefined;
+  // A lazy line goes on with a paragraph inside a quote without its `>`: the quote is open there.
+  const quotesOpenOn = (line: number) => {
+    tree ??= parse(form.text);
+    let depth = 0;
+    const visit = (node: MdNode) => {
+      const from = node.position?.start.offset ?? 0;
+      if (lineOf(starts, from) > line || lineOf(starts, Math.max(from, (node.position?.end?.offset ?? 0) - 1)) < line) return;
+      depth += Number(node.type === "blockquote");
+      for (const child of node.children ?? []) visit(child);
+    };
+    visit(tree);
+    return depth;
+  };
   for (const [line, text] of before.entries()) {
     if (at.has(line)) {
       // A quote opened after a list marker on the line above (`  - > - `) is open above too.
       const open = (above: string) => (/^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$))[ \t]?)*/.exec(above)?.[0].match(/>/g) ?? []).length;
       const current = (LEAD.exec(text)?.[0].match(/>/g) ?? []).length;
-      const previous = line === 0 ? 0 : open(before[line - 1]);
+      const written = line === 0 ? 0 : open(before[line - 1]);
+      const previous = written < current && line > 0 ? Math.max(written, quotesOpenOn(line - 1)) : written;
       const quotes = Math.min(current, previous);
       const blank = quotes === 0 ? "" : `${indentOf(text).lead.split(">").slice(0, quotes).join(">")}>`;
       lines.push(blank);
@@ -3033,8 +3133,10 @@ function paragraphParts(model: KeyModel): { readonly words: readonly [string, st
         part[index] = { ...leaf, value: edge === "end" ? leaf.value.replace(/\s+$/, "") : leaf.value.replace(/^\s+/, "") };
     }
   }
-  // A link holds even a blank as words (v32 O2: the blank stays inside its brackets).
-  const holds = (part: readonly Leaf[]) => words(part) || part.some((leaf) => leaf.value !== "" && leaf.marks.some((mark) => mark.startsWith("link:")));
+  // A link holds even a blank as words (v32 O2: the blank stays inside its brackets), and a part
+  // holds a hard break as an atom: a final break keeps an empty link `[]()` after it, so it still
+  // breaks a paragraph (`splitCandidate`).
+  const holds = (part: readonly Leaf[]) => words(part) || part.some((leaf) => leaf.kind === "atom" || (leaf.value !== "" && leaf.marks.some((mark) => mark.startsWith("link:"))));
   return { held: [holds(left), holds(right)], words: [proseWords(serializeLeaves(left)), proseWords(serializeLeaves(right))] };
 }
 
@@ -3452,13 +3554,13 @@ function newlineKeyForm(model: KeyModel, structural: NewlineForm): NewlineForm {
   };
 }
 
-function newlineFormAt(base: NewlineForm, number: 1 | 2 | 3 | 4, runLines: readonly number[]): NewlineForm | undefined {
+function newlineFormAt(base: NewlineForm, number: 1 | 2 | 3 | 4, runLines: readonly number[], parse: (text: string) => MdNode): NewlineForm | undefined {
   if (number === 1) return base;
   const marker = number === 2 || number === 4;
   const chain = number === 3 || number === 4;
   if (marker && base.markerLine === undefined) return undefined;
   if (chain && runLines.length === 0) return undefined;
-  return spacedForm(base, [...(marker ? [base.markerLine!] : []), ...(chain ? runLines : [])]);
+  return spacedForm(base, [...(marker ? [base.markerLine!] : []), ...(chain ? runLines : [])], parse);
 }
 
 function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) => MdNode): NewlineDecision | undefined {
@@ -3513,7 +3615,7 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
   let typed: ReadBackRefusal | undefined;
   let tried = 0;
   for (const number of candidates) {
-    const form = newlineFormAt(base, number, runLines);
+    const form = newlineFormAt(base, number, runLines, parse);
     if (form === undefined) continue;
     tried++;
     const frame = move.moved.size === 0 && move.inserted.size === 0 ? undefined : readBack(reading, parse, move, model.wordless !== undefined,
@@ -3541,6 +3643,19 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
   });
   if (x1 && rejected.length === tried && laterOutside)
     return { form: undefined, operation, refusal: rejected[0].failure, result: base, structural };
+  // Plan v253: O3's split of an empty item that holds a sublist, where its holder holds a block
+  // after the list the item stands in, changes nothing where every form changes a block after the
+  // split item or fails check 1 or 2, and at least one form changes such a block.
+  const changesLater = ({ failure, frame }: (typeof rejected)[number]) => {
+    const unit = reading.units.find((unit) => unit.id === failure.unit);
+    return frame && unit !== undefined && unit.line > (reading.sourceLines[item.endLine] ?? Infinity);
+  };
+  const blocks = reading.items[item.parent]?.node.children ?? [];
+  const listAt = blocks.indexOf(item.list);
+  const heldSublist = operation === "O3" && item.node.children?.[0]?.type === "list" && listAt !== -1 && listAt < blocks.length - 1;
+  const later = rejected.find(changesLater);
+  if (heldSublist && later !== undefined && rejected.length === tried && rejected.every((each) => !each.frame || changesLater(each)))
+    return { form: undefined, operation, refusal: later.failure, result: base, structural };
   throw new Error(`unlisted newline intent: ${JSON.stringify({ text: reading.raw.text, caret: model.offset, operation, rejected })}`);
 }
 

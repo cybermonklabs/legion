@@ -7504,6 +7504,36 @@ want("thematic marker variants append both phases after every earlier intent cas
   true,
 ]);
 await seedGroupControls(root);
+await heldBlockControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
+}
+
+// The architect's ruling on `top-numbered-indented-code`: Tab writes the empty `2.` as `   1.`
+// under `z`'s words, which the box reads as difference (2)'s empty item, and Dispatch reads the
+// code that item holds as words of `z`, a block of another kind that difference (2) does not name,
+// so every moving Tab changes nothing. `2. kid` read as words of `z` is the loss that difference
+// (2) names, so in `top-numbered-numbered-list-from-2` every moving Tab still moves. In
+// `seeds/tester/v203-closing-fence`, a Tab selection that sinks the empty `*` under `Alpha` and
+// `ZedBravo` under `Zero` leaves `ZedBravo` inside the fence Dispatch opens in `Zero`, so that key
+// changes nothing either.
+export async function heldBlockControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  const set = planSet((text) => itemPlaces(text, parse(text), isReference));
+  const tabs = (id: string, moves: (result: string, text: string) => boolean) => {
+    const plan = set.plans.find(({ spec }) => spec.id === id);
+    assert.ok(plan !== undefined, `${id} generated`);
+    return plan.cases
+      .filter((spec) => spec.key === "Tab" && moves(plainMoveAt(plan.spec.text, parse, plan.items, spec), plan.spec.text))
+      .map((spec) => readBackRefusalAt(plan.spec.text, parse, plan.items, spec));
+  };
+  const changes = (result: string, text: string) => result !== text;
+  const code = tabs("numbered/dimensions/empty-first-block/top-numbered-indented-code", changes);
+  const kid = tabs("numbered/dimensions/empty-first-block/top-numbered-numbered-list-from-2", changes);
+  const fence = tabs("seeds/tester/v203-closing-fence", (result) => result === "* [ ] Zero\n  * [ ] Alpha\n    * \n  [y]   ```\n    x\n    ```\n  ```\n\n\n\n  * [x] ZedBravo\n");
+  want("held block: Tab never leaves the code an empty item holds read as z's words, nor ZedBravo in a fence, and still moves 2. kid", [
+    code.length, code.filter((refusal) => refusal?.reason !== "moved-item-not-preserved" || refusal.unit !== "2:leaf:0"),
+    fence.length, fence.filter((refusal) => refusal?.reason !== "moved-item-not-preserved"),
+    kid.length, kid.filter((refusal) => refusal !== undefined),
+  ], [12, [], 20, [], 42, []]);
 }
