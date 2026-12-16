@@ -226,6 +226,15 @@ _TYPECHECK_DATA = _LANE_DATA + glob([
 
 _TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/")]
 
+# The files the app program's typecheck reads, for the control tests of issue-create-clients.sh
+# that type-check a mutant of the dashboard or of what it imports (//scripts:control_*,
+# scripts/e2e/docs/control-patches.md).
+filegroup(
+    name = "typecheck_web_files",
+    srcs = _TYPECHECK_WEB_DATA,
+    visibility = ["//scripts:__pkg__"],
+)
+
 bun_build(
     name = "typecheck_declarations",
     srcs = _TYPECHECK_WEB_DATA,
