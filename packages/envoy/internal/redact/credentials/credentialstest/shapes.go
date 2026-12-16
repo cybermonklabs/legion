@@ -26,14 +26,19 @@ type Shape struct {
 // Pieces are the runs of eight or more letters and digits in the shape's secrets: a text that
 // hides the secrets holds none of them, however it took a secret apart. A shorter run, such as the
 // `ghp` of a GitHub token or the `request` of an AWS credential scope, is too common a string to
-// tell.
+// tell; a secret with no longer run, such as a short password, is a piece whole.
 func (s Shape) Pieces() []string {
 	var pieces []string
 	for _, secret := range s.Secrets {
+		long := false
 		for _, run := range strings.FieldsFunc(secret, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 			if len(run) >= 8 {
 				pieces = append(pieces, run)
+				long = true
 			}
+		}
+		if !long {
+			pieces = append(pieces, secret)
 		}
 	}
 	return pieces
@@ -186,7 +191,7 @@ func Shapes() []Shape {
 		{"a JWT", "bearer " + jwt, []string{jwt}, "bearer " + jwtHead + "." + jwtBody},
 		{"an Anthropic API key", "key " + anthropicKey, []string{anthropicKey}, "key " + anthropicKey[:len(anthropicKey)-3] + "AA"},
 	}
-	return append(shapes, earlierShapes()...)
+	return append(append(shapes, earlierShapes()...), gateShapes()...)
 }
 
 // earlierShapes are the shapes the line and the broker hid before the detector, each a credential:
@@ -221,7 +226,7 @@ func earlierShapes() []Shape {
 		// Each Slack session credential stands right after a left-out word, where the line prints
 		// the start of a word longer than its budget.
 		{"a Slack client token", "… " + slackClient, []string{slackClient}, "token " + slackClient[:24]},
-		{"a Slack d cookie", "… d=" + slackCookie + " https://app.slack.com/api/auth.test", []string{slackCookie}, "curl -b d=" + slackCookie[:24]},
+		{"a Slack d cookie", "… d=" + slackCookie + " https://app.slack.com/api/auth.test", []string{slackCookie}, "set d=" + slackCookie[:24]},
 		{"a URL-encoded Slack d cookie", "… d=" + slackCookieEncoded, []string{slackCookieEncoded}, ""},
 		{"a GitHub OAuth token", "token " + token("gho_", 5), []string{token("gho_", 5)}, ""},
 		{"a GitHub user-to-server token", "token " + token("ghu_", 7), []string{token("ghu_", 7)}, ""},
@@ -248,4 +253,56 @@ func earlierShapes() []Shape {
 			"https://s.example/o?" + name + "=" + value + "&n=1", []string{value}, ""})
 	}
 	return shapes
+}
+
+// gateShapes are credentials a gate of the rules let through: a value that starts with true, holds
+// false or ends with null, which gitleaks' global allowlist `(?i)^true|false|null$` matches since
+// its alternation binds looser than its anchors; a ?password=, ?token= or &access_token= value of
+// low entropy, which an entropy gate skips; a ?pwd= value; a cookie a curl -b or --cookie argument
+// sends; and an AWS secret access key or Azure account key that starts with + or /.
+func gateShapes() []Shape {
+	startsTrue := join("True", noise(alnum, 8, 9))
+	holdsFalse := join(noise(alnum, 3, 1), "false", noise(alnum, 3, 5))
+	endsNull := join(noise(alnum, 6, 3), "null")
+	apiKey := join(noise(alnum, 8, 11), "false", noise(alnum, 8, 13))
+	pwd := noise(alnum, 12, 17)
+	curlCookie := noise(alnum, 26, 19)
+	cookieFlag := noise(alnum, 26, 23)
+	awsSecret := "+" + noise(base64, 39, 29)
+	accountKey := "/" + noise(base64, 85, 31) + "=="
+	return []Shape{
+		{"a PGPASSWORD that starts with true", join("PGPASS", "WORD=", startsTrue, " psql"), []string{startsTrue}, ""},
+		{"a --password= flag that holds false", join("mysqladmin --pass", "word=", holdsFalse, " status"), []string{holdsFalse}, ""},
+		{"a URL password that ends with null", join("cloned https://deploy:", endsNull, "@git.example.com/o/r.git"), []string{"deploy:" + endsNull}, ""},
+		{"an api_key query parameter that holds false", join("curl https://api.example.com/v1/items?api", "_key=", apiKey), []string{apiKey}, ""},
+		{"a password query parameter of low entropy",
+			join("login https://x.example/login?user=ops&pass", "word=", "hunter", "2", " ok"), []string{"hunter2"}, "login https://x.example/login?user=ops ok"},
+		{"a token query parameter of low entropy", join("called https://x.example/v1?to", "ken=", "abc", "123", " ok"), []string{"abc123"},
+			"called https://x.example/v1?page=2 ok"},
+		{"an access_token query parameter of low entropy",
+			join("fetched https://api.example/v1?page=2&access", "_token=", "NotA", "Secret", " ok"), []string{"NotASecret"}, ""},
+		{"a pwd query parameter", join("https://app.example/login?p", "wd=", pwd), []string{pwd}, ""},
+		{"a cookie a curl -b argument sends", join("curl -s -b sid=", curlCookie, " https://app.example/api"), []string{"sid=" + curlCookie},
+			"git checkout -b fix/session-cookie"},
+		{"a cookie a quoted --cookie argument sends", join("curl --cookie 'sid=", cookieFlag, "; theme=dark' https://app.example/api"),
+			[]string{"sid=" + cookieFlag + "; theme=dark"}, ""},
+		{"an AWS secret access key that starts with +", join("aws_secret_access", "_key=", awsSecret), []string{awsSecret}, ""},
+		// After a left-out word, where the line prints the start of a word longer than its budget.
+		{"an Azure account key that starts with /", join("… Account", "Key=", accountKey, ";EndpointSuffix=core.windows.net"), []string{accountKey}, ""},
+	}
+}
+
+// Readable are texts that hold no credential and must stay as written: commit SHAs, whole and
+// short, where a result line names them; the -b of a command that is not curl; and a URL whose
+// query names no credential. A rule of any 40 base64 characters, which an AWS secret key is, would
+// hide each SHA.
+func Readable() []string {
+	sha := noise(hex, 40, 2)
+	return []string{
+		"rebased onto " + sha + " and reran",
+		"commit " + sha,
+		"HEAD is now at " + sha[:12] + " fix the line",
+		"git checkout -b fix/session-cookie",
+		"fetched https://api.example/v1?api_version=2&page=3 ok",
+	}
 }

@@ -662,6 +662,19 @@ func TestBothLineKindsLeaveOutEachShapeOfCredential(t *testing.T) {
 	}
 }
 
+// Both line kinds keep each text of credentialstest.Readable whole, a commit SHA among them: the
+// line leaves out none of its words.
+func TestBothLineKindsKeepReadableText(t *testing.T) {
+	t.Parallel()
+	for _, text := range credentialstest.Readable() {
+		for _, tail := range lineTails(t, text) {
+			if tail != text {
+				t.Errorf("the line of %q is %q, want the text whole", text, tail)
+			}
+		}
+	}
+}
+
 // The lines of a reading of 1 MiB, the most a request's body holds, are written in well under a
 // second, for a reading made to cost a scan the most: one run of short Slack-shaped words. They
 // are written in a goroutine, so a line that takes far longer fails at the second, not at the

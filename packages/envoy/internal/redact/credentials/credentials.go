@@ -43,6 +43,12 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // newDetector compiles gitleaks' default rules and extra, rules in gitleaks' format, as one rule
 // file, through a viper of its own, never the process's. The engine's inline `gitleaks:allow`
 // escape is turned off, so a text cannot exempt one of its own credentials.
+//
+// gitleaks' global allowlists are dropped; each rule's own allowlists stay. The global ones are for
+// a repository's files, where a placeholder such as $VAR or `true` is no leak, and their pattern
+// `(?i)^true|false|null$` anchors only its first and last words, so it lets through any secret that
+// starts with true, holds false or ends with null. A writer that leaves credentials out loses
+// nothing when it hides a placeholder too.
 func newDetector(extra string) (*detect.Detector, error) {
 	vp := viper.New()
 	vp.SetConfigType("toml")
@@ -57,6 +63,7 @@ func newDetector(extra string) (*detect.Detector, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.Allowlists = nil
 	d := detect.NewDetector(cfg)
 	d.IgnoreGitleaksAllow = true
 	return d, nil

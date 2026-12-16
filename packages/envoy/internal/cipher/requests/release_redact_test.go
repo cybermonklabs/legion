@@ -146,6 +146,18 @@ func TestACommandHoldingEachShapeOfCredentialIsRedacted(t *testing.T) {
 	}
 }
 
+// TestACommandOfReadableTextIsRecordedAsWritten: a release records each text of
+// credentialstest.Readable, a commit SHA among them, as one argument written as the session wrote
+// it.
+func TestACommandOfReadableTextIsRecordedAsWritten(t *testing.T) {
+	t.Parallel()
+	for _, text := range credentialstest.Readable() {
+		if got := loggedCommand([]string{"sh", "-c", text}, nil); got[2] != text {
+			t.Errorf("the record holds %q, want %q", got[2], text)
+		}
+	}
+}
+
 // TestARedactionOfAMebibyteCommandTakesWellUnderASecond: a session's whole body is at most 1 MiB,
 // and a command of 32 arguments of that much text, made to cost a scan the most, one run of short
 // Slack-shaped words, is redacted in well under a second. The redaction runs in a goroutine, so

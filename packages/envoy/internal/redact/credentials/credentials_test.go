@@ -52,6 +52,27 @@ func TestSpansFindsEachTokenOfARun(t *testing.T) {
 	}
 }
 
+// TestSpansFindsNothingInReadableText: no text of credentialstest.Readable, a commit SHA among
+// them, is found. The control adds a rule of any 40 base64 characters, the shape of an AWS secret
+// key with no name before it, and that detector must find the whole commit SHA, so the check can
+// fail the way such a rule would make it.
+func TestSpansFindsNothingInReadableText(t *testing.T) {
+	t.Parallel()
+	for _, text := range credentialstest.Readable() {
+		if got := Spans(text); got != nil {
+			t.Errorf("Spans = %v in %q, want none", got, text)
+		}
+	}
+	bare, err := newDetector(extraRules + "\n[[rules]]\nid = \"bare-base64-40\"\nregex = '''\\b([A-Za-z0-9+/]{40})\\b'''\n")
+	if err != nil {
+		t.Fatalf("the control's rules do not compile: %v", err)
+	}
+	sha := strings.Fields(credentialstest.Readable()[0])[2]
+	if got, want := spans(bare, credentialstest.Readable()[0]), [][]int{{13, 13 + len(sha)}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the control: a bare 40-character rule finds %v in the first readable text, want %v", got, want)
+	}
+}
+
 // missed is the names of the shapes whose secrets d does not find at their spans.
 func missed(t *testing.T, extra string) []string {
 	t.Helper()
@@ -107,6 +128,17 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"the X-Amz-Signature query parameter another parameter follows",
 		"the X-Amz-Security-Token query parameter another parameter follows",
 		"the X-Goog-Credential query parameter another parameter follows",
+		"a PGPASSWORD that starts with true",
+		"a --password= flag that holds false",
+		"a URL password that ends with null",
+		"a password query parameter of low entropy",
+		"a token query parameter of low entropy",
+		"an access_token query parameter of low entropy",
+		"a pwd query parameter",
+		"a cookie a curl -b argument sends",
+		"a cookie a quoted --cookie argument sends",
+		"an AWS secret access key that starts with +",
+		"an Azure account key that starts with /",
 	}
 	if got := missed(t, ""); !reflect.DeepEqual(got, want) {
 		t.Errorf("gitleaks' default rules alone miss %q, want %q", got, want)
