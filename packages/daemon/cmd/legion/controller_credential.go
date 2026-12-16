@@ -207,9 +207,13 @@ func controllerStartGitHubCredential(ctx context.Context, daemonURL, secret, sta
 // nothing to stderr or stdout once Oh My Pi owns the terminal: it appends one slog text line per
 // change, per failed fetch or write, and per stop the daemon's refusal causes to logPath, opened
 // append-only 0600 before Oh My Pi starts, and never logs a token or the hosts text; Oh My Pi's
-// exit ends the loop silently, with no line for it. A failed fetch or write, and an answer whose
-// default is not defaultOwner, keep the last files and try again at the next tick; a superseded
-// capability (controllerCredentialSuperseded) ends the loop, since the files then last until their
+// exit ends the loop silently, with no line for it. A failed fetch or write keeps the last files
+// and tries again at the next tick. An answer that holds no directory for defaultOwner — its last
+// live issue closed, so the daemon answers the owners the project's live repositories are still of
+// (appauth.ControllerCredential) — is written all the same, and defaultOwner's directory goes, as
+// every directory the bundle no longer holds does (ghconfig.WriteBundle). A superseded capability
+// (controllerCredentialSuperseded) ends the loop, since the
+// files then last until their
 // tokens' expiry. Its lifetime is Oh My Pi's, not the command's signal context: a Ctrl-C in the
 // terminal reaches both processes, and Oh My Pi, which handles it as its own, keeps running, so a
 // loop bound to the signal would leave the controller on tokens no one refreshes. It answers a
@@ -257,10 +261,8 @@ func refreshControllerGitHubCredential(ctx context.Context, daemonURL, secret, d
 		log.Warn("controller: github credential refresh failed", "error", err.Error())
 		return true
 	}
-	if bundle.Default != defaultOwner {
-		log.Warn("controller: github credential refresh failed", "error",
-			fmt.Sprintf("the credential's default owner %s is not the controller's %s", bundle.Default, defaultOwner))
-		return true
+	if _, held := bundle.Dirs[defaultOwner]; !held {
+		log.Info("controller: the default owner has no live repository left; refreshing the other owners", "default", defaultOwner, "owners", bundle.DirNames())
 	}
 	changed, err := ghconfig.WriteBundle(dir, bundle, paneuser.Modes{})
 	if err != nil {
@@ -268,7 +270,7 @@ func refreshControllerGitHubCredential(ctx context.Context, daemonURL, secret, d
 		return true
 	}
 	if len(changed) > 0 {
-		written := bundle.Dirs[defaultOwner]
+		written := bundle.Dirs[bundle.Default]
 		log.Info("controller: github credential refreshed", "app", written.App, "expiresAt", written.ExpiresAt, "owners", changed)
 	}
 	return true

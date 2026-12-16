@@ -13,8 +13,12 @@ body: |-
   `503 PROJECT_ACCESS_UNAVAILABLE`. The token the release asks GitHub for names exactly the
   target's repositories, and one GitHub answers wider is revoked and released to nobody. The
   profiles file refuses any other string there, the form beside `"value": "app"`, and the form on
-  a profile of a `github-installations` source; the form is in the profile's fingerprint, and
-  `profiles check` reports it as `github.repositories project`.
+  a profile of a `github-installations` source; the form is in the profile's fingerprint,
+  `profiles check` reports it as `github.repositories project`, and the approval page prints such
+  a profile's repositories as the requesting credential's projects' repositories its target names.
+  The `github_app` field of an earlier `agent-secrets` asks Dispatch only for a project-form
+  profile its choice would serve: a requester granted no such profile is served as before, by a
+  broker that reads no project's repositories too.
 
   The broker reads which repositories a project's issues resolve to through two new settings of
   its own, `BROKER_PROJECT_REPOSITORIES_URL`, the Dispatch it asks, and

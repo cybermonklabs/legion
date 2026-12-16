@@ -1,13 +1,14 @@
 package api
 
-// project_repositories.go is GET /api/v2/access/projects/{key}/repositories, which its one row
-// serves at /api/v1/access/projects/{key}/repositories too: the repositories every issue of a
-// project resolves to (refs.ProjectRepositories), which the secrets broker holds the repositories
-// of a GitHub credential to (its client is internal/cipher/projectrepos). The list names a private
-// project's repositories, so only a verified service-account token whose subject
-// DISPATCH_PROJECT_REPOSITORY_READERS lists reads it (readsProjectRepositories), and that token
-// reads nothing else: every other route refuses it as a credential Dispatch does not know
-// (serviceTokenActor, decideServiceToken).
+// project_repositories.go is GET /api/v2/access/projects/{key}/repositories, served at /api/v2
+// alone: the repositories every issue of a project and its pull requests resolve to
+// (refs.ProjectRepositories), which the secrets broker holds the repositories of a GitHub
+// credential to (its client is internal/cipher/projectrepos). The list names a private project's
+// repositories, so only a verified service-account token whose subject
+// DISPATCH_PROJECT_REPOSITORY_READERS lists reads it (readsProjectRepositories). While the
+// setting lists any subject, a verified service-account token is accepted as a listed subject on
+// this route and nowhere else: every route of the table, and the live socket, refuses any other
+// as a credential Dispatch does not know (serviceTokenActor, decideServiceToken).
 
 import (
 	"context"
@@ -25,35 +26,36 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// projectRepositoriesPattern is the route's pattern under each version's prefix.
+// projectRepositoriesPattern is the route's pattern under /api/v2.
 const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
-// projectRepositoriesRoutes are the route's two mounts, by the name routeName gives a request's
-// route: the only routes a listed reader's token is accepted on.
-var projectRepositoriesRoutes = [...]string{
-	http.MethodGet + " /api/v1" + projectRepositoriesPattern,
-	http.MethodGet + " /api/v2" + projectRepositoriesPattern,
-}
+// projectRepositoriesRoute is the route's one mount, by the name routeName gives a request's
+// route: the only route a service-account token is accepted on while a reader is listed.
+const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
 
-// errReaderOffItsRoute is serviceTokenActor's refusal of a listed reader's token on any request
-// but one of projectRepositoriesRoutes: the answer a bearer Dispatch does not know gets, so the
-// token reads as no credential at all wherever it is not the reader's. It is one value, which
-// decideServiceToken knows it by.
-var errReaderOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
+// errServiceTokenOffItsRoute is serviceTokenActor's refusal, while a reader is listed, of a
+// verified service-account token that is not a listed subject on projectRepositoriesRoute: the
+// answer a bearer Dispatch does not know gets, so the token reads as no credential at all. It is
+// one value, which decideServiceToken knows it by.
+var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
-// readerAdmittedAt reports whether ctx's request was mounted at one of projectRepositoriesRoutes.
-// A request no mount served, a websocket's, is at neither.
-func readerAdmittedAt(ctx context.Context) bool {
-	return slices.Contains(projectRepositoriesRoutes[:], routeName(ctx))
+// servesServiceToken reports whether a verified service-account token of subject is accepted on
+// ctx's request under readers: every one where none is listed, as before the setting; and, where
+// one is, a listed subject's at projectRepositoriesRoute alone. A request no mount served, a
+// websocket's, is at no route.
+func servesServiceToken(ctx context.Context, readers []string, subject string) bool {
+	return len(readers) == 0 || slices.Contains(readers, subject) && routeName(ctx) == projectRepositoriesRoute
 }
 
 // decideServiceToken resolves a request's service-account token before its route does anything,
 // and carries the decision as the caller every layer behind it resolves (resolvedCallerKey), so a
-// listed reader's token is refused on a route that never resolves its caller, a public one, as
-// on every other: 401 UNAUTHORIZED before anything is read (errReaderOffItsRoute). That refusal is
-// the one answer it writes; every other outcome, another refusal included, is the route's to
-// answer as it always was. With no reader listed, or a request presenting no JWT-shaped bearer, it
-// resolves nothing.
+// token serviceTokenActor refuses (errServiceTokenOffItsRoute) is refused on a route that never
+// resolves its caller, a public one, as on every other: 401 UNAUTHORIZED before anything is read.
+// That refusal is the one answer it writes; every other outcome, another refusal included, is the
+// route's to answer as it always was. With no reader listed, or a request presenting no
+// JWT-shaped bearer, it resolves nothing. The paths the router mounts outside the table
+// (/healthz, /livez, /metrics, /auth/*, the dashboard) read no bearer, so this does not reach them; the
+// live socket resolves its caller through serviceTokenActor, which refuses such a token there.
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if len(s.deps.ProjectRepositoryReaders) == 0 {
@@ -69,7 +71,7 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		actor, human, err := s.optionalActor(r)
-		if errors.Is(err, errReaderOffItsRoute) {
+		if errors.Is(err, errServiceTokenOffItsRoute) {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}

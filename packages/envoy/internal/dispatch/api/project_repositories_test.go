@@ -65,8 +65,8 @@ func seedPrivateProjectIssues(t *testing.T, handler http.Handler, database *stor
 // A listed reader's verified service-account token reads the repositories every issue of a
 // project resolves to, a private project's included and a closed issue's among them: its own
 // repository, its parent's and its project's default, each in lower case and once, sorted byte by
-// byte, in exactly one body, {"project","repositories"}, at /api/v1 as at /api/v2. A project none
-// of whose issues resolves to a repository answers [] and never null.
+// byte, in exactly one body, {"project","repositories"}, at /api/v2 alone: /api/v1 serves no such
+// path. A project none of whose issues resolves to a repository answers [] and never null.
 func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -75,27 +75,31 @@ func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *test
 	createTestProject(t, rig.handler, "EMPTY")
 	token := issuer.mintAs(t, projectRepositoryReader)
 
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, read := range []struct{ project, body string }{
-			{"PRIV", `{"project":"PRIV","repositories":["acme/gadgets","acme/widgets","other/thing"]}`},
-			{"EMPTY", `{"project":"EMPTY","repositories":[]}`},
-		} {
-			target := version + "/access/projects/" + read.project + "/repositories"
-			response := agentRequest(t, rig.handler, http.MethodGet, target, nil, token)
-			if response.Code != http.StatusOK || response.Body.String() != read.body+"\n" {
-				t.Errorf("GET %s answered %d %q, want 200 %q", target, response.Code, response.Body.String(), read.body)
-			}
+	for _, read := range []struct{ project, body string }{
+		{"PRIV", `{"project":"PRIV","repositories":["acme/gadgets","acme/widgets","other/thing"]}`},
+		{"EMPTY", `{"project":"EMPTY","repositories":[]}`},
+	} {
+		target := "/api/v2/access/projects/" + read.project + "/repositories"
+		response := agentRequest(t, rig.handler, http.MethodGet, target, nil, token)
+		if response.Code != http.StatusOK || response.Body.String() != read.body+"\n" {
+			t.Errorf("GET %s answered %d %q, want 200 %q", target, response.Code, response.Body.String(), read.body)
 		}
+	}
+	const v1 = "/api/v1/access/projects/PRIV/repositories"
+	if response := agentRequest(t, rig.handler, http.MethodGet, v1, nil, token); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "acme/") {
+		t.Errorf("GET %s answered %d %q, want 404 and no list: the route is served at /api/v2 alone", v1, response.Code, response.Body.String())
 	}
 }
 
 // The route answers a listed reader's verified service-account token alone. A request with no
-// credential is 401 NO_IDENTITY, as on every route; every other caller is 403
+// credential is 401 NO_IDENTITY, as on every route, and a verified service-account token whose
+// subject the setting does not list is 401 UNAUTHORIZED, the answer of a bearer Dispatch does not
+// know, while the setting lists any subject; every other caller is 403
 // PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project: a person signed
 // in at a browser, a personal token, the shared agent token, a session's broker token acting for
 // its person, the broker token of an account entry naming no person and no project (which the
-// covered repositories admit), even with its service listed, a verified service-account token
-// whose subject is not listed, and the listed subject's token at a server that lists nobody.
+// covered repositories admit), even with its service listed, and the listed subject's token at a
+// server that lists nobody.
 func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -103,7 +107,7 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 	unlisted := projectRepositoriesServer(t, issuer)
 	seedPrivateProjectIssues(t, rig.handler, rig.database)
 	seedPrivateProjectIssues(t, unlisted.handler, unlisted.database)
-	const target = "/api/v1/access/projects/PRIV/repositories"
+	const target = "/api/v2/access/projects/PRIV/repositories"
 	broker := func(answer func(jkt string) ciphertoken.Introspection, token string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
 			caller := newBrokerCaller(t)
@@ -168,7 +172,7 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return agentRequest(t, rig.handler, http.MethodGet, target, nil, issuer.mint(t, serviceTokenAudience))
 			},
-			status: http.StatusForbidden, code: apicode.ProjectRepositoryReaderRequired,
+			status: http.StatusUnauthorized, code: apicode.Unauthorized,
 		},
 		{
 			name: "the reader's subject at a server whose setting lists nobody",
@@ -210,13 +214,11 @@ func TestTheProjectRepositoriesOfAProjectDispatchDoesNotHoldAreNotFound(t *testi
 	rig := projectRepositoriesServer(t, issuer, projectRepositoryReader)
 	seedPrivateProjectIssues(t, rig.handler, rig.database)
 	token := issuer.mintAs(t, projectRepositoryReader)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, project := range []string{"GONE", "priv"} {
-			target := version + "/access/projects/" + project + "/repositories"
-			response := agentRequest(t, rig.handler, http.MethodGet, target, nil, token)
-			if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
-				t.Errorf("GET %s answered %d %s, want 404 PROJECT_NOT_FOUND", target, response.Code, response.Body.String())
-			}
+	for _, project := range []string{"GONE", "priv"} {
+		target := "/api/v2/access/projects/" + project + "/repositories"
+		response := agentRequest(t, rig.handler, http.MethodGet, target, nil, token)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
+			t.Errorf("GET %s answered %d %s, want 404 PROJECT_NOT_FOUND", target, response.Code, response.Body.String())
 		}
 	}
 }
@@ -239,7 +241,7 @@ func TestTheProjectRepositoriesOfAProjectWithAChainTooDeepAreARefusal(t *testing
 	seedExec(t, rig.database, "an issue naming a repository", `
 		insert into issues (key, project_key, number, title, status, repo, created_by, rank)
 		values ('DEEP-100', 'DEEP', 100, 'Names a repository', 'todo', 'acme/gadgets', '{"kind":"user","id":"alice"}', 'Z')`)
-	target := "/api/v1/access/projects/DEEP/repositories"
+	target := "/api/v2/access/projects/DEEP/repositories"
 	response := agentRequest(t, rig.handler, http.MethodGet, target, nil, issuer.mintAs(t, projectRepositoryReader))
 	if code, _ := refusalOf(t, response); response.Code != http.StatusInternalServerError || code != apicode.InternalError.Name() {
 		t.Fatalf("GET %s answered %d %s, want 500 INTERNAL_ERROR", target, response.Code, response.Body.String())

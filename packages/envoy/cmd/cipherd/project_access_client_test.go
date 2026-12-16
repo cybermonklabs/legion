@@ -294,7 +294,8 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 // the one projectRepositoriesClient builds from BROKER_PROJECT_REPOSITORIES_URL and its token file
 // alone: none with no URL, and with one a reader that asks that Dispatch, presenting the bearer
 // the file holds, for the list the project's issues resolve to. A file holding another bearer is
-// refused by the stand-in, and the reader answers an error and no list.
+// refused by the stand-in, and the reader answers an error and no list; a file it cannot read is an
+// error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE, and not the project access setting.
 func TestTheRepositoriesReaderIsBuiltFromItsOwnSettings(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -319,6 +320,10 @@ func TestTheRepositoriesReaderIsBuiltFromItsOwnSettings(t *testing.T) {
 	}
 	if repositories, err := projectRepositoriesClient(dispatch.URL, wrongFile).Repositories(t.Context(), "PRIV"); err == nil || repositories != nil {
 		t.Fatalf("a reader presenting another bearer answered %v, %v; want an error and no list", repositories, err)
+	}
+	_, err := projectRepositoriesClient(dispatch.URL, filepath.Join(dir, "no-such-token")).Repositories(t.Context(), "PRIV")
+	if err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_REPOSITORIES_TOKEN_FILE") || strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
+		t.Fatalf("a reader of a token file it cannot read answered %v; want an error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE and not BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
 	}
 }
 

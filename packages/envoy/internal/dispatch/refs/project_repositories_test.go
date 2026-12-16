@@ -43,6 +43,44 @@ func TestProjectRepositoriesAreTheRepositoriesItsIssuesResolveTo(t *testing.T) {
 	}
 }
 
+// A project's repositories hold the repositories of its issues' pull requests too, so a role's
+// pull requests in another repository than its issue's are inside them: a stored pull request
+// attributed to an issue of the project, in any state (pull_request_heads' Acme/Heads, closed,
+// and delivery_pull_requests' acme/merged), and a pull request an issue of the project links
+// (https://GitHub.com/Acme/Linked/pull/7), each in lower case. The control adds nothing: a pull
+// request attributed to, or linked from, an issue of another project (other/heads, other/merged,
+// other/linked); a pull request attributed to no issue (nobody/heads); a link naming an issue,
+// one naming another host, and one naming the repository `..`.
+func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *testing.T) {
+	t.Parallel()
+	database := newProjectRepositoriesGround(t,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('WID-1', 'WID', 1, 'Takes the default', 'todo', '{"kind":"user","id":"alice"}', '00000001'),
+			('OTH-1', 'OTH', 1, 'Another project''s', 'todo', '{"kind":"user","id":"alice"}', '00000001')`,
+		`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
+			('Acme/Heads', 1, '1111111111111111111111111111111111111111', 'closed', 'WID-1'),
+			('other/heads', 2, '2222222222222222222222222222222222222222', 'open', 'OTH-1'),
+			('nobody/heads', 3, '3333333333333333333333333333333333333333', 'merged', null)`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key) values
+			('acme/merged', 4, 'Merged', 'https://example.test/pull/4', 'alice', now(), 'WID-1'),
+			('other/merged', 5, 'Merged', 'https://example.test/pull/5', 'alice', now(), 'OTH-1')`,
+		`insert into issue_external_links (issue_key, url, kind) values
+			('WID-1', 'https://GitHub.com/Acme/Linked/pull/7', 'url'),
+			('WID-1', 'https://github.com/acme/issue-only/issues/8', 'github_issue'),
+			('WID-1', 'https://example.com/acme/elsewhere/pull/9', 'url'),
+			('WID-1', 'https://github.com/acme/../pull/11', 'url'),
+			('OTH-1', 'https://github.com/other/linked/pull/10', 'url')`)
+
+	got, err := ProjectRepositories(context.Background(), database.Pool, "WID")
+	if err != nil {
+		t.Fatalf("read WID's repositories: %v", err)
+	}
+	want := []string{"acme/heads", "acme/linked", "acme/merged", "acme/widgets"}
+	if !slices.Equal(got, want) {
+		t.Errorf("WID's repositories are %q, want %q", got, want)
+	}
+}
+
 // A project none of whose issues resolves to a repository answers an empty list, never nil: one
 // with no issues, one whose issues name none and whose project has no default, and a key no
 // project has, which holds no issue either (whether Dispatch holds the project is its caller's

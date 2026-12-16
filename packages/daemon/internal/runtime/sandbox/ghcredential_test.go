@@ -181,16 +181,16 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseGhFilesAreStale(t *testing.T) {
 // A lease the daemon re-minted reaches every role of every live pod on the next tick, the
 // controller's included: each role's Secret is rewritten to its own App's new tokens, every
 // owner's. A role whose render fails keeps its last files, logged, while the roles of the
-// pod's other App are refreshed, and so does one whose render holds no directory for the default
-// owner its Secret records.
+// pod's other App are refreshed.
 //
 // The stand-in answers by App role and repository and by nothing else, as the daemon's own
 // function does (appauth.GitHubCredential): a bundle is that pair, which is why the walk builds
 // one per pair and hands it to every role of it (appauth.Bundles). So the implement App's
 // failure is the implementer's and the merger's, and the review App's new lease is the four
 // roles' that run as it; the controller's bundle comes from the function that answers by owner,
-// and a render of it that holds no directory for the owner its Secret records is refused on its
-// own.
+// and a render of it that holds no directory for the owner its Secret records — that owner's
+// last live issue closed (appauth.ControllerCredential) — is written all the same, the recorded
+// owner's directory keeping what it holds.
 func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	t.Parallel()
 	var lease atomic.Pointer[string]
@@ -242,14 +242,14 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	lease.Store(&second)
 	refuse.Store(true)
 	g.r.refreshGitHubCredentials(g.ctx)
-	var want []string
+	want := []string{roleSecretName(SandboxName(controllerToken), claim.RoleController)}
 	for _, role := range claim.Roles {
 		if appOf(t, role) == appauth.Review {
 			want = append(want, roleSecretName(issue, role))
 		}
 	}
 	if updated := secretUpdates(g.writes()); !slices.Equal(slices.Sorted(slices.Values(updated)), slices.Sorted(slices.Values(want))) {
-		t.Fatalf("the refresher updated %v, want the Secrets of the pod's review-App roles: %v", updated, want)
+		t.Fatalf("the refresher updated %v, want the Secrets of the pod's review-App roles and the controller's: %v", updated, want)
 	}
 	for _, role := range claim.Roles {
 		secret := g.secret(roleSecretName(issue, role))
@@ -266,14 +266,17 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	}
 	secret := g.secret(roleSecretName(SandboxName(controllerToken), claim.RoleController))
 	if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey("sjawhar")]); err != nil || token != "ghs_review_first" {
-		t.Errorf("the controller's hosts.yml holds %q (%v), want the files its launch wrote, %q", token, err, "ghs_review_first")
+		t.Errorf("the controller's sjawhar hosts.yml holds %q (%v), want the files its launch wrote, %q", token, err, "ghs_review_first")
+	}
+	if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey("acme")]); err != nil || token != "ghs_review_second_read" {
+		t.Errorf("the controller's acme hosts.yml holds %q (%v), want the re-minted lease %q", token, err, "ghs_review_second_read")
 	}
 	logged := logs.String()
 	if !strings.Contains(logged, "github credential refresh failed") || !strings.Contains(logged, "role="+string(claim.RoleMerger)) {
 		t.Errorf("the runtime logged %q, want the merger's failed refresh named", logged)
 	}
-	if !strings.Contains(logged, "holds no directory for the Secret's default owner sjawhar") {
-		t.Errorf("the runtime logged %q, want the controller's render refused for the directory its Secret records", logged)
+	if strings.Contains(logged, "holds no directory for the Secret's default owner") {
+		t.Errorf("the runtime logged %q, want the controller's refresh to go on without its default owner's directory", logged)
 	}
 }
 
@@ -1686,6 +1689,54 @@ type installedOnOwners []string
 
 func (i installedOnOwners) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return slices.Clone(i), nil
+}
+
+// A controller's refresh goes on when the last live issue of its default owner closes: a project
+// whose small owner, alpha, goes from two live issues to none while its other owner, zeta, keeps
+// three. The controller's launch defaulted to alpha, the first owner sorted. The refresh still
+// asks for alpha, the daemon answers the owners the project's live repositories are still of,
+// zeta, and the refresher writes zeta's directory its fresh lease and leaves alpha's as it was,
+// rather than refuse the whole refresh and let every token of the pod expire.
+func TestAControllersRefreshGoesOnWhenItsDefaultOwnerLeavesTheProject(t *testing.T) {
+	t.Parallel()
+	small := []ghrepo.Repository{ghrepo.MustParse("alpha/one"), ghrepo.MustParse("alpha/two")}
+	big := []ghrepo.Repository{ghrepo.MustParse("zeta/a"), ghrepo.MustParse("zeta/b"), ghrepo.MustParse("zeta/c")}
+	both := slices.Concat(small, big)
+	var live atomic.Pointer[[]ghrepo.Repository]
+	live.Store(&both)
+	listed := func() []ghrepo.Repository { return *live.Load() }
+	logs := &lockedLog{}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		served := servesOneOf(listed)
+		installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
+		apps := sourceOf(&namedLeases{}, installedOnOwners{"alpha", "zeta"})
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, listed, o.Log)
+		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
+			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, listed, roles, repo)
+		}
+	}))
+	loc := g.spawn(controllerSpec(t))
+	name := roleSecretName(loc.Sandbox.Name, claim.RoleController)
+	if got := string(g.secret(name).Data[GitHubDefaultKey]); got != "alpha" {
+		t.Fatalf("the controller's launch recorded the default %q, want alpha, the first owner sorted", got)
+	}
+
+	live.Store(&big)
+	editSecret(g, name, func(s *corev1.Secret) {
+		for _, dir := range []string{"alpha", "zeta"} {
+			s.Data[GitHubHostsKey(dir)] = []byte(ghconfig.Hosts("ghs_expired_" + dir))
+		}
+	})
+	g.r.refreshGitHubCredentials(g.ctx)
+
+	if failed := linesHolding(logs.String(), "github credential refresh failed"); len(failed) > 0 {
+		t.Errorf("the runtime logged %q, want the refresh to go on", failed)
+	}
+	want := map[string]string{"alpha": "ghs_expired_alpha", "zeta": leaseNamed(appauth.Review, "zeta", "read")}
+	if got := hostsTokens(t, g.secret(name), "alpha", "zeta"); !maps.Equal(got, want) {
+		t.Errorf("the refresh left the controller's directories holding %v, want %v: zeta's lease fresh, alpha's as it was", got, want)
+	}
 }
 
 // A change of the served names that starts or stops a configured pair resolving moves the default

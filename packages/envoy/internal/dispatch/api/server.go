@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1882,11 +1881,12 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. A token whose subject DISPATCH_PROJECT_REPOSITORY_READERS
-// lists resolves on the project repositories routes alone, and anywhere else is the
-// 401 UNAUTHORIZED of a bearer Dispatch does not know (errReaderOffItsRoute), so a
-// credential the broker holds to read repositories acts on nothing else. The access-log
-// line still names its subject.
+// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS lists any subject, a
+// verified token resolves only as a listed subject on the project repositories route, and is
+// otherwise the 401 UNAUTHORIZED of a bearer Dispatch does not know (servesServiceToken,
+// errServiceTokenOffItsRoute): no other workload of the issuer's cluster is an unscoped caller,
+// and the broker's own credential reads nothing else. The access-log line still names its
+// subject.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -1904,8 +1904,8 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
-	if slices.Contains(s.deps.ProjectRepositoryReaders, claims.Subject) && !readerAdmittedAt(r.Context()) {
-		return model.Actor{}, false, errReaderOffItsRoute
+	if !servesServiceToken(r.Context(), s.deps.ProjectRepositoryReaders, claims.Subject) {
+		return model.Actor{}, false, errServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.

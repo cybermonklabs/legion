@@ -57,6 +57,13 @@ type taskFixture struct {
 
 func newTaskFixture(t *testing.T, tier string, named ...string) *taskFixture {
 	t.Helper()
+	return newTaskFixtureServing(t, tier, policytest.ProfilesFile(taskProfile), named...)
+}
+
+// newTaskFixtureServing is newTaskFixture serving the profiles of file, which holds GITHUB_TASK
+// beside any others.
+func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *taskFixture {
+	t.Helper()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
 	if err != nil {
 		t.Fatalf("start the GitHub stand-in: %v", err)
@@ -77,7 +84,7 @@ func newTaskFixture(t *testing.T, tier string, named ...string) *taskFixture {
 	}, nil)
 	m := &Machine{
 		Store:               st,
-		Policy:              policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(taskProfile), fixtureService),
+		Policy:              policytest.ProfiledCurrent(t, local, file, fixtureService),
 		Secrets:             local,
 		PendingTTL:          12 * time.Hour,
 		Audience:            testAudience,

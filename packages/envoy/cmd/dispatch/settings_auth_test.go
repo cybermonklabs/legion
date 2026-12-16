@@ -238,7 +238,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			token := issuer.Mint(t, key, issuer.Claims(reader, "dispatch"))
 			database := storetest.Open(t)
 			read := func(boot bootConfig) (int, string) {
-				request := httptest.NewRequest(http.MethodGet, "/api/v1/access/projects/GONE/repositories", nil)
+				request := httptest.NewRequest(http.MethodGet, "/api/v2/access/projects/GONE/repositories", nil)
 				request.Header.Set("Authorization", "Bearer "+token)
 				response := httptest.NewRecorder()
 				routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: verifier}).ServeHTTP(response, request)

@@ -467,6 +467,13 @@ const brokerNoInstallation = "has no installation on"
 // never a token.
 const brokerNarrowingRefused = "the narrowing cannot be served"
 
+// brokerTargetRefused is the code the secrets broker refuses a target with that the profile cannot
+// serve (packages/envoy/internal/cipher/api, handlers_requests.go, TARGET_REFUSED): for a profile
+// of `"repositories": "project"`, a repository outside the ones the requesting project's issues
+// resolve to. `agent-secrets` prints it on stderr and exits exitRefused with it. It is an answer
+// about that one scope, the narrowing refused by another road.
+const brokerTargetRefused = "(TARGET_REFUSED)"
+
 // mintFromCommand is mint in token mode: the command's release for the request's owner, of the
 // read profile where it is the read token, and the token checked to be the configured App's on
 // every release (tokenIdentity, since a later release could carry another App's token). A
@@ -475,9 +482,12 @@ const brokerNarrowingRefused = "the narrowing cannot be served"
 // of every installation did not name, such as an account outside the profile: no second, wider
 // release is asked for to decide it, so a read-only request never mints a write token.
 //
-// A run the broker refused for the profile's scope itself (brokerNarrowingRefused) is
-// ErrNarrowingRefused, the refusal a key-mode exchange answers a 422 with, and a caller that can
-// act on that reads it the same way in either mode (ErrNarrowingRefused).
+// A run the broker refused for the profile's scope itself (brokerNarrowingRefused), or for a
+// target outside it (brokerTargetRefused) on an owner the last release of every installation did
+// not leave out, is ErrNarrowingRefused, the refusal a key-mode exchange answers a 422 with, and a
+// caller that can act on that reads it the same way in either mode (ErrNarrowingRefused): a gh
+// bundle leaves that one directory out (leaveOutReason). A target refused on an owner that release
+// left out is the account outside the profile, and so ErrNotInstalled.
 func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (Lease, error) {
 	role, owner := request.role, request.owner
 	notInstalled := fmt.Errorf("%w: the %s App's %s released no installation on %s", ErrNotInstalled, role, tokenCommandField(role), owner)
@@ -499,6 +509,10 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 		m.mu.Unlock()
 		if recorded && !listed {
 			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
+		}
+		if strings.Contains(err.Error(), brokerTargetRefused) {
+			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
+				ErrNarrowingRefused, role, tokenCommandField(role), owner, err)
 		}
 		return Lease{}, err
 	}

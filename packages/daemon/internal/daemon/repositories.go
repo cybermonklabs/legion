@@ -99,6 +99,9 @@ type repositories struct {
 	// entries: a restart empties them while the records still name the repositories their trees
 	// work in, and an entry holds a read for the repository of an issue Legion never records.
 	live map[string]ghrepo.Repository
+	// liveRead is closed, once (liveOnce), by the first setLive (liveReadDone).
+	liveRead chan struct{}
+	liveOnce sync.Once
 }
 
 // repositoryEntry is what GitHub, and Dispatch of its webhook App, last answered for one name.
@@ -164,7 +167,8 @@ func (a appInstallations) missing() []appauth.AppRole {
 }
 
 func newRepositories(project string, renames ghrepo.Renames) *repositories {
-	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{}}
+	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{},
+		liveRead: make(chan struct{})}
 }
 
 // entry is key's entry, a lowercased <owner>/<name>, made empty where none is held. Its caller
@@ -352,11 +356,19 @@ func (r *repositories) servedEntryLocked(repo ghrepo.Repository) (ghrepo.Reposit
 
 // setLive replaces the repositories the project's live issue records name (live) with repos, by
 // their lowercased <owner>/<name>, as a read of the records found them. The set owns repos from
-// here on.
+// here on. The first one closes liveReadDone's channel.
 func (r *repositories) setLive(repos map[string]ghrepo.Repository) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.live = repos
+	r.liveOnce.Do(func() { close(r.liveRead) })
+}
+
+// liveReadDone is closed once the first read of the live records has set the live set (setLive):
+// what the rate reading waits for before its first pass, whose read leases name the project's
+// repositories.
+func (r *repositories) liveReadDone() <-chan struct{} {
+	return r.liveRead
 }
 
 // addLive adds repo to the repositories the project's live issue records name (live), for a

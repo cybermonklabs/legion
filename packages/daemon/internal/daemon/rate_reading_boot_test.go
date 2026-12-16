@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -41,6 +43,16 @@ func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing
 		Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 		Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 	}
+	// The project's live records name a repository on each installation's owner, one of which
+	// each read lease names: a daemon of no records reads no installation
+	// (rateReadingNoRepository). Each record is held, its task stopped, so no role works it.
+	held := func(n, repo string) record.Issue {
+		issue := runningRoot(cfg.Project+"-"+n, phase.Held)
+		issue.Repo, issue.GitHubRepo = repo, repo
+		issue.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
+		return issue
+	}
+	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{held("1", "acme/widgets"), held("2", "globex/gizmos")}})
 	var logs testlog.Buffer
 	if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(&logs, nil)), quickAppMints()); err != nil {
 		t.Fatalf("boot = %v, want the daemon serving with a token manager of its own", err)

@@ -232,10 +232,12 @@ The daemon resolves at boot a
 jj of 0.38 or later — the jj bound it refuses to boot below (`resolveTools`, naming
 `LEGION_JJ_PATH`, its own override for the jj it runs) — and the real `gh` (`LEGION_GH_PATH`, or the
 first `gh` on its `PATH` past `bin/`, refused when that is a script), which every pane is told as `LEGION_GH_PATH`. A pane's GitHub identity is
-a set of files that binary reads, one directory per GitHub owner the role's App is installed on,
-one more per owner a configured rename moved a repository away from while the project serves the
-name it moved to, and one for the issue's own recorded owner, less each, save the one the issue's
-repository routes to, whose lease GitHub definitively refuses: the
+a set of files that binary reads, one directory per GitHub owner the role's App is installed on
+that a repository of the claim is of — the issue's repository and those of its issue's recorded
+pull requests, and for an architect those of every live issue of its tree — one more per owner a
+configured rename moved a repository away from while the project serves the name it moved to, and
+one for the issue's own recorded owner, less each, save the one the issue's repository routes to,
+whose lease GitHub definitively refuses: the
 daemon writes gh's own `hosts.yml` (an App installation token, user `x-access-token`) and
 `config.yml` under `<state_dir>/secrets/<claim>-gh/<dir>` (0700, files 0600; 02750 and 0640 under
 a pane user, so that user's group reads them) when it opens the
@@ -253,9 +255,9 @@ empty so nothing outranks the files, and rewrites each directory's `hosts.yml` i
 minute from its cached leases (the log lines `tmux runtime: github credential written` and `github
 credential refreshed`, with the claim, role, App, `expiresAt` and the directories written); a pane
 it adopted after a restart is refreshed for the repository its claim's issue works, read from the
-daemon's own state, never one read from the pane's directory. Each of those tokens reaches every
-repository its own installation holds, which the account chose when it installed the App, and the
-daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
+daemon's own state, never one read from the pane's directory. Each of those tokens names the
+claim's repositories of its owner, and GitHub holds it to them: it reaches no other repository of
+the installation (an answer naming another is refused). The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
 (`ghconfig.PairsFile`). A pod's bundle holds one more, `prepush-repositories.txt`, the

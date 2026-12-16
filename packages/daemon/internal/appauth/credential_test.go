@@ -477,9 +477,9 @@ func TestABundleWhoseDefaultOwnerHoldsAnUnderscoreBuilds(t *testing.T) {
 
 // The one caller whose asked-for owner can still be no directory's name is the controller's: a
 // role's default is a parsed repository's owner, which ghconfig's grammar always admits, while a
-// controller is asked for a name its caller holds. Such a name holds no repository of the project,
-// since every one parses, so it is refused as an owner the bundle holds no directory for, naming
-// it; nothing is minted, said or left out.
+// controller is asked for a name its caller holds. Such a name is no directory any bundle could
+// hold, so it is refused, naming it, even where the App is installed on an account of that name;
+// nothing is minted, said or left out.
 func TestAControllerAskedForAnOwnerThatIsNoDirectoryNameIsRefused(t *testing.T) {
 	var minted []string
 	log, said := bundleLog()
@@ -487,8 +487,8 @@ func TestAControllerAskedForAnOwnerThatIsNoDirectoryNameIsRefused(t *testing.T) 
 	apps := sourceOf(countingTokens{minted: &minted}, installedOnOwners("acme", tooLong))
 
 	_, err := ControllerCredential(apps, servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, projectOf("acme/widgets"), log)(context.Background(), strings.ToUpper(tooLong))
-	if err == nil || !strings.Contains(err.Error(), `"`+tooLong+`"`) || !errors.Is(err, ErrDefaultOwnerNotInstalled) {
-		t.Errorf("the controller asking for an owner that is no directory name = %v; want ErrDefaultOwnerNotInstalled naming it", err)
+	if err == nil || !strings.Contains(err.Error(), `"`+tooLong+`"`) {
+		t.Errorf("the controller asking for an owner that is no directory name = %v; want a refusal naming it", err)
 	}
 	if len(minted) != 0 || said.Len() != 0 {
 		t.Errorf("minted %q and said %q, want neither: a bundle that failed mints nothing and leaves nothing out", minted, said.String())
@@ -957,8 +957,45 @@ func TestTheControllerBundleNamesTheProjectsRepositories(t *testing.T) {
 	if dirs := GitHubDirs(served, ghrepo.Renames{}, installed, nil, project, []AppRole{Review}, ghrepo.Repository{}); !slices.Equal(dirs, bundle.DirNames()) {
 		t.Errorf("GitHubDirs for the controller's pod = %q, want the bundle's own %q", dirs, bundle.DirNames())
 	}
-	if _, err := ControllerCredential(tokens, served, ghrepo.Renames{}, nil, nil, project, quietBundleLog())(context.Background(), "globex"); !errors.Is(err, ErrDefaultOwnerNotInstalled) {
-		t.Errorf("the controller asking for globex = %v, want ErrDefaultOwnerNotInstalled: it holds no repository of the project", err)
+	if bundle, err := ControllerCredential(tokens, served, ghrepo.Renames{}, nil, nil, project, quietBundleLog())(context.Background(), "globex"); err != nil ||
+		!slices.Equal(bundle.DirNames(), []string{"acme", "other"}) || bundle.Default != "acme" {
+		t.Errorf("the controller asking for globex = %q with default %q, %v; want acme's and other's directories, defaulting to acme: globex holds no repository of the project", bundle.DirNames(), bundle.Default, err)
+	}
+	if _, err := ControllerCredential(tokens, served, ghrepo.Renames{}, nil, nil, project, quietBundleLog())(context.Background(), "initech"); !errors.Is(err, ErrDefaultOwnerNotInstalled) {
+		t.Errorf("the controller asking for initech = %v, want ErrDefaultOwnerNotInstalled: the review App is installed on no such account", err)
+	}
+}
+
+// A controller's refresh is never refused because its recorded default owner has no live issue
+// left. The shape: a project whose small owner has two live issues and whose big owner has many,
+// the small owner sorting first, so the controller's launch defaults to it. Once the small owner's
+// last issue closes, the refresh, still asking for the small owner, is answered the directories of
+// the owners the project's live repositories are of — the big owner's — and its default is the
+// first of them; once no live repository remains at all, the controller has no GitHub owner.
+func TestAControllerRefreshServesTheRestWhenItsDefaultOwnerLeavesTheProject(t *testing.T) {
+	small := []ghrepo.Repository{ghrepo.MustParse("alpha/one"), ghrepo.MustParse("alpha/two")}
+	big := []ghrepo.Repository{ghrepo.MustParse("zeta/a"), ghrepo.MustParse("zeta/b"), ghrepo.MustParse("zeta/c")}
+	live := slices.Concat(small, big)
+	project := func() []ghrepo.Repository { return live }
+	credential := ControllerCredential(sourceOf(ownerTokens{}, installedOnOwners("alpha", "zeta")), servesOneOf(), ghrepo.Renames{}, nil, nil, project, quietBundleLog())
+
+	launched, err := credential(context.Background(), "")
+	if err != nil || launched.Default != "alpha" || !slices.Equal(launched.DirNames(), []string{"alpha", "zeta"}) {
+		t.Fatalf("the launch's bundle = %q with default %q, %v; want both owners, defaulting to alpha", launched.DirNames(), launched.Default, err)
+	}
+
+	live = big
+	refreshed, err := credential(context.Background(), launched.Default)
+	if err != nil {
+		t.Fatalf("the refresh after alpha's last issue closed = %v, want the big owner served", err)
+	}
+	if refreshed.Default != "zeta" || !slices.Equal(refreshed.DirNames(), []string{"zeta"}) {
+		t.Errorf("the refresh after alpha's last issue closed = %q with default %q, want zeta's directory alone", refreshed.DirNames(), refreshed.Default)
+	}
+
+	live = nil
+	if _, err := credential(context.Background(), launched.Default); !errors.Is(err, runtime.ErrNoGitHubOwner) {
+		t.Errorf("the refresh once no live repository remains = %v, want runtime.ErrNoGitHubOwner", err)
 	}
 }
 

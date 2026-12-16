@@ -164,15 +164,12 @@ func init() {
 			status:     http.StatusForbidden,
 		}
 	}
-	// One row serves a project's repositories at both versions. It answers a verified
-	// service-account token whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists alone, and
-	// every credential of both pairs acts for P, so each is refused before the handler reads
-	// anything.
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		readRowDrives["GET "+version+"/access/projects/{key}/repositories"] = rowDrive{
-			target:     version + "/access/projects/$project/repositories",
-			fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
-			status:     http.StatusForbidden,
-		}
+	// The project's repositories, served at /api/v2 alone, answer a verified service-account token
+	// whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists alone, and every credential of both
+	// pairs acts for P, so each is refused before the handler reads anything.
+	readRowDrives["GET /api/v2/access/projects/{key}/repositories"] = rowDrive{
+		target:     "/api/v2/access/projects/$project/repositories",
+		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+		status:     http.StatusForbidden,
 	}
 }

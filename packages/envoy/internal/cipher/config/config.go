@@ -609,7 +609,7 @@ type Config struct {
 	// old. Set with BROKER_PROJECT_ACCESS_URL or not at all.
 	ProjectAccessTokenFile string
 	// BROKER_PROJECT_REPOSITORIES_URL: the base URL of the Dispatch the broker asks which
-	// repositories a project's issues resolve to (GET /api/v1/access/projects/{key}/repositories,
+	// repositories a project's issues resolve to (GET /api/v2/access/projects/{key}/repositories,
 	// internal/cipher/projectrepos), an absolute http(s) URL, read without the slashes it ends in.
 	// It is a setting of its own, apart from BROKER_PROJECT_ACCESS_URL, because Dispatch admits that
 	// route to the broker's own machine identity alone. Two readers ask it: an edge listener's GET

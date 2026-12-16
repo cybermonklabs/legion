@@ -2266,6 +2266,49 @@ func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T
 	}
 }
 
+// A refresh answered with another default — the controller's recorded default owner has no live
+// repository left, so the daemon answers the owners the project's live repositories are still of
+// (appauth.ControllerCredential) — writes those owners' directories, and the default's directory
+// goes, as every directory the bundle no longer holds does (ghconfig.WriteBundle). Refused instead,
+// every token of the controller's gh would expire within the hour.
+func TestControllerRefreshWritesTheOtherOwnersOnceItsDefaultLeftTheProject(t *testing.T) {
+	t.Parallel()
+	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var asked api.ControllerCredentialRequest
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil || asked.Default != "alpha" {
+			http.Error(w, "the refresh asked for another default", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.ControllerCredentialResponse{
+			Default: "zeta", App: "legion-reviewer", ExpiresAt: expires,
+			Owners: map[string]api.ControllerOwnerCredential{"zeta": {Hosts: ghconfig.Hosts("ghs_zeta_fresh"), Config: ghconfig.Config}},
+		})
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	alpha := filepath.Join(dir, "alpha", ghconfig.HostsFile)
+	if err := os.MkdirAll(filepath.Dir(alpha), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(alpha, []byte(ghconfig.Hosts("ghs_alpha_old")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	if !refreshControllerGitHubCredential(context.Background(), server.URL, "secret", dir, "alpha", slog.New(slog.NewTextHandler(&logs, nil))) {
+		t.Fatal("the refresh stopped the loop, want it to go on")
+	}
+	if hosts, err := os.ReadFile(filepath.Join(dir, "zeta", ghconfig.HostsFile)); err != nil || string(hosts) != ghconfig.Hosts("ghs_zeta_fresh") {
+		t.Errorf("zeta's hosts.yml = %q, %v; want the fresh token", hosts, err)
+	}
+	if _, err := os.Stat(alpha); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("alpha's hosts.yml = %v, want it gone with the owner the bundle no longer holds", err)
+	}
+	if strings.Contains(logs.String(), "refresh failed") {
+		t.Errorf("the refresh logged %q, want no failure", logs.String())
+	}
+}
+
 // A superseded capability (a later legion controller start) ends the refresh loop: the gh
 // directory keeps the first tokens, the log records the stop, and no further request reaches the
 // daemon. The recording Oh My Pi runs until the test releases it, once it has seen the stop logged

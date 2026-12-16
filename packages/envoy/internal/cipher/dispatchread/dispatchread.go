@@ -99,8 +99,9 @@ type Answer struct {
 // token. Every call names the broker in its User-Agent as `<program>/<commit>`, commit being the
 // commit the broker was built from (cmd/cipherd's buildRelease) and `(devel)` when it is empty, a
 // build that holds none, so Dispatch's access log tells a client's calls from other
-// callers'. An account token it cannot read is ErrBrokerRefused naming
-// BROKER_PROJECT_ACCESS_TOKEN_FILE, and Dispatch is asked nothing. A 401 or a 403 is
+// callers'. An account token it cannot read is ErrBrokerRefused naming the setting that holds the
+// token's file (ciphertoken.AccountToken.Setting), so each reader names its own, and Dispatch is
+// asked nothing. A 401 or a 403 is
 // ErrBrokerRefused too, Dispatch refusing that token, decided by the status alone before the body
 // is read: a body cut short or past the limit only leaves the error without the code it names, and
 // never turns the refusal into a failure to ask. A transport failure, the timeout passing, and a
@@ -110,7 +111,7 @@ type Answer struct {
 func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) (Answer, error) {
 	bearer, err := r.account.Read()
 	if err != nil {
-		return Answer{}, fmt.Errorf("%w: BROKER_PROJECT_ACCESS_TOKEN_FILE could not be read: %w", ErrBrokerRefused, err)
+		return Answer{}, fmt.Errorf("%w: %w", ErrBrokerRefused, err)
 	}
 	ctx, cancel := r.timeouts().WithTimeout(ctx, r.timeout)
 	defer cancel()

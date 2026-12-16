@@ -17,11 +17,10 @@ import (
 )
 
 // ErrDefaultOwnerNotInstalled is ControllerCredential's refusal of a controller asked for a
-// default owner whose directory the review App's bundle does not hold: an owner that App is
-// installed on none of, and that no configured rename moved a repository away from, or one none
-// of the project's repositories is of (bundleDirs). The API answers it as
-// DEFAULT_OWNER_NOT_INSTALLED (internal/api's controllerGitHubCredential).
-var ErrDefaultOwnerNotInstalled = errors.New("is no owner of a repository of the project that the controller's App is installed on")
+// default owner that the review App is installed on none of, and that no configured rename moved
+// a repository away from (bundleDirs). The API answers it as DEFAULT_OWNER_NOT_INSTALLED
+// (internal/api's controllerGitHubCredential).
+var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App is installed on")
 
 // ClaimRepositories is the repositories the daemon records for a claim of role on issue beyond the
 // repository its bundle is asked for: for a phase role, those of its issue's recorded pull
@@ -61,10 +60,9 @@ type RoleCredential func(ctx context.Context, issue string, role claim.Role, rep
 // role's own permissions — the implement App's write set, the review App's review set
 // (writePermissions, Tokens.Token) — and cut to what that installation is granted
 // (narrowToGranted), so a directory holds a narrower one only where its installation grants less.
-// An issue pod shows a role only the directories every role of the pod holds (sandbox's
-// ghDirsShared), so a directory an architect's tree adds that the pod's phase roles do not hold is
-// in no projection of the pod; a repository of an owner the pod does project is reached all the
-// same, since each role's own lease of that owner names it.
+// An issue pod's role projects its own bundle's directories (sandbox's gitHubBundles), so an
+// architect, whose claim works its whole tree, reaches an owner of its tree that the pod's phase
+// roles do not hold.
 //
 // The drift check names the directories of repo alone (GitHubDirs), and compares one way: a pod
 // that holds more than that is no pod to replace. So a pod made before its claim recorded a
@@ -327,19 +325,23 @@ func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, rep
 // rename may be an alias owner — or the first owner the mint answered for, sorted, when it is
 // asked for none.
 //
-// An owner the bundle holds no directory for is refused (ErrDefaultOwnerNotInstalled) before
-// anything is minted: the controller asks for its default over the API, and a default is no
-// authority to read an owner the review App is not installed on, or one no repository of the
-// project is of. That refusal is what bounds the owner this route may be asked for, as the
-// directories of a role's bundle bound `legion gh`. A bundle with no directory at all — the review
-// App installed on no account, or on none of the accounts the project's repositories are of —
-// leaves the controller no GitHub owner (runtime.ErrNoGitHubOwner), which the route answers as a
-// daemon with nothing to act as. An owner whose lease cannot be minted is left out of the bundle,
-// as it is of a role's, and recorded in left (mintBundle, LeftOut); the one it is asked for cannot
-// be left out, and its failure fails the bundle naming that owner — ErrNarrowingRefused where
-// GitHub refused the lease — since the controller's GH_CONFIG_DIR names that directory and nothing
-// else. An owner whose name is no directory's is left out in the same way (bundleDirs), and fails
-// the bundle in the same way where it is the owner asked for.
+// An owner asked for that the review App is installed on, or that a configured rename moved a
+// repository away from, but that no repository of the project is of any more — the last live
+// issue of that owner closed — is no refusal: the bundle is that of the owners the project's live
+// repositories are still of, its default the first of them, sorted, since a refresh refused for it
+// would let every directory's token expire within the hour. The refresher writes the directories
+// it holds and leaves the asked owner's as it was. Any other owner is refused
+// (ErrDefaultOwnerNotInstalled) before anything is minted: the controller asks for its default
+// over the API, and a default is no authority to read an owner the review App is not installed
+// on. A bundle with no directory at all — the review App installed on no account, or on none of
+// the accounts the project's repositories are of — leaves the controller no GitHub owner
+// (runtime.ErrNoGitHubOwner), which the route answers as a daemon with nothing to act as. An owner
+// whose lease cannot be minted is left out of the bundle, as it is of a role's, and recorded in
+// left (mintBundle, LeftOut); the one it is asked for cannot be left out, and its failure fails
+// the bundle naming that owner — ErrNarrowingRefused where GitHub refused the lease — since the
+// controller's GH_CONFIG_DIR names that directory. An owner whose name is no directory's is left
+// out in the same way (bundleDirs), and fails the bundle in the same way where it is the owner
+// asked for.
 func ControllerCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, project func() []ghrepo.Repository, log *slog.Logger) runtime.ControllerCredential {
 	return func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
@@ -352,11 +354,14 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 			return ghconfig.Bundle{}, err
 		}
 		owner := strings.ToLower(defaultOwner)
-		if owner != "" && !layout.owners[owner] {
-			return ghconfig.Bundle{}, fmt.Errorf("the controller's default owner %q %w", owner, ErrDefaultOwnerNotInstalled)
-		}
-		if owner != "" && slices.Contains(layout.refused, owner) {
+		if owner != "" && !ghconfig.IsOwner(owner) {
 			return ghconfig.Bundle{}, noDirectoryName(owner)
+		}
+		if owner != "" && !layout.owners[owner] {
+			if !layout.known[owner] {
+				return ghconfig.Bundle{}, fmt.Errorf("the controller's default owner %q %w", owner, ErrDefaultOwnerNotInstalled)
+			}
+			owner = ""
 		}
 		return mintBundle(ctx, source, appRole, claim.RoleController, true, owner, layout, left, log)
 	}
@@ -704,14 +709,18 @@ func (d dirLease) mint(ctx context.Context, tokens Tokens, role AppRole) (Lease,
 // the bundle answers for as a set, which a controller's asked-for owner is read against; pairs,
 // the configured renames the bundle routes a request by (ghconfig.Bundle.Pairs); dflt, the
 // directory the issue's own repository routes to by those pairs, which is the bundle's default,
-// or "" for a call naming no repository; and refused, the names among owners that are no
-// directory's (ghconfig.IsOwner), sorted, which dirs leaves out.
+// or "" for a call naming no repository; refused, the names among owners that are no
+// directory's (ghconfig.IsOwner), sorted, which dirs leaves out; and known, every owner the
+// bundle could hold a directory for — each installed owner, each owner a configured rename moved a
+// repository away from and the default — whether or not a repository it names is of that owner,
+// which the controller's asked-for owner is read against (ControllerCredential).
 type bundleLayout struct {
 	dirs    []bundleDir
 	owners  map[string]bool
 	pairs   []ghrepo.Rename
 	dflt    string
 	refused []string
+	known   map[string]bool
 }
 
 // lease is the ask that mints the lease of the directory name, read or the App's own: the
@@ -820,7 +829,7 @@ func bundleDirs(installed []string, served func(ghrepo.Repository) bool, renames
 	for from := range aliases {
 		candidates[from] = true
 	}
-	layout := bundleLayout{owners: map[string]bool{}, pairs: moving}
+	layout := bundleLayout{owners: map[string]bool{}, pairs: moving, known: candidates}
 	if !repo.IsZero() {
 		layout.dflt, _, _ = ghconfig.RouteDir(moving, repo.Owner(), repo.Name())
 		candidates[layout.dflt] = true

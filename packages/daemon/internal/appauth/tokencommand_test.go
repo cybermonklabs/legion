@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -625,6 +626,47 @@ esac`, now.Add(time.Hour).Format(time.RFC3339))
 	}
 	if _, err := tokens.Token(context.Background(), Review, "delta", []string{"legion"}); err == nil || errors.As(err, &transient) || Pending(err) {
 		t.Fatalf("Token(delta), REQUEST_PENDING's text from a command that exited 3 = %v, want the configuration's answer, not a transient error", err)
+	}
+}
+
+// The secrets broker refuses a target outside the repositories the requesting project's issues
+// resolve to TARGET_REFUSED, which `agent-secrets` prints on stderr and exits 1 with. A claim can
+// name a repository Dispatch's list lacks — a pull request of its issue in another repository — so
+// in token mode such a refusal is the narrowing refused (ErrNarrowingRefused), an answer about that
+// one scope: the bundle leaves that owner's directory out, as it leaves out an owner GitHub refuses
+// definitively, and serves the rest, rather than fail whole.
+func TestTokenModeATargetTheBrokerRefusesLeavesOneDirectoryOut(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	acme := fmt.Sprintf(`"acme":{"installation_id":1,"token":"ghs_acme","expires_at":"%s"}`, now.Add(time.Hour).Format(time.RFC3339))
+	other := fmt.Sprintf(`"other":{"installation_id":2,"token":"ghs_other","expires_at":"%s"}`, now.Add(time.Hour).Format(time.RFC3339))
+	command := fmt.Sprintf(`case "$LEGION_GITHUB_OWNER" in
+  "") printf '{"installations":{%%s,%%s}}' '%s' '%s' ;;
+  acme) printf '{"installations":{%%s}}' '%s' ;;
+  other) echo "agent-secrets: the target $LEGION_GITHUB_REPOSITORY is outside the repositories of the project (TARGET_REFUSED)" >&2; exit 1 ;;
+esac`, acme, other, acme)
+	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: command}},
+		Options{BaseURL: github.serve(t).URL, Now: func() time.Time { return now }, Stderr: &bytes.Buffer{}})
+	defer tokens.Close()
+
+	if _, err := tokens.Token(context.Background(), Implement, "other", []string{"thing"}); !errors.Is(err, ErrNarrowingRefused) || !strings.Contains(err.Error(), "TARGET_REFUSED") {
+		t.Fatalf("Token(other) refused TARGET_REFUSED = %v, want ErrNarrowingRefused carrying the refusal", err)
+	}
+	left := NewLeftOut()
+	served := func(ghrepo.Repository) bool { return true }
+	claims := func(context.Context, string, claim.Role) ([]ghrepo.Repository, error) {
+		return []ghrepo.Repository{ghrepo.MustParse("other/thing")}, nil
+	}
+	bundle, err := GitHubCredential(tokens, served, ghrepo.Renames{}, NewInstalled(), left, RoleApps{}, claims, quietBundleLog())(
+		context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("acme/widgets"))
+	if err != nil {
+		t.Fatalf("the bundle of a claim one of whose targets the broker refuses = %v, want the other directories served", err)
+	}
+	if want := []string{"acme"}; !slices.Equal(bundle.DirNames(), want) || bundle.Default != "acme" {
+		t.Errorf("the bundle holds %q with default %q, want %q: other's directory left out", bundle.DirNames(), bundle.Default, want)
+	}
+	if !left.left("other", []AppRole{Implement}) {
+		t.Error("other's directory is not recorded as left out, which the drift check reads")
 	}
 }
 

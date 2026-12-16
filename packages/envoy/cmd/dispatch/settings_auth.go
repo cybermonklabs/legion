@@ -30,11 +30,16 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Audience those service-account tokens must carry." +
 				" Set the audience your tokens carry, for example `dispatch`."},
 		{Name: "DISPATCH_PROJECT_REPOSITORY_READERS", Required: "no",
-			Description: "Whitespace-separated subjects (`sub`) of verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`), such as `system:serviceaccount:<namespace>:<name>`, that may read `GET /api/v1/access/projects/{key}/repositories` and its `/api/v2` path: the repositories every issue of a project resolves to, a private project's included." +
-				" Every other caller, a broker token whose service is one of these subjects included, is refused `403 " +
-				"PROJECT_REPOSITORY_READER_REQUIRED`; unset, every caller is. A listed subject's token reads that " +
-				"route alone: every other route, public ones included, answers it `401 UNAUTHORIZED` before anything " +
-				"is read, as a bearer Dispatch does not know."},
+			Description: "Whitespace-separated subjects (`sub`) of verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`), such as `system:serviceaccount:<namespace>:<name>`, that may read `GET /api/v2/access/projects/{key}/repositories`: the repositories of every issue of a project and of their pull requests, a private project's included." +
+				" Every other caller with a credential, a broker token whose service is one of these subjects " +
+				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. While " +
+				"it lists any subject, a verified service-account token is accepted as a listed subject on that " +
+				"route alone: every other route of the API, public ones and the test hooks included, and `GET " +
+				"/ws/live` answer a listed subject's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
+				"Dispatch does not know, and so does every route, that one included, for the token of a subject it " +
+				"does not list. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
+				"dashboard's files) answer such a token as they answer any request. Unset, it narrows no " +
+				"service-account token."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

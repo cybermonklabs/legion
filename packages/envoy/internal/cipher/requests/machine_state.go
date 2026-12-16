@@ -1019,7 +1019,8 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// to, for a name whose profile is in the project form: read here on the pool, as the facts
 	// are, and held to the target by every check below (the reuse of a live grant, the profile
 	// check and the transaction's checkTarget). A target that names no repository is refused for
-	// that alone (gitHubScope), so Dispatch is not asked for it.
+	// that alone (gitHubScope), so Dispatch is not asked for it; and a github_app field's choice
+	// reads it only for the project-form profile it chooses (gitHubAppProfile).
 	var repositories *projectRepositories
 	if narrowing != nil {
 		// The facts above were read for the stored secret the body names, which the policy
@@ -1028,21 +1029,15 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		// with. The profiles of it carry the tag (policy.Secret.Project), so the choice and
 		// every evaluation after it read the facts of the candidates instead: without them such
 		// a request is refused policy.ErrNoProjectState, the case this choice exists to serve.
-		candidates := append([]string{names[0]}, set.ProfilesOf(names[0])...)
-		candidateFacts, err := m.projectFacts(ctx, enr, candidates, set)
+		candidateFacts, err := m.projectFacts(ctx, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
 		if err != nil {
 			return Request{}, err
 		}
-		if len(narrowing.Repositories) > 0 {
-			if repositories, err = m.readProjectRepositories(ctx, enr, set, candidates); err != nil {
-				return Request{}, err
-			}
-		}
-		chosen, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason, repositories)
+		chosen, read, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
 		}
-		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
+		names, target, facts, repositories = []string{chosen}, narrowing.target(), candidateFacts, read
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	} else if len(target.Repositories) > 0 {

@@ -640,7 +640,7 @@ func routes() []apiRoute {
 		// reaches: the review reads the broker's record and changes nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
 		// Answer an edge listener the repositories the issues of one project resolve to,
-		// ?project=<KEY>, as Dispatch answers them (GET /api/v1/access/projects/{key}/repositories
+		// ?project=<KEY>, as Dispatch answers them (GET /api/v2/access/projects/{key}/repositories
 		// at BROKER_PROJECT_REPOSITORIES_URL), read from Dispatch on every call and never kept:
 		// {"project", "repositories": ["owner/name", …]}, [] when none. Only an edge listener
 		// whose BROKER_NATS_SERVICES entry lists the project is answered; a project the entry does
