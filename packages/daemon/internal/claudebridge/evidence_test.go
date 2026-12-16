@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // otherUUID is an input of Claude Code's that no delivery of a test names: a result that lists it
@@ -912,7 +913,6 @@ func TestAnOlderSendsLineDroppedWhileItWaitsIsAnsweredByItsNextOffer(t *testing.
 	duplicate.answer = copied
 	b.taking, b.pending = []delivery{line}, []delivery{duplicate}
 	b.decideNotTaken(line.uuid, droppedAtPromptCheck, "a prompt_check result names it")
-	settleJournal(t, b)
 	if len(b.queue) != 1 || b.queue[0].uuid != line.uuid || b.queue[0].answer != answer || b.queue[0].owned {
 		t.Fatalf("the queue holds %+v, want the line once, its answer still owed", b.queue)
 	}
@@ -926,11 +926,12 @@ func TestAnOlderSendsLineDroppedWhileItWaitsIsAnsweredByItsNextOffer(t *testing.
 		t.Fatalf("the copy of the line was answered %+v at the drop, want no answer until the line's next offer is decided", got)
 	default:
 	}
-	// The next offer is handed over, and Claude Code takes it.
+	// The next offer is handed over, and Claude Code takes it. Each record waits for the append in
+	// flight before it, a drop's count among them.
 	b.taking, b.queue = b.queue, nil
 	b.decideTaken(line.uuid, JournalEvidenceEcho)
 	for b.journalFlight != nil {
-		settleJournal(t, b)
+		b.journaled(testwait.ReceiveWithin(t, 5*time.Second, "the end of the journal's append", "the journal appends to a file of the test's own", b.journalDone))
 	}
 	for name, c := range map[string]chan InboxAnswer{"the line": answer, "its copy": copied} {
 		select {
