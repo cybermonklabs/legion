@@ -18,6 +18,7 @@ import (
 // was held left a hold under the old id that no retirement ended, and it dated the claim's later
 // held messages from the old task's moment.
 func TestAHeldTaskEndsTheHoldItTookThoughATakeBackRenamedIt(t *testing.T) {
+	t.Parallel()
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)

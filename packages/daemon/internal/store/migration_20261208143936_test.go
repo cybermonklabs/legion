@@ -197,16 +197,15 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
-	if len(mains) != len(all)-3 {
-		t.Fatalf("the embedded migrations hold no %d, no %d or no %d", stepRunsVersion, legacyReviewerRunsVersion, lingerAndPromotionDeletedVersion)
+	if len(mains) != len(all)-len(notOnMainVersions) {
+		t.Fatalf("the embedded migrations hold not every one of %v", notOnMainVersions)
 	}
 	upgrade := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version >= lingerAndPromotionDeletedVersion
 	})
 	store := emptyStore(t)
 	if _, err := store.migrate(ctx, mains); err != nil {
-		t.Fatalf("migrate as main did, every migration but %d, %d and %d: %v", stepRunsVersion, legacyReviewerRunsVersion,
-			lingerAndPromotionDeletedVersion, err)
+		t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
 	}
 	exec := func(statement string, args ...any) {
 		t.Helper()

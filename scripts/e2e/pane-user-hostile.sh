@@ -157,8 +157,8 @@ record_fields=4096
 # The daemon's own words for the two helpers' lines this run reads them by: the boot gate's line
 # of a pass, which a helper of the pane user's relays (pluginGate.verify, bootgate.go), and the
 # credential fix-up's step of the entries it passed, the line it names one entry with and the line
-# it counts the rest with (reconfigureCloneCredential, daemon.go). Every line of that step begins
-# with fixup_passed.
+# it counts the rest with (reconfigureCloneCredential, daemon_tmux.go). Every line of that step
+# begins with fixup_passed.
 gate_passed="boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"
 fixup_passed="legion daemon: the boot's credential fix-up passed over "
 fixup_entry="${fixup_passed}an entry below the shared clones"

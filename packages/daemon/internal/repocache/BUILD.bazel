@@ -40,7 +40,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":repocache"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests start NATS containers through the runner's Docker (testnats).
     tags = [
         "no-sandbox",

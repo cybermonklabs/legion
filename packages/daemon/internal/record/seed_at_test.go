@@ -38,6 +38,11 @@ func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	if err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
 	}
+	if s.planned && issue.Generation == 0 {
+		t.Fatalf("seed %s at %s: it stands at generation 0, where no admission leaves an issue that stands on plan rows: "+
+			"admission records an issue at generation 1, and the store holds no run of generation 0 (step_starts_generation_check); "+
+			"seed it at generation 1 or more", issue.Key, at)
+	}
 	issue.OwnState, issue.Hold = s.own, s.hold
 	if issue, err = seedTasks(ctx, tx, records, issue, at, s); err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)

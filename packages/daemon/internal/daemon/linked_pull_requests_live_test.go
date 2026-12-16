@@ -44,12 +44,13 @@ const (
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
 // migration but pullRequestRekeyMigration, nextChangeFollowsRepoMigration and
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
-// has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
-// release's stepRunsMigration and legacyReviewerRunsMigration: main holds neither and the
-// step-run fill reads pull_requests.merged_as_own, which the rekey adds; and
-// lingerAndPromotionDeletedMigration, which drops the issues.linger_until the legacy reviewer runs
-// read. The daemon's boot applies all six in version order, whose versions schema_version does
-// not record.
+// has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips
+// stepRunsMigration, legacyReviewerRunsMigration, lingerAndPromotionDeletedMigration and
+// generationBoundsMigration: main before the step runs merged held none of them, the step-run fill
+// reads pull_requests.merged_as_own, which the rekey adds, the linger and promotion deletion drops
+// the issues.linger_until the legacy reviewer runs read, and the generation bounds check a column
+// the step runs add. The daemon's boot applies all seven in version order, whose versions
+// schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -64,8 +65,8 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	widened := false
 	for _, migration := range all {
 		switch migration.Version {
-		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration, legacyReviewerRunsMigration,
-			lingerAndPromotionDeletedMigration:
+		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
+			legacyReviewerRunsMigration, lingerAndPromotionDeletedMigration, generationBoundsMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

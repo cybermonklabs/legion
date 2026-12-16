@@ -1168,11 +1168,8 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	// A worker owes its phase only while its claim serves the issue's current run (claimServes),
-	// and every task it is handed carries that run, so the tree stands on a run of its own, as
-	// admission's first start of it leaves it.
-	for _, key := range []string{"LEGION-208", "LEGION-209"} {
-		setIssue(t, h, key, func(issue *record.Issue) { issue.Generation = 1 })
-	}
+	// and every task it is handed carries that run, so the tree stands on a run of its own
+	// (treeGeneration), as admission's first start of it leaves it.
 	rootArchitect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	childArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
 	planner := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RolePlanner)

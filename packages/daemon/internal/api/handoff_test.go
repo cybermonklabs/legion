@@ -1576,10 +1576,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALeftTreeRefused(t *
 		Message: "the tree LEGION-208 left the workflow, so the planner's completion of phase planning of LEGION-209 changed nothing"})
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	// A worker's task carries its issue's run, and a claim serving no run is refused before the
-	// workflow sees the completion, so the tree is at a run of its own.
-	for _, key := range []string{"LEGION-208", "LEGION-209"} {
-		setIssue(t, h, key, func(issue *record.Issue) { issue.Generation = 1 })
-	}
+	// workflow sees the completion, so the tree is at a run of its own (treeGeneration).
 	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
 	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", HandoffID: planner.writeHandoff("plan", 1), HandoffVersion: 1}
 	refused(t, h.complete(request), http.StatusConflict, "TREE_LEFT_WORKFLOW")

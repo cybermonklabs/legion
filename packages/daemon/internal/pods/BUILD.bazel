@@ -18,7 +18,6 @@ go_test(
     srcs = ["idle_decline_test.go"],
     deadline = 900,  # keep
     embed = [":pods"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",

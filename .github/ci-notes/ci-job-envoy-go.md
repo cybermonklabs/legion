@@ -99,7 +99,7 @@ The loop runs in the background past its own step, until the runner ends the job
 ## Why leg 3 installs Bun and the workspace
 
 `cmd/dispatch` runs in leg 3 (`.github/go-legs.yaml`).
-Its `TestMergeBotStagingRuntime` proves the merge bot with the real server, worker, checker and CLI, and its cases `group` and `tell` read the result through the real `dispatch` command: `dispatch merge-bot-staging` and `dispatch read` against the server the case started.
+Its `TestMergeBotStagingRuntime` proves the merge bot with the real server, worker, checker and CLI, and its cases `group/three-members` and `tell` read the result through the real `dispatch` command: `dispatch merge-bot-staging` and `dispatch read` against the server the case started.
 The harness (`packages/envoy/cmd/dispatch/merge_bot_runtime_harness_test.go`, `cli`) runs `packages/envoy-client/bin/dispatch.ts` under the `bun` it finds on `PATH`, so the command, its imports and the Bun that runs it are part of what the two cases prove.
 So leg 3 installs the pinned Bun through `.github/actions/setup-bun` and the workspace's packages with `bun install --frozen-lockfile --ignore-scripts`, the install every other Go job that runs a TypeScript program takes.
 The other legs run no Bun and skip both steps; a change that moves `cmd/dispatch` to another leg moves their `if:` with it.

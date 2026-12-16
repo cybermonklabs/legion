@@ -8,6 +8,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// HandedOverRoot is a root an orphan's carry created: the generation at which the child became a
+// root of its own, carrying its phase, phase rows and pull request, and whether its old root's gate
+// came with them.
+type HandedOverRoot struct {
+	Issue       string
+	Generation  uint64
+	GateCarried bool
+}
+
 func (s *Postgres) HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error) {
 	root := HandedOverRoot{Issue: issue}
 	var generation int64

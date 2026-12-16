@@ -262,10 +262,13 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // boot starts the whole daemon on the store as it stands, as the step records' rig boots it
 // (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock: the
 // pod's start gate (supervise.PodStarts, which a Kubernetes daemon runs) ends a role's session load
-// on a timer of that clock, and the next role of the pod starts only then. The outbox sweeps its
-// lanes every second, as the idle rig's does. The first boot makes the pod; a boot after a restart
-// (restartAttestation) keeps it, so each issue's pod, its disk and the runtime's record of each
-// launch outlive the daemon, as a deployment's restart leaves them.
+// on a timer of that clock, and the next role of the pod starts only then. Every agent of the pod
+// is the rig's, which loads no session, so the load ends tasksRigLoadSettle after its agent
+// registers rather than the gate's own 30 s (overrides.podLoadSettle): the next start still waits
+// for that registration. The outbox sweeps its lanes every second, as the idle rig's does. The
+// first boot makes the pod; a boot after a restart (restartAttestation) keeps it, so each issue's
+// pod, its disk and the runtime's record of each launch outlive the daemon, as a deployment's
+// restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -279,6 +282,7 @@ func (r *tasksRig) boot() {
 	o := fakeRuntime(r.pod, r.built)
 	o.clock = nil
 	o.outboxSweep = time.Second
+	o.podLoadSettle = tasksRigLoadSettle
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
@@ -286,6 +290,11 @@ func (r *tasksRig) boot() {
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
+
+// tasksRigLoadSettle is how long the tasks rig's pod start gate holds an issue's pod after the
+// agent of the start before registers (tasksRig.boot): the agents are the rig's own, which load no
+// session, so nothing in the pod peaks after the registration (supervise's podLoadSettle).
+const tasksRigLoadSettle = time.Millisecond
 
 // planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
 // plan.md, each task's text naming the file its work writes.

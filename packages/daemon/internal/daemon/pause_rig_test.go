@@ -934,6 +934,20 @@ func (r *pauseDaemonRig) state() api.State {
 	return r.d.state()
 }
 
+// strandedClaims is the claims nothing will wake as the daemon judges them now: readStranded,
+// the read its boot report makes, over the arguments run hands that report and on the daemon's one
+// clock, the rig's test clock. It is what the state names in `strandedClaims`, without the read
+// and the projection of every claim and issue the whole state is (sameStrandedAsTheState holds the
+// two to one answer).
+func (r *pauseDaemonRig) strandedClaims() []api.StrandedClaim {
+	r.t.Helper()
+	stranded, err := readStranded(r.ctx, r.st, ProjectRecords(r.cfg.Project), r.cfg.Project, r.project, r.cfg.Gates.Steps(), r.clock.Now)
+	if err != nil {
+		r.t.Fatalf("read the claims nothing will wake: %v", err)
+	}
+	return api.StrandedClaimsOf(stranded)
+}
+
 // count is the one number sql counts on the rig's database.
 func (r *pauseDaemonRig) count(sql string, args ...any) int {
 	r.t.Helper()
