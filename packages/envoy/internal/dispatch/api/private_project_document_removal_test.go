@@ -542,3 +542,49 @@ func TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote(t *testing.T) {
 		}
 	}
 }
+
+// TestAShortIDThatNamesNothingTheCallerReadsIsRefusedInWordsThatNameIt: GET /api/v1/references?to=
+// and GET /api/v2/references?to= refuse a reference whose short id names nothing the caller reads
+// with a 404 whose words name the id as written: "no <kind> at <id>" for an ask, a comment or a
+// message (readReferences), "no <kind> <id>" for a block of one (itemBlockReferenceNode), and `no
+// block "<id>" in <document>` for a block of a document, unpinned (movedBlockNode) and pinned to a
+// version (pinnedBlockNode). Each item's short id is read by the unlisted person, once as the
+// prefix only an item of the private project's issue carries and once as a prefix nothing carries;
+// the block's is a prefix no block of the public project's handbook carries.
+func TestAShortIDThatNamesNothingTheCallerReadsIsRefusedInWordsThatNameIt(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	type refusal struct{ reference, words string }
+	var refusals []refusal
+	for _, item := range []struct{ kind, table, column, one, none string }{
+		{"ask", "asks", "question", "a4000001", "a4000009"},
+		{"comment", "comments", "body", "c4000001", "c4000009"},
+		{"message", "messages", "body", "d4000001", "d4000009"},
+	} {
+		whole := chosenID(item.one, 1)
+		seedExec(t, rig.database, "a "+item.kind+" of the private project's issue", `insert into `+item.table+` (id, issue_key, author, `+item.column+`) values ($1::uuid, $2, $3::jsonb, $4)`,
+			whole, rig.private.issue, idPrefixAuthor, "The private "+item.kind+" no other carries the prefix of.")
+		if item.kind == "ask" {
+			seedAskOpenedEvent(t, rig.database, rig.private.issue, whole)
+		}
+		for _, id := range []string{item.one, item.none} {
+			reference := "dispatch://" + rig.private.issue + "/" + item.kind + "/" + id
+			refusals = append(refusals,
+				refusal{reference, "no " + item.kind + " at " + id},
+				refusal{reference + "#b-b1", "no " + item.kind + " " + id})
+		}
+	}
+	const blockPrefix = "0123abcd"
+	handbook := rig.public.address()
+	refusals = append(refusals,
+		refusal{handbook + "#b-" + blockPrefix, `no block "` + blockPrefix + `" in ` + handbook},
+		refusal{handbook + "#b-" + blockPrefix + "@v1", `no block "` + blockPrefix + `" in ` + handbook + " at version 1"})
+	for _, route := range []string{"/api/v1/references?to=", "/api/v2/references?to="} {
+		for _, refused := range refusals {
+			answer := dispatchRequest(t, rig.handler, http.MethodGet, route+url.QueryEscape(refused.reference), nil, unlistedPerson)
+			if code, words := refusalOf(t, answer); answer.Code != http.StatusNotFound || code != apicode.NotFound.V1Name() || words != refused.words {
+				t.Errorf("GET %s%s: %d %s %q, want 404 %s %q", route, refused.reference, answer.Code, code, words, apicode.NotFound.V1Name(), refused.words)
+			}
+		}
+	}
+}
