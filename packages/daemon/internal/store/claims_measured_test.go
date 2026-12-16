@@ -264,6 +264,13 @@ type measuredRow struct {
 	noWorkers bool
 }
 
+// returnedRows is the rows a measured statement returned: its plan root's rows over its loops.
+func returnedRows(t *testing.T, plan json.RawMessage) int64 {
+	t.Helper()
+	root := pgplan.Nodes(t, plan)[0]
+	return int64(root.Rows * root.Loops)
+}
+
 // placeholderNumber matches a parameter of a statement's text.
 var placeholderNumber = regexp.MustCompile(`\$(\d+)`)
 
@@ -1000,10 +1007,12 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 	}
 }
 
-// Each problem pair and moved read is recorded beside the merge base, on its schema. Only a
-// statement whose texts this change writes (changedStatement) has a cost bar against that base: at
-// this head, StepAgentClaims must read fewer shared blocks. EveryClaimOfProjectTx also has serial
-// rows without a bar, because this change leaves its text alone.
+// Each problem pair and moved read is recorded beside the merge base, on its schema. Both
+// statements of a pair must return the same number of rows, above zero, so a pair that measures
+// another statement or an empty answer fails. Only a statement whose texts this change writes
+// (changedStatement) has a cost bar against that base: at this head, StepAgentClaims must read
+// fewer shared blocks. EveryClaimOfProjectTx also has serial rows without a bar, because this
+// change leaves its text alone.
 //
 // The base has every migration except claims_without_deduplication. The head applies that
 // migration under 30 s, then times BuildClaimIndexes separately, with no duration bound.
@@ -1229,6 +1238,10 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			mainBlocks.Hit, nowBlocks.Hit, mainBlocks.Read, nowBlocks.Read, row.main.RowsRead, row.now.RowsRead,
 			row.main.HeapRowsFetched, row.now.HeapRowsFetched, row.main.Workers, row.now.Workers,
 			row.main.ExecutionTime, row.now.ExecutionTime)
+		if mainReturned, nowReturned := returnedRows(t, row.main.Plan), returnedRows(t, row.now.Plan); mainReturned != nowReturned || nowReturned == 0 {
+			t.Errorf("%s against main's %s, %s plan: the statement now returned %d rows and main's %d, want the same number on both sides, above 0",
+				row.pair.now, row.pair.main, plan, nowReturned, mainReturned)
+		}
 		if !changedStatement(row.pair) || row.pair.now == everyClaimOfProject && !row.noWorkers {
 			continue
 		}

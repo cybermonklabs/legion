@@ -212,7 +212,7 @@ func backendOf(t *testing.T, ctx context.Context, q interface {
 
 // The migration that turns deduplication off on claims_live and claims_issue builds, drops and
 // rebuilds nothing, and blocks no claim write. On a database that records every embedded migration
-// below it, its two statements run in a transaction left open, as Store.apply holds them until its
+// but it, its two statements run in a transaction left open, as Store.apply holds them until its
 // commit. While they stand, the store's insert of a claim and its move of another claim from ready
 // to working, on a connection of the store's own, commit, and that connection's backend never
 // queues behind the migration's (pg_blocking_pids). Once the migration commits, claims and each of
@@ -238,7 +238,10 @@ func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testin
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	for _, migration := range all[:at] {
+	for _, migration := range all {
+		if migration.Version == claimsWithoutDeduplicationVersion {
+			continue
+		}
 		if _, err := st.apply(ctx, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}

@@ -148,7 +148,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
           printf 'route=%s\n' "$(cat "$RUNNER_TEMP/route")" >> "$GITHUB_OUTPUT"
-      # The main bypass check reads these dispatch inputs to identify a tested train landing.
+      # The main bypass check reads these dispatch inputs to identify a tested train landing. They
+      # keep 90 days, as the selection and each leg's evidence do, so a train group run's evidence
+      # stays readable after the week ends.
       - name: Record dispatch inputs
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/')
         run: |
@@ -161,7 +163,7 @@ jobs:
           name: event-fields
           path: ${{ runner.temp }}/event-fields
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
           overwrite: true
       # It decides nothing this run tests, so a failure of it fails no check.
       # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
@@ -662,7 +664,8 @@ jobs:
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
-      # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact.
+      # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact. It keeps 90
+      # days, as the selection does, so a group run's evidence stays readable after the week ends.
       - &upload
         name: Keep this leg's evidence
         if: always()
@@ -672,7 +675,7 @@ jobs:
           path: ${{ runner.temp }}/leg
           include-hidden-files: true
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 90
           overwrite: true
       - &verdict
         name: Judge this leg

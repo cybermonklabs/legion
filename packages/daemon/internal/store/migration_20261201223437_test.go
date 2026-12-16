@@ -541,7 +541,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
 // version recorded. The migrations it lacks are this one and each migration above it, and the
-// upgrade applies them in version order, as a fresh database does. The test of a migration above
+// upgrade applies them in version order, as a fresh database does. Both then build the indexes of
+// claims the daemon builds once it serves (Store.BuildClaimIndexes). The test of a migration above
 // this one that builds a database through the version below it and migrates it is in that
 // migration's own file (migration_<version>_test.go).
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
@@ -551,6 +552,9 @@ func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	migrateThrough(t, upgraded, doneByChecksVersion-1)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database of every migration below 20261201223437: %v", err)
+	}
+	if err := upgraded.BuildClaimIndexes(t.Context()); err != nil {
+		t.Fatalf("build the indexes of claims the daemon builds once it serves: %v", err)
 	}
 	if got, want := schemaShape(t, upgraded), schemaShape(t, fresh); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
