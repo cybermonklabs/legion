@@ -425,6 +425,54 @@ func TestLean_Faults_OnMainRefusalSpends_refutes_rule(t *testing.T) {
 	faultsOnMainRefusalSpends.Check(t, "Workflow.Faults.OnMainRefusalSpends.refutes_rule")
 }
 
+var doneOnly = leanlink.NewTheorems("../../lean", "Cores.Workflow.DoneOnly",
+	"Workflow.DoneOnly.attested_of_taskAttested",
+	"Workflow.DoneOnly.attested_congr")
+
+func TestLean_DoneOnly_attested_of_taskAttested(t *testing.T) {
+	doneOnly.Check(t, "Workflow.DoneOnly.attested_of_taskAttested")
+}
+
+func TestLean_DoneOnly_attested_congr(t *testing.T) {
+	doneOnly.Check(t, "Workflow.DoneOnly.attested_congr")
+}
+
+var doneOnlyWalk = leanlink.NewTheorems("../../lean", "Cores.Workflow.DoneOnlyWalk",
+	"Workflow.KeepsDone.finishPass",
+	"Workflow.KeepsDone.settleAttestations")
+
+func TestLean_DoneOnlyWalk_KeepsDone_finishPass(t *testing.T) {
+	doneOnlyWalk.Check(t, "Workflow.KeepsDone.finishPass")
+}
+
+func TestLean_DoneOnlyWalk_KeepsDone_settleAttestations(t *testing.T) {
+	doneOnlyWalk.Check(t, "Workflow.KeepsDone.settleAttestations")
+}
+
+var doneOnlyStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.DoneOnlyStep",
+	"Workflow.done_only_through_attestation",
+	"Workflow.done_only_through_attestation_coverage")
+
+func TestLean_DoneOnlyStep_done_only_through_attestation(t *testing.T) {
+	doneOnlyStep.Check(t, "Workflow.done_only_through_attestation")
+}
+
+func TestLean_DoneOnlyStep_done_only_through_attestation_coverage(t *testing.T) {
+	doneOnlyStep.Check(t, "Workflow.done_only_through_attestation_coverage")
+}
+
+var faultsDoneByPass = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DoneByPass",
+	"Workflow.Faults.DoneByPass.marks_differs",
+	"Workflow.Faults.DoneByPass.refutes")
+
+func TestLean_Faults_DoneByPass_marks_differs(t *testing.T) {
+	faultsDoneByPass.Check(t, "Workflow.Faults.DoneByPass.marks_differs")
+}
+
+func TestLean_Faults_DoneByPass_refutes(t *testing.T) {
+	faultsDoneByPass.Check(t, "Workflow.Faults.DoneByPass.refutes")
+}
+
 var witnessesNoFailedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NoFailedInputs",
 	"Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
 	"Workflow.Witnesses.NoFailedInputs.named_step_entered",
