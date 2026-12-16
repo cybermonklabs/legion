@@ -587,42 +587,99 @@ export function namedOrder(
   return { at, rowFailures, orderFailures, failures: [...rowFailures, ...orderFailures] };
 }
 
+/** The words of case 2's held turn's prompt that name its gate, `local-order-case2`. */
+const heldPrompt = "read -r _ < ./local-order-case2";
+
+/** A row of case 2 that bounds the Send: its drawn id and its journal line. */
+export type CardBound = { id: string; line: number };
+/** Case 2's bounds in one observation (`cardBounds`), and the drawn rows no journal line keys. */
+export type CardBounds = { above?: CardBound; below?: CardBound; unkeyed: string[] };
+
+/**
+ * Case 2's bounds on the Send in one observation of `rows`, by the journal line `lines` gives a
+ * drawn row's id (`nativeLines`). Above: the last drawn row the session wrote before the card
+ * that took the Send, at line `card`, after the peer's message (`peer`, its marker, named where it
+ * landed at `peerLine`) and the held turn's prompt, which bound the Send where no such row is
+ * drawn. Below: the first drawn row the session wrote after the card, unless that is the driver's
+ * row (`after`), which bounds the Send then. A drawn row between the held turn's prompt and the
+ * driver's row with no journal line, other than the Send and the peer's message, could be the
+ * card's neighbour on either side, so it is `unkeyed`, which fails the case (`cardBoundProblems`)
+ * rather than leave a bound out.
+ */
+export function cardBounds(
+  rows: readonly Row[],
+  stored: StoredSend,
+  peer: string,
+  peerLine: number | undefined,
+  after: (row: Row) => boolean,
+  lines: ReadonlyMap<string, number>,
+  card: number
+): CardBounds {
+  const held = holding(heldPrompt);
+  const isPeer = holding(peer);
+  const isSend = sendRow(stored);
+  let above: CardBound | undefined;
+  let first: (CardBound & { driver: boolean }) | undefined;
+  for (const row of rows) {
+    const line = lines.get(row.id);
+    if (line === undefined) continue;
+    if (line < card) {
+      if (held(row) || isPeer(row) || (peerLine !== undefined && line <= peerLine)) continue;
+      if (above === undefined || line > above.line) above = { id: row.id, line };
+    } else if (line > card && (first === undefined || line < first.line)) {
+      first = { id: row.id, line, driver: after(row) };
+    }
+  }
+  const below =
+    first === undefined || first.driver ? undefined : { id: first.id, line: first.line };
+  const top = rows.findIndex(held);
+  const bottom = rows.findIndex(after);
+  const unkeyed =
+    top === -1 || bottom === -1
+      ? []
+      : rows
+          .slice(top + 1, bottom)
+          .filter((row) => !isSend(row) && !isPeer(row) && !lines.has(row.id))
+          .map((row) => row.id);
+  return { above, below, unkeyed };
+}
+
+/** Why case 2 fails, under `when`, where `bounds` holds drawn rows no journal line keys. */
+export function cardBoundProblems(when: string, bounds: CardBounds): string[] {
+  const { unkeyed } = bounds;
+  if (unkeyed.length === 0) return [];
+  const ids = unkeyed.length === 1 ? "an id" : "ids";
+  return [
+    `${when}: the thread draws ${unkeyed.join(", ")} between the held turn's prompt and the row written after the card under ${ids} no journal line names, so the Send's place at its card cannot be told`,
+  ];
+}
+
 /**
  * The rows case 2 names in one observation of `rows`, top to bottom: the held turn's prompt, the
- * peer's Envoy message (`peer`, its marker), once it landed between the press and the card, the
- * Send, the first drawn row the session wrote after the card that took the Send, at journal line
- * `card` (by `lines`, from `nativeLines`), and the row the driver wrote after the card's turn
- * (`after`). A Send drawn at its press time stands above the peer's message, and one drawn below
- * the first row after the card is not at the card's place; that row is named once where it is the
- * driver's own.
+ * peer's Envoy message (`peer`, its marker), where it landed between the press and the card at
+ * `peerLine`, the last row the session wrote before the card and the first it wrote after it
+ * (`cardBounds`) around the Send, and the row the driver wrote after the card's turn (`after`).
+ * A Send drawn at its press time stands above the peer's message, and one drawn above the last
+ * row before the card or below the first row after it is not at the card's place.
  */
 export function cardTakeOrder(
   stored: StoredSend,
-  peer: string | undefined,
+  peer: string,
+  peerLine: number | undefined,
   after: (row: Row) => boolean,
   lines: ReadonlyMap<string, number>,
   card: number
 ): (rows: readonly Row[]) => Named[] {
   return (rows) => {
-    let first: Row | undefined;
-    for (const row of rows) {
-      const line = lines.get(row.id);
-      if (line === undefined || line <= card) continue;
-      if (first === undefined || line < (lines.get(first.id) ?? line)) first = row;
-    }
-    const bound = first === undefined || after(first) ? undefined : first.id;
+    const { above, below } = cardBounds(rows, stored, peer, peerLine, after, lines, card);
+    const bound = (name: string, side: CardBound | undefined): Named[] =>
+      side === undefined ? [] : [[name, (row: Row) => row.id === side.id]];
     return [
-      ["the held turn's prompt", holding(`read -r _ < ./local-order-case2`)],
-      ...(peer === undefined ? [] : [["the peer's Envoy message", holding(peer)] as const]),
+      ["the held turn's prompt", holding(heldPrompt)],
+      ...(peerLine === undefined ? [] : [["the peer's Envoy message", holding(peer)] as const]),
+      ...bound("the last row the session wrote before the card", above),
       ["the Send", sendRow(stored)],
-      ...(bound === undefined
-        ? []
-        : [
-            [
-              "the first row the session wrote after the card",
-              (row: Row) => row.id === bound,
-            ] as const,
-          ]),
+      ...bound("the first row the session wrote after the card", below),
       ["the row written after the card", after],
     ];
   };
@@ -1049,13 +1106,14 @@ async function laterAside(
  * then killed and resumed under the same id, which closes the relay before the session took the
  * Send. The listener sends the frame again, the plugin finds the attempt already handled, and the
  * session takes it as a card that names the Dispatch message. Live and after a reload, the Send
- * stands where that card is: below the turn it was pressed in and the peer's message, above the
- * first drawn row the session wrote after the card, and above a row the driver writes after the
- * card's turn (`rowAfterCard`), so it does not wait (`cardTakeOrder`). A peer's Envoy message,
- * sent once the held call runs and before the press, waits ahead of the Send, so the session
- * writes it after the restart and before the card. It must land in the journal between the press
- * and the card (`peerLanding`) before either order names it. The take is the card the journal
- * records (`cardTakeJournal`), and the case waits on no reply of the model's.
+ * stands where that card is: below the turn it was pressed in, the peer's message and the last
+ * drawn row the session wrote before the card, above the first drawn row it wrote after it
+ * (`cardBounds`), and above a row the driver writes after the card's turn (`rowAfterCard`), so it
+ * does not wait (`cardTakeOrder`). A peer's Envoy message, sent once the held call runs and before
+ * the press, waits ahead of the Send, so the session writes it after the restart and before the
+ * card. It must land in the journal between the press and the card (`peerLanding`) before either
+ * order names it. The take is the card the journal records (`cardTakeJournal`), and the case
+ * waits on no reply of the model's.
  */
 async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
@@ -1166,17 +1224,34 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     const lines = await nativeLines(runner, await rowsAfter(runner, 0));
     const landing = peerLanding(taken.peer.line, pressed, card.line);
     failures.push(...landing);
-    const named = (withPeer: boolean) =>
-      cardTakeOrder(send.stored, withPeer ? peer : undefined, after.drawn, lines, card.line);
-    const live = await drawnOrder(view, "live", named(landing.length === 0));
-    failures.push(...live.failures);
-    if (landing.length === 0) {
+    const peerLine = landing.length === 0 ? taken.peer.line : undefined;
+    const judge = async (when: string, withPeer: number | undefined) => {
+      const observed = await drawnOrder(
+        view,
+        when,
+        cardTakeOrder(send.stored, peer, withPeer, after.drawn, lines, card.line)
+      );
+      const bounds = cardBounds(
+        observed.rows,
+        send.stored,
+        peer,
+        withPeer,
+        after.drawn,
+        lines,
+        card.line
+      );
+      failures.push(...observed.failures, ...cardBoundProblems(when, bounds));
+      return { at: observed.at, bounds };
+    };
+    const live = await judge("live", peerLine);
+    if (peerLine !== undefined) {
       await view.reload();
-      const reloaded = await drawnOrder(view, "after a reload", named(true));
-      failures.push(...reloaded.failures);
+      const reloaded = await judge("after a reload", peerLine);
       evidence.order = { live: live.at, reload: reloaded.at };
+      evidence.bounds = { live: live.bounds, reload: reloaded.bounds };
     } else {
       evidence.order = { live: live.at };
+      evidence.bounds = { live: live.bounds };
     }
   } catch (error) {
     signal.throwIfAborted();
