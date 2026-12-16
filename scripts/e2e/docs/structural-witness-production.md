@@ -48,6 +48,8 @@ The script runs `bun install --frozen-lockfile` in its checkout of the serving c
 It then runs that checkout's `scripts/e2e/structural-witness-job.sh` with `--commit <serving>` and `--out <out>/witness`, passing every other argument through unchanged and in its order.
 The driver refuses to run unless its checkout's HEAD is `--commit`, so it runs the serving commit's bytes too, and its `summary.json` records its own provenance and each file's that it and its Jobs run.
 Once the driver ends, the script holds that `summary.json` to the serving commit: a record whose `commit` or driver commit is not the serving commit, or whose driver blob or hash is not the serving commit's blob of the driver, fails the run.
+It then requires the record to say that the run was a check run (`check_run` true): every row on both sides, the commit and its merge base.
+A record that does not say so proves nothing, whatever the driver exited: the check could not run, exit 2.
 
 ## Inputs
 
@@ -60,6 +62,7 @@ Once the driver ends, the script holds that `summary.json` to the serving commit
 
 - Every other argument goes to the driver, which names what each needs.
   `--commit` is the script's own, the serving commit, and is refused.
+  So are `--grep`, which narrows the rows, and a `--sides` other than `head,base`, which runs one side alone: neither run is a check run.
   The driver refuses a serving commit without `--base`, since that commit is on the default branch: name the merge base of the pull request.
   With `--dry-run` the driver renders and validates its manifests and creates nothing.
 
@@ -85,7 +88,7 @@ Like the driver, it runs for as long as the slowest Job, so a role runs it detac
 
   - `driver`: the repository, the path, the serving commit, the driver's blob there and the command that ran it;
 
-  - `driver_exit`, `dry_run`, `witness_summary` (the driver's `summary.json`), `started_at` and `ended_at`.
+  - `driver_exit`, `check_run` (whether the driver's `summary.json` says the run was a check run, `null` where no `summary.json` was read), `dry_run`, `witness_summary` (the driver's `summary.json`), `started_at` and `ended_at`.
 
 - `install.log`: the output of `bun install --frozen-lockfile`.
 
@@ -93,11 +96,11 @@ Like the driver, it runs for as long as the slowest Job, so a role runs it detac
 
 ## Exit statuses
 
-- 0: the serving commit holds the merge commit, the driver exited 0, and its `summary.json` names the serving commit and its blob of the driver; or a dry run the driver passed.
+- 0: the serving commit holds the merge commit, the driver exited 0, and its `summary.json` names the serving commit and its blob of the driver and says `check_run` true; or a dry run the driver passed.
 
-- 1: the driver exited 1, or its `summary.json` names another commit or other driver bytes.
+- 1: the driver exited 1 in a check run, or its `summary.json` names another commit or other driver bytes.
 
-- 2: the check could not run, and nothing is proved either way: a usage error, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, the file not the serving commit's blob, a failed install, a driver that wrote no `summary.json`, or the driver's own 2.
+- 2: the check could not run, and nothing is proved either way: a usage error, `--grep` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, the file not the serving commit's blob, a failed install, a driver that wrote no `summary.json`, a `summary.json` that does not say `check_run` true, or the driver's own 2.
 
 - 3: the driver's 3: a Job reached no verdict inside its deadline.
 

@@ -43,7 +43,10 @@
 # <base> from the commit's checkout, and runs the commit's harness against them with
 # DISPATCH_E2E_WITNESS_MERGE_BASE=1, DISPATCH_E2E_SERVER_BIN and DISPATCH_E2E_SERVER_WEB_DIST, as the
 # README's merge-base commands do, so each row asserts what main does. Each Job also lists every row
-# of its file with Playwright's `--list`, so the run shows that its shards together ran each one.
+# of its file with Playwright's `--list`, so the run shows that its shards together ran each one. A
+# head-side Job that skips a row fails the run. On the base side the deliberate-delete report rows
+# (`witness c-report:`) skip themselves, since the merge base has no reporter to measure: a base-side
+# Job fails the run when it skips any other row, or runs one of the report rows its listing holds.
 # After both sides of a process count have run, this driver runs `bun
 # packages/dispatch/e2e/witness/compare-controls.ts <head records> <merge-base records>` from its
 # own checkout over the records the Jobs uploaded.
@@ -53,18 +56,20 @@
 # that runs is not committed there, or when its `git hash-object` differs from its blob there, and
 # summary.json records the repository (the checkout's origin, as <owner>/<name>), the path, the
 # commit, the blob and the hash of the file that ran. It refuses compare-controls.ts, which it runs
-# from the same checkout, on the same terms. A Job holds no checkout of this file: the script each
-# Job runs is the heredoc IN_JOB_SCRIPT below, which this driver writes into the Job's command, and
-# the Job clones the commit from that same repository on GitHub. The driver records the sha256 of
-# the text it wrote, each Job records the sha256 of the text it ran and the commits it cloned and
-# built, and a Job whose record differs fails the run. After its builds and before its first
-# `playwright test`, each Job also records the `git hash-object` of each file of its checkout that it
-# runs, a step of its own in its statuses (script-hashes): the Playwright config, e2e/run-server.sh,
-# which starts each Dispatch process, its witness file and, on the base side,
+# from the same checkout, on the same terms, and scripts/e2e/lib/dispatch-driver.sh too. A Job holds
+# no checkout of this file: the script each Job runs is that library's text, whose
+# dispatch_driver_isolate_work puts every home, cache and temporary file of the Job on its own
+# volume before its first step, followed by the heredoc IN_JOB_SCRIPT below; this driver writes both
+# into the Job's command, and the Job clones the commit from that same repository on GitHub. The
+# driver records the sha256 of the text it wrote, each Job records the sha256 of the text it ran and
+# the commits it cloned and built, and a Job whose record differs fails the run. After its builds and
+# before its first `playwright test`, each Job also records the `git hash-object` of each file of its
+# checkout that it runs, a step of its own in its statuses (script-hashes): the Playwright config,
+# e2e/run-server.sh, which starts each Dispatch process, its witness file and, on the base side,
 # build-dispatch-build.sh. A Job whose hash of one of them differs from that file's blob at --commit
 # fails the run. summary.json lists, under scripts, each of these files with its repository, path,
-# commit, blob and the hash of the file that ran: this driver's for compare-controls.ts, and each
-# Job's for the files it ran.
+# commit, blob and the hash of the file that ran: this driver's for compare-controls.ts and the
+# library, and each Job's for the files it ran.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, bucket, kubeconfig, compute class, labels,
@@ -132,35 +137,40 @@
 # postgres-preload) beside verdict.json, this driver's reading of them; compare/<processes>.txt,
 # compare-controls.ts's output; and summary.json: the commit, the base, this driver's and the
 # in-Job script's provenance, each file's provenance under scripts, the image and its postgres step,
-# every Job's name and results object, each shard's counts and failing titles, the controls'
-# verdicts, each comparison's output and exit status, the grep, and the start and end times.
+# every Job's name and results object, each shard's counts and failing and skipped titles and the
+# skips it may not make, the controls' verdicts, each comparison's output and exit status, the grep,
+# and the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
-# results bucket, and bun with this checkout's node_modules for compare-controls.ts; the script run
-# unchanged from a checkout of this repository at --commit; the image by digest (--image), holding
-# bash, git, curl, jq, tar, bun, go, PostgreSQL 18 in /usr/lib/postgresql/18 and
-# /usr/share/postgresql/18 with pg_textsearch's library and extension files (each Job adds the
-# preload in a copy of it, as above) and Chromium's libraries, whose pods reach GitHub, the npm
-# registry, Go's module proxy, Playwright's browser download and the metadata server of a Google
-# identity that may write the results prefix (--results); and the deployment's compute class,
-# labels and annotations (--node-selector, --label, --annotation); it starts 18 gVisor Jobs by
-# default, each up to three hours, and nothing of its own.
+# results bucket, tar, sha256sum, setsid, and bun with this checkout's node_modules for
+# compare-controls.ts; the script run unchanged from a checkout of this repository at --commit; the
+# image by digest (--image), holding bash, git, curl, jq, tar, bun, go, PostgreSQL 18 in
+# /usr/lib/postgresql/18 and /usr/share/postgresql/18 with pg_textsearch's library and extension
+# files (each Job adds the preload in a copy of it, as above) and Chromium's libraries, whose pods
+# reach GitHub, the npm registry, Go's module proxy, Playwright's browser download and the metadata
+# server of a Google identity that may write the results prefix (--results); and the deployment's
+# compute class, labels and annotations (--node-selector, --label, --annotation); it starts 18
+# gVisor Jobs by default, each up to three hours, and nothing of its own.
 #
 # Exit statuses:
 #
-#   0  every row and control passed in every Job, every Job kept its witness records, every shard's
-#      record is the commit and script this driver named, the shards together ran every row each
-#      file lists, and compare-controls.ts exited 0 for each process count. summary.json says
-#      whether the run is a check run: one with --grep, or with one side alone, is not.
-#   1  the Jobs ran and a row, a control or a comparison failed, or a Job's record names another
-#      commit or script than this driver's, or a file of its checkout that it ran differs from its
-#      blob at the commit.
+#   0  every control passed and skipped nothing in every Job, every row passed in every Job and
+#      none skipped but, on the base side, exactly the report rows its listing holds, every Job kept
+#      its witness records, every shard's record is the commit and script this driver named, the
+#      shards together ran every row each file lists, and compare-controls.ts exited 0 for each
+#      process count. summary.json says whether the run is a check run: one with --grep, or with
+#      one side alone, is not, and structural-witness-production.sh refuses both.
+#   1  the Jobs ran and a row, a control or a comparison failed, a control skipped, a row skipped
+#      that its Job may not skip or a report row ran on the base side, or a Job's record names
+#      another commit or script than this driver's, or a file of its checkout that it ran differs
+#      from its blob at the commit.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
-#      --commit, this file or compare-controls.ts not committed there or changed, a manifest the
-#      namespace refused, a Job that started no pod, a Job that stopped before its controls or its
-#      rows, a Job that could not keep its witness records, missing results, or shards that
-#      together did not run every row. Nothing is proved either way.
+#      --commit, this file, compare-controls.ts or scripts/e2e/lib/dispatch-driver.sh not
+#      committed there or changed, a manifest the namespace refused, a Job that started no pod, a
+#      Job that stopped before its controls or its rows, a Job that could not keep its witness
+#      records, a base-side Job that listed no rows, missing results, or shards that together did
+#      not run every row. Nothing is proved either way.
 #   3  a Job reached no verdict inside its deadline. Nothing is proved either way.
 #
 # A run with more than one of these exits 1 where anything failed, else 2 where anything could not
@@ -391,24 +401,27 @@ structural_witness_map_add() { jq -c --arg k "$2" --arg v "$3" '. + {($k): $v}' 
 
 command -v jq > /dev/null 2>&1 || structural_witness_refuse "no jq on PATH: the manifests, the verdict and summary.json are written with it"
 
-# The compute class, as the nodeSelector map. Each pair is checked rather than pasted.
+# The compute class, as the nodeSelector map. Each pair is checked rather than pasted. A key given
+# twice, of the selector, the labels or the annotations, is refused: which of the two the manifest
+# kept would be a guess.
 qualified='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
 label_value='^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
 selector_json='{}'
+declare -A seen=()
 IFS=, read -r -a selector_pairs <<< "$node_selector"
 for pair in "${selector_pairs[@]}"; do
   [[ $pair == *=* ]] || structural_witness_refuse "the node selector entry $pair is no key=value pair"
   [[ ${pair%%=*} =~ $qualified ]] || structural_witness_refuse "the node selector key ${pair%%=*} is no label key"
   [[ ${pair#*=} =~ $label_value ]] || structural_witness_refuse "the node selector value ${pair#*=} is no label value"
+  [ -z "${seen["selector:${pair%%=*}"]:-}" ] || structural_witness_refuse "the node selector key ${pair%%=*} is given twice"
+  seen["selector:${pair%%=*}"]=1
   selector_json=$(structural_witness_map_add "$selector_json" "${pair%%=*}" "${pair#*=}")
 done
 [ "$selector_json" != '{}' ] || structural_witness_refuse "the node selector named no pair"
 
-# The labels and annotations, each on the Job and on its pod template. A key given twice is refused:
-# which of the two the manifest kept would be a guess.
+# The labels and annotations, each on the Job and on its pod template.
 labels_json='{}'
 annotations_json='{}'
-declare -A seen=()
 for pair in "${labels[@]}"; do
   [[ $pair == *=* ]] || structural_witness_refuse "the label $pair is no key=value pair"
   key=${pair%%=*}
@@ -480,6 +493,16 @@ compare_hash=$(git -C "$repo_root" hash-object -- "$repo_root/$compare_script")
 [ "$compare_hash" = "$compare_blob" ] ||
   structural_witness_refuse "$repo_root/$compare_script hashes to $compare_hash, not to its blob $compare_blob at $commit: run it unchanged from the commit"
 
+# The library each Job's script begins with, for the drivers' one isolation of homes, caches and
+# inherited settings (dispatch_driver_isolate_work), which must hold before the Job's first step and
+# so before its checkout holds the library: it is held to its blob at the commit on the same terms.
+job_library=scripts/e2e/lib/dispatch-driver.sh
+job_library_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$job_library") ||
+  structural_witness_refuse "$job_library is not committed at $commit, so no commit holds the library each Job's script begins with"
+job_library_hash=$(git -C "$repo_root" hash-object -- "$repo_root/$job_library")
+[ "$job_library_hash" = "$job_library_blob" ] ||
+  structural_witness_refuse "$repo_root/$job_library hashes to $job_library_hash, not to its blob $job_library_blob at $commit: run it unchanged from the commit"
+
 # The files of its checkout each Job runs, which IN_JOB_SCRIPT's script-hashes step hashes: each is
 # held to its blob at the commit.
 job_config=packages/dispatch/e2e/playwright.config.ts
@@ -545,17 +568,19 @@ if [ "$compare_rc" -ne 2 ] || ! grep -q '^usage: bun e2e/witness/compare-control
 fi
 
 # ---------------------------------------------------------------------------------------------
-# The in-Job script. Each Job's command writes this text to /work/job.sh and runs it; the text is
-# this file's own bytes, so the blob above pins it too.
+# The in-Job script. Each Job's command writes this text to /work/job.sh and runs it, after the text
+# of the library that holds the drivers' shared isolation (job_library below); the text is this
+# file's own bytes, so the blob above pins it too.
 # ---------------------------------------------------------------------------------------------
 IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 # shellcheck shell=bash disable=SC2317 # the EXIT trap runs structural_witness_finish, and structural_witness_step runs the functions it names
 # The script each Job of scripts/e2e/structural-witness-job.sh runs, written into the Job's command
-# by that driver, whose header says what the run proves. It clones the commit, builds it and, on the
-# base side, the merge base's server and dashboard, lists the rows of its witness file, records the
-# hash of each file of its checkout that it runs, runs the observer and store-gate controls, then
-# its shard of the rows, and uploads its statuses, logs, Playwright reports and witness records to
-# the results object the driver names, after every step.
+# by that driver, whose header says what the run proves, after the text of
+# scripts/e2e/lib/dispatch-driver.sh. It clones the commit, builds it and, on the base side, the
+# merge base's server and dashboard, lists the rows of its witness file, records the hash of each
+# file of its checkout that it runs, runs the observer and store-gate controls, then its shard of
+# the rows, and uploads its statuses, logs, Playwright reports and witness records to the results
+# object the driver names, after every step.
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
 : "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}"
@@ -564,16 +589,15 @@ OUT=$W/out
 SRC=$W/src
 BASE_SRC=$W/base-src
 BASE_BUILD=$W/base-build
-mkdir -p "$OUT" "$W/home" "$W/tmp" "$W/cache"
-# Every home, cache and temporary file on the Job's own volume.
-export HOME="$W/home" TMPDIR="$W/tmp" XDG_CACHE_HOME="$W/cache"
-export XDG_CONFIG_HOME="$W/home/.config" XDG_STATE_HOME="$W/home/.local/state" XDG_DATA_HOME="$W/home/.local/share"
-export GOCACHE="$W/go-build" GOMODCACHE="$W/go-mod" BUN_INSTALL_CACHE_DIR="$W/bun-cache" CLOUDSDK_CONFIG="$W/gcloud"
-export GOMAXPROCS=6 GOGC=60 GOFLAGS=-p=6
-export PLAYWRIGHT_BROWSERS_PATH="$W/ms-playwright"
-# Each row's database is the harness's own, started from DISPATCH_E2E_PG_BIN, never one the image
-# names; and CI would give each row a retry, which turns a failed row into a flaky pass.
-unset DATABASE_URL DISPATCH_TEST_DATABASE_URL CI
+mkdir -p "$OUT"
+# Every home, cache and temporary file on the Job's own volume, and no database URL or process
+# selection the image sets: the drivers' one isolation, whose text the driver writes ahead of this
+# script. The harness runs initdb and pg_ctl from pg_bin, so each row's database is a cluster of the
+# copy the postgres step makes below, whose sample preloads pg_textsearch, and Dispatch's migrations
+# can create the extension. CI would give each row a retry, which turns a failed row into a flaky
+# pass.
+out=$W pg_bin=$W/pg/usr/lib/postgresql/18/bin dispatch_driver_isolate_work
+unset CI
 
 structural_witness_token() {
   curl -fsS -H 'Metadata-Flavor: Google' \
@@ -739,9 +763,6 @@ structural_witness_postgres() {
 }
 
 structural_witness_step postgres structural_witness_postgres || exit 2
-# The harness runs initdb and pg_ctl from this directory, so each row's database is a cluster of
-# the copy, whose sample preloads pg_textsearch, and Dispatch's migrations can create the extension.
-export DISPATCH_E2E_PG_BIN=$W/pg/usr/lib/postgresql/18/bin
 structural_witness_step checkout structural_witness_clone_at "$SRC" "$SWJ_COMMIT" cloned-commit || exit 2
 cd "$SRC" || exit 2
 structural_witness_step install bun install --frozen-lockfile || exit 2
@@ -847,6 +868,7 @@ launcher='set -eu
 mkdir -p /work
 printf "%s" "$1" > /work/job.sh
 exec /bin/bash /work/job.sh'
+job_script=$(cat -- "$repo_root/$job_library")$'\n'$job_script
 printf '%s' "$job_script" > "$work/job.sh"
 bash -n "$work/job.sh" || structural_witness_refuse "the in-Job script IN_JOB_SCRIPT is not valid bash"
 job_script_sha256=$(sha256sum "$work/job.sh" | cut -d ' ' -f 1)
@@ -984,7 +1006,8 @@ fi
 
 echo "== structural-witness-job"
 echo "driver:        $repository $driver_path at $driver_commit (blob $driver_blob, the file that runs hashes to $driver_hash)"
-echo "in-Job script: sha256 $job_script_sha256 (the heredoc IN_JOB_SCRIPT of the driver)"
+echo "in-Job script: sha256 $job_script_sha256 ($job_library, then the heredoc IN_JOB_SCRIPT of the driver)"
+echo "library:       $job_library (blob $job_library_blob, the file that runs hashes to $job_library_hash)"
 echo "comparison:    $compare_script (blob $compare_blob, the file that runs hashes to $compare_hash)"
 echo "Job files:     $(jq -r 'map("\(.path) \(.blob)") | join(", ")' <<< "$job_files_json")"
 echo "commit:        $commit"
@@ -1127,20 +1150,40 @@ for part in "${parts[@]}"; do
   fi
 done
 
-# structural_witness_report_of <file>: a Playwright JSON report's counts, errors and failing
-# titles, or null.
+# structural_witness_report_of <file>: a Playwright JSON report's counts, errors and failing and
+# skipped titles, or null.
 # shellcheck disable=SC2016 # $path and $specs are jq's own variables
-report_filter='def specs($path):
+specs_filter='def specs($path):
     ((.specs // [])[] | {title: (($path + [.title]) | map(select(. != "")) | join(" › ")), statuses: [.tests[]?.status]}),
     ((.suites // [])[] | specs($path + [.title]));
-  [(.suites // [])[] | specs([.title])] as $specs
+  def titles: [(.suites // [])[] | specs([.title])];'
+# shellcheck disable=SC2016 # $specs is jq's own variable
+report_filter="$specs_filter"'
+  titles as $specs
   | {expected: (.stats.expected // 0), unexpected: (.stats.unexpected // 0),
      skipped: (.stats.skipped // 0), flaky: (.stats.flaky // 0),
      errors: [(.errors // [])[] | (.message // tostring) | .[0:2000]],
      unexpected_titles: [$specs[] | select(.statuses | index("unexpected")) | .title],
-     flaky_titles: [$specs[] | select(.statuses | index("flaky")) | .title]}'
+     flaky_titles: [$specs[] | select(.statuses | index("flaky")) | .title],
+     skipped_titles: [$specs[] | select(.statuses | index("skipped")) | .title]}'
 structural_witness_report_of() {
   if [ -s "$1" ]; then jq -c "$report_filter" "$1" 2> /dev/null || echo null; else echo null; fi
+}
+# The rows a Job may skip: on the base side, exactly the deliberate-delete report rows its listing
+# holds, which skip themselves there because the merge base has no reporter to measure
+# (reportRestriction, packages/dispatch/e2e/witness/report-rows.ts); on the head side, none.
+report_row_title='witness c-report:'
+# structural_witness_skip_faults_of <report> <listing>: a JSON array naming each row of the report
+# that skipped though the listing's report rows do not hold it, and each of those rows that the
+# report holds and ran rather than skipped; /dev/null as the listing lets no row skip.
+# shellcheck disable=SC2016 # $listing, $report, $title, $may_skip and $specs are jq's own variables
+skip_faults_filter="$specs_filter"'
+  ($listing | if length == 0 then [] else .[0] | titles | map(.title | select(contains($title))) end) as $may_skip
+  | ($report[0] | titles) as $specs
+  | [($specs[] | select(.statuses | index("skipped")) | .title | select(IN($may_skip[]) | not) | "skipped: \(.)"),
+     ($specs[] | select(.statuses | index("skipped") | not) | .title | select(IN($may_skip[])) | "ran: \(.)")]'
+structural_witness_skip_faults_of() {
+  jq -nc --slurpfile report "$1" --slurpfile listing "$2" --arg title "$report_row_title" "$skip_faults_filter"
 }
 # structural_witness_rows_of <file>: the count of rows a `--list` report holds, or null.
 structural_witness_rows_of() {
@@ -1165,7 +1208,7 @@ declare -A collected_part=() listed_part=() ran_part=()
 structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
-  local controls_report collect_report rows ran verdict path hashed ran_hash scripts='[]'
+  local controls_report collect_report rows ran verdict path hashed ran_hash scripts='[]' skip_faults='[]' listing
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
   case "$state" in
@@ -1231,10 +1274,11 @@ structural_witness_judge_part() {
         no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the Job stopped before its controls${stopped:+, at $stopped}") ;;
         *) cannot=1; reasons+=("the Job stopped before its controls${stopped:+, at $stopped}") ;;
       esac
-    elif [ "$controls" != 0 ] || [ "$(structural_witness_clean_of "$controls_report")" != 1 ]; then
+    elif [ "$controls" != 0 ] || [ "$(structural_witness_clean_of "$controls_report")" != 1 ] ||
+      [ "$(jq -r '.skipped' <<< "$controls_report")" != 0 ]; then
       if [ "$controls" != 0 ] || [ "$controls_report" != null ]; then
         fail=1
-        reasons+=("a control failed (controls=$controls), so the Job collected no witness")
+        reasons+=("a control failed or skipped (controls=$controls), so the Job collected no witness")
       else
         cannot=1
         reasons+=("the controls passed but wrote no report")
@@ -1256,6 +1300,25 @@ structural_witness_judge_part() {
       if [ "$collect" != 0 ] || [ "$(structural_witness_clean_of "$collect_report")" != 1 ]; then
         fail=1
         reasons+=("a row failed (collect=$collect); unexpected_titles and flaky_titles name each")
+      fi
+      # A skipped row ran nothing. The base side's listing holds the rows it may skip, so a Job
+      # whose listing is unread cannot be judged.
+      listing=/dev/null
+      [ "$side" != base ] || listing=$dir/rows.json
+      if [ "$side" = base ] && [ "$rows" = null ]; then
+        cannot=1
+        reasons+=("the Job wrote no listing of its rows, so which of them may skip is unknown")
+      elif ! skip_faults=$(structural_witness_skip_faults_of "$dir/collect-report.json" "$listing"); then
+        skip_faults='[]'
+        cannot=1
+        reasons+=("the Job's report or listing could not be read for its skipped rows")
+      elif [ "$skip_faults" != '[]' ]; then
+        fail=1
+        if [ "$side" = base ]; then
+          reasons+=("$(jq length <<< "$skip_faults") row(s) skipped other than the $report_row_title rows the listing holds, or ran where the merge base skips them; skip_faults names each")
+        else
+          reasons+=("$(jq length <<< "$skip_faults") row(s) skipped, and a head-side Job runs every row; skip_faults names each")
+        fi
       fi
       # The copy after the rows is the one whole set of the Job's records. A part whose copy failed,
       # or left no status, holds no set the coverage or the comparison can read, so it stays out of
@@ -1287,7 +1350,7 @@ structural_witness_judge_part() {
     --arg ran_sha "$ran_sha" --arg expected_sha "$job_script_sha256" --argjson scripts "$scripts" \
     --rawfile statuses <(cat "$dir/statuses" 2> /dev/null || true) \
     --argjson rows "$rows" --argjson controls "$controls_report" --argjson collect "$collect_report" \
-    --arg verdict "$verdict" --args \
+    --argjson skip_faults "$skip_faults" --arg verdict "$verdict" --args \
     '{part: $part, side: $side, processes: $processes, shard: $shard, shards: $shards, job: $job,
       results: $results, job_ended: $state,
       cloned_commit: (if $cloned == "" then null else $cloned end),
@@ -1298,7 +1361,7 @@ structural_witness_judge_part() {
       script_matches: ($ran_sha == $expected_sha),
       scripts: $scripts,
       statuses: ($statuses | split("\n") | map(select(test("^[^=]+=")) | capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}) | add // {}),
-      rows_listed: $rows, controls: $controls, collect: $collect,
+      rows_listed: $rows, controls: $controls, collect: $collect, skip_faults: $skip_faults,
       verdict: $verdict, reasons: $ARGS.positional}' "${reasons[@]}" > "$dir/verdict.json"
 }
 
@@ -1339,7 +1402,8 @@ for side in head base; do
       done
     fi
     # Every shard listed the same rows, every shard's report is read, the file lists at least one
-    # row, and the shards' rows add up to the rows it lists.
+    # row, and the shards' rows add up to the rows it lists. A skipped row is in that sum: each
+    # Job's verdict judges its skips.
     exhaustive=false
     if [ "$complete" -eq 1 ] && [ "$listed" -gt 0 ] && [ "$ran_sum" -eq "$listed" ]; then
       exhaustive=true
@@ -1404,6 +1468,7 @@ jq -n \
   --arg repository "$repository" --arg driver_path "$driver_path" --arg driver_commit "$driver_commit" \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
   --arg compare_script "$compare_script" --arg compare_blob "$compare_blob" --arg compare_hash "$compare_hash" \
+  --arg job_library "$job_library" --arg job_library_blob "$job_library_blob" --arg job_library_hash "$job_library_hash" \
   --argjson job_files "$job_files_json" \
   --arg commit "$commit" --arg base "$base" --arg base_from "$base_from" --arg image "$image" \
   --arg postgres "each Job's postgres step copies the image's PostgreSQL 18 (/usr/lib/postgresql/18 and /usr/share/postgresql/18) to /work/pg, appends shared_preload_libraries = 'pg_textsearch' to the copy's postgresql.conf.sample where the image's lacked it, and runs the harness's Postgres from the copy's bin; each Job's postgres_preload in its verdict says appended or present, or is null where the step wrote neither" \
@@ -1423,9 +1488,11 @@ jq -n \
     driver: {repository: $repository, path: $driver_path, commit: $driver_commit, blob: $driver_blob,
              hash_of_the_file_that_ran: $driver_hash},
     in_job_script: {repository: $repository, path: $driver_path, commit: $driver_commit,
-                    within: "the heredoc IN_JOB_SCRIPT", sha256_written: $script_sha},
+                    within: "the heredoc IN_JOB_SCRIPT, after the text of \($job_library)", sha256_written: $script_sha},
     scripts: ([{repository: $repository, path: $compare_script, commit: $commit, blob: $compare_blob,
-                ran_in: "the checkout this driver runs from", hash_of_the_file_that_ran: $compare_hash}]
+                ran_in: "the checkout this driver runs from", hash_of_the_file_that_ran: $compare_hash},
+               {repository: $repository, path: $job_library, commit: $commit, blob: $job_library_blob,
+                ran_in: "the script each Job runs, which begins with its text", hash_of_the_file_that_ran: $job_library_hash}]
               + [$job_files[] as $file | {repository: $repository, path: $file.path, commit: $commit, blob: $file.blob,
                   ran_in: "the checkout of each Job that runs it",
                   hash_of_the_file_that_ran: ([$jobs[] | .part as $part | (.scripts // [])[] | select(.path == $file.path)
@@ -1438,7 +1505,7 @@ jq -n \
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,
     controls: [$jobs[] | {part, job, controls: (if .controls == null then null
-      elif .statuses.controls == "0" and .controls.unexpected == 0 and .controls.flaky == 0 and (.controls.errors | length) == 0 then "pass"
+      elif .statuses.controls == "0" and .controls.unexpected == 0 and .controls.flaky == 0 and .controls.skipped == 0 and (.controls.errors | length) == 0 then "pass"
       else "fail" end)}],
     rows: $coverage, comparisons: $comparisons}' > "$out/summary.json"
 

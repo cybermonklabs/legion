@@ -30,7 +30,9 @@
 # too, and its summary.json records its own provenance and each file's that it and its Jobs run.
 # Once the driver ends, this script holds that record to the serving commit: a summary.json whose
 # commit or driver commit is not the serving commit, or whose driver blob or hash is not the serving
-# commit's blob of the driver, fails the run.
+# commit's blob of the driver, fails the run. It then requires the record to say that the run was a
+# check run (check_run true): every row on both sides, the commit and its merge base. A record that
+# does not say so is a run that proves nothing, whatever the driver exited.
 #
 # Inputs. The health URL is the deployment's own and never a literal here: this repository is public.
 #
@@ -40,9 +42,11 @@
 #   --out <directory>    required: absent or empty, and outside this checkout; production.json
 #                        and install.log go there, and the driver's results under witness/.
 #   every other argument goes to structural-witness-job.sh unchanged, in its order. --commit is this
-#   script's own, the serving commit, and is refused. The driver refuses a serving commit without
-#   --base, since that commit is on the default branch: name the merge base of the pull request.
-#   With --dry-run the driver renders and validates its manifests and creates nothing.
+#   script's own, the serving commit, and is refused. So are --grep, which narrows the rows, and a
+#   --sides other than head,base, which runs one side alone: neither run is a check run. The driver
+#   refuses a serving commit without --base, since that commit is on the default branch: name the
+#   merge base of the pull request. With --dry-run the driver renders and validates its manifests
+#   and creates nothing.
 #
 # What --out holds once the run ends: production.json, once the health route has been read: the
 # verdict and exit status, why, the health read (its URL, its time, its HTTP status and its body
@@ -51,8 +55,9 @@
 # <owner>/<name>; the path; the commit, which is the serving commit once the file's bytes were held
 # to its blob there, and the checkout's HEAD before that; the blob at that commit; the hash of the
 # file that ran; and the checkout's HEAD), the driver's path, blob and command, its exit status,
-# whether it was a dry run, and the start and end times; install.log, the install's output; and
-# witness/, the driver's --out, with its summary.json.
+# whether its summary.json says the run was a check run (check_run, null where no summary.json was
+# read), whether it was a dry run, and the start and end times; install.log, the install's output;
+# and witness/, the driver's --out, with its summary.json.
 #
 # Needs: the production health URL (--health-url) and the pull request's merge commit (--merge);
 # curl, jq, git that reaches GitHub, and bun at the serving commit's .bun-version for the
@@ -60,20 +65,22 @@
 # this repository whose file is the serving commit's; and everything
 # scripts/e2e/structural-witness-job.sh needs, whose inputs it passes through: a kubeconfig whose
 # identity may create, read and delete Jobs in the namespace, kubectl, gcloud with read access to
-# the results bucket, the image by digest and the deployment's compute class, labels and
-# annotations; it starts the driver's Jobs, 18 gVisor Jobs by default, each up to three hours, and
-# nothing of its own.
+# the results bucket, tar, sha256sum, setsid, the image by digest and the deployment's compute
+# class, labels and annotations; it starts the driver's Jobs, 18 gVisor Jobs by default, each up to
+# three hours, and nothing of its own.
 #
 # Exit statuses:
 #
 #   0  the serving commit holds the merge commit, the driver exited 0, and its summary.json names
-#      the serving commit and its blob of the driver; or a dry run the driver passed.
-#   1  the driver exited 1, or its summary.json names another commit or driver bytes.
-#   2  the check could not run: a usage error, this file not committed at its checkout's HEAD or
-#      changed, a health read that failed or named no commit, a fetch that failed, a merge commit
-#      not on the default branch, a serving commit not on the default branch, this file not the
-#      serving commit's blob, a failed install, a driver that wrote no summary.json, or the
-#      driver's own 2. Nothing is proved either way.
+#      the serving commit and its blob of the driver and says check_run true; or a dry run the
+#      driver passed.
+#   1  the driver exited 1 in a check run, or its summary.json names another commit or driver bytes.
+#   2  the check could not run: a usage error, --grep or a --sides other than head,base, this file
+#      not committed at its checkout's HEAD or changed, a health read that failed or named no
+#      commit, a fetch that failed, a merge commit not on the default branch, a serving commit not
+#      on the default branch, this file not the serving commit's blob, a failed install, a driver
+#      that wrote no summary.json, a summary.json that does not say check_run true, or the driver's
+#      own 2. Nothing is proved either way.
 #   3  the driver's 3: a Job reached no verdict inside its deadline.
 #   4  pending: the serving commit does not hold the merge commit, so nothing ran.
 #
@@ -95,7 +102,8 @@ dry_run=0
 structural_production_usage() {
   cat << 'USAGE'
 usage: scripts/e2e/structural-witness-production.sh --health-url <url> --merge <40 hex>
-         --out <directory> [--dry-run] <every other structural-witness-job.sh argument but --commit>
+         --out <directory> [--dry-run]
+         <every other structural-witness-job.sh argument but --commit, --grep and --sides>
 
   --health-url  production Dispatch's health route, http(s)://<host>[/<path>]/healthz; the one
                 request this script makes to production is a GET of it.
@@ -106,10 +114,13 @@ usage: scripts/e2e/structural-witness-production.sh --health-url <url> --merge <
 
 Every other argument goes to structural-witness-job.sh unchanged; the driver runs with --commit set
 to the serving commit, so --commit is refused here. Name the pull request's merge base with --base.
+--grep and a --sides other than head,base are refused: a run of fewer rows or of one side is no
+check run.
 
-exit statuses: 0 the serving commit holds the merge and the driver passed; 1 the driver failed, or
-its record names another commit; 2 the check could not run and nothing is proved; 3 a Job reached no
-verdict inside its deadline; 4 pending: the serving commit does not hold the merge.
+exit statuses: 0 the serving commit holds the merge and the driver passed a check run; 1 the driver
+failed, or its record names another commit; 2 the check could not run and nothing is proved, or the
+driver's record says it ran no check run; 3 a Job reached no verdict inside its deadline; 4 pending:
+the serving commit does not hold the merge.
 USAGE
 }
 
@@ -133,6 +144,12 @@ while [ $# -gt 0 ]; do
     --merge) merge=$value ;;
     --out) out=$value ;;
     --commit) structural_production_refuse "--commit is this script's own: the driver runs at the commit the health route reports" ;;
+    --grep) structural_production_refuse "--grep narrows the rows, and a narrowed run is no check run: c-production runs every row" ;;
+    --sides)
+      [ "$value" = head,base ] ||
+        structural_production_refuse "--sides $value is not head,base: c-production runs the commit and its merge base, and a run of one side is no check run; leave --sides out"
+      passthrough+=("$option" "$value")
+      ;;
     *) passthrough+=("$option" "$value") ;;
   esac
 done
@@ -198,6 +215,7 @@ serving_on_default=""
 driver_blob=""
 driver_command=()
 driver_exit=""
+check_run=""
 verdict=""
 reasons=()
 
@@ -220,7 +238,7 @@ structural_production_write_record() {
     --arg self_blob "$self_blob" --arg self_hash "$self_hash" --arg self_head "$self_head" \
     --arg driver_path "$driver_path" --arg driver_blob "$driver_blob" \
     --argjson driver_command "$(structural_production_json_list "${driver_command[@]}")" \
-    --arg driver_exit "$driver_exit" --argjson dry_run "$dry_run" \
+    --arg driver_exit "$driver_exit" --argjson check_run "${check_run:-null}" --argjson dry_run "$dry_run" \
     --arg witness "$(if [ -f "$out/witness/summary.json" ]; then echo "$out/witness/summary.json"; fi)" \
     --arg started_at "$started_at" --arg ended_at "$(date -u +%FT%TZ)" \
     --argjson reasons "$(structural_production_json_list "${reasons[@]}")" \
@@ -241,6 +259,7 @@ structural_production_write_record() {
                 {repository: $repository, path: $driver_path, commit: $serving, blob: $driver_blob,
                  command: (if ($driver_command | length) == 0 then null else $driver_command end)} end),
       driver_exit: (if $driver_exit == "" then null else ($driver_exit | tonumber) end),
+      check_run: $check_run,
       dry_run: ($dry_run == 1),
       witness_summary: ($witness | text),
       started_at: $started_at, ended_at: $ended_at}' > "$out/production.json"
@@ -388,12 +407,23 @@ if [ ! -f "$summary" ]; then
   [ "$driver_exit" -ne 0 ] || exit 2
   exit "$driver_exit"
 fi
+check_run=$(jq -c '.check_run' "$summary") || {
+  check_run=""
+  structural_production_cannot "the driver's summary.json could not be read as JSON"
+}
 recorded=$(jq -r '[.commit, .driver.commit, .driver.blob, .driver.hash_of_the_file_that_ran] | map(. // "") | join(" ")' "$summary")
 if [ "$recorded" != "$serving $serving $driver_blob $driver_blob" ]; then
   reasons+=("summary.json records commit, driver commit, driver blob and driver hash [$recorded], not the serving commit $serving twice and its blob $driver_blob of $driver_path twice")
   echo "structural-witness-production: ${reasons[-1]}" >&2
   verdict=fail
   exit 1
+fi
+if [ "$check_run" != true ]; then
+  why=$(jq -r '.not_a_check_run_because // [] | join("; ")' "$summary")
+  reasons+=("summary.json says check_run $check_run, not true: the driver ran no check run${why:+ ($why)}, so nothing is proved")
+  echo "structural-witness-production: ${reasons[-1]}" >&2
+  verdict="could not run"
+  exit 2
 fi
 verdict=$(jq -r '.verdict' "$summary")
 exit "$driver_exit"
