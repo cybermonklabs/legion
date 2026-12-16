@@ -501,7 +501,6 @@ type Seen = {
   stepEndMs?: number;
   firstAnswerMs?: number;
   transcriptRows: { uuid?: string; type?: string; role?: string; isMeta: boolean | null }[];
-  foundByReader: boolean;
 };
 
 function observe(launch: Launch, message: Message): Seen {
@@ -563,11 +562,6 @@ function observe(launch: Launch, message: Message): Seen {
     stepEndMs: stepEnd?.ms,
     firstAnswerMs: message.answers[0]?.ms,
     transcriptRows,
-    foundByReader: rows.some(
-      (row) =>
-        row.channel === "stderr" &&
-        row.line.includes(`Envoy delivery ${message.id} is in the native transcript`)
-    ),
   };
 }
 
@@ -946,10 +940,9 @@ async function main() {
         const own = takenOnce(each);
         if (!each.writes.some((write) => write.uuid === each.uuid))
           own.push(`the bridge sent ${each.name} without its uuid ${each.uuid}`);
-        if (!each.transcriptRows.some((row) => row.uuid === each.uuid))
-          own.push(`Claude Code's transcript holds no row of ${each.name}'s uuid`);
-        if (!each.foundByReader)
-          own.push(`the bridge's transcript reader did not find ${each.name}`);
+        const rows = each.transcriptRows.filter((row) => row.uuid === each.uuid).length;
+        if (rows !== 1)
+          own.push(`Claude Code's transcript holds ${rows} rows of ${each.name}'s uuid, not one`);
         return own;
       });
       report(3, launch, seen, why, { claudeCode: pin, model });

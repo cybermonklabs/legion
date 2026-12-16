@@ -55,7 +55,9 @@ A file `prompt-check-<uuid>` that the driver leaves in the case's directory has 
 
 - Case 3 delivers case 1's two bodies to the pinned Claude Code, through its tap (`claude-bridge-stop-probe.ts tap`).
   The bridge runs a script in the case's directory that starts the tap, so the bridge's `--version` probe reads the pinned Claude Code's version, not Bun's, and `trace.jsonl` records that probe's answer too.
-  Each must pass case 1's conditions, the bridge must have sent it with its UUID, Claude Code's transcript must hold a row of that UUID, and the bridge must log that its transcript reader found it.
+  Each must pass case 1's conditions, the bridge must have sent it with its UUID, and Claude Code's transcript must hold exactly one row of that UUID.
+  The bridge may take it on Claude Code's `result` that names it alone, before any read of the transcript finds that row.
+  The pin is the one `packages/daemon/docker/claude-code/package.json` names; to run case 3 on another release, change that pin in the checkout first.
 
 The script prints the private evidence directory and keeps it on exit, then one `PASS` or `FAIL` line for each case.
 `build-inputs.txt` records the binary, its sha256 and, for case 3, the Claude Code pin.
@@ -71,3 +73,4 @@ Run the same command with a `legion` built at a commit before the bridge answere
 There cases 1 and 3 fail: that bridge answers each delivery the step did not echo not taken, and the driver, as Envoy, delivers it again within the 30 s.
 
 Case 2's control is a `legion` built from a head whose bridge answers errNotTaken a delivery that the read after its step does not find, though the row may still come (for example, one whose `answerUnechoed`, in `packages/daemon/internal/claudebridge/native_writes.go`, answers each such delivery not taken whether or not Claude Code dropped it for good).
+There case 2 fails: on both paths the read after the dropped line's step answers it not taken before any `prompt_check` result, and the marked Send after it is written before that result.
