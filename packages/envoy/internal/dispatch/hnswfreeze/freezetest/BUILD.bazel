@@ -25,6 +25,7 @@ go_test(
     name = "freezetest_test",
     srcs = [
         "inventory_test.go",
+        "main_test.go",
         "seed_meaning_test.go",
         "seed_test.go",
     ],
