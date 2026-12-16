@@ -96,22 +96,25 @@ const ChangesChannel = "delivery_changes"
 //     every change trigger of a delivery table (delivery_change_log, migration 20261210105529)
 //     records its change in the outbox, taking no lock: a pull request's, a run's and the settings'
 //     one-statement writes, a run's jobs write (UpsertRunJobs), the issue.deployed marker
-//     (recordDeployedEvent), the unfetchable markers, the attribution updates and the session
-//     groups' writes, as the Legion facts and filings writes always have (20261117100001). The
-//     session groups' writes keep their own lock first (sessionGroupsKey), which is for their
-//     consistency, not the change log's.
+//     (recordDeployedEvent), the unfetchable markers, the attribution updates, a head write's copy
+//     of its issue to the pull request's row (followHeadIssue), the writes of the walk of the
+//     stored pull requests (AttributePullRequests) and the session groups' writes, as the Legion
+//     facts and filings writes always have (20261117100001). The session groups' writes keep their
+//     own lock first (sessionGroupsKey), which is for their consistency, not the change log's.
 //   - A build before this one, during a roll, on connections that set nothing: its change triggers
 //     insert into delivery_changes directly. They take the lock last, in the statement that ends
 //     the writer's transaction, after its rows: a one-statement write of a pull request, a run or
-//     the settings, a run's jobs write and the issue.deployed marker. Its session group's write
-//     takes it first, after the session groups' lock and its reads, and its drain takes it first,
-//     in its statement. Its writers keep that wait, which a roll does not change. Last is not
-//     after every row lock in a statement that changes several
-//     rows of a table with a foreign key: Postgres fires the after-row triggers at the statement's
-//     end row by row, each row's foreign key check before its change trigger, so the checks of rows
-//     2..n take FOR KEY SHARE on the rows they reference after row 1's trigger took the lock. FOR
-//     KEY SHARE waits only for FOR UPDATE, a delete or a change of the row's key, and the drain
-//     takes none of those.
+//     the settings, a run's jobs write, the issue.deployed marker, a complete head write, whose
+//     last statement copies its issue to the pull request's row, and the walk of the stored pull
+//     requests, which writes every row of its batch in its last statement. Its session group's
+//     write takes it first, after the session groups' lock and its reads, and its drain takes it
+//     first, in its statement. Its writers keep that wait, which a roll does not change. Last is
+//     not after every row lock in a statement that changes several rows of a table with a foreign
+//     key: Postgres fires the after-row triggers at the statement's end row by row, each row's
+//     foreign key check before its change trigger, so the checks of rows 2..n take FOR KEY SHARE
+//     on the rows they reference after row 1's trigger took the lock (the walk's issues, and the
+//     fixtures' inserts of many pull requests or jobs). FOR KEY SHARE waits only for FOR UPDATE, a
+//     delete or a change of the row's key, and the drain takes none of those.
 //
 // No cycle follows. A writer of this build waits for the lock nowhere. A writer of the build
 // before that takes the lock last holds rows of the delivery tables and waits for the lock; the

@@ -80,12 +80,17 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/api.(*server).writeIssue": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
 		why: "its first locks (patchHold) are held before BEGIN; inside it writes the issue, its links and its events by key, and last the merge window's owed link reads of the links it changed, a try (store.WriteBatch.QueueTry, lock_timeout 1 ms): " +
 			"an owed row the window's transaction holds rolls it back, and the write waits for that row outside it (store.Pool.WaitForRefusedTry) and writes again; no statement_timeout"}},
-	"internal/dispatch/delivery.dropSecondHeadRow": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
-		why: "the pull request's head link read lock and its two head rows are held before BEGIN, the rows taken NOWAIT in its first round trip; " +
-			"inside it moves one row's lifetime bounds and former heads onto the other and deletes it, by key; no statement_timeout"}},
 	"internal/dispatch/delivery.upsertPullRequestHeadOnce": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
-		why: "the delivery's claim, then the pull request's head link read lock and the locked read of its head row's issue, each a try (refs.TryPullRequestHeadLock; store.TryWriteRows, lock_timeout 1 ms): " +
+		why: "the delivery's claim, then the pull request's head link read lock and the locked read of its head row's issue, each a try (refs.TryPullRequestHeadLock; store.TryWriteRows, lock_timeout 1 ms); " +
+			"a drop of a row stored under a second spelling tries both rows (dropRowsTry) and the owners of its move (store.TryOwnerLocks), and the copy of the head row's issue to the delivery row, its last statement, is a try of that row (store.TryWrite): " +
 			"a held lock or row rolls it back and is waited for outside it (passHeld for the lock, store.Pool.WaitForRefusedTry for the row), as the owners of an attribution move are; then its writes of the row, its lifetime, its former heads, its events and its owed link read, by key; no statement_timeout"}},
+	"internal/dispatch/delivery.writeStoredSlice": {way: "Pool.BeginTx", bound: transactionBound{function: "internal/dispatch/delivery.(*Attributor).AttributePullRequests",
+		text: "min(attributionSlice, limit-len(judgedRepos))",
+		why: "one slice of the walk of the stored pull requests, judged before BEGIN: at most attributionSlice rows, whose pull requests' head link read locks it tries (pg_try_advisory_xact_lock), whose head rows and written delivery rows it takes skip locked, " +
+			"and whose moves' owners it tries (store.TryOwnerLocks); a pull request any of whose locks is held writes nothing and a later pass judges it; then at most two events and one head row a moved pull request, and the slice's rows in one statement; no statement_timeout"}},
+	"internal/dispatch/delivery.(*Attributor).storeCompletedPullRequestOnce": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
+		why: "the pull request's head link read lock, a try (refs.TryPullRequestHeadLock) whose refusal rolls it back to wait outside it (passHeld), then the delivery's claim, a try waited for the same way (waitForClaim); " +
+			"inside it reads the head row the delivery row follows, the candidates of the completion's inputs (the head write's own read of them) and upserts the delivery row by key; no statement_timeout"}},
 	"internal/dispatch/delivery.(*Intake).endGitHubAuthority": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the delivery's claim, then each write of store.EndGitHubAuthority a try (store.TryWrite, lock_timeout 1 ms): a generation, connection or proof row another transaction holds is waited for in rolled-back tries outside it; " +
 			"its update of every repository's generation row, for an event that names every repository, reads the table whole; no statement_timeout"}},

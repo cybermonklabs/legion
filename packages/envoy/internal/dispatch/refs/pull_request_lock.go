@@ -6,20 +6,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// PullRequestHeadLockKey is the lock of the pull request $1#number, number a column of its
-// statement, that orders a head's publication against the link reads owed for it even when no head
-// or owed row exists: the delivery's head write, the merge window's park and the merge bot's
+// PullRequestHeadLockKeyOf is the lock of the pull request named by the repository expression repo
+// and a column named number, that orders a head's publication against the link reads owed for it
+// even when no head or owed row exists, and keeps two writers from moving one pull request's issue
+// at once: the delivery's head write, the merge window's park, the walk of the stored pull requests
+// (delivery.AttributePullRequests), the store of a completed pull request and the merge bot's
 // retirement of a split half (mergebotstore.Store.RetireStagingHalf) take it before they read
 // either. It hashes the lowercased repository and number in a namespace reserved for this lock, as
-// the deploy lock does for deploys. The head write tries it in its transaction
-// (TryPullRequestHeadLock); the park, the drop of a pull request's row stored under a second
-// spelling (delivery's dropSecondHeadRow) and the CI reconcile's write of what GitHub answered
-// (delivery.HoldPullRequestHead) hold it before any transaction of theirs begins
-// (PullRequestHeadKey), each waiting for a held one outside any transaction.
-const PullRequestHeadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+// the deploy lock does for deploys. The head write, whose drop of a row stored under a second
+// spelling runs under it, and the store of a completed pull request try it in their transactions
+// (TryPullRequestHeadLock) and wait for a held one outside them (PullRequestHeadKey); the walk
+// tries each of its pull requests' locks and leaves a pull request whose lock is held for a later
+// pass; the park and the CI reconcile's write of what GitHub answered (delivery.HoldPullRequestHead)
+// hold it before any transaction of theirs begins (PullRequestHeadKey), waiting for a held one
+// outside any transaction.
+func PullRequestHeadLockKeyOf(repo string) string {
+	return `hashtextextended('pull-request-link-read:' || lower(` + repo + `) || '#' || number::text, 0)`
+}
+
+// PullRequestHeadLockKey is that key over the first bound parameter.
+var PullRequestHeadLockKey = PullRequestHeadLockKeyOf("$1")
 
 // PullRequestHeadsLock takes multiple publication locks in the canonical key order.
-const PullRequestHeadsLock = `
+var PullRequestHeadsLock = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct ` + PullRequestHeadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`

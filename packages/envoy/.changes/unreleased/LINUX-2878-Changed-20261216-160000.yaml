@@ -4,10 +4,9 @@ body: |-
   another session's lock inside a transaction. The check states settler holds the issue's owner
   lock before its transaction begins, and waits for a head row outside its expiry write. The CI
   reconcile holds a pull request's head lock at session level with no transaction open while it
-  checks the head and writes the CI record to NATS, and the drop of a pull request's row stored
-  under a second spelling holds that lock and both rows before it begins. The reconcile's and the
-  CI record watch's writes of a head row's stamp and expiry are tries that leave a held row for the
-  next pass; the watch marks the pull request's issues instead, whose settle keeps the expiry. A
+  checks the head and writes the CI record to NATS. The reconcile's and the CI record watch's
+  writes of a head row's stamp and expiry are tries that leave a held row for the next pass; the
+  watch marks the pull request's issues instead, whose settle keeps the expiry. A
   GitHub snippet publication holds the cache's lock, its claim, the repository's generation row and
   the reader's connection row before it begins; its proof and file writes, a claim, a release, an
   authority event, and the account link, unlink and token refresh writes are tries waited for
@@ -19,10 +18,14 @@ body: |-
   the marks that leave a head unread for an issue's link, an overtaken refresh or a push that may
   have closed its pull request are tries too: a held head row or owed link read is left for the next
   pass or event, with an INFO line naming the write and the server's SQLSTATE. A head write that
-  finds its pull request's row held waits for it outside its transaction and writes again. An
-  issue write that changes its links owes the merge window its reads under a try as well: a read
-  the window's transaction holds rolls the write back, which waits for it outside any transaction
-  and runs again.
+  finds its pull request's row held waits for it outside its transaction and writes again, and so
+  does one that finds held a row it drops under a second spelling, an owner of that drop's move or
+  the delivery row it copies its issue to, with an INFO line naming the site. The walk of the
+  stored pull requests judges them 50 to a slice before each slice's transaction and leaves a pull
+  request any of whose locks is held for a later pass, and the store of a completed pull request
+  waits for its head link read lock outside its transaction. An issue write that changes its links
+  owes the merge window its reads under a try as well: a read the window's transaction holds rolls
+  the write back, which waits for it outside any transaction and runs again.
 time: 2026-12-16T16:00:00Z
 custom:
     Issue: LINUX-2878

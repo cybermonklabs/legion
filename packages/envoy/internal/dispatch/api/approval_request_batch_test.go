@@ -122,25 +122,29 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 	return response
 }
 
-// An approval request on a document with no request open costs at most twenty-three round trips,
+// An approval request on a document with no request open costs at most twenty-five round trips,
 // counted as the issue read's are (roundTrips): one for each standalone statement and one for
-// each batch. Coverage is read before the owner hold, using only the artifact row. That row's
-// immutable owner supplies the hold without another lookup. After BEGIN the document and its
-// versions and approval are read under the held owner, so the latest version and approval need
-// no second read. The writes still run in one batch before the commit; the two final statements
-// store the display trees carried by the event and by the route. They are included in the budget.
+// each batch. The first two are the check every route that names a document makes before its
+// handler (withinSeenDocument): the document's project and whether that project is private, and
+// the projects the caller sees. Coverage is read before the owner hold, using only the artifact
+// row. That row's immutable owner supplies the hold without another lookup. After BEGIN the
+// document and its versions and approval are read under the held owner, so the latest version and
+// approval need no second read. The writes still run in one batch before the commit; the two
+// final statements store the display trees carried by the event and by the route, as work the
+// server detaches from the request (storeTreesDetached), counted once that work has ended. They
+// are included in the budget.
 //
 // The question has no #id candidate, so neither its references nor its parts read a pending
 // document for resolution. A summary that names one pays for that read once for both.
 //
 // The transaction takes its transaction id at the first write and gives it up at commit.
 // The per-route window test bounds that window; this test bounds the work around it too.
-func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
+func TestApprovalRequestsCostAtMostTwentyFiveRoundTrips(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	handler, _, _ := newTestServer(t, testServerOptions{
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: traced,
 		// The caller's identity is resolved on the untraced pool, so the count is the request's
 		// own statements and not the sign-in lookup every request makes.
@@ -153,15 +157,19 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	counter.take()
 
 	response := countedApprovalRequest(t, handler, issue.PrimaryArtifactID)
+	// The display-tree stores run detached on a context of the request's, so a store is in the
+	// count only once it has run, which the scheduler alone would otherwise decide: each is waited
+	// for, and counted, before the count is taken.
+	served.detached.Wait()
 	counted := counter.take()
 	if response.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
 	}
 	// A ceiling, not an equality: the round trips are counted through helpers several other
 	// requests share, so an exact count reds this row for a change that sends one round trip
-	// fewer and costs nothing. What the name states is the cost bound, including the pre-BEGIN
-	// hold and the display trees stored after commit.
-	const ceiling = 23
+	// fewer and costs nothing. What the name states is the cost bound, including the document
+	// check before the handler, the pre-BEGIN hold and the display trees stored after commit.
+	const ceiling = 25
 	if len(counted) > ceiling {
 		t.Fatalf("the approval request made %d round trips, want at most %d:\n%s",
 			len(counted), ceiling, strings.Join(roundTripLines(counted), "\n"))

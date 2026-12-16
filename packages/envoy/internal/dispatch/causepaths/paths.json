@@ -470,12 +470,12 @@
     },
     {
       "id": "head-link-read-lock",
-      "title": "a pull request's head link read lock (refs.PullRequestHeadLockKey: lockParkableLinkReads inside the park at the base, and main's CI reconcile write of what GitHub answered and drop of a second spelling's row inside their transactions; the head's refs.PullRequestHeadKey hold, at session level with no transaction open for the reconcile's write)",
+      "title": "a pull request's head link read lock (refs.PullRequestHeadLockKey: lockParkableLinkReads inside the park at the base, and main's CI reconcile write of what GitHub answered, head write with its drop of a second spelling's row, walk of the stored pull requests and store of a completed pull request inside their transactions; the head's refs.PullRequestHeadKey hold, at session level with no transaction open for the reconcile's write, and its tries (refs.TryPullRequestHeadLock, pg_try_advisory_xact_lock) in the head write and the completion, which wait for a held lock outside (passHeld), and in the walk, which leaves a pull request whose lock is held for a later pass)",
       "role": "moved-wait",
       "wait": "head-link-read",
       "kinds": [],
       "statements": ["hashtextextended\\s*\\(\\s*'pull-request-link-read:'"],
-      "frames": ["delivery.WindowReconcile.parkLinkReads", "mergebotstore.Store.RetireStagingHalf", "cireconcile.Reconciler.writeUnderHeadLock", "delivery.dropSecondHeadRow"]
+      "frames": ["delivery.WindowReconcile.parkLinkReads", "mergebotstore.Store.RetireStagingHalf", "cireconcile.Reconciler.writeUnderHeadLock", "delivery.writeStoredSlice", "delivery.Attributor.storeCompletedPullRequestOnce", "delivery.upsertPullRequestHeadOnce"]
     },
     {
       "id": "post-budget-lock",
@@ -794,6 +794,15 @@
       "frames": ["api.writeIssue", "delivery.Attributor.tryOweWindowReads"]
     },
     {
+      "id": "delivery-row",
+      "role": "moved-wait",
+      "wait": "delivery-row",
+      "title": "a merged pull request's delivery row (delivery_pull_requests), which main's head write copies its issue to in the last statement of its transaction (followHeadIssue), waiting for a row the issue.deployed marker, the intake's upsert or the backfill's store holds: at the head that statement is a try (store.TryWrite, lock_timeout 1 ms) whose refusal rolls the head write back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+delivery_pull_requests\\s+pr\\s+set\\s+issue_key\\s*=\\s*\\$3::text\\s*,\\s*attribution_inputs_stale\\s*=\\s*true\\b"],
+      "frames": ["delivery.upsertPullRequestHeadOnce"]
+    },
+    {
       "id": "github-snippet-cache",
       "role": "moved-wait",
       "wait": "github-snippet-cache",
@@ -1045,7 +1054,6 @@
       "delivery.recordWindowObservation",
       "delivery.runWindowWrite",
       "delivery.writeWindowFacts",
-      "delivery.dropSecondHeadRow",
       "delivery.Intake.endGitHubAuthority",
       "docs.DecisionStep.beginRestore",
       "docs.Service.admitConditionalEdit",

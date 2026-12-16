@@ -74,7 +74,7 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 
 // headLinkReadsInKeyOrder is the distinct pull request numbers $2 of the repository $1 in the order
 // refs.PullRequestHeadsLock takes their head link read locks.
-const headLinkReadsInKeyOrder = `select number from (select distinct number from unnest($2::bigint[]) as pr(number)) n
+var headLinkReadsInKeyOrder = `select number from (select distinct number from unnest($2::bigint[]) as pr(number)) n
  order by ` + refs.PullRequestHeadLockKey
 
 // headRowWait waits for one member's head row, and headRowsTake takes every member's NOWAIT.

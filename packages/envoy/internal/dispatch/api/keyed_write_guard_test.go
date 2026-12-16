@@ -78,6 +78,16 @@ var keyedWriteGuardStops = map[string]string{
 	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the
 	// same rows; a failure is only logged, and the result is never undone for it.
 	"api.server.readThroughPullRequests": "stores what GitHub says about a commit's pull requests, after the result marked its key",
+	// The mark of the head rows of the pull requests an issue write's links added or removed, made
+	// after that write's transaction committed and marked the request's key (leaveRelinkedHeadsUnread),
+	// as a try of its own (store.Pool.TryExec). The mark leaves rows unread for the reconcile's next
+	// read, so a repeat after a takeover marks the same rows unread again; a failure is only logged.
+	"delivery.Attributor.LeaveLinkedHeadsUnread": "marks the changed links' head rows unread after the issue's write marked its key, which a repeat marks again",
+	// The wait of a write whose try was refused (store.TryWrite, WriteBatch.QueueTry), made once that
+	// write's transaction has rolled back: it sends the refused statement again in tries it always
+	// rolls back (probeHeldInsert), so it writes nothing that stays, and the write that follows runs in
+	// a transaction of the shared pool with ctx's commit step.
+	"store.Pool.WaitForRefusedTry": "probes a refused try's statement in transactions it always rolls back, which write nothing that stays",
 	// A document's newest version at a cut, read in one batch of one or two selects on the bare pool
 	// (versionAtTheCut), only where the context carries a cut: by the text read (documentText),
 	// which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2 uploads share through

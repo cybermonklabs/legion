@@ -13,7 +13,6 @@ go_test(
     srcs = ["fleetalert_test.go"],
     deadline = 900,  # keep
     embed = [":fleetalert"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/redact",

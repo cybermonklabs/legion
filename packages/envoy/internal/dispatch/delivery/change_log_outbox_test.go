@@ -264,7 +264,7 @@ func intakeWrites() []intakeWrite {
 				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 					Repo: "acme/widgets", Number: 9109, Title: deployedIssue + ": attributed under the lock",
 					URL: "https://github.com/acme/widgets/pull/9109", Author: "octocat", CreatedAt: &created, MergedAt: &merged,
-					Attribution: &AttributionInputs{TitleKeys: []string{deployedIssue}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}},
+					Attribution: ownHead("acme/widgets", AttributionInputs{TitleKeys: []string{deployedIssue}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}}),
 				}); err != nil {
 					t.Fatalf("seed the pull request: %v", err)
 				}
@@ -273,7 +273,7 @@ func intakeWrites() []intakeWrite {
 				}
 			},
 			write: func(ctx context.Context, pool *store.Pool) error {
-				changed, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch)
+				changed, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch)
 				if err == nil && changed == 0 {
 					err = fmt.Errorf("the attribution pass changed no row")
 				}
