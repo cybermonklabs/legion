@@ -16,7 +16,6 @@ _CI_IMAGES_REACH = [
     "dispatch-e2e-prepare.sh",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/daemon/internal/ompsessions:searchpath_test.go",
-    "//packages/daemon/internal/testnats:nats.go",
     "//packages/dispatch:e2e/visual-run.sh",
     "//packages/envoy:docker/Dockerfile",
     "//packages/envoy:docker/merge-window.Dockerfile",
