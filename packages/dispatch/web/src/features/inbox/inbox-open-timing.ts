@@ -27,7 +27,8 @@ import {
   type InboxPressRoute,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
-import type { InboxOpenBylines } from "../../lib/inbox-open-paint";
+import { inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { type InboxOpenBylines, useInboxOpenGeneration } from "../../lib/inbox-open-paint";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { startAgentStatesRead } from "../refs/agent-registry";
 import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
@@ -512,6 +513,7 @@ export function useInboxOpenResult(
 ): void {
   const hasResult = data !== undefined;
   const matchesResponse = hasResult && open?.result === data;
+  const generation = useInboxOpenGeneration();
   useLayoutEffect(() => {
     if (open === undefined || !hasResult) return;
     open.ready += 1;
@@ -526,7 +528,7 @@ export function useInboxOpenResult(
       inboxOpenResultSelector(threadId, target),
       open.isCurrent,
       matchesResponse,
-      threadId
+      inboxOpenPrefix(generation, threadId)
     );
-  }, [hasResult, matchesResponse, open, target, threadId]);
+  }, [generation, hasResult, matchesResponse, open, target, threadId]);
 }

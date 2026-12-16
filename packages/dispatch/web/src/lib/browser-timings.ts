@@ -34,7 +34,6 @@ import {
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
-  inboxOpenElementTiming,
   isSavedWriteId,
   type MeasuredRequest,
   type NamedPressName,
@@ -658,7 +657,7 @@ export function drawInboxOpenResult(
   selector: string,
   isCurrent: () => boolean,
   matchesResponse: boolean,
-  selectionId: string
+  identifierPrefix: string
 ): (() => void) | undefined {
   const root = document.getElementById("main-content");
   if (root === null || press.marked || !recent(press) || !isCurrent()) return;
@@ -700,7 +699,7 @@ export function drawInboxOpenResult(
     {
       inboxOpen: {
         candidates: INBOX_OPEN_CANDIDATES,
-        identifierPrefix: inboxOpenElementTiming(selectionId, ""),
+        identifierPrefix,
         held: inboxPaintHolds.get(press)?.held,
         recover: recoverInboxOpenBodies,
         renewals,

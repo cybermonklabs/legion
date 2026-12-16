@@ -50,6 +50,7 @@ import {
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
+import { InboxOpenGenerationContext } from "../../lib/inbox-open-paint";
 import {
   capSearchQuery,
   loadWholePage,
@@ -4093,14 +4094,16 @@ function InboxBody({
     const readingPane =
       subject === undefined ? null : (
         <HeadReviewsContext value={headReviews}>
-          <ReadingPane
-            onAnswered={recordAnswered}
-            openTiming={
-              openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
-            }
-            row={subject}
-            viewer={viewer}
-          />
+          <InboxOpenGenerationContext value={paneSelection.generation}>
+            <ReadingPane
+              onAnswered={recordAnswered}
+              openTiming={
+                openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+              }
+              row={subject}
+              viewer={viewer}
+            />
+          </InboxOpenGenerationContext>
         </HeadReviewsContext>
       );
     const content = (

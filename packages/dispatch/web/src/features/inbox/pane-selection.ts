@@ -168,6 +168,10 @@ export interface PaneSelection {
   /** The row the column or the reading view is showing, by its `rowId`, or undefined while it
    *  shows none. */
   id: string | undefined;
+  /** Minted anew at every change of `id`, pressed or not, so a result selected again (A, then B,
+   *  then A) has its text holders built again, tagged for this selection
+   *  (`InboxOpenGenerationContext`). */
+  generation: string;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
    *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
@@ -404,6 +408,8 @@ export function usePaneSelection({
    *  the selection. Below it, a row the column picked by itself is no row the reader opened:
    *  nothing is drawn for it, not even for the one commit before `settleReadingView` clears it. */
   const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
+  const [generation, setGeneration] = useState({ count: 0, id: openId });
+  if (generation.id !== openId) setGeneration({ count: generation.count + 1, id: openId });
   /** Whether the bar's hand-off acts on the row shown rather than on the row holding the focus:
    *  beside the column, and below it while a reading view is open. */
   const onShownRow = (): boolean => pane && (columns || openId !== undefined);
@@ -937,6 +943,7 @@ export function usePaneSelection({
   return {
     close: leaveView,
     dismissFromBar,
+    generation: String(generation.count),
     id: openId,
     neighbour,
     nextAfterSelected,
