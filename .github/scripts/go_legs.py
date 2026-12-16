@@ -531,17 +531,10 @@ def counted_names(path: Path) -> list:
 
 
 def counted_files(module: str) -> list:
-    """Each counted.bzl of a package of the module, as `go list ./...` finds packages: none under a
-    directory whose name starts with . or _ or is testdata, nor in a nested module."""
-    found = []
-    for path in sorted((ROOT / module).glob(f"**/{COUNTED_FILE}")):
-        parts = path.parent.relative_to(ROOT / module).parts
-        if any(part.startswith((".", "_")) or part == "testdata" for part in parts):
-            continue
-        if any((ROOT / module).joinpath(*parts[:depth], "go.mod").exists() for depth in range(1, len(parts) + 1)):
-            continue
-        found.append(path)
-    return found
+    """Each counted.bzl of a package `go list ./...` finds in the module (go_packages), so none in a
+    directory Go skips or that holds no package."""
+    return [path for package in sorted(go_packages(module))
+            if (path := ROOT / module / package / COUNTED_FILE).is_file()]
 
 
 def counted_of_job(module: str, job: str, entry: dict) -> list:

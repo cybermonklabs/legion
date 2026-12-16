@@ -66,11 +66,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "ci-targets"),
+                str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
 import go_legs  # noqa: E402
 from bazel_patterns import flag_value  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
+from targets import AUDIT_TAG, NATIVE_TAG, SHARED_IMAGE_TAG  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
 # ubuntu-24.04-arm compile linux/arm64).
@@ -240,12 +242,9 @@ class GoTest(NamedTuple):
     tags: frozenset
 
 
-# The tags of a target no route of CI selects (.github/scripts/ci-targets/targets.py: NATIVE_TAG, and
-# manual, which no wildcard pattern matches): a counted part with one runs nowhere.
-UNSELECTED_TAGS = frozenset({"native-envoy-go", "manual"})
-# A top-level test a _test.go file declares, for rule 5's check that no other package of the module
-# declares a counted test's name, which a native leg's job-wide skip would leave out there too.
-DECLARED_TEST = re.compile(r"^func ((?:Test|Fuzz|Example)\w*)\(", re.M)
+# The tags of a target that ci-targets/targets.py selects on no route: a counted part with one runs
+# nowhere.
+UNSELECTED_TAGS = frozenset({NATIVE_TAG, AUDIT_TAG, SHARED_IMAGE_TAG})
 
 
 def absolute(label: str, package: str) -> str:
@@ -521,7 +520,7 @@ def main():
     lists = {path.parent.as_posix(): path
              for path in sorted([*Path("packages").glob(COUNTED_FILES), *Path("tools").glob(COUNTED_FILES)])
              if "testdata" not in path.parts}
-    counted_in: dict = {}
+    owners: dict = {}
     for package, labels in sorted(parts.items()):
         path = lists.get(package)
         if path is None:
@@ -534,7 +533,8 @@ def main():
         except ValueError as refused:
             problems.append(str(refused))
             continue
-        counted_in.update(dict.fromkeys(listed, package))
+        for name in listed:
+            owners.setdefault((module_of(Path(package)), name), set()).add(package)
         for label, names in sorted(labels.items()):
             for name in sorted(names - listed):
                 problems.append(f"{label} runs {name} from a counted test binary, and {path}'s COUNTED does not name "
@@ -549,16 +549,24 @@ def main():
             problems.append(f"{path} lists counted tests, and no Go test target of //{package} holds a counted test "
                             "binary, so the native legs leave them out and no target runs them")
     # A native leg's skip is one pattern over every package of its job, so a counted name another
-    # package of the module also declares would be left out there too.
-    for module in sorted({module_of(Path(package)) for package in counted_in.values()}):
-        for source in sorted(module.glob("**/*_test.go")):
-            if any(part.startswith((".", "_")) or part == "testdata" for part in source.relative_to(module).parts):
-                continue
-            for name in DECLARED_TEST.findall(source.read_text(errors="replace")):
-                owner = counted_in.get(name)
-                if owner is not None and source.parent.as_posix() != owner and module_of(Path(owner)) == module:
-                    problems.append(f"{source} declares {name}, which //{owner}'s {go_legs.COUNTED_FILE} names, so a "
-                                    "native leg that runs both packages leaves this test out too: rename one")
+    # package of the module also declares would be left out there too. The candidates are the
+    # packages `go list ./...` finds whose test files name a counted test outside comments and
+    # strings; declared_by_package keeps only the files the build compiles.
+    for module in sorted({module for module, _ in owners}):
+        counted = {name for owner_module, name in owners if owner_module == module}
+        candidates = set()
+        for relative in go_legs.go_packages(module.as_posix()):
+            package = module.as_posix() if relative == "." else (module / relative).as_posix()
+            if any(counted & {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}
+                   for path in Path(package).glob("*_test.go")):
+                candidates.add(package)
+        for package, declared in sorted(declared_by_package(candidates).items()):
+            for name in sorted(declared & counted):
+                listing = owners[(module, name)]
+                if package not in listing:
+                    problems.append(f"//{package} declares {name}, which the {go_legs.COUNTED_FILE} of "
+                                    f"{', '.join(f'//{owner}' for owner in sorted(listing))} names, so a native leg "
+                                    "that runs both packages leaves this test out too: rename one")
 
 
 if __name__ == "__main__":

@@ -102,6 +102,7 @@ def ci_run_targets():
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
         data = [
+            "ci-targets/targets.py",
             "go_build_tags.py",
             "go_legs.py",
             "go_name_lists.py",

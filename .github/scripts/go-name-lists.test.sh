@@ -39,8 +39,9 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"
 dir=packages/daemon/internal/daemon
 pkg="//$dir"
-mkdir -p "$root/.github/scripts" "$root/bazel" "$root/$dir"
+mkdir -p "$root/.github/scripts/ci-targets" "$root/bazel" "$root/$dir"
 cp "$script_dir/go_name_lists.py" "$script_dir/go_build_tags.py" "$script_dir/go_legs.py" "$root/.github/scripts/"
+cp "$script_dir/ci-targets/targets.py" "$root/.github/scripts/ci-targets/"
 cp "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/"
 printf 'module example.com/daemon\n\ngo 1.21\n' > "$root/packages/daemon/go.mod"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n\nfunc TestB(t *testing.T) {}\n' \
@@ -342,13 +343,22 @@ check "names the part and its tag" \
 
 echo "case: rule 5 fails naming another package of the module that declares a counted name"
 defaults
-mkdir -p "$root/packages/daemon/internal/other"
-printf 'package other\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' > "$root/packages/daemon/internal/other/other_test.go"
+other="$root/packages/daemon/internal/other"
+mkdir -p "$other"
+printf 'package other\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' > "$other/other_test.go"
 run_check counted_shared
-rm -r "$root/packages/daemon/internal/other"
 check "exits 1" "$(is "$status" 1)"
-check "names the file, the name and the list's package" \
-  "$(contains "$out" "^packages/daemon/internal/other/other_test.go declares TestCountedA, which $pkg's counted.bzl names")"
+check "names the package, the name and the list's package" \
+  "$(contains "$out" "^//packages/daemon/internal/other declares TestCountedA, which the counted.bzl of $pkg names")"
+printf 'package other\n\nimport "testing"\n\n/*\nfunc TestCountedA(t *testing.T) {}\n*/\n\nfunc TestOther(t *testing.T) {}\n' \
+  > "$other/other_test.go"
+run_check counted_shared_comment
+check "a name in a comment: exits 0" "$(is "$status" 0)"
+printf '//go:build ignore\n\npackage other\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' > "$other/other_test.go"
+printf 'package other\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' > "$other/kept_test.go"
+run_check counted_shared_ignored
+check "a name in a file the build leaves out: exits 0" "$(is "$status" 0)"
+rm -r "$other"
 
 echo "case: rule 5 fails naming a package with a counted part and no counted.bzl"
 defaults

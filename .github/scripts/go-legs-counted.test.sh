@@ -6,11 +6,11 @@
 # Each case runs the leg as the workflow steps do: skip_counted from `go_legs.py --counted`, then
 # go_legs.py's packages through `go test -json -skip '^(${skip_counted})$'`, with GITHUB_ACTIONS
 # set as in a CI job. With counted.bzl naming both counted tests the leg passes and starts neither;
-# a counted.bzl where `go list ./...` finds no package (under _, . or testdata, or a nested module)
-# adds nothing to the skip; with TestCounted left out of the list, as a name a part kept and the
-# list lost, the leg fails and TestCounted fails by countedtest's refusal; the same leg outside a
-# CI job passes, so the refusal is the CI job's; and a counted.bzl whose COUNTED is not test names
-# fails `go_legs.py --counted`.
+# a counted.bzl where `go list ./...` finds no package (under _, ., testdata or vendor, in a nested
+# module, beside only build-excluded Go files, or with no Go file) adds nothing to the skip; with
+# TestCounted left out of the list, as a name a part kept and the list lost, the leg fails and
+# TestCounted fails by countedtest's refusal; the same leg outside a CI job passes, so the refusal
+# is the CI job's; and a counted.bzl whose COUNTED is not test names fails `go_legs.py --counted`.
 #
 # Run from anywhere: .github/scripts/go-legs-counted.test.sh
 set -euo pipefail
@@ -84,13 +84,16 @@ check "runs TestPlain" "$(is "$(ended TestPlain pass)" 1)"
 check "starts no counted test" "$(is "$(started TestCounted)$(started TestOtherCounted)" 00)"
 
 echo "case: a counted.bzl where go list ./... finds no package of the module adds nothing to the skip"
-for place in _scratch .hidden testdata nested; do
+for place in _scratch .hidden testdata nested vendor/example.com/x ignored nogo; do
   mkdir -p "$module/$place"
   printf 'COUNTED = ["TestPlain"]\n' > "$module/$place/counted.bzl"
+  [ "$place" = nogo ] || printf 'package x\n' > "$module/$place/x.go"
 done
 printf 'module example.com/nested\n\ngo 1.21\n' > "$module/nested/go.mod"
+printf '//go:build ignore\n\npackage x\n' > "$module/ignored/x.go"
 leg ignored '"TestCounted", "TestOtherCounted"' GITHUB_ACTIONS=true
-rm -r "$module/_scratch" "$module/.hidden" "$module/testdata" "$module/nested"
+rm -r "$module/_scratch" "$module/.hidden" "$module/testdata" "$module/nested" "$module/vendor" "$module/ignored" \
+  "$module/nogo"
 check "exits 0" "$(is "$status" 0)"
 check "skips only the package's two counted tests" "$(contains "$out" '^skip_counted=TestCounted|TestOtherCounted$')"
 check "runs TestPlain" "$(is "$(ended TestPlain pass)" 1)"
