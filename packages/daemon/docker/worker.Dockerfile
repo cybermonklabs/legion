@@ -781,14 +781,14 @@ COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 COPY tools/go.mod tools/go.sum tools/
-# go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
-# (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
-# command refuses a work file whose module it cannot read. tools stays in it, so the download
-# below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
-# build with the versions the four-module workspace resolves: the test job's
-# .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
-# so each go.mod holds that resolution.
-RUN go work edit -dropuse=./packages/envoy/infra
+# go.work also uses packages/envoy/infra and packages/github, which no stage of this image copies
+# or compiles: .dockerignore leaves infra out of the context, and no binary this image builds
+# imports a package of the github module. The stage drops both from its go.work, since a go command
+# refuses a work file whose module it cannot read. tools stays in it, so the download below fetches
+# the modules legion-carry links with the daemon's and Envoy's. The three still build with the
+# versions the five-module workspace resolves: the test job's .github/scripts/check-go-work-sum.sh
+# fails when go work sync would change any module's go.mod, so each go.mod holds that resolution.
+RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./packages/github
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
 # GOPROXY falls through to the next source on an error alone, so proxy.golang.org would never be

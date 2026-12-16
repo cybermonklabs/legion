@@ -119,6 +119,7 @@ bun run docs:dev
 | --- | --- |
 | `packages/daemon/` | The Legion daemon and the `legion` CLI, in Go, with the role prompts the binary embeds, and the worker image's Dockerfile. |
 | `packages/envoy/` | Go: the Envoy listener, Dispatch's server (`cmd/dispatch`), the Secrets Broker (`cmd/cipherd`) and its `agent-secrets` clients. |
+| `packages/github/` | Go: the GitHub facts services, the facts store with its change feed and the gateway, Legion's one exit to GitHub. |
 | `packages/dispatch/` | Dispatch's web app, in React, which Dispatch's server serves. |
 | `packages/proof-editor/` | Dispatch's document editor, copied from [proof-sdk](https://github.com/EveryInc/proof-sdk). |
 | `packages/contracts/` | The event contracts and the Dispatch specs the `dispatch` command is built from, which the packages share, and the Go code generated from them. |
@@ -142,11 +143,12 @@ bun run docs:dev
 You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
 Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
 The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
-`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
-so each resolves the same version of every module it shares with another. Its `replace` holds
-`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs. The
-TypeScript packages and the documentation site are Bun workspaces of the root `package.json`.
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the five Go modules, `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra`, `packages/github` and `tools/` (whose quality report
+publishes no release), so each resolves the same version of every module it shares with another.
+Its `replace` holds `github.com/gorilla/websocket` for all five at the version the pinned ygo fork
+needs. The TypeScript packages and the documentation site are Bun workspaces of the root
+`package.json`.
 
 For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
 the version CI uses: download the binary for your OS and architecture, make it executable on

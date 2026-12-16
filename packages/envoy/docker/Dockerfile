@@ -1,4 +1,4 @@
-# Build context is the repo root (bun workspace + Go module in packages/envoy).
+# Build context is the repo root (bun workspace + Go modules in packages/envoy and packages/github).
 
 # Dispatch SPA build + Go contract codegen. Both come from the bun workspace,
 # so they share one stage keyed off the root lockfile.
@@ -84,7 +84,7 @@ RUN bun run build:web
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
-WORKDIR /src
+WORKDIR /src/packages/envoy
 
 # A `|` between proxy entries makes a go command fall through to the next source after any error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -100,14 +100,23 @@ RUN apk add --no-cache git
 # rebuilds it.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 RUN go-third-party-notices.sh --install
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
-RUN go mod download
 
-# The whole module, so a binary that imports a new package of it builds here with no edit to this
-# file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. The root
-# .dockerignore leaves out what no image compiles: test files, internal/integration,
-# internal/smoke, deploy, infra (the envoy-infra module) and the changelog fragments.
-COPY packages/envoy ./
+# Each module builds in module mode, from its own go.mod and go.sum: the root go.work, which binds
+# them in CI, is outside this context, and `go work sync` keeps each module's go.mod at the versions
+# that workspace resolves. The github module sits beside the Envoy module, as in the repository, so
+# its go.mod's replace of the Envoy module by ../envoy resolves here. Both modules' files are copied
+# and downloaded before their sources, so a source change reuses the download.
+COPY packages/envoy/go.mod packages/envoy/go.sum /src/packages/envoy/
+COPY packages/github/go.mod packages/github/go.sum /src/packages/github/
+RUN go mod download && go -C /src/packages/github mod download
+
+# Both modules whole, so a binary that imports a new package of either builds here with no edit to
+# this file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. The
+# root .dockerignore leaves out what no image compiles: their test files, Envoy's
+# internal/integration, internal/smoke, deploy and infra (the envoy-infra module), and the
+# changelog fragments.
+COPY packages/envoy /src/packages/envoy
+COPY packages/github /src/packages/github
 # The Go contracts files are generated from packages/contracts/schemas; never
 # trust the copy checked into the tree over a fresh regeneration.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go

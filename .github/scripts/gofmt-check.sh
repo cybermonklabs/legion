@@ -5,8 +5,9 @@
 #
 # One target a Go module or a group of standalone Go files the step formats, each in the sandbox
 # over its own files, from its runfiles: //packages/daemon:gofmt (packages/daemon), //tools:gofmt
-# (tools), //packages/pi-legion:gofmt_skill_scenarios (the skill-scenario rig's standalone Go
-# files), //scripts/e2e/lib:gofmt (the e2e libraries' standalone Go file), //scripts:gofmt
+# (tools), //packages/github:gofmt (packages/github), //packages/pi-legion:gofmt_skill_scenarios
+# (the skill-scenario rig's standalone Go files), //scripts/e2e/lib:gofmt (the e2e libraries'
+# standalone Go file), //scripts:gofmt
 # (scripts/check-comment-citations.go, the comment citation check's helper) and
 # //.github/actions/setup-bazel:gofmt (the action's Go test files, which their scripts run outside
 # every module). The

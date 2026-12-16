@@ -54,6 +54,10 @@ packages/envoy/deploy/
 # builds the worker image.
 packages/envoy/infra/
 
+# The github module's test files, which the listener image's build would copy with the module and
+# no image compiles.
+packages/github/**/*_test.go
+
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
 # entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release
 # that first ships it renders it into its GitHub release notes. Each published plugin ships only

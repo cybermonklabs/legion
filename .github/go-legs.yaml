@@ -341,6 +341,10 @@ packages/envoy:
       - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
+      - githubwire/subjects
+      - githubwire/deliverywire
+      - githubwire/gatewaywire
+      - githubwire/callerid
       - testnatsimages
       - testnatsinprocess
       - testnatsstream

@@ -296,6 +296,7 @@ def images_targets():
             "//:go_work",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
+            "//packages/github:tree",
             "//tools:tree",
         ],
         tags = [

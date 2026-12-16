@@ -40,7 +40,7 @@ The image target `//packages/daemon:worker_image` holds packages/daemon, package
 A package's `context_files` is every file of it but its Go test files and its testdata (`CONTEXT_EXCLUDED`: `**/*_test.go`, `**/testdata/**`).
 So a change to only daemon or tools Go test files, or only files under a directory named `testdata`, reaches no data of the image target, and no leg builds the image for it.
 The root `.dockerignore` drops the same kinds of file from the build's context.
-Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
+Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside Envoy's `packages/envoy/**/*_test.go` and the github module's `packages/github/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
 The image target's data then leave out what the context lacks of those two kinds.
 The contracts context also excludes the two generated OpenAPI documents and two generated TypeScript modules.
 The worker image generates them from the committed schema entries in its plugin stage before packing.
@@ -63,7 +63,8 @@ It refuses too data that hold a file no build reads, outside a directory a COPY 
 
 `legion-carry` is a separate executable of the tools module, not a package the daemon links.
 The root `go.work` uses `./tools` beside the daemon and Envoy modules, so the image builds it in the same workspace as `legion` and `agent-secrets`.
-The go-modules stage copies `tools/go.mod` and `tools/go.sum` and drops only `./packages/envoy/infra` from its copy of `go.work`.
+The go-modules stage copies `tools/go.mod` and `tools/go.sum` and drops `./packages/envoy/infra` and `./packages/github` from its copy of `go.work`.
+No binary of this image imports a package of either, and the context leaves out the infra module, so the stage copies neither module's files.
 Its one `go mod download` then serves `legion-carry` too, before the stage removes the version lists and the checksum database cache.
 On 2026-12-09 every requirement of `tools/go.mod` was also a requirement of `packages/daemon/go.mod` or `packages/envoy/go.mod` at the same version, so the tools module added no module to that download.
 `.github/scripts/check-go-work-sum.sh` holds the root `go.work.sum` and each used module's `go.sum` to what a download in the root workspace needs, and each module's `go.mod` to the workspace's resolution.

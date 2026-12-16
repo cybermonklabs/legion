@@ -25,6 +25,8 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
   `cmd/dispatch/` has a guide, and so does `infra/`, the Pulumi components.
 
+- `packages/github/`: the GitHub facts services, in Go, a module that may import the Envoy module and that the Envoy module never imports.
+
 - `packages/dispatch/` (guide): Dispatch's web app.
 
 - `packages/proof-editor/` (guide): Dispatch's document editor.

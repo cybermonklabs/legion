@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "deliverywire",
+    srcs = ["deliverywire.go"],
+    importpath = "github.com/sjawhar/envoy/githubwire/deliverywire",
+    visibility = ["//visibility:public"],
+)

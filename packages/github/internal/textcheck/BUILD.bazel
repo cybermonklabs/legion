@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "textcheck",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/legion/github/internal/textcheck",
+    visibility = ["//packages/github:__subpackages__"],
+)
+
+go_test(
+    name = "textcheck_test",
+    srcs = [
+        "creations_test.go",
+        "without_jit_test.go",
+    ],
+    # TestEveryCreatedDatabaseRunsWithoutJIT walks the whole module from its runfiles.
+    data = ["//packages/github:tree"],  # keep
+    embed = [":textcheck"],
+)

@@ -26,6 +26,8 @@ on:
       - "go.work.sum"
       - "packages/daemon/go.mod"
       - "packages/daemon/go.sum"
+      - "packages/github/go.mod"
+      - "packages/github/go.sum"
       - "tools/go.mod"
       - "tools/go.sum"
       - "scripts/go-third-party-notices.sh"
@@ -115,7 +117,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
+          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/github/go.mod', 'packages/github/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       - name: Determine next version
         id: version
@@ -139,6 +141,7 @@ jobs:
             case $1 in
               "$PWD"/packages/envoy/* | "$PWD"/go.work | "$PWD"/go.work.sum | \
                 "$PWD"/packages/daemon/go.mod | "$PWD"/packages/daemon/go.sum | \
+                "$PWD"/packages/github/go.mod | "$PWD"/packages/github/go.sum | \
                 "$PWD"/tools/go.mod | "$PWD"/tools/go.sum)
                 paths+=("${1#"$PWD"/}") ;;
               *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover"; exit 1 ;;

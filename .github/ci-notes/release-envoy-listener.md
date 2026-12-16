@@ -10,8 +10,9 @@ In the text moved here, "this workflow" and "this file" refer to
 
 ## What the push paths list, and why
 
-Every file packages/envoy/docker/Dockerfile builds from: the Go module and the Dockerfile
-(packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
+Every file packages/envoy/docker/Dockerfile builds from: the Envoy module and the Dockerfile
+(packages/envoy/**), the github module, which the build stage copies whole beside it
+(packages/github/**), the web stage's frozen install (the root manifest, lockfile, patches and every
 root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
 the SPA and the Go contracts from, the context's .dockerignore, and this workflow. A commit touching
 only one of them would otherwise publish no image, so no pin could name it.
@@ -73,8 +74,10 @@ release_publish releases only when it succeeded.
 The arguments of the one version computation, shared by release_build (which decides the version)
 and release_publish (which confirms it, --expect, inside the concurrency group): every notices
 script changes an artifact this release publishes, and the target lists decide the archives, so they
-take a patch release; packages/envoy/infra is excluded, since release-envoy-infra.yaml releases it
-and nothing this workflow publishes compiles it in.
+take a patch release; packages/github is listed beside packages/envoy, since the image's build stage
+copies that module whole, so a commit to it alone changes what the image is built from;
+packages/envoy/infra is excluded, since release-envoy-infra.yaml releases it and nothing this
+workflow publishes compiles it in.
 
 ## What the targets job reads and derives, and why it is a build job
 

@@ -8,8 +8,8 @@ every package under it.
 
 Each also declares its package's `context_files`, once: every file of the package but its Go test
 files and its testdata (CONTEXT_EXCLUDED), which the root .dockerignore drops from the context of
-an image build that copies packages/daemon or packages/envoy. An image target holds the
-`context_tree` of such a directory (written by bazel/tree-aggregates.sh), which lists the
+an image build that copies packages/daemon, packages/envoy or packages/github. An image target
+holds the `context_tree` of such a directory (written by bazel/tree-aggregates.sh), which lists the
 `context_files` of every package under it, so a change to a test file or to testdata alone reaches
 no image target.
 
@@ -198,11 +198,12 @@ def _services_of(test):
     return services
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
-# (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
-# (`packages/daemon/**/*_test.go`, `packages/envoy/**/*_test.go`). An image target takes a
-# package's context_files only where its context drops every file CONTEXT_EXCLUDED matches in that
-# package, and .github/scripts/check-image-trigger-paths.sh holds the target's data to every file
-# the context keeps, so a package whose kept file this leaves out fails that check.
+# (`**/testdata/**`), and the Go test files of packages/daemon, packages/envoy and packages/github
+# (`packages/daemon/**/*_test.go`, `packages/envoy/**/*_test.go`, `packages/github/**/*_test.go`).
+# An image target takes a package's context_files only where its context drops every file
+# CONTEXT_EXCLUDED matches in that package, and .github/scripts/check-image-trigger-paths.sh holds
+# the target's data to every file the context keeps, so a package whose kept file this leaves out
+# fails that check.
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
 def all_files():

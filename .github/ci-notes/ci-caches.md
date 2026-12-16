@@ -722,11 +722,12 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 ## The go-envoy-infra fill, and the hash in its key
 
-The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy` and
-`tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
-own. Unlike the other families, its key also carries the hash of the workspace and module files
-that choose the module versions it builds (`go.work` and `go.work.sum`, and the `go.mod` and `go.sum`
-of all four modules). A key naming only the Go version would be refreshed only by a Go bump.
+The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy`,
+`packages/github` and `tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and
+builds in a job of its own. Unlike the other families, its key also carries the hash of the
+workspace and module files that choose the module versions it builds (`go.work` and `go.work.sum`,
+and the `go.mod` and `go.sum` of all five modules). A key naming only the Go version would be
+refreshed only by a Go bump.
 A push to main that changes the module files instead misses the lookup and fills a fresh entry.
 A reader restoring an older entry by prefix builds whatever changed: Go checks each object's
 inputs. The fill retains both runner architectures; release-envoy-infra.yaml's build restores

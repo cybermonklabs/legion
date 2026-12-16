@@ -351,8 +351,8 @@ npm_pinned_tarball(
     version = "{version}-linux-arm64",
 )
 
-# Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
-# root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
+# Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
+# root workspace (packages/daemon, packages/envoy, packages/envoy/infra, packages/github and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 

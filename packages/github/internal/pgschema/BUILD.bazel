@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pgschema",
+    srcs = ["pgschema.go"],
+    importpath = "github.com/sjawhar/legion/github/internal/pgschema",
+    visibility = ["//packages/github:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "pgschema_test",
+    srcs = ["pgschema_test.go"],
+    embed = [":pgschema"],
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/github/internal/pgtest",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

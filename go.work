@@ -4,6 +4,7 @@ use (
 	./packages/daemon
 	./packages/envoy
 	./packages/envoy/infra
+	./packages/github
 	./tools
 )
 

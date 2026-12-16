@@ -107,6 +107,10 @@ filegroup(
         "//packages/envoy/envoybus:all_files",
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
+        "//packages/envoy/githubwire/callerid:all_files",
+        "//packages/envoy/githubwire/deliverywire:all_files",
+        "//packages/envoy/githubwire/gatewaywire:all_files",
+        "//packages/envoy/githubwire/subjects:all_files",
         "//packages/envoy/going:all_files",
         "//packages/envoy/going/goingtest:all_files",
         "//packages/envoy/httpoutage:all_files",
@@ -530,6 +534,10 @@ filegroup(
         "//packages/envoy/envoybus:context_files",
         "//packages/envoy/fileerr:context_files",
         "//packages/envoy/githubrate:context_files",
+        "//packages/envoy/githubwire/callerid:context_files",
+        "//packages/envoy/githubwire/deliverywire:context_files",
+        "//packages/envoy/githubwire/gatewaywire:context_files",
+        "//packages/envoy/githubwire/subjects:context_files",
         "//packages/envoy/going:context_files",
         "//packages/envoy/going/goingtest:context_files",
         "//packages/envoy/httpoutage:context_files",
@@ -1015,8 +1023,8 @@ step_test(
     ],
     data = [
         "docker/Dockerfile",
-        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
-        # internal/dispatch/pmdoc/schema/blocks.json among it.
+        # packages/envoy whole (COPY packages/envoy /src/packages/envoy), with
+        # docker/rds-global-bundle.pem and internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
         "//:.dockerignore",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
@@ -1024,6 +1032,9 @@ step_test(
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
         "//packages/dispatch:all_files",
+        # packages/github whole (COPY packages/github /src/packages/github), but the Go test files
+        # and testdata the .dockerignore drops.
+        "//packages/github:context_tree",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
@@ -1619,6 +1630,10 @@ go_srcs(
         "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubwire/callerid",
+        "//packages/envoy/githubwire/deliverywire",
+        "//packages/envoy/githubwire/gatewaywire",
+        "//packages/envoy/githubwire/subjects",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/httpoutage",
@@ -2012,6 +2027,10 @@ filegroup(
         "//packages/envoy/envoybus:go_files",
         "//packages/envoy/fileerr:go_files",
         "//packages/envoy/githubrate:go_files",
+        "//packages/envoy/githubwire/callerid:go_files",
+        "//packages/envoy/githubwire/deliverywire:go_files",
+        "//packages/envoy/githubwire/gatewaywire:go_files",
+        "//packages/envoy/githubwire/subjects:go_files",
         "//packages/envoy/going:go_files",
         "//packages/envoy/going/goingtest:go_files",
         "//packages/envoy/httpoutage:go_files",

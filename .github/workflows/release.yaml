@@ -24,10 +24,13 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
-      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
-      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      # tools and github, the modules go.work uses outside the other paths here (packages/envoy/**
+      # holds packages/envoy/infra): their go.mod and go.sum take part in the versions legion builds
+      # with.
       - "tools/go.mod"
       - "tools/go.sum"
+      - "packages/github/go.mod"
+      - "packages/github/go.sum"
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
       - "tools/moves/cmd/**"
       - "tools/moves/internal/**"
@@ -143,7 +146,7 @@ env:
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlsalert/ packages/envoy/tlstimeout/
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
-    tools/go.mod tools/go.sum go.work go.work.sum
+    packages/github/go.mod packages/github/go.sum tools/go.mod tools/go.sum go.work go.work.sum
     tools/moves/cmd/ tools/moves/internal/
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest

@@ -64,6 +64,7 @@ TREES=(
   packages/envoy/internal/dispatch/store/storetest
   packages/envoy/internal/fold
   packages/envoy/modelreplay/fixturelock
+  packages/github
   packages/pi-envoy
   packages/pi-legion
   packages/pi-shared
@@ -84,10 +85,12 @@ GO_TREES=(
 
 # The directories an image build copies whole whose packages hold files the root .dockerignore
 # drops from its context (Go test files, testdata), each a Bazel package: the worker image's target
-# (//packages/daemon:worker_image) holds each one's context_tree.
+# (//packages/daemon:worker_image) holds each one's context_tree but packages/github's, which the
+# listener image's target (//packages/envoy:smoke_image) holds.
 CONTEXT_TREES=(
   packages/daemon
   packages/envoy
+  packages/github
   packages/pi-legion
 )
 
