@@ -27,9 +27,10 @@ import (
 )
 
 // stepPassedAt is task id of the plan of taskBranchIssue standing in state at its one step, whose
-// step passed at head: recordtest.PutTasks moves it there and writes that pass through the
+// step passed at head: recordtest.PutTasks moves it there, ending first a join its step still waits
+// for, which reads its needs' passed heads (record.Store.EndJoin), and writes that pass through the
 // daemon's one write of a pass (record.Store.PassStep), its passed head and its joined head with
-// the inputs its join read.
+// the inputs its join read, none for a task that joined no need.
 func stepPassedAt(id string, state record.TaskState, head string) record.PlanTask {
 	return record.PlanTask{Issue: taskBranchIssue.Key, Generation: taskBranchIssue.Generation, Task: id, State: state,
 		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, PassedHead: head}
@@ -37,13 +38,10 @@ func stepPassedAt(id string, state record.TaskState, head string) record.PlanTas
 
 func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 	t.Parallel()
-	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview})
+	r := newAttestingTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview})
 	old := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "passed\n"}, "A's passed implementation")
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
-			return err
-		}
 		return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskPassed, old)})
 	}); err != nil {
 		t.Fatal(err)
@@ -65,31 +63,31 @@ func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 // A join whose resulting head lacks an input fails naming that input and the head it was joined
 // from. C needs B, a review of A, so C's inputs are B and A at their passed heads; the join merges
 // B alone, whose branch holds A's first pass and not its second. Each task starts once its need
-// passed under task attestations: B once A passed at its second pass, and C once B passed.
+// passed under task attestations: B once A passed at its second pass, and C once B passed, B's
+// join having read A's passed head.
 func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 	t.Parallel()
-	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a"}, stepType: stepplan.TypeReview},
+	r := newAttestingTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a"}, stepType: stepplan.TypeReview},
 		plannedTask{id: "c", needs: []string{"b"}})
 	first := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "first pass\n"}, "A's first pass")
 	second := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "second pass\n"}, "A's second pass")
 	ctx := context.Background()
-	pass := func(id, head string) {
+	pass := func(id, head string, joined map[string]string) {
 		t.Helper()
+		task := stepPassedAt(id, record.TaskPassed, head)
+		task.JoinedInputs = joined
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
-				return err
-			}
-			return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt(id, record.TaskPassed, head)})
+			return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{task})
 		}); err != nil {
 			t.Fatalf("record the pass of %s at %s: %v", id, head, err)
 		}
 	}
-	pass("a", second)
+	pass("a", second, nil)
 	r.start(t, "b")
 	git := fixturegit.Isolated(t, t.TempDir())
 	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "b"), first)
 	reviewed := r.github.Commit(t, r.branch(t, "b"), map[string]string{"review.txt": "B's read of A's first pass\n"}, "B")
-	pass("b", reviewed)
+	pass("b", reviewed, map[string]string{"a": second})
 	r.start(t, "c")
 	err := r.attempt("c")
 	if want := "its resulting head does not contain every input: inputs not contained: a=" + second; err == nil || !strings.HasSuffix(err.Error(), want) {
@@ -99,24 +97,26 @@ func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 
 func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t *testing.T) {
 	t.Parallel()
-	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview},
+	r := newAttestingTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview},
 		plannedTask{id: "d", needs: []string{"a"}}, plannedTask{id: "e", needs: []string{"c", "d"}, stepType: stepplan.TypeReview})
 	git := fixturegit.Isolated(t, t.TempDir())
 	a := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "implementation\n"}, "A")
-	// C and D start once A finished; E starts once C finished and D passed, and is held.
-	r.begin(t, "c")
-	r.begin(t, "d")
+	ctx := context.Background()
+	// C and D start once A passed; E starts once C finished and D passed, and is held.
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskPassed, a)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.start(t, "c")
+	r.start(t, "d")
 	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "c"), a)
 	attested := r.github.Commit(t, r.branch(t, "c"), map[string]string{"review.txt": "the attester's commit\n"}, "A attested with C's work")
 	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "d"), a)
 	d := r.github.Commit(t, r.branch(t, "d"), map[string]string{"d.txt": "the dependent's own work\n"}, "D started early")
 	// D's join starts its real implementation run, whose nonzero entry fences the ancestry read.
 	r.run(t, "d")
-	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
-			return err
-		}
 		if err := recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskDone, a),
 			stepPassedAt("c", record.TaskDone, attested), stepPassedAt("d", record.TaskPassed, d)}); err != nil {
 			return err
@@ -205,17 +205,13 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// E keeps the issue in the workflow while C's ancestry read settles.
-			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}},
+			r := newAttestingTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}},
 				plannedTask{id: "e", needs: []string{"c"}})
 			aBranch := r.branch(t, "a")
 			a := r.github.Commit(t, aBranch, map[string]string{"a.txt": "input\n"}, "A's passed work")
 			ctx := t.Context()
-			// A's pass is recorded before C starts and joins, so the join reads A's passed head as
-			// it does in a run with task attestations.
+			// A's pass is recorded before C starts and joins, so the join reads A's passed head.
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
-					return err
-				}
 				return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskDone, a)})
 			}); err != nil {
 				t.Fatal(err)
@@ -241,10 +237,12 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 					return err
 				}
 				if tc.lacksInput {
-					// The daemon's pass carries the inputs C's join read to the head it passed, and
-					// that claim of A covers a head reset off the join. Here C's pass keeps none of
-					// the join's coverage, which no write of the daemon leaves, so only the read's
-					// compare can say whether its head contains A.
+					// The daemon's pass carries the inputs C's join read to the head it passed
+					// (record.Store.PassStep), and the engine keeps that claim of A beside what a
+					// read of that head finds, so it would finish C on a head reset off the join.
+					// Until a read's answer alone stands for its head, C's pass here keeps none of
+					// the join's coverage, a write the daemon does not make, so that only the read's
+					// compare says whether the head contains A.
 					if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, nil); err != nil {
 						return err
 					}
@@ -347,14 +345,11 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 			// B keeps the issue in the workflow while A waits for its ancestry read. B starts first
 			// and takes the issue's own branch, so A works on a branch of its own and waits for its
 			// join, whose end starts A's implementation run.
-			r := newTaskBranchRig(t, plannedTask{id: "b"}, plannedTask{id: "a"})
+			r := newAttestingTaskBranchRig(t, plannedTask{id: "b"}, plannedTask{id: "a"})
 			r.run(t, "a")
 			head := r.github.Head(t, r.branch(t, "a"))
 			ctx := t.Context()
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
-					return err
-				}
 				return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskPassed, head)})
 			}); err != nil {
 				t.Fatal(err)
