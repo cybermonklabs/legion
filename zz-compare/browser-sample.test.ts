@@ -58,3 +58,19 @@ test("sampling keeps each read-back reason apart", () => {
     held(5, "moved-item-not-preserved"),
   ])).toEqual([1, 2, 3, 5]);
 });
+
+test("sampling skips each case whose seed the server refuses and names the buckets only they fill", () => {
+  const definition = "outside Proof schema: unsupported markdown block LinkReferenceDefinition";
+  const html = "outside Proof schema: block HTML is not accepted by Proof";
+  const sampler = newSampler();
+  sampler.add(row(1, "bullet/a/x"), definition);
+  sampler.add(row(2, "bullet/a/x", { key: "Enter" }), definition);
+  sampler.add(row(3, "bullet/a/y"));
+  sampler.add(row(4, "task/b/x", { class: "box-only", classes: ["box-only"], strata: ["box-only"], seed: "- [ ] Qqq" }), html);
+  expect(sampler.chosen().map((each) => each.id)).toEqual([3]);
+  expect(sampler.skipped()).toEqual([
+    { textId: "bullet/a/x", seed: "- Alpha\n- Bravo", refusal: definition, cases: 2 },
+    { textId: "task/b/x", seed: "- [ ] Qqq", refusal: html, cases: 1 },
+  ]);
+  expect(sampler.uncovered()).toEqual(["class:box-only", "class:box-only:Tab/caret", "class:same:Enter/caret", "family:task/b"]);
+});

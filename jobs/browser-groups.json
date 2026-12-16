@@ -1,7 +1,7 @@
 [
   {
     "label": "r16-ta-1",
-    "entry": "e2e/textarea-list-tab.e2e.ts::(?:comment:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|comment:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|comment:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown)$",
+    "entry": "e2e/textarea-list-tab.e2e.ts::(?:comment:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|comment:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|comment:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reply:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|ask\\ answer:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|decline\\ note:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reason:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown)$",
     "titles": [
       "comment: bullet list keys, native undo, exit and sent Markdown",
       "comment: numbered list keys, native undo, exit and sent Markdown",
@@ -14,14 +14,14 @@
       "ask answer: task list keys, native undo, exit and sent Markdown",
       "decline note: bullet list keys, native undo, exit and sent Markdown",
       "decline note: numbered list keys, native undo, exit and sent Markdown",
-      "decline note: task list keys, native undo, exit and sent Markdown"
+      "decline note: task list keys, native undo, exit and sent Markdown",
+      "reason: bullet list keys, native undo, exit and sent Markdown"
     ]
   },
   {
     "label": "r16-ta-2",
-    "entry": "e2e/textarea-list-tab.e2e.ts::(?:reason:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reason:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reason:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown)$",
+    "entry": "e2e/textarea-list-tab.e2e.ts::(?:reason:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|reason:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|broadcast:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|message:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ bullet\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ numbered\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|agent\\ live\\ composer:\\ task\\ list\\ keys,\\ native\\ undo,\\ exit\\ and\\ sent\\ Markdown|Tab\\ and\\ Shift\\+Tab\\ move\\ a\\ bare\\ marker\\ and\\ keep\\ the\\ focus|decline\\ note:\\ Tab\\ from\\ plain\\ text\\ reaches\\ Cancel)$",
     "titles": [
-      "reason: bullet list keys, native undo, exit and sent Markdown",
       "reason: numbered list keys, native undo, exit and sent Markdown",
       "reason: task list keys, native undo, exit and sent Markdown",
       "broadcast: bullet list keys, native undo, exit and sent Markdown",
@@ -32,32 +32,58 @@
       "message: task list keys, native undo, exit and sent Markdown",
       "agent live composer: bullet list keys, native undo, exit and sent Markdown",
       "agent live composer: numbered list keys, native undo, exit and sent Markdown",
-      "agent live composer: task list keys, native undo, exit and sent Markdown"
+      "agent live composer: task list keys, native undo, exit and sent Markdown",
+      "Tab and Shift+Tab move a bare marker and keep the focus",
+      "decline note: Tab from plain text reaches Cancel"
     ]
   },
   {
     "label": "r16-ta-3",
-    "entry": "e2e/textarea-list-tab.e2e.ts::(?:Tab\\ and\\ Shift\\+Tab\\ move\\ a\\ bare\\ marker\\ and\\ keep\\ the\\ focus|comment:\\ Tab\\ and\\ Shift\\+Tab\\ keep\\ a\\ caret\\ inside\\ the\\ words\\ and\\ move\\ one\\ before\\ them\\ to\\ their\\ start,\\ and\\ the\\ newline\\ key\\ puts\\ it\\ where\\ the\\ editor's\\ stands|comment:\\ Tab\\ and\\ Shift\\+Tab\\ move\\ every\\ list\\ item\\ a\\ selection\\ touches|comment:\\ Tab\\ on\\ a\\ selection\\ that\\ starts\\ on\\ a\\ list's\\ first\\ item\\ moves\\ the\\ items\\ after\\ it|comment:\\ Tab\\ and\\ Shift\\+Tab\\ on\\ a\\ selection\\ over\\ items\\ at\\ different\\ depths\\ move\\ what\\ the\\ editor\\ moves|comment:\\ Tab\\ after\\ Shift\\+ArrowDown\\ from\\ an\\ item's\\ first\\ word\\ moves\\ what\\ the\\ editor\\ moves|comment:\\ Shift\\+Tab\\ after\\ Shift\\+ArrowDown\\ from\\ an\\ item's\\ first\\ word\\ moves\\ what\\ the\\ editor\\ moves|comment:\\ Tab\\ on\\ a\\ selection\\ of\\ only\\ Two's\\ marker\\ moves\\ what\\ the\\ editor\\ moves|comment:\\ Shift\\+Tab\\ on\\ a\\ selection\\ of\\ only\\ Two's\\ marker\\ moves\\ what\\ the\\ editor\\ moves|comment:\\ Tab\\ on\\ a\\ selection\\ from\\ One's\\ words\\ into\\ Two's\\ marker\\ moves\\ One\\ alone,\\ as\\ the\\ editor\\ does|comment:\\ Shift\\+Tab\\ adopts\\ an\\ empty\\ bullet\\ item\\ as\\ the\\ document\\ editor\\ does|comment:\\ Shift\\+Tab\\ adopts\\ an\\ empty\\ numbered\\ item\\ as\\ the\\ document\\ editor\\ does)$",
+    "entry": "e2e/textarea-list-tab.e2e.ts::(?:S1:\\ Answer\\ stores\\ an\\ answer\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written|S2:\\ Send\\ stores\\ a\\ new\\ thread's\\ message\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written|S3:\\ Send\\ stores\\ a\\ reply\\ in\\ an\\ issue\\ thread\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written|S4:\\ Enter\\ in\\ the\\ agent\\ live\\ view\\ stores\\ a\\ message\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written|S5:\\ Save\\ stores\\ a\\ comment's\\ edit\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written|S6:\\ Ask\\ stores\\ a\\ question\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written|S7:\\ Ask\\ stores\\ an\\ option's\\ description\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written|S8:\\ Reply\\ stores\\ a\\ reply\\ in\\ an\\ ask's\\ thread\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written,\\ and\\ empties\\ its\\ box|S9:\\ Ask\\ back\\ stores\\ a\\ question\\ back\\ that\\ opens\\ with\\ indented\\ code\\ as\\ written|S10:\\ Create\\ stores\\ a\\ new\\ issue's\\ spec\\ that\\ opens\\ with\\ indented\\ code\\ as\\ code|S11:\\ Answer\\ stores\\ an\\ answer\\ that\\ is\\ an\\ indented\\ list\\ as\\ written,\\ its\\ items\\ side\\ by\\ side|S12:\\ Save\\ stores\\ indented\\ code\\ and\\ a\\ new\\ paragraph\\ put\\ before\\ a\\ comment's\\ changed\\ words\\ as\\ written,\\ and\\ the\\ words\\ keep\\ their\\ block\\ id|C1:\\ a\\ thread\\ message\\ that\\ opens\\ with\\ a\\ space\\ and\\ /btw\\ goes\\ as\\ a\\ BTW)$",
     "titles": [
-      "Tab and Shift+Tab move a bare marker and keep the focus",
-      "comment: Tab and Shift+Tab keep a caret inside the words and move one before them to their start, and the newline key puts it where the editor's stands",
-      "comment: Tab and Shift+Tab move every list item a selection touches",
-      "comment: Tab on a selection that starts on a list's first item moves the items after it",
-      "comment: Tab and Shift+Tab on a selection over items at different depths move what the editor moves",
-      "comment: Tab after Shift+ArrowDown from an item's first word moves what the editor moves",
-      "comment: Shift+Tab after Shift+ArrowDown from an item's first word moves what the editor moves",
-      "comment: Tab on a selection of only Two's marker moves what the editor moves",
-      "comment: Shift+Tab on a selection of only Two's marker moves what the editor moves",
-      "comment: Tab on a selection from One's words into Two's marker moves One alone, as the editor does",
-      "comment: Shift+Tab adopts an empty bullet item as the document editor does",
-      "comment: Shift+Tab adopts an empty numbered item as the document editor does"
+      "S1: Answer stores an answer that opens with indented code as written",
+      "S2: Send stores a new thread's message that opens with indented code as written",
+      "S3: Send stores a reply in an issue thread that opens with indented code as written",
+      "S4: Enter in the agent live view stores a message that opens with indented code as written",
+      "S5: Save stores a comment's edit that opens with indented code as written",
+      "S6: Ask stores a question that opens with indented code as written",
+      "S7: Ask stores an option's description that opens with indented code as written",
+      "S8: Reply stores a reply in an ask's thread that opens with indented code as written, and empties its box",
+      "S9: Ask back stores a question back that opens with indented code as written",
+      "S10: Create stores a new issue's spec that opens with indented code as code",
+      "S11: Answer stores an answer that is an indented list as written, its items side by side",
+      "S12: Save stores indented code and a new paragraph put before a comment's changed words as written, and the words keep their block id",
+      "C1: a thread message that opens with a space and /btw goes as a BTW"
     ]
   },
   {
     "label": "r16-ta-4",
-    "entry": "e2e/textarea-list-tab.e2e.ts::(?:decline\\ note:\\ Tab\\ from\\ plain\\ text\\ reaches\\ Cancel)$",
+    "entry": "e2e/textarea-list-tab.e2e.ts::(?:C2:\\ the\\ agent\\ live\\ view\\ sends\\ /compact\\ after\\ a\\ leading\\ space\\ as\\ the\\ command|C3:\\ the\\ agent\\ live\\ view\\ sends\\ !ls\\ after\\ a\\ leading\\ space\\ as\\ the\\ command|K1:\\ an\\ edit\\ kept\\ with\\ leading\\ spaces\\ over\\ a\\ comment\\ saved\\ since\\ is\\ offered,\\ and\\ Use\\ my\\ edit\\ saves\\ it\\ as\\ written|W1:\\ an\\ answer\\ with\\ an\\ option\\ picked\\ carries\\ no\\ text\\ for\\ whitespace\\ alone,\\ and\\ carries\\ a\\ word\\ as\\ written|W2:\\ a\\ new\\ thread's\\ Message\\ box\\ sends\\ nothing\\ for\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written|W3:\\ a\\ reply\\ in\\ an\\ issue\\ thread\\ sends\\ nothing\\ for\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written|W4:\\ the\\ agent\\ live\\ view\\ sends\\ nothing\\ for\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written|W5:\\ Save\\ sends\\ no\\ comment\\ edit\\ of\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written|W6:\\ Ask\\ sends\\ no\\ question\\ of\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written|W7:\\ Ask\\ sends\\ no\\ option\\ description\\ of\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written|W8:\\ Reply\\ sends\\ no\\ reply\\ in\\ an\\ ask's\\ thread\\ of\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written|W9:\\ Ask\\ back\\ sends\\ no\\ question\\ back\\ of\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written|W10:\\ Create\\ sends\\ no\\ spec\\ of\\ whitespace\\ alone,\\ and\\ sends\\ a\\ word\\ as\\ written)$",
     "titles": [
-      "decline note: Tab from plain text reaches Cancel"
+      "C2: the agent live view sends /compact after a leading space as the command",
+      "C3: the agent live view sends !ls after a leading space as the command",
+      "K1: an edit kept with leading spaces over a comment saved since is offered, and Use my edit saves it as written",
+      "W1: an answer with an option picked carries no text for whitespace alone, and carries a word as written",
+      "W2: a new thread's Message box sends nothing for whitespace alone, and sends a word as written",
+      "W3: a reply in an issue thread sends nothing for whitespace alone, and sends a word as written",
+      "W4: the agent live view sends nothing for whitespace alone, and sends a word as written",
+      "W5: Save sends no comment edit of whitespace alone, and sends a word as written",
+      "W6: Ask sends no question of whitespace alone, and sends a word as written",
+      "W7: Ask sends no option description of whitespace alone, and sends a word as written",
+      "W8: Reply sends no reply in an ask's thread of whitespace alone, and sends a word as written",
+      "W9: Ask back sends no question back of whitespace alone, and sends a word as written",
+      "W10: Create sends no spec of whitespace alone, and sends a word as written"
+    ]
+  },
+  {
+    "label": "r16-tm-1",
+    "entry": "e2e/textarea-list-tab-moves.e2e.ts::(?:comment:\\ Tab\\ and\\ Shift\\+Tab\\ keep\\ a\\ caret\\ inside\\ the\\ words\\ and\\ move\\ one\\ before\\ them\\ to\\ their\\ start,\\ and\\ the\\ newline\\ key\\ puts\\ it\\ where\\ the\\ editor's\\ stands|comment:\\ in\\ a\\ table,\\ heading,\\ quote\\ or\\ code\\ inside\\ a\\ list\\ item,\\ Tab\\ and\\ Shift\\+Tab\\ move\\ the\\ focus\\ and\\ Enter\\ adds\\ a\\ new\\ line|comment:\\ Tab\\ and\\ Shift\\+Tab\\ move\\ every\\ list\\ item\\ a\\ selection\\ touches|comment:\\ Tab\\ on\\ a\\ selection\\ that\\ starts\\ on\\ a\\ list's\\ first\\ item\\ moves\\ the\\ items\\ after\\ it|comment:\\ Tab\\ and\\ Shift\\+Tab\\ on\\ a\\ selection\\ over\\ items\\ at\\ different\\ depths\\ move\\ what\\ the\\ editor\\ moves)$",
+    "titles": [
+      "comment: Tab and Shift+Tab keep a caret inside the words and move one before them to their start, and the newline key puts it where the editor's stands",
+      "comment: in a table, heading, quote or code inside a list item, Tab and Shift+Tab move the focus and Enter adds a new line",
+      "comment: Tab and Shift+Tab move every list item a selection touches",
+      "comment: Tab on a selection that starts on a list's first item moves the items after it",
+      "comment: Tab and Shift+Tab on a selection over items at different depths move what the editor moves"
     ]
   },
   {
@@ -236,42 +262,62 @@
   },
   {
     "label": "r16-rich-1",
-    "entry": "e2e/rich-list-tab.e2e.ts::(?:document:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|document:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|document:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|priority\\ description:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|priority\\ description:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo)$",
+    "entry": "e2e/rich-list-tab.e2e.ts::(?:document:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|document:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|document:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|priority\\ description:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|priority\\ description:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|priority\\ description:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo)$",
     "titles": [
       "document: bullet subtree, boundary no-ops, empty item and native undo",
       "document: numbered subtree, boundary no-ops, empty item and native undo",
       "document: task subtree, boundary no-ops, empty item and native undo",
       "priority description: bullet subtree, boundary no-ops, empty item and native undo",
-      "priority description: numbered subtree, boundary no-ops, empty item and native undo"
+      "priority description: numbered subtree, boundary no-ops, empty item and native undo",
+      "priority description: task subtree, boundary no-ops, empty item and native undo",
+      "issue-page row: bullet subtree, boundary no-ops, empty item and native undo",
+      "issue-page row: numbered subtree, boundary no-ops, empty item and native undo",
+      "issue-page row: task subtree, boundary no-ops, empty item and native undo"
     ]
   },
   {
     "label": "r16-rich-2",
-    "entry": "e2e/rich-list-tab.e2e.ts::(?:priority\\ description:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ bullet\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ numbered\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|issue\\-page\\ row:\\ task\\ subtree,\\ boundary\\ no\\-ops,\\ empty\\ item\\ and\\ native\\ undo|document:\\ each\\ Redo\\ of\\ Tab\\ and\\ Shift\\+Tab\\ puts\\ the\\ caret\\ where\\ the\\ key\\ left\\ it)$",
+    "entry": "e2e/rich-list-tab.e2e.ts::(?:document:\\ each\\ Redo\\ of\\ Tab\\ and\\ Shift\\+Tab\\ puts\\ the\\ caret\\ where\\ the\\ key\\ left\\ it|the\\ keyboard\\ exit\\ arms\\ only\\ the\\ next\\ key\\ in\\ a\\ document|the\\ keyboard\\ exit\\ leaves\\ a\\ new\\ empty\\ item's\\ text\\ as\\ it\\ was|a\\ priority\\ description\\ reopens\\ a\\ nested\\ empty\\ item\\ under\\ its\\ parent|a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ under\\ its\\ emptied\\ parent|bullet\\ list:\\ a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ that\\ Tab\\ moves\\ into\\ an\\ emptied\\ sub\\-item|numbered\\ list:\\ a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ that\\ Tab\\ moves\\ into\\ an\\ emptied\\ sub\\-item|U1:\\ bullet\\ list:\\ two\\ Undos\\ of\\ Enter\\ in\\ an\\ item's\\ words\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U2:\\ bullet\\ list:\\ two\\ Undos\\ of\\ Backspace\\ at\\ the\\ start\\ of\\ an\\ item's\\ words\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored)$",
     "titles": [
-      "priority description: task subtree, boundary no-ops, empty item and native undo",
-      "issue-page row: bullet subtree, boundary no-ops, empty item and native undo",
-      "issue-page row: numbered subtree, boundary no-ops, empty item and native undo",
-      "issue-page row: task subtree, boundary no-ops, empty item and native undo",
-      "document: each Redo of Tab and Shift+Tab puts the caret where the key left it"
-    ]
-  },
-  {
-    "label": "r16-rich-3",
-    "entry": "e2e/rich-list-tab.e2e.ts::(?:the\\ keyboard\\ exit\\ arms\\ only\\ the\\ next\\ key\\ in\\ a\\ document|the\\ keyboard\\ exit\\ leaves\\ a\\ new\\ empty\\ item's\\ text\\ as\\ it\\ was|a\\ priority\\ description\\ reopens\\ a\\ nested\\ empty\\ item\\ under\\ its\\ parent|a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ under\\ its\\ emptied\\ parent|bullet\\ list:\\ a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ that\\ Tab\\ moves\\ into\\ an\\ emptied\\ sub\\-item)$",
-    "titles": [
+      "document: each Redo of Tab and Shift+Tab puts the caret where the key left it",
       "the keyboard exit arms only the next key in a document",
       "the keyboard exit leaves a new empty item's text as it was",
       "a priority description reopens a nested empty item under its parent",
       "a priority description keeps a sub-item under its emptied parent",
-      "bullet list: a priority description keeps a sub-item that Tab moves into an emptied sub-item"
+      "bullet list: a priority description keeps a sub-item that Tab moves into an emptied sub-item",
+      "numbered list: a priority description keeps a sub-item that Tab moves into an emptied sub-item",
+      "U1: bullet list: two Undos of Enter in an item's words made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U2: bullet list: two Undos of Backspace at the start of an item's words made as a priority description shows its text leave the list as it opened, in the editor and stored"
+    ]
+  },
+  {
+    "label": "r16-rich-3",
+    "entry": "e2e/rich-list-tab.e2e.ts::(?:U3:\\ bullet\\ list:\\ two\\ Undos\\ of\\ one\\ typed\\ letter\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U4:\\ bullet\\ list:\\ two\\ Undos\\ of\\ a\\ pasted\\ word\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U1:\\ numbered\\ list:\\ two\\ Undos\\ of\\ Enter\\ in\\ an\\ item's\\ words\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U2:\\ numbered\\ list:\\ two\\ Undos\\ of\\ Backspace\\ at\\ the\\ start\\ of\\ an\\ item's\\ words\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U3:\\ numbered\\ list:\\ two\\ Undos\\ of\\ one\\ typed\\ letter\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U4:\\ numbered\\ list:\\ two\\ Undos\\ of\\ a\\ pasted\\ word\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U1:\\ task\\ list:\\ two\\ Undos\\ of\\ Enter\\ in\\ an\\ item's\\ words\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U2:\\ task\\ list:\\ two\\ Undos\\ of\\ Backspace\\ at\\ the\\ start\\ of\\ an\\ item's\\ words\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U3:\\ task\\ list:\\ two\\ Undos\\ of\\ one\\ typed\\ letter\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored)$",
+    "titles": [
+      "U3: bullet list: two Undos of one typed letter made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U4: bullet list: two Undos of a pasted word made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U1: numbered list: two Undos of Enter in an item's words made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U2: numbered list: two Undos of Backspace at the start of an item's words made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U3: numbered list: two Undos of one typed letter made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U4: numbered list: two Undos of a pasted word made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U1: task list: two Undos of Enter in an item's words made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U2: task list: two Undos of Backspace at the start of an item's words made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U3: task list: two Undos of one typed letter made as a priority description shows its text leave the list as it opened, in the editor and stored"
     ]
   },
   {
     "label": "r16-rich-4",
-    "entry": "e2e/rich-list-tab.e2e.ts::(?:numbered\\ list:\\ a\\ priority\\ description\\ keeps\\ a\\ sub\\-item\\ that\\ Tab\\ moves\\ into\\ an\\ emptied\\ sub\\-item)$",
+    "entry": "e2e/rich-list-tab.e2e.ts::(?:U4:\\ task\\ list:\\ two\\ Undos\\ of\\ a\\ pasted\\ word\\ made\\ as\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U5:\\ two\\ Undos\\ of\\ an\\ edit\\ made\\ a\\ second\\ after\\ a\\ priority\\ description\\ shows\\ its\\ text\\ leave\\ the\\ list\\ as\\ it\\ opened,\\ in\\ the\\ editor\\ and\\ stored|U6:\\ an\\ Undo\\ after\\ another\\ person's\\ newer\\ description\\ loads\\ keeps\\ the\\ newer\\ description,\\ in\\ the\\ editor\\ and\\ stored|U7:\\ an\\ Undo\\ of\\ Use\\ my\\ text\\ brings\\ back\\ the\\ other\\ person's\\ description\\ it\\ replaced,\\ in\\ the\\ editor\\ and\\ stored|U8:\\ an\\ Undo\\ after\\ a\\ newer\\ description\\ loads\\ over\\ Use\\ my\\ text\\ keeps\\ the\\ newer\\ description,\\ in\\ the\\ editor\\ and\\ stored|L1:\\ priority\\ description:\\ one\\ Undo\\ right\\ after\\ words\\ typed\\ at\\ the\\ end\\ of\\ a\\ list\\ item\\ and\\ Enter\\ takes\\ back\\ the\\ Enter\\ and\\ keeps\\ the\\ words|L1:\\ issue\\-page\\ row:\\ one\\ Undo\\ right\\ after\\ words\\ typed\\ at\\ the\\ end\\ of\\ a\\ list\\ item\\ and\\ Enter\\ takes\\ back\\ the\\ Enter\\ and\\ keeps\\ the\\ words|L2:\\ priority\\ description:\\ one\\ Undo\\ right\\ after\\ words\\ typed\\ at\\ the\\ end\\ of\\ a\\ list\\ item,\\ Enter\\ and\\ Backspace\\ brings\\ the\\ new\\ item\\ back\\ and\\ keeps\\ the\\ words|L2:\\ issue\\-page\\ row:\\ one\\ Undo\\ right\\ after\\ words\\ typed\\ at\\ the\\ end\\ of\\ a\\ list\\ item,\\ Enter\\ and\\ Backspace\\ brings\\ the\\ new\\ item\\ back\\ and\\ keeps\\ the\\ words)$",
     "titles": [
-      "numbered list: a priority description keeps a sub-item that Tab moves into an emptied sub-item"
+      "U4: task list: two Undos of a pasted word made as a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U5: two Undos of an edit made a second after a priority description shows its text leave the list as it opened, in the editor and stored",
+      "U6: an Undo after another person's newer description loads keeps the newer description, in the editor and stored",
+      "U7: an Undo of Use my text brings back the other person's description it replaced, in the editor and stored",
+      "U8: an Undo after a newer description loads over Use my text keeps the newer description, in the editor and stored",
+      "L1: priority description: one Undo right after words typed at the end of a list item and Enter takes back the Enter and keeps the words",
+      "L1: issue-page row: one Undo right after words typed at the end of a list item and Enter takes back the Enter and keeps the words",
+      "L2: priority description: one Undo right after words typed at the end of a list item, Enter and Backspace brings the new item back and keeps the words",
+      "L2: issue-page row: one Undo right after words typed at the end of a list item, Enter and Backspace brings the new item back and keeps the words"
     ]
   },
   {
