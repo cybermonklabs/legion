@@ -20,7 +20,8 @@ import * as Y from "yjs";
 import type { KeptRow, PendingKey } from "./pending-edits";
 
 /** One entry of kept rows: the rows it joins, their time range, and the runs of text they carry
- *  and did not delete, empty where they hold only deletions or formatting changes. */
+ *  and did not delete, empty where they carry no text: a deletion, a formatting change, or content
+ *  of another kind, an image among them. */
 export interface KeptEntry {
   keys: PendingKey[];
   from: number;
@@ -33,6 +34,8 @@ interface Unit {
   left: string | null;
   right: string | null;
   client: number;
+  /** This unit's own clock, which orders the units of one client. */
+  clock: number;
   /** The character this unit inserts, or undefined for what is not text: a format, an element. */
   character: string | undefined;
   /** The index of the first row of the entry that carries it. */
@@ -99,6 +102,7 @@ function runsOf(rows: readonly KeptRow[]): string[] {
         units.set(id, {
           character: text?.[offset],
           client,
+          clock: clock + offset,
           left:
             offset > 0
               ? idOf(client, clock + offset - 1)
@@ -115,90 +119,131 @@ function runsOf(rows: readonly KeptRow[]): string[] {
     }
   });
 
-  // Each run is a list of ids; `placed` names the run each placed id is in.
-  const runs: { first: { row: number; id: string }; ids: string[] }[] = [];
-  const placed = new Map<string, (typeof runs)[number]>();
+  // Each run is a doubly linked list of its ids, so an insert costs the walk Yjs's rule makes and
+  // nothing more: an array of ids would cost a search and a shift of every id after it, which is
+  // the length of the run for each of its units.
+  interface Node {
+    id: string;
+    unit: Unit;
+    prev: Node | undefined;
+    next: Node | undefined;
+    run: Run;
+  }
+  interface Run {
+    head: Node | undefined;
+    first: { row: number; clock: number };
+  }
+  const runs: Run[] = [];
+  const placed = new Map<string, Node>();
   const inEntry = (id: string | null): id is string => id !== null && units.has(id);
-  const integrate = (id: string, unit: Unit) => {
-    const leftRun = inEntry(unit.left) ? placed.get(unit.left) : undefined;
-    if (unit.left !== null && leftRun !== undefined) {
+  /** Places the unit `id` in `run`, just after `after`, or at the run's head where `after` is
+   *  undefined. */
+  const link = (id: string, unit: Unit, after: Node | undefined, run: Run): void => {
+    const next = after === undefined ? run.head : after.next;
+    const node: Node = { id, next, prev: after, run, unit };
+    if (next !== undefined) next.prev = node;
+    if (after === undefined) run.head = node;
+    else after.next = node;
+    placed.set(id, node);
+  };
+  const integrate = (id: string, unit: Unit): void => {
+    const leftNode = inEntry(unit.left) ? placed.get(unit.left) : undefined;
+    if (leftNode !== undefined) {
       // Yjs's own integration, among the items the entry holds (`Item.integrate`): from just
       // after the left origin, past each item that sits before this one by its client or by an
       // origin of its own among the items passed.
-      const ids = leftRun.ids;
-      let index = ids.indexOf(unit.left) + 1;
-      let at = index;
+      let after = leftNode;
+      let at = leftNode.next;
       const passed = new Set<string>();
       const conflicting = new Set<string>();
-      while (at < ids.length && ids[at] !== unit.right) {
-        const otherId = ids[at] as string;
-        const other = units.get(otherId) as Unit;
-        passed.add(otherId);
-        conflicting.add(otherId);
+      while (at !== undefined && at.id !== unit.right) {
+        const other = at.unit;
+        passed.add(at.id);
+        conflicting.add(at.id);
         if (other.left === unit.left) {
           if (other.client < unit.client) {
-            index = at + 1;
+            after = at;
             conflicting.clear();
           } else if (other.right === unit.right) {
             break;
           }
         } else if (other.left !== null && passed.has(other.left)) {
           if (!conflicting.has(other.left)) {
-            index = at + 1;
+            after = at;
             conflicting.clear();
           }
         } else {
           break;
         }
-        at += 1;
+        at = at.next;
       }
-      ids.splice(index, 0, id);
-      placed.set(id, leftRun);
+      link(id, unit, after, leftNode.run);
       return;
     }
-    const rightRun = inEntry(unit.right) ? placed.get(unit.right) : undefined;
-    if (unit.right !== null && rightRun !== undefined) {
-      rightRun.ids.splice(rightRun.ids.indexOf(unit.right), 0, id);
-      placed.set(id, rightRun);
+    const rightNode = inEntry(unit.right) ? placed.get(unit.right) : undefined;
+    if (rightNode !== undefined) {
+      link(id, unit, rightNode.prev, rightNode.run);
       return;
     }
-    const run = { first: { id, row: unit.row }, ids: [id] };
+    const run: Run = { first: { clock: unit.clock, row: unit.row }, head: undefined };
     runs.push(run);
-    placed.set(id, run);
+    link(id, unit, undefined, run);
   };
 
-  // An item's origins existed before it, so each is placed once the origins it holds are; the
-  // order rows carry them in, then the clock, breaks ties.
-  const waiting = [...units].sort(
-    ([leftId, left], [rightId, right]) =>
-      left.row - right.row ||
-      left.client - right.client ||
-      Number(leftId.split(":")[1]) - Number(rightId.split(":")[1])
+  // An item's origins existed before it, so each is placed once the origins it holds are. An item
+  // whose origin is in the entry and not yet placed waits on that origin and is taken again when
+  // it is placed, rather than the list being searched for one that is ready.
+  const order = [...units].sort(
+    ([, left], [, right]) =>
+      left.row - right.row || left.client - right.client || left.clock - right.clock
   );
-  while (waiting.length > 0) {
-    const ready = waiting.findIndex(
-      ([, unit]) =>
-        (!inEntry(unit.left) || placed.has(unit.left)) &&
-        (!inEntry(unit.right) || placed.has(unit.right))
-    );
-    const [next] = waiting.splice(ready === -1 ? 0 : ready, 1);
-    if (next !== undefined) {
+  const waitingOn = new Map<string, [string, Unit][]>();
+  const deferred = new Set<string>();
+  const waitsFor = (unit: Unit): string | undefined => {
+    if (inEntry(unit.left) && !placed.has(unit.left)) return unit.left;
+    if (inEntry(unit.right) && !placed.has(unit.right)) return unit.right;
+    return undefined;
+  };
+  const take = (entry: [string, Unit]): void => {
+    const ready: [string, Unit][] = [entry];
+    while (ready.length > 0) {
+      const next = ready.pop() as [string, Unit];
+      const waits = waitsFor(next[1]);
+      if (waits !== undefined) {
+        deferred.add(next[0]);
+        const held = waitingOn.get(waits);
+        if (held === undefined) waitingOn.set(waits, [next]);
+        else held.push(next);
+        continue;
+      }
+      deferred.delete(next[0]);
       integrate(...next);
+      ready.push(...(waitingOn.get(next[0]) ?? []));
+      waitingOn.delete(next[0]);
     }
+  };
+  for (const entry of order) {
+    if (placed.has(entry[0])) continue;
+    take(entry);
+  }
+  // An item left waiting is one whose origins are in a cycle, which no order places: it is
+  // integrated where it stands, as the search this replaced did when nothing was ready.
+  for (const [id, unit] of order) {
+    if (!deferred.has(id) || placed.has(id)) continue;
+    deferred.delete(id);
+    integrate(id, unit);
   }
 
   return runs
-    .sort(
-      (left, right) =>
-        left.first.row - right.first.row ||
-        Number(left.first.id.split(":")[1]) - Number(right.first.id.split(":")[1])
-    )
-    .map((run) =>
-      run.ids
-        .filter((id) => !deleted.has(id))
-        .map((id) => units.get(id)?.character ?? "")
-        .join("")
-    )
+    .sort((left, right) => left.first.row - right.first.row || left.first.clock - right.first.clock)
+    .map((run) => {
+      const text: string[] = [];
+      for (let node = run.head; node !== undefined; node = node.next) {
+        if (deleted.has(node.id)) continue;
+        text.push(node.unit.character ?? "");
+      }
+      return text.join("");
+    })
     .filter((text) => text.length > 0);
 }
 

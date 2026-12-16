@@ -1,6 +1,6 @@
 # Pi Envoy architecture
 
-`@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, the `dispatch` command, the Dispatch context it adds to model requests, and AskGate.
+`@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, the `dispatch` command, and the Dispatch context it adds to model requests.
 A Legion pane also loads `@sjawhar/pi-legion`, which reaches this plugin only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow.
 claude-envoy is the same design for Claude Code.
 `AGENTS.md` has the rules for working here, and `README.md` how each part behaves.
@@ -12,8 +12,6 @@ claude-envoy is the same design for Claude Code.
 
 - The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
-
-- AskGate (`extensions/askgate/`): a model review of each Dispatch write the main agent sends with a gated `dispatch` command, before it posts; a comment that `dispatch proxy` sends passes no review.
 
 ## Invariants
 
@@ -33,11 +31,6 @@ claude-envoy is the same design for Claude Code.
   Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`), and never an unrelated session's.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
-
-## Decisions
-
-- AskGate is no sandbox, since a process running as the same user defeats it: keep every check it has, and add none that only such a process would need.
-  In block mode the `dispatch` CLI posts a gated write only with a marker the gate minted, so enforcement never rests on a scan of the command's text.
 
 ## Build and deploy
 

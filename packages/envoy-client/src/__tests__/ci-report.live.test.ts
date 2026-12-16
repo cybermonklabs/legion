@@ -23,7 +23,7 @@ import {
   WORKFLOW,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
-import { buildGoBinaries } from "../../test/envoy-stack";
+import { checkoutBinaries } from "../../test/envoy-stack";
 import { gatedStepOf } from "../../test/gated-step";
 import { routeAnswer } from "../../test/route-answers";
 import { probeStatesOf } from "../../test/spec-check-scenario";
@@ -105,10 +105,11 @@ describe.skipIf(!dispatchStackEnabled)(
   "the last step of a CI job writes one result for each check whose test ran",
   () => {
     let stack: CIResultsStack | undefined;
-    const ciReport = join(work, "bin", "ci-report");
-    /** The graph logic's own command, whose `state` derives the state of each check of a scenario
-     *  of The Spec (specgraph.Derive): Dispatch stores results and derives no state. */
-    const specCheck = join(work, "bin", "spec-check");
+    /** ci-report, and the graph logic's own command, spec-check, whose `state` derives the state
+     *  of each check of a scenario of The Spec (specgraph.Derive): Dispatch stores results and
+     *  derives no state. Both are this checkout's, which the `beforeAll` finds or builds. */
+    let ciReport = "";
+    let specCheck = "";
     const cliState = join(work, "cli-state");
 
     /** The running stack, or the error that says why no row can run. */
@@ -252,12 +253,14 @@ describe.skipIf(!dispatchStackEnabled)(
 
     beforeAll(async () => {
       mkdirSync(cliState, { recursive: true });
-      await buildGoBinaries({
+      const bin = await checkoutBinaries({
         bin: join(work, "bin"),
         packages: ["./cmd/ci-report", "./cmd/spec-check"],
         stack: "fixture CI job",
         binaries: "./cmd/ci-report and ./cmd/spec-check",
       });
+      ciReport = join(bin, "ci-report");
+      specCheck = join(bin, "spec-check");
       stack = await startCIResultsStack({ work: stackDirectory });
     }, 600_000);
     afterAll(async () => {
@@ -503,7 +506,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
     const probeStates = probeStatesOf({
       work,
-      specCheck,
+      specCheck: () => specCheck,
       SPEC_WITHOUT_SECOND,
       JOB,
       PROBE,
