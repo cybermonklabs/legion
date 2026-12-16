@@ -620,11 +620,6 @@ export interface UserTurnRouterOptions {
    *  Claude Code, as a turn or as a card (`sendUnwritten`). A session that reads none keeps such a
    *  Send's card. */
   readonly nativeSends?: () => Promise<readonly NativeSendText[]>
-  /** When this process started, in milliseconds since the epoch: a Send an earlier release
-   *  accepted and Dispatch holds no answer of becomes the person's turn only where Dispatch opened
-   *  its attempt within R3's bound before then (`HandledSendRecovery.processStartedAt`). This
-   *  process's own start (`performance.timeOrigin`) where none is given. */
-  readonly processStartedAt?: number
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
@@ -1356,7 +1351,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       ({ text, at }) => (at === undefined || at >= since) && rowHolds(text, words, messageId),
     )
   }
-  const processStartedAt = options.processStartedAt ?? performance.timeOrigin
 
   const accepted = (
     rendered: RenderInboundResult,
@@ -1376,14 +1370,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handled: state.handled,
       handledSends: {
         handledBeforeReceipts: state.handledBeforeReceipts,
-        processStartedAt,
-        refuse: (delivery) =>
-          errorReplyRecorded(
-            delivery,
-            NATIVE_WRITE_UNKNOWN_REPLY,
-            state.confirmRefusal,
-            "transcript_unread",
-          ),
         unwritten: sendUnwritten,
       },
       rendered,
