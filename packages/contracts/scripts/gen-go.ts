@@ -128,6 +128,7 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
 import {
+  ARTIFACT_REMOVED_MARKED_FIELD,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
@@ -136,7 +137,10 @@ import {
   DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
+  DISPATCH_WEB_CAPABILITIES_HEADER,
   MINUTES_ATTRIBUTE_MAX,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "../src/dispatch-api-limits";
 import {
   DISPATCH_BLOCK_UNITS,
@@ -1054,6 +1058,22 @@ const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
+// every request, and WebCapabilitiesParam the query parameter its websockets name it in: tokens
+// separated by commas, each trimmed of spaces and matched exactly, every value counted. A page that
+// names its build and not WebCapabilityDocumentDelete is an earlier page (internal/dispatch/webcaps).
+// Generated from DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITIES_PARAM and
+// WEB_CAPABILITY_DOCUMENT_DELETE in packages/contracts so the server and the pages name them once.
+const DispatchWebCapabilitiesHeader = ${JSON.stringify(DISPATCH_WEB_CAPABILITIES_HEADER)}
+const WebCapabilitiesParam = ${JSON.stringify(WEB_CAPABILITIES_PARAM)}
+const WebCapabilityDocumentDelete = ${JSON.stringify(WEB_CAPABILITY_DOCUMENT_DELETE)}
+
+// ArtifactRemovedMarkedField is the member of an artifact.removed event's payload that is true
+// when the delete marked a written document deleted and kept its rows; the removal of an untouched
+// document, which keeps no row, writes none. Generated from ARTIFACT_REMOVED_MARKED_FIELD in
+// packages/contracts so the event's writer and its readers name it once.
+const ArtifactRemovedMarkedField = ${JSON.stringify(ARTIFACT_REMOVED_MARKED_FIELD)}
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.

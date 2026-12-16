@@ -17,18 +17,20 @@ import (
 
 // connectionState is one document socket as its admission (ServeHTTP) found it and ygo's
 // authorization of the same request (authorize) registered it: the caller, resolved once
-// (requestActor), and the admission's one read of the document's issue, which authorize takes
-// rather than resolving or reading either again; then the room, the connection id the service gave
-// the browser, and whether authorize registered it, which tells the socket's end whether its place
-// under the connection cap is the connection's count to forget (removeConnection) or a reservation
-// to give back (releaseConnection). What else a socket's admission reads off its request goes here
-// too.
+// (resolveSocketCaller), and the admission's one read of the document's issue, which authorize
+// takes rather than resolving or reading either again; then the room, the connection id the service
+// gave the browser, and whether authorize registered it, which tells the socket's end whether its
+// place under the connection cap is the connection's count to forget (removeConnection) or a
+// reservation to give back (releaseConnection). What else a socket's admission reads off its
+// request goes here too.
 type connectionState struct {
 	room  string
 	id    uint64
 	actor model.Actor
-	issue issueRead
-	added bool
+	// readOnly is the caller's SocketCaller.ReadOnly: authorize admits such a socket read-only.
+	readOnly bool
+	issue    issueRead
+	added    bool
 	// admission is this socket's schema admission: ServeHTTP makes it with the document's
 	// documentSince and the cancel of the socket's own request context, authorize decides and
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check

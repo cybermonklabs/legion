@@ -224,14 +224,23 @@ var (
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
 	DocNewerContent        = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	DocServiceUnavailable  = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DocumentLive           = both("DOCUMENT_LIVE", http.StatusConflict)
-	DocumentLoads          = both("DOCUMENT_LOADS", http.StatusConflict)
+	// DocumentDeletedSinceRead refuses a write of a document's content made at a count of deletes
+	// other than the document's, from any caller but an earlier page, which EarlierPageRefused
+	// answers (docs.ErrDocumentDeletedSinceRead). Nothing is written.
+	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict)
+	DocumentLive             = both("DOCUMENT_LIVE", http.StatusConflict)
+	DocumentLoads            = both("DOCUMENT_LOADS", http.StatusConflict)
 	// DocumentRetired refuses a write of new text to a retired document that is no decisions
 	// document (api's documentRetiredRefusal).
-	DocumentRetired            = both("DOCUMENT_RETIRED", http.StatusConflict)
-	DocumentUnloadable         = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
-	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
-	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
+	DocumentRetired    = both("DOCUMENT_RETIRED", http.StatusConflict)
+	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
+	DueDateInput       = both("DUE_DATE_INPUT", http.StatusBadRequest)
+	DurationInput      = both("DURATION_INPUT", http.StatusBadRequest)
+	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
+	// build and not the document-delete capability (webcaps), to a document whose count of deletes
+	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
+	// with it as plain text. Nothing is written.
+	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
@@ -496,6 +505,12 @@ var (
 	TokenIDInput       = both("TOKEN_ID_INPUT", http.StatusBadRequest)
 	TokenRevoked       = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput   = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
+	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its
+	// COMMIT ran, so it may stand: a read shows whether it does.
+	TransactionOutcomeUnknown = both("TRANSACTION_OUTCOME_UNKNOWN", http.StatusServiceUnavailable)
+	// TransactionTimeout is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, so it rolled back and wrote nothing.
+	TransactionTimeout = both("TRANSACTION_TIMEOUT", http.StatusServiceUnavailable)
 	TurnRequiresAsk    = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
 	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)
 	UnknownCheck       = both("UNKNOWN_CHECK", http.StatusBadRequest)
