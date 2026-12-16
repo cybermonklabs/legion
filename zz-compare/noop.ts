@@ -3985,6 +3985,33 @@ function movedWordsKept(model: KeyModel, form: NewlineForm, parse: (text: string
   return { ...form, caret, text: written.join("\n") };
 }
 
+/** CommonMark's HTML blocks of kinds 1 to 5, each by its start and its end condition: a `script`,
+ *  `pre`, `style` or `textarea` element, a comment, a processing instruction, a declaration and a
+ *  CDATA section. No blank line ends them; only their end condition or their holder's end does. */
+const OPEN_HTML_KINDS: readonly (readonly [RegExp, RegExp])[] = [
+  [/^ {0,3}<(?:script|pre|style|textarea)(?=[\s>]|$)/i, /<\/(?:script|pre|style|textarea)>/i],
+  [/^ {0,3}<!--/, /-->/],
+  [/^ {0,3}<\?/, /\?>/],
+  [/^ {0,3}<![A-Za-z]/, />/],
+  [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
+];
+
+/** The HTML block of a kind of `OPEN_HTML_KINDS` that stays open right before `at`, an offset of
+ *  `reading.text` where a list marker starts: the last block that ends before it, past blank lines
+ *  and, on the marker's own line, the quotes and outer markers before it alone, whose value holds
+ *  no end condition of its kind, so it ends only where its holder does. */
+function openHtmlBefore(reading: BoxReading, at: number): Unit | undefined {
+  const end = (unit: Unit) => unit.node.position?.end?.offset ?? 0;
+  const last = reading.units
+    .filter((unit) => unitFamily(unit.kind) === "leaf" && end(unit) <= at)
+    .reduce<Unit | undefined>((found, unit) => (found === undefined || end(unit) > end(found) ? unit : found), undefined);
+  const between = /^(?:[ \t>]*\n)*(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])))*[ \t]*$/;
+  if (last?.node.type !== "html" || !between.test(reading.text.slice(end(last), at))) return undefined;
+  const value = last.node.value ?? "";
+  const kind = OPEN_HTML_KINDS.find(([start]) => start.test(value));
+  return kind !== undefined && !kind[1].test(value) ? last : undefined;
+}
+
 function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) => MdNode): NewlineDecision | undefined {
   const { reading } = model;
   if (model.touched.length === 0) return undefined;
@@ -4019,6 +4046,19 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
     sources: sources.map((each, line) => each ?? (line === madeLine ? reading.sourceLines[model.wordless ?? item.startLine] : undefined)),
   };
   const base = newlineKeyForm(model, structural);
+  // The architect's ruling L2: a change on an empty item right after an HTML block of kinds 1 to
+  // 5 that stays open there changes nothing (X1), whatever its forms read, since no blank line
+  // ends that block and the line the change leaves can go on with it. A new item without words
+  // stands right after its own words, never after such a block. Where the plain move changes no
+  // block, as a lift out of the block's holder does not, the open block itself is the witness: the
+  // read-back needed none right before the item, and it read one.
+  const open = ["O5", "O6", "O7"].includes(operation) ? openHtmlBefore(reading, item.node.position?.start.offset ?? 0) : undefined;
+  if (open !== undefined) {
+    const refusal = readBack(reading, parse, move, false) ?? {
+      actual: readingOf(open, open.container), expected: null, reason: "outside-block-changed" as const, unit: open.id,
+    };
+    return { form: undefined, operation, refusal, result: base, structural };
+  }
   if (operation === "O5") {
     const listEnd = Math.max(...reading.items.filter((each) => each.list === item.list).map((each) => each.endLine));
     const parent = reading.items[item.parent];

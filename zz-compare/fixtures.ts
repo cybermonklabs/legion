@@ -7526,6 +7526,7 @@ await movedWordsControls(root);
 await footnoteListControls(root);
 await listRespellControls(root);
 await codeBlanksControls(root);
+await openHtmlControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7904,4 +7905,48 @@ export async function codeBlanksControls(root: string) {
     [{ caret: 11, text: "- a     \n- " }, null, "- a     \n- Zed"],
     [{ caret: 9, text: "- Bold\n-   text\n    - Kid" }, null, "- Bold\n- Zed  text\n    - Kid"],
   ]);
+}
+
+// The architect's ruling L2: the newline key's change on an empty item (O5 to O7) right after an
+// HTML block of CommonMark's kinds 1 to 5 that stays open there changes nothing under X1, in every
+// holder, and throws nothing. The same text with that block closed, or with a block of kind 6,
+// which a blank line ends, still moves.
+export async function openHtmlControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  // The model's operation at `caret`, its read-back refusal's reason, the no-change condition, and
+  // the class of a kept box whose editor moved, which the refusal's witness decides.
+  const enter = (text: string, caret: number) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const spec = { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" } as const;
+    const refusal = readBackRefusalAt(text, parse, places, spec);
+    const kind = noOpOf(text, parse, places, spec, { after: [], before: [], taken: true });
+    const witness = refusal === undefined ? undefined : { ...refusal, input: text, plainMove: plainMoveAt(text, parse, places, spec) };
+    return [
+      newlineIntentAt(text, parse, places, spec)?.operation ?? null,
+      refusal?.reason ?? null,
+      kind ?? null,
+      kind === undefined ? null : judgedClass(HELD_NO_OP, undefined, { editorChanged: true, kept: true, kind, witness }),
+    ];
+  };
+  const held = (operation: string) => [operation, "outside-block-changed", "read-back-refusal", HELD_NO_OP];
+  want("open HTML (L2): an empty item's change right after an open HTML block of kinds 1 to 5 changes nothing under X1 in every holder", [
+    enter("- y\n  <!--\n- \n- x", 11),
+    enter("- y\n  <!--\n- \n- x", 13),
+    enter("- y\n  <pre>\n- \n- x", 12),
+    enter("- y\n  <?php\n- \n- x", 12),
+    enter("- y\n  <!DOCTYPE\n- \n- x", 16),
+    enter("- y\n  <![CDATA[\n- \n- x", 16),
+    enter("- a\n  - y\n    <!--\n  - \n  - x", 23),
+    enter("- a\n  - y\n    <!--\n  - ", 23),
+    enter("- > - y\n  >   <!--\n  > - \n  > - x", 25),
+    enter("> - y\n>   <!--\n> - \n> - x", 19),
+    enter("[^1]: - y\n      <!--\n    - \n    - x", 27),
+  ], [held("O7"), held("O7"), held("O7"), held("O7"), held("O7"), held("O7"), held("O6"), held("O5"), held("O6"), held("O7"), held("O7")]);
+  want("open HTML (L2) controls: the block closed, on its line or a later one, or of kind 6, and the key moves", [
+    enter("- y\n  <!-- x -->\n- \n- x", 19),
+    enter("- y\n  <!--\n  -->\n- \n- x", 19),
+    enter("- a\n  - y\n    <!-- z -->\n  - ", 29),
+    enter("[^1]: - y\n      <!-- z -->\n    - \n    - x", 33),
+    enter("- y\n  <div>\n- \n- x", 12),
+  ], [["O7", null, null, null], ["O7", null, null, null], ["O5", null, null, null], ["O7", null, null, null], ["O7", null, null, null]]);
 }
