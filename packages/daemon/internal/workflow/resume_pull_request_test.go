@@ -370,20 +370,6 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		readsOnce(t, "retry", reads, lastStart(t, pool, root.Key, claim.RoleImplementer), 42)
 	})
 
-	t.Run("the restart of the stopped task of a plan of one", func(t *testing.T) {
-		pool, engine := migratedPool(t), textEngine()
-		root := stoppedAtTesting(t, pool, engine)
-		reads := countsPullReads(engine, root.Key)
-
-		mustTake(t, "version 3", applyFacts(t, pool, engine)("version-3", restartVersion(t, root.Key, root.Generation)))
-
-		tester := lastStart(t, pool, root.Key, claim.RoleTester)
-		if !strings.Contains(tester, restartedBy) {
-			t.Fatalf("the tester's start = %q, want the restart's, holding %q", tester, restartedBy)
-		}
-		readsOnce(t, "version's restart", reads, tester, 42)
-	})
-
 	t.Run("the release of a held retro of the task that merges", func(t *testing.T) {
 		pool, engine := migratedPool(t), textEngine()
 		root := seedExamplePlan(t, pool, phase.Admitted, map[string]exampleStand{"a": done(2), "b": done(3), "c": done(2), "d": done(2),

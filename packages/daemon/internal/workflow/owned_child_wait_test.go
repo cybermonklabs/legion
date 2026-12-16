@@ -235,21 +235,17 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 			t.Fatalf("%s after the refused version holds %+v, want the wait as it stood, %+v", root.Key, got.ChildrenWait, wait)
 		}
 
-		if result := apply("stop-b", ownersStop(t, root, "b")); result.Refusal != nil {
-			t.Fatalf("the owner's stop of b while a runs was refused: %+v", result.Refusal)
+		mustTake(t, "version 2 without b", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+			keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"tester"}, "a"))))
+		dropped := issueOf(t, pool, engine, root.Key)
+		if dropped.ChildrenWait != nil || dropped.Phase != phase.Implementing {
+			t.Errorf("%s after b was removed stands in %s holding %+v, want implementing, a's, with no wait", root.Key, dropped.Phase, dropped.ChildrenWait)
 		}
-		stopped := issueOf(t, pool, engine, root.Key)
-		if stopped.ChildrenWait != nil || stopped.Phase != phase.Implementing {
-			t.Errorf("%s after the stop of b stands in %s holding %+v, want implementing, a's, with no wait", root.Key, stopped.Phase, stopped.ChildrenWait)
-		}
-		if b := tasksOf(t, pool, engine, root.Key)["b"]; b.State != record.TaskStopped {
-			t.Fatalf("task b after its owner's stop is %s, want stopped", b.State)
-		}
-		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b"); len(starts) != 0 {
-			t.Fatalf("b's starts after its stop = %+v, want none: the disposal starts nothing in its place", starts)
+		if _, held := tasksOf(t, pool, engine, root.Key)["b"]; held {
+			t.Fatal("the plan holds task b after the version removed it")
 		}
 		if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
-			t.Fatalf("a's implementer's starts after b's stop = %d, want the %d it had", after, before)
+			t.Fatalf("a's implementer's starts after b was removed = %d, want the %d it had", after, before)
 		}
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,

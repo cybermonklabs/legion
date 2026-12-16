@@ -216,19 +216,19 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		stopped bool
+		name string
+		held bool
 	}{
 		{name: "the running reviewer is told"},
-		{name: "the stopped reviewer is told", stopped: true},
+		{name: "the held reviewer is told", held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			setWakeIssuePhase(t, rig.pool, phase.Reviewing)
 			state := record.TaskRunning
-			if tc.stopped {
-				state = record.TaskStopped
+			if tc.held {
+				state = record.TaskHeld
 			}
 			seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
 				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-a", "reviewer-a"}, state: state, place: stepPlace(2)},

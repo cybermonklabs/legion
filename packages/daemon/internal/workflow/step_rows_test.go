@@ -472,16 +472,6 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		}
 	})
 
-	t.Run("a restart of a stopped task at its place", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := returnEngine()
-		stopped := stoppedAtImplementing(t, pool, engine)
-		entered(t, pool, engine, stopped.Key, claim.RoleImplementer, stepPlace(1), "the restart", func() {
-			restartsAtStepOne(t, pool, engine, stopped.Key)
-		})
-	})
-
 	t.Run("a return out of awaiting_children", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)

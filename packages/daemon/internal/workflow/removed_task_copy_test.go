@@ -53,8 +53,8 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"reviewer:b"}, agents: []claim.Agent{"rev-b"}, state: record.TaskStopped, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"reviewer:b"}, agents: []claim.Agent{"rev-b"}, state: record.TaskWaiting},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-k"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "w", steps: []string{"implementer:w"}, agents: []claim.Agent{"impl-w"}, state: record.TaskWaiting},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"k"}, state: record.TaskWaiting})
@@ -99,13 +99,9 @@ func TestAPlanOfOneTaskQueuesNoRemovalOfAWorkingCopy(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "x", "legion/LEGION-208")
 	apply := applyFacts(t, pool, engine)
-	if result := apply("stop-x", ownersStop(t, root, "x")); result.Refusal != nil {
-		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
-	}
-
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
 	if _, ok := tasksOf(t, pool, engine, root.Key)["x"]; ok {
 		t.Fatalf("the plan of %s holds x after version 2 replaced it", root.Key)

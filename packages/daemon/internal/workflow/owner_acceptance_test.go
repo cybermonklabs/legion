@@ -502,56 +502,23 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	}
 }
 
-// The architect above stops a child's own architect that fails at each start of its acceptance.
-// After the fourth failure, its stop_task of the child's task at acceptance:owner is taken and the
-// task stands stopped, and the next failure of the owner's claim queues no start and no
-// worker-died. For a child whose experiment's group runs the project's default steps, stop_task
-// answers PLAN_NOT_TAKEN; the child's move to backlog, on a person's word, takes it out of the
-// workflow, and the next failure queues no start.
-//
-// The control: a restart that does not read a stopped task or a child out of the workflow starts
-// the owner again after the stop.
-func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
+// The architect above takes a child out of the workflow when its own architect fails at each start
+// of its acceptance: after the fourth failure a person's word moves the child to backlog, and the
+// next failure of the owner's claim queues no start.
+func TestTheArchitectAboveParksAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Parallel()
-	t.Run("the stop of the child's task", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses", true)
-		engine := stepEngine(nil)
-		for n := 1; n <= 4; n++ {
-			failOwner(t, pool, engine, n)
-		}
-		child := storedIssue(t, pool, "LEGION-209")
-		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, child, "a")); result.Refusal != nil {
-			t.Fatalf("the architect above's stop of task a = %+v, want it taken", result.Refusal)
-		}
-		if stopped := storedIssue(t, pool, "LEGION-209"); stopped.Hold != nil || stopped.Phase != phase.Accepting {
-			t.Fatalf("LEGION-209 after the stop stands in %s with hold %+v, want accepting with no hold", stopped.Phase, stopped.Hold)
-		}
-		execSQL(t, pool, `delete from outbox where issue = 'LEGION-209'`)
-		if starts, died := failOwner(t, pool, engine, 5); len(starts) != 0 || len(died) != 0 {
-			t.Fatalf("the failure after the stop queued the starts %+v and the notices %+v, want neither", starts, died)
-		}
-	})
+	pool := migratedPool(t)
+	failedOwnerChild(t, pool, "ses", true)
+	engine := stepEngine(nil)
+	for n := 1; n <= 4; n++ {
+		failOwner(t, pool, engine, n)
+	}
+	child := storedIssue(t, pool, "LEGION-209")
 
-	t.Run("the backlog write where the group runs the default steps", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses", true)
-		drawnInto(t, pool, "LEGION-209", "planning", "b", "default")
-		engine := stepEngine(nil)
-		for n := 1; n <= 4; n++ {
-			failOwner(t, pool, engine, n)
-		}
-		child := storedIssue(t, pool, "LEGION-209")
-		result := applyFacts(t, pool, engine)("stop", ownersStop(t, child, "a"))
-		if result.Refusal == nil || result.Refusal.Code != "PLAN_NOT_TAKEN" {
-			t.Fatalf("the architect above's stop of task a = %+v, want PLAN_NOT_TAKEN", result.Refusal)
-		}
-		child.Status = "backlog"
-		seedIssue(t, pool, child)
-		if starts, _ := failOwner(t, pool, engine, 5); len(starts) != 0 {
-			t.Fatalf("the failure after the backlog write queued the starts %+v, want none", starts)
-		}
-	})
+	child.Status = "backlog"
+	seedIssue(t, pool, child)
+
+	if starts, _ := failOwner(t, pool, engine, 5); len(starts) != 0 {
+		t.Fatalf("the failure after the backlog write queued the starts %+v, want none", starts)
+	}
 }

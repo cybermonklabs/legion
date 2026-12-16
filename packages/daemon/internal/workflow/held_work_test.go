@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,21 +13,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// heldWork is one issue a path that resumes work is read against: a task its owner stopped at
-// testing, which stands there held by nothing, a parent whose plan has no acceptance step, held
-// for the open issue beneath it in place of its retro (record.HoldForChildren), and the twin of
-// each, an issue on today's plan (seedAt) standing in the phase that task stands at, which each
-// path resumes as today. The twins are the control: a path that gave no issue work would pass the
-// stopped and held ones too.
+// heldWork is one issue a path that resumes work is read against: a parent whose plan has no
+// acceptance step, held for the open issue beneath it in place of its retro
+// (record.HoldForChildren), and the twin of each phase, an issue on today's plan (seedAt) standing
+// in the phase that parent stands at, which each path resumes as today. The twins are the control:
+// a path that gave no issue work would pass the held one too.
 type heldWork struct {
-	name    string
-	from    phase.Phase
-	reason  record.HoldReason
-	stopped bool
+	name   string
+	from   phase.Phase
+	reason record.HoldReason
 }
 
 var heldWorks = []heldWork{
-	{name: "a stopped task", from: phase.Testing, stopped: true},
 	{name: "a parent held for its children", from: phase.Retro, reason: record.HoldForChildren},
 	{name: "an issue on today's plan in testing, as today", from: phase.Testing},
 	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
@@ -39,17 +35,16 @@ var heldWorks = []heldWork{
 // beneath it in the workflow, and the last one's leave starts the retro.
 const heldBeneath = "LEGION-210"
 
-// held says whether h's work is kept from its issue: its task stopped or held for its children.
-func (h heldWork) held() bool { return h.stopped || h.reason != "" }
+// held says whether h's work is kept from its issue: it is held for its children.
+func (h heldWork) held() bool { return h.reason != "" }
 
 // role is the role whose work the hold keeps from the issue, the role of its phase on today's line
 // for a twin (recordtest.LineRole).
 func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
 // stand writes issue as h stands: a twin in h.from on today's plan (seedAt); otherwise with the
-// plan `implementer tester` of task a, its task stopped at step 2 by its owner (seedStopped), or
-// held for its children at its retro, which the hold stands in place of, with heldBeneath in
-// implementing beneath it (seedAt over that plan).
+// plan `implementer tester` of task a, held for its children at its retro, which the hold stands
+// in place of, with heldBeneath in implementing beneath it (seedAt over that plan).
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = h.from, nil
@@ -64,10 +59,6 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 			Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
 	}
 	seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer", "tester")
-	if h.stopped {
-		seedStopped(t, pool, issue, h.from)
-		return issue
-	}
 	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: h.from, Reason: h.reason}
 	seedAt(t, pool, issue, phase.Held)
 	return issue
@@ -175,7 +166,6 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 func TestARetryOfAHeldParentIsRefusedAndAStoppedTaskHasNoHoldToRelease(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
-	stopped := intake.Refusal{Status: 409, Code: "PHASE_NOT_RESTARTED", Message: "task a of LEGION-208 is stopped, so nothing restarted the tester: its owner's later version of the plan that changes it starts it again"}
 	waiting := intake.Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: "LEGION-208 waits before its retro while these issues beneath it are still in the workflow: " + beneath + ". " +
 		retroHeldStarts + " This retry changed nothing."}
 	for _, h := range heldWorks {
@@ -206,25 +196,10 @@ func TestARetryOfAHeldParentIsRefusedAndAStoppedTaskHasNoHoldToRelease(t *testin
 					root.Phase, root.Hold = phase.Held, &want
 					seedAt(t, pool, root, phase.Held)
 				}
-				before := taskOf(t, pool, engine, root.Key)
 
 				result := applyFacts(t, pool, engine)(release.name, release.fact(h.role()))
 				issue := issueOf(t, pool, engine, root.Key)
 				starts, held := superviseRowsOf(t, pool, root.Key, "start"), noticesOf(t, pool, root.Key, "held")
-				if h.stopped {
-					var refusal *intake.Refusal
-					if release.name == "restart" {
-						refusal = &stopped
-					}
-					if (result.Refusal == nil) != (refusal == nil) || refusal != nil && (result.Refusal.Code != refusal.Code || result.Refusal.Message != refusal.Message) {
-						t.Fatalf("the %s of %s = %+v, want %+v", release.name, h.name, result.Refusal, refusal)
-					}
-					if after := taskOf(t, pool, engine, root.Key); issue.Phase != h.from || issue.Hold != nil || !reflect.DeepEqual(after, before) || len(starts) != 0 || len(held) != 0 {
-						t.Fatalf("the %s changed %s: %s with hold %+v, task %+v, starts %+v, held notices %+v; want %s with no hold, its task as it stood, nothing started, nobody told",
-							release.name, root.Key, issue.Phase, issue.Hold, after, starts, held, h.from)
-					}
-					return
-				}
 				if h.held() {
 					if result.Refusal == nil || result.Refusal.Status != waiting.Status || result.Refusal.Code != waiting.Code || result.Refusal.Message != waiting.Message {
 						t.Fatalf("the %s of %s = %+v, want %+v", release.name, h.name, result.Refusal, waiting)
