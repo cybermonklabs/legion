@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -31,17 +30,23 @@ func seedAuthorityGeneration(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
+// authorityApplicationState is the generation of acme/widgets, how many deliveries the
+// github_authority effect recorded, and how many github_repository.invalidated events the log holds.
 func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Pool) (generation, effects, notices int) {
 	t.Helper()
 	if err := pool.QueryRow(ctx, `select generation,
 		(select count(*) from applied_deliveries where effect = 'github_authority'),
-		(select count(*) from events where type = 'github_repository.invalidated')
-		from github_repository_generations where repository = 'acme/widgets'`).Scan(&generation, &effects, &notices); err != nil {
+		(select count(*) from events where type = $1)
+		from github_repository_generations where repository = 'acme/widgets'`, model.GitHubRepositoryInvalidatedEvent).Scan(&generation, &effects, &notices); err != nil {
 		t.Fatal(err)
 	}
 	return
 }
 
+// A repository event moves the repository's generation once, however often it is delivered, and a
+// later event moves it again; none of them appends github_repository.invalidated, which this
+// release withholds from the log (applyGitHubAuthority): a page of legion-envoy-v37.0.0 knows no
+// such type, and one stored before a rollback would stay in the log that page reads.
 func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -53,31 +58,20 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 		if handled, err := in.route(ctx, nil, first); handled || err != nil {
 			t.Fatalf("route delivery %d: handled=%t error=%v", index, handled, err)
 		}
-		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
-			t.Fatalf("after delivery %d: generation=%d effects=%d browser events=%d", index, generation, effects, notices)
+		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 0 {
+			t.Fatalf("after delivery %d: generation=%d effects=%d browser events=%d, want 1, 1 and none", index, generation, effects, notices)
 		}
 	}
 	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "late", "publicized")); err != nil {
 		t.Fatal(err)
 	}
-	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 2 || effects != 2 || notices != 2 {
-		t.Fatalf("late event: generation=%d effects=%d browser events=%d", generation, effects, notices)
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 2 || effects != 2 || notices != 0 {
+		t.Fatalf("late event: generation=%d effects=%d browser events=%d, want 2, 2 and none", generation, effects, notices)
 	}
 	var grants int
 	if err := pool.QueryRow(ctx, `select (select count(*) from github_repository_visibility) +
 		(select count(*) from github_reader_proofs)`).Scan(&grants); err != nil || grants != 0 {
 		t.Fatalf("event created %d grant records: %v", grants, err)
-	}
-	var raw []byte
-	var notify bool
-	var seq int
-	if err := pool.QueryRow(ctx, `select payload, notify, seq from events where type = $1 order by id limit 1`,
-		model.GitHubRepositoryInvalidatedEvent).Scan(&raw, &notify, &seq); err != nil {
-		t.Fatal(err)
-	}
-	var payload model.GitHubRepositoryInvalidatedEventPayload
-	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.RepositoryIDs) != 1 || payload.RepositoryIDs[0] != "3130" || payload.EveryRepository || notify || seq != 0 {
-		t.Fatalf("browser event payload=%s notify=%t seq=%d error=%v", raw, notify, seq, err)
 	}
 }
 
@@ -142,7 +136,7 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 		t.Fatal(err)
 	}
 	awaitAcknowledged(t, client)
-	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
-		t.Fatalf("retried application: generation=%d effects=%d browser events=%d", generation, effects, notices)
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 0 {
+		t.Fatalf("retried application: generation=%d effects=%d browser events=%d, want 1, 1 and none", generation, effects, notices)
 	}
 }
