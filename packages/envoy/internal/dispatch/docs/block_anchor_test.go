@@ -492,34 +492,31 @@ func preconditionCoverage(tree *pmdoc.Node, ops []model.EditOp, ids ...string) (
 	return requirePreconditionCoverage(newBatchTree(tree), ops, model.EditPrecondition{Blocks: blocks}, "")
 }
 
-// An API block anchor on an item's paragraph resolves to that paragraph after either retype.
-func TestABlockAnchorFollowsARetypedItem(t *testing.T) {
+// An API block anchor, or a comment's anchor, follows the block it is on across a retype of its
+// list and the retype back.
+func TestAnchorsFollowARetypedList(t *testing.T) {
 	t.Parallel()
-	checkAnchorAcrossListRetypes(t, "paragraph", false)
-}
-
-// An API block anchor on the item's own block resolves to that item after either retype.
-func TestABlockAnchorFollowsARetypedItemsOwnBlock(t *testing.T) {
-	t.Parallel()
-	checkAnchorAcrossListRetypes(t, "list_item", false)
-}
-
-// A comment spanning two paragraphs of one item stays pinned to the item after either retype.
-func TestACommentAnchorFollowsARetypedItem(t *testing.T) {
-	t.Parallel()
-	checkAnchorAcrossListRetypes(t, "list_item", true)
-}
-
-// An API block anchor follows a nested list even when the outer retype adds a nested item.
-func TestABlockAnchorFollowsAChangedNestedList(t *testing.T) {
-	t.Parallel()
-	checkAnchorAcrossListRetypes(t, "bullet_list", false)
-}
-
-// A comment spanning nested items stays pinned to their list when either retype adds an item.
-func TestACommentAnchorFollowsAChangedNestedList(t *testing.T) {
-	t.Parallel()
-	checkAnchorAcrossListRetypes(t, "bullet_list", true)
+	for _, row := range []struct {
+		name     string
+		wantType string
+		comment  bool
+	}{
+		// An API block anchor on an item's paragraph resolves to that paragraph after either retype.
+		{name: "ABlockAnchorFollowsARetypedItem", wantType: "paragraph"},
+		// An API block anchor on the item's own block resolves to that item after either retype.
+		{name: "ABlockAnchorFollowsARetypedItemsOwnBlock", wantType: "list_item"},
+		// A comment spanning two paragraphs of one item stays pinned to the item after either retype.
+		{name: "ACommentAnchorFollowsARetypedItem", wantType: "list_item", comment: true},
+		// An API block anchor follows a nested list even when the outer retype adds a nested item.
+		{name: "ABlockAnchorFollowsAChangedNestedList", wantType: "bullet_list"},
+		// A comment spanning nested items stays pinned to their list when either retype adds an item.
+		{name: "ACommentAnchorFollowsAChangedNestedList", wantType: "bullet_list", comment: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			checkAnchorAcrossListRetypes(t, row.wantType, row.comment)
+		})
+	}
 }
 
 // checkAnchorAcrossListRetypes places an anchor on the block of wantType before either replace:
