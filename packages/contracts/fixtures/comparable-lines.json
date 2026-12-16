@@ -1,0 +1,181 @@
+{
+  "description": "The lines a person's message is compared by (comparableLines in packages/contracts/src/dispatch-text-rules.ts): each text, and the lines that rule reads it as, its pictures' markdown taken out (pictureSyntax) and what is left trimmed line by line, the empty lines dropped. The daemon's Claude Code bridge copies the rule by hand into Go (pictureSyntax and comparableWords in packages/daemon/internal/claudebridge/native_writes.go) to match a card to the row of a restored transcript that holds its words: where the two read a body differently, a card can miss its row and its Send run twice. A test on each side reads this file, src/dispatch-text-rules.test.ts in packages/contracts and TestComparableWordsReadsTheContractsFixture in the bridge, so a change to the rule changes these rows and the Go copy with it. The rows at a bound are ASCII: JavaScript counts a bound in UTF-16 code units and RE2 in code points, which differ only on characters outside the Basic Multilingual Plane, past a length no writer reaches.",
+  "cases": [
+    {
+      "name": "a picture as Dispatch writes it is taken out of its line",
+      "text": "Look at this ![blue.png](dispatch://agent/s1/artifact/i3-blue96-png@v1)",
+      "lines": ["Look at this"]
+    },
+    {
+      "name": "a line that held only a picture is dropped, and a bracketed word of the person's own stays",
+      "text": "[ack]\n\n![blue.png](dispatch://agent/s1/artifact/i3-blue96-png@v1)",
+      "lines": ["[ack]"]
+    },
+    {
+      "name": "a caption's escaped backslash, brackets and backtick stay inside it",
+      "text": "before ![a\\]b\\[c\\\\d\\`e.png](dispatch://LEGION-1/artifact/shot-png@v2) after",
+      "lines": ["before  after"]
+    },
+    {
+      "name": "a caption may be empty",
+      "text": "![](dispatch://LEGION-1/artifact/shot-png@v1)",
+      "lines": []
+    },
+    {
+      "name": "a title after the address is part of the picture",
+      "text": "see ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1 \"the shot\") now",
+      "lines": ["see  now"]
+    },
+    {
+      "name": "a title may stand four spaces after the address",
+      "text": "see ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1    \"the shot\") now",
+      "lines": ["see  now"]
+    },
+    {
+      "name": "a title five spaces after the address leaves no picture",
+      "text": "see ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1     \"the shot\") now",
+      "lines": ["see ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1     \"the shot\") now"]
+    },
+    {
+      "name": "a title may stand on the next line, after a line break and an indent",
+      "text": "see ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1\n   \"the shot\") now",
+      "lines": ["see  now"]
+    },
+    {
+      "name": "a title may hold an escaped quote",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1 \"say \\\"cheese\\\"\")",
+      "lines": []
+    },
+    {
+      "name": "two pictures on one line leave the text between them",
+      "text": "![a.png](dispatch://LEGION-1/artifact/a-png@v1)between![b.png](dispatch://LEGION-1/artifact/b-png@v12)",
+      "lines": ["between"]
+    },
+    {
+      "name": "a version of 19 digits is the longest a picture names",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1234567890123456789)",
+      "lines": []
+    },
+    {
+      "name": "a version of 20 digits leaves no picture",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot-png@v12345678901234567890)",
+      "lines": ["![shot.png](dispatch://LEGION-1/artifact/shot-png@v12345678901234567890)"]
+    },
+    {
+      "name": "a version of 0 leaves no picture",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot-png@v0)",
+      "lines": ["![shot.png](dispatch://LEGION-1/artifact/shot-png@v0)"]
+    },
+    {
+      "name": "an address that names no version leaves no picture",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot-png)",
+      "lines": ["![shot.png](dispatch://LEGION-1/artifact/shot-png)"]
+    },
+    {
+      "name": "an address outside Dispatch leaves no picture",
+      "text": "![shot.png](https://example.test/shot.png)",
+      "lines": ["![shot.png](https://example.test/shot.png)"]
+    },
+    {
+      "name": "an upload not stored yet leaves no picture",
+      "text": "![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab)",
+      "lines": ["![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab)"]
+    },
+    {
+      "name": "an address that holds a space leaves no picture",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot png@v1)",
+      "lines": ["![shot.png](dispatch://LEGION-1/artifact/shot png@v1)"]
+    },
+    {
+      "name": "a picture left open leaves no picture",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1",
+      "lines": ["![shot.png](dispatch://LEGION-1/artifact/shot-png@v1"]
+    },
+    {
+      "name": "a caption that crosses a line break leaves no picture, and the picture on the next line still goes",
+      "text": "![shot\n.png](dispatch://LEGION-1/artifact/shot-png@v1)\n![two.png](dispatch://LEGION-1/artifact/two-png@v1)",
+      "lines": ["![shot", ".png](dispatch://LEGION-1/artifact/shot-png@v1)"]
+    },
+    {
+      "name": "a caption of 512 characters is the longest a picture carries",
+      "text": "![cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc](dispatch://LEGION-1/artifact/shot-png@v1)",
+      "lines": []
+    },
+    {
+      "name": "a caption of 513 characters leaves no picture",
+      "text": "![ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc](dispatch://LEGION-1/artifact/shot-png@v1)",
+      "lines": [
+        "![ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc](dispatch://LEGION-1/artifact/shot-png@v1)"
+      ]
+    },
+    {
+      "name": "an address of 2048 characters before its version is the longest a picture names",
+      "text": "![shot.png](dispatch://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@v1)",
+      "lines": []
+    },
+    {
+      "name": "an address of 2049 characters before its version leaves no picture",
+      "text": "![shot.png](dispatch://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@v1)",
+      "lines": [
+        "![shot.png](dispatch://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@v1)"
+      ]
+    },
+    {
+      "name": "a title of 256 characters is the longest a picture carries",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1 \"tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\")",
+      "lines": []
+    },
+    {
+      "name": "a title of 257 characters leaves no picture",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1 \"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\")",
+      "lines": [
+        "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1 \"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\")"
+      ]
+    },
+    {
+      "name": "a title after a vertical tab, a no-break space, a line separator or a byte order mark is part of the picture, as JavaScript's \\s reads each",
+      "text": "x ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1\u000b\"the shot\") y\nx ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1\u00a0\"the shot\") y\nx ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1\u2028\"the shot\") y\nx ![shot.png](dispatch://LEGION-1/artifact/shot-png@v1\ufeff\"the shot\") y",
+      "lines": ["x  y", "x  y", "x  y", "x  y"]
+    },
+    {
+      "name": "an address that holds a vertical tab, a no-break space, a line separator or a byte order mark leaves no picture, as JavaScript's \\s reads each",
+      "text": "![shot.png](dispatch://LEGION-1/artifact/shot\u000bpng@v1)\n![shot.png](dispatch://LEGION-1/artifact/shot\u00a0png@v1)\n![shot.png](dispatch://LEGION-1/artifact/shot\u2028png@v1)\n![shot.png](dispatch://LEGION-1/artifact/shot\ufeffpng@v1)",
+      "lines": [
+        "![shot.png](dispatch://LEGION-1/artifact/shot\u000bpng@v1)",
+        "![shot.png](dispatch://LEGION-1/artifact/shot\u00a0png@v1)",
+        "![shot.png](dispatch://LEGION-1/artifact/shot\u2028png@v1)",
+        "![shot.png](dispatch://LEGION-1/artifact/shot\ufeffpng@v1)"
+      ]
+    },
+    {
+      "name": "a backslash escapes no carriage return, line separator or paragraph separator in a caption or a title, as JavaScript's . reads each",
+      "text": "![a\\\rb.png](dispatch://LEGION-1/artifact/shot-png@v1)\n![a\\\u2028b.png](dispatch://LEGION-1/artifact/shot-png@v1)\n![a\\\u2029b.png](dispatch://LEGION-1/artifact/shot-png@v1)\n![shot.png](dispatch://LEGION-1/artifact/shot-png@v1 \"a\\\rb\")",
+      "lines": [
+        "![a\\\rb.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+        "![a\\\u2028b.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+        "![a\\\u2029b.png](dispatch://LEGION-1/artifact/shot-png@v1)",
+        "![shot.png](dispatch://LEGION-1/artifact/shot-png@v1 \"a\\\rb\")"
+      ]
+    },
+    {
+      "name": "a line loses a byte order mark at its ends and keeps U+0085, as JavaScript's trim reads them",
+      "text": "\ufeffhello\ufeff\n\u0085there\u0085",
+      "lines": ["hello", "\u0085there\u0085"]
+    },
+    {
+      "name": "a line of nothing but tabs and Unicode spaces is dropped",
+      "text": "first\n\u00a0\u2003\u3000\t\nsecond",
+      "lines": ["first", "second"]
+    },
+    {
+      "name": "lines are trimmed and the empty ones dropped, whatever the line endings",
+      "text": "  Look at this  \r\n\r\n\tand this\n",
+      "lines": ["Look at this", "and this"]
+    },
+    {
+      "name": "a text of nothing but space is no line",
+      "text": "  \n\t\n",
+      "lines": []
+    }
+  ]
+}

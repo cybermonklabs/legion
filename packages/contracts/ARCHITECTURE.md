@@ -17,6 +17,10 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
 
+- The line rule a person's message is compared by (`comparableLines`, with the `pictureSyntax` it takes pictures out by, in `src/dispatch-text-rules.ts`) is copied into Go by hand in the daemon's Claude Code bridge (`comparableWords` and `pictureSyntax`, `packages/daemon/internal/claudebridge/native_writes.go`).
+  `fixtures/comparable-lines.json` holds the copy to the rule, read by `src/dispatch-text-rules.test.ts` and by the bridge's `TestComparableWordsReadsTheContractsFixture`.
+  The bridge copies claude-envoy's reading of the reminder Claude Code wraps a mid-turn input in (`claudeMidTurnMessage`, `packages/claude-envoy/src/claude-rows.ts`) the same way, as `midTurnMessage`, held to it by `fixtures/claude-mid-turn-message.json`, which claude-envoy's `tests/claude-rows.test.ts` and the bridge's `TestMidTurnMessageReadsTheContractsFixture` read.
+
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 

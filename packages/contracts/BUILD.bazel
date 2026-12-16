@@ -106,6 +106,7 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/claude-mid-turn-message.json",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -355,6 +356,18 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/claude-mid-turn-message.json",
+        "fixtures/comparable-lines.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/claudebridge:__pkg__",
     ],
 )
 

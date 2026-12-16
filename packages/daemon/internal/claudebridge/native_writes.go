@@ -1608,7 +1608,8 @@ func contentText(content json.RawMessage) string {
 }
 
 // The reminder Claude Code wraps an input that came mid-turn in, as claude-envoy reads it
-// (claudeMidTurnMessage in src/claude-rows.ts).
+// (claudeMidTurnMessage in src/claude-rows.ts), held to that reading by
+// packages/contracts/fixtures/claude-mid-turn-message.json, which a test on each side reads.
 const (
 	midTurnOpen         = "<system-reminder>"
 	midTurnClose        = "</system-reminder>"
@@ -1620,11 +1621,11 @@ const (
 // where text is not that wrapper: everything between the announcement and the note, which is
 // looked for from the end, so a person who quotes its first words keeps their own.
 func midTurnMessage(text string) (string, bool) {
-	body := strings.TrimSpace(text)
+	body := strings.TrimFunc(text, jsSpace)
 	if !strings.HasPrefix(body, midTurnOpen) || !strings.HasSuffix(body, midTurnClose) || len(body) < len(midTurnOpen)+len(midTurnClose) {
 		return "", false
 	}
-	inner := strings.TrimLeftFunc(body[len(midTurnOpen):len(body)-len(midTurnClose)], unicode.IsSpace)
+	inner := strings.TrimLeftFunc(body[len(midTurnOpen):len(body)-len(midTurnClose)], jsSpace)
 	if !strings.HasPrefix(inner, midTurnAnnouncement) {
 		return "", false
 	}
@@ -1632,13 +1633,38 @@ func midTurnMessage(text string) (string, bool) {
 	if note < len(midTurnAnnouncement) {
 		return "", false
 	}
-	return strings.TrimSpace(inner[len(midTurnAnnouncement):note]), true
+	return strings.TrimFunc(inner[len(midTurnAnnouncement):note], jsSpace), true
 }
+
+// jsSpace is a rune JavaScript's trim takes off, its WhiteSpace and its LineTerminator, by which
+// the TypeScript readers that midTurnMessage and comparableWords copy trim. Go's unicode.IsSpace
+// is a different set: it holds U+0085, which trim keeps, and leaves U+FEFF, which trim takes.
+func jsSpace(r rune) bool {
+	switch r {
+	case '\t', '\n', '\v', '\f', '\r', '\u2028', '\u2029', '\ufeff':
+		return true
+	}
+	return unicode.Is(unicode.Zs, r)
+}
+
+// jsBlank is JavaScript's `\s` inside a character class: RE2's own `\s` is the five ASCII blanks
+// alone, so the vertical tab and the Unicode separators stand beside it. jsInLine is JavaScript's
+// `.`, which refuses every line terminator where RE2's refuses a line feed alone.
+const (
+	jsBlank           = `\s\v\p{Zs}\x{2028}\x{2029}\x{feff}`
+	jsInLine          = `[^\n\r\x{2028}\x{2029}]`
+	pictureAddressRun = `[^` + jsBlank + `()]`
+)
 
 // pictureSyntax is a picture's markdown as packages/contracts writes it (pictureSyntax in
 // src/dispatch-text-rules.ts), in RE2, whose repeat counts stop at 1000: the address's 1 to 2048
-// characters are three runs.
-var pictureSyntax = regexp.MustCompile(`!\[(?:\\.|[^\\\]\n]){0,512}\]\(dispatch://[^\s()]{1,1000}[^\s()]{0,1000}[^\s()]{0,48}@v[1-9][0-9]{0,18}(?:\s{1,4}"(?:\\.|[^\\"]){0,256}")?\)`)
+// characters are three runs. RE2 counts a repeat in code points where JavaScript counts UTF-16
+// code units, which differ only past a length no writer reaches.
+// packages/contracts/fixtures/comparable-lines.json holds it and comparableWords to that rule,
+// read by a test on each side.
+var pictureSyntax = regexp.MustCompile(`!\[(?:\\` + jsInLine + `|[^\\\]\n]){0,512}\]\(dispatch://` +
+	pictureAddressRun + `{1,1000}` + pictureAddressRun + `{0,1000}` + pictureAddressRun + `{0,48}@v[1-9][0-9]{0,18}` +
+	`(?:[` + jsBlank + `]{1,4}"(?:\\` + jsInLine + `|[^\\"]){0,256}")?\)`)
 
 // comparableWords is text as the line rule a person's message is compared by reads it
 // (comparableLines in packages/contracts/src/dispatch-text-rules.ts): its pictures' markdown taken
@@ -1647,7 +1673,7 @@ var pictureSyntax = regexp.MustCompile(`!\[(?:\\.|[^\\\]\n]){0,512}\]\(dispatch:
 func comparableWords(text string) string {
 	var lines []string
 	for line := range strings.SplitSeq(pictureSyntax.ReplaceAllString(text, ""), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimFunc(line, jsSpace); line != "" {
 			lines = append(lines, line)
 		}
 	}

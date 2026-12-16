@@ -57,6 +57,7 @@ go_test(
         "capturewire_test.go",
         "claudeout_test.go",
         "clockwaits_test.go",
+        "copied_rules_test.go",
         "coverage_test.go",
         "duplicate_window_test.go",
         "evidence_test.go",
@@ -86,6 +87,8 @@ go_test(
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/claude-mid-turn-message.json",  # keep
+        "//packages/contracts:fixtures/comparable-lines.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
     deadline = 900,  # keep
