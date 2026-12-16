@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Beside a Legion bridge that takes receipts, a failure notice or a phase reminder that the bridge holds now counts as shown only once the bridge's settled line takes it. Before, the plugin counted it as shown as soon as the bridge held it, and a later refusal of that line ended the plugin's process with an unhandled rejection. Now a held failure notice that the bridge refuses counts as not shown: the frame it names goes back to the relay and is not recorded as shown. A held phase reminder that the bridge refuses is uncounted and written again from the reminder's timer.
+time: 2026-12-16T12:00:00Z
+custom:
+  Issue: pr7226
