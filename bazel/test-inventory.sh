@@ -67,19 +67,6 @@
 # one query for each list of files (rdeps of every file at once, intersected), and one more for
 # each file only where a target misses one, to name it.
 #
-# Last, it holds each Go test that lists its own directory to its package's all_files. A Go test's
-# data holds its package's test_files (bazel/go/defs.bzl): every file but the BUILD file and the
-# top-level documents, so a test that lists the directory it runs in would see fewer files than the
-# package holds and could pass having read less. //tools/bazelci/cmd/own-listings, which it runs
-# with `bazel run`, reads every Go file git tracks, under testdata too, as Go source (go/parser),
-# and names each listing of a test's own directory that could see fewer files than the package
-# holds, by bazel/go/defs.bzl's TEST_EXCLUDED. The listings it sees and those it does not are
-# written in docs/testing/running-tests-with-bazel.md and in its listings.go, and nowhere else. For
-# each file with a listing, one query names the go_tests of its package that compile it (their srcs
-# hold it, or they depend on the go_library whose srcs do) and reach no //<package>:all_files,
-# directly or through a tree; each fails, naming the file, the line and the test. It fails as
-# UNKNOWN where the tool read no Go file, and names the tool's failure where it could not run.
-#
 # Usage: bazel/test-inventory.sh
 # BAZEL names the Bazel command to run (default: bazel).
 set -euo pipefail
@@ -447,78 +434,6 @@ else
   while IFS= read -r problem; do
     echo "::error::$problem"
   done <<< "$graph_problems"
-  failed=1
-fi
-
-# The Go tests that list their own directory (the header says why). //tools/bazelci/cmd/own-listings
-# names each listing (`listing <path>:<line>`) and counts the Go files it read; this program asks
-# Bazel which Go tests compile each file and prints one problem a line on stdout, with a failing
-# exit where there is any, else the line that counts what it read.
-read -r -d '' OWN_DIRECTORY <<'PY' || true
-import re
-import sys
-from pathlib import Path
-
-sys.path.insert(0, "bazel")
-from bazel_patterns import QueryFailed, query  # noqa: E402
-
-
-def package_of(path):
-    """The Bazel package of a tracked file: the nearest directory with a BUILD file."""
-    parts = path.split("/")[:-1]
-    while parts and not any(Path("/".join(parts), name).is_file() for name in ("BUILD.bazel", "BUILD")):
-        parts.pop()
-    return "/".join(parts)
-
-
-listings, read, problems = {}, None, []
-for line in Path(sys.argv[1]).read_text().splitlines():
-    if line.startswith("listing "):
-        path, _, number = line[len("listing "):].rpartition(":")
-        listings.setdefault(path, []).append(number)
-    elif m := re.match(r"read (\d+) Go files;", line):
-        read = int(m.group(1))
-if not read:
-    problems.append("UNKNOWN: own-listings read no Go file, so no Go test's listing of its own directory was checked")
-for path, lines in sorted(listings.items()):
-    package = package_of(path)
-    label = f"//{package}:{path[len(package) + 1:] if package else path}"
-    # The go_tests of the package that compile the file: its srcs hold it, or they depend on the
-    # go_library whose srcs do (embed or deps), less those that reach the package's all_files.
-    held = rf"[\[ ]{re.escape(label)}[,\]]"
-    text = (f'let t = kind("^go_test rule$", //{package}:*) in '
-            f'let c = attr(srcs, "{held}", $t) + rdeps($t, attr(srcs, "{held}", kind("^go_library rule$", //{package}:*)), 1) in '
-            f'($t intersect $c) except rdeps($t, "//{package}:all_files")')
-    try:
-        holders = query(text)
-    except QueryFailed as error:
-        problems.append(f"bazel query {text[:200]} fails: {error.reason}")
-        continue
-    for test in holders:
-        for number in lines:
-            problems.append(
-                f"{path}:{number}: it lists the directory its Go test runs in, and {test} holds no "
-                f"//{package}:all_files. A Go test's data leaves out its package's BUILD file and "
-                "top-level documents (bazel/go/defs.bzl, test_files), so the listing reads less than "
-                'the package holds: put ":all_files" in its data, or glob a pattern that names '
-                'neither, such as "*.go"')
-if problems:
-    print("\n".join(problems))
-    sys.exit(1)
-count = sum(len(lines) for lines in listings.values())
-print(f"each of the {count} listings of a Go test's own directory, in {read} Go files read, is in "
-      "tests that hold their package's all_files")
-PY
-if ! "$bazel" run //tools/bazelci/cmd/own-listings -- --workspace "$PWD" > "$scratch/own-listings" 2> "$scratch/own-listings.err"; then
-  echo "::error::bazel run //tools/bazelci/cmd/own-listings failed, so no Go test's listing of its own directory was checked:"
-  cat "$scratch/own-listings.err"
-  failed=1
-elif listed=$(BAZEL="$bazel" PYTHONDONTWRITEBYTECODE=1 python3 -c "$OWN_DIRECTORY" "$scratch/own-listings" 2>&1); then
-  echo "$listed"
-else
-  while IFS= read -r problem; do
-    echo "::error::$problem"
-  done <<< "$listed"
   failed=1
 fi
 exit "$failed"

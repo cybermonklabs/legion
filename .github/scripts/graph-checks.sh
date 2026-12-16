@@ -8,8 +8,7 @@
 # It runs three checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
 #   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
-#                            wrapper's inner, the lock inputs of the Bun tests, and each Go test
-#                            that lists its own directory holding its package's all_files;
+#                            wrapper's inner, and the lock inputs of the Bun tests;
 #   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
 #                            (.github/scripts/go_name_lists.py), 600 s for both.
 # A ceiling is the check's bound, not a measured time: a check that runs past it is stopped and

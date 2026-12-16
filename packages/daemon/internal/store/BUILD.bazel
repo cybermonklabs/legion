@@ -79,9 +79,10 @@ go_test(
     timeout = "long",  # keep
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
+    # commit_guard_test.go reads the package's Go files.
     data = [
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
-    ] + glob(["testdata/**"]),  # keep
+    ] + glob(["testdata/**"]) + glob(["*.go"]),  # keep
     deadline = 900,  # keep
     embed = [":store"],
     env_inherit = ["LEGION_E2E_PG_DSN"],  # keep

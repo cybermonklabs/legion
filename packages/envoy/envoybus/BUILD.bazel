@@ -18,7 +18,8 @@ go_test(
         "recorder_test.go",
         "rooms_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # api_test.go reads the package's Go files.
+    data = glob(["testdata/**"]) + glob(["*.go"]),  # keep
     tags = ["native-envoy-go"],
     deps = [
         "@com_github_stretchr_testify//require",

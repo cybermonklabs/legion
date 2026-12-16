@@ -45,7 +45,8 @@ go_test(
         "-test.skip",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    # statements_test.go reads the package's Go files.
+    data = glob(["testdata/**"]) + glob(["*.go"]),  # keep
     deadline = 900,  # keep
     embed = [":ompsessions"],
     env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
