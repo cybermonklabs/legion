@@ -127,7 +127,7 @@ for (const box of boxes) {
       // does, with the number Shift+Tab gives it. On the empty item there the key ends the list:
       // the marker goes, and a blank line parts the line from Parent. Each key is an undo step of
       // its own.
-      const lifted = `${list.parent}Parent\n${nestedEmptyMarker}`;
+      const lifted = `${list.parent}Parent\n${list.target}`;
       const ended = `${list.parent}Parent\n\n`;
       await field.press(newline);
       await expect(field).toHaveValue(lifted);

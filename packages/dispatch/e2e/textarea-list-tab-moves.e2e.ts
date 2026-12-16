@@ -30,7 +30,7 @@ test("comment: Tab and Shift+Tab keep a caret inside the words and move one befo
     ["Shift+Tab", "- Alpha\n  - a <ht|tps://example.com>", "- Alpha\n- a <ht|tps://example.com>"],
     ["Enter", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n- a \n- |<https://example.com>"],
     ["Tab", "1. Alpha\n2|. Bravo", "1. Alpha\n   1. |Bravo"],
-    ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n1. |Bravo"],
+    ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n2. |Bravo"],
     ["Enter", "1. Alpha\n2|. Bravo", "1. Alpha\n2. \n3. |Bravo"],
     ["Tab", "|- **Bold text** Alpha", "|- **Bold text** Alpha"],
     ["Tab", "- |**Bold text** Alpha", "- |**Bold text** Alpha"],
