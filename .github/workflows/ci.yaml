@@ -570,7 +570,10 @@ jobs:
       - &setup-bun
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/setup-bun
-      # The host tools the arm64 class's tests run, each from its pinned install action.
+      # The host tools the arm64 class's tests run, each from its pinned install action. Those on
+      # PATH install in every leg that runs a test, since the runner's identity hashes each program
+      # on PATH into every test's key; those a test reads from a variable install only where a test
+      # of the part declares that variable (ci-leg.sh restores' claude, codex, uv and docker-plugin).
       - &install-jj
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-jj
@@ -582,9 +585,9 @@ jobs:
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-crane
       - &install-claude-code
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.claude == 'true'
         uses: ./.github/actions/install-claude-code
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.codex == 'true'
         uses: ./.github/actions/install-codex
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-elan
@@ -845,13 +848,13 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-      # The host tools the x86_64 class's tests run: Oh My Pi ships linux-x64 alone.
+      # The host tools the x86_64 class's tests run, gated as on the arm64 legs. Oh My Pi is no
+      # install here: the prepare step lays it out from Bazel's declared repository, in the legs
+      # whose tests inherit LEGION_TEST_OMP (.github/scripts/ci-leg.sh prepare).
       - *install-jj
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-tmux
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-omp
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.uv == 'true'
         uses: ./.github/actions/install-uv
       - *install-claude-code
       - *install-changie
@@ -860,10 +863,10 @@ jobs:
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-pulumi
       - id: docker-plugin
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.docker-plugin == 'true'
         uses: ./.github/actions/install-docker-plugin
       - name: Hand the live tests the docker provider plugin
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.docker-plugin == 'true'
         run: echo "ENVOY_INFRA_DOCKER_PLUGIN=${{ steps.docker-plugin.outputs.tarball }}" >> "$GITHUB_ENV"
       # The deploy tests' URL cases run under en_US.UTF-8.
       - name: Generate en_US.UTF-8 where the runner lacks it
