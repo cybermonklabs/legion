@@ -1301,14 +1301,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	// Around the handler alone, so every layer below answers a caller that does not read the
-	// project of the documents the path names as it answers one whose documents do not exist,
-	// and the handler never runs for it (withinSeenDocument).
 	handler := s.withinSeenDocument(route, route.Handler)
 	if route.VariesOnAsks {
-		// Around the document check and the handler, where the handler's own first line put it
-		// before, so the check's refusal of a document the caller cannot see names Dispatch-Asks
-		// in Vary as the handler's refusal of a missing one does (varyOnAsks).
 		handler = varyOnAsks(handler)
 	}
 	if reportsWriteRecipients(route) {

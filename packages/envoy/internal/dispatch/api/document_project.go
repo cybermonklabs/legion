@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// documentPathOf is the object whose project decides who reads the documents route's path names
-// (withinSeenDocument): the artifact of a route whose {id} is an artifact (idRoute.Kind) or that
-// stands under /artifacts/{id}, the issue of /issues/{key}/artifacts and every route under it, the
-// project of /projects/{key}/artifacts and every route under it, and the target of
-// /me/marks/{kind}/{id}, a document where {kind} is one, whose {id} kind the prefix layer cannot
-// name since it varies with {kind}. It reads the route's own pattern and id column, so it holds at
-// either version and for a test hook as for any other route, and a route added under one of those
-// paths is held without being named anywhere. A file of an agent's conversation belongs to no
-// project, so /agents/{session_id}/artifacts names none.
 func documentPathOf(route apiRoute) projectPath {
 	switch {
 	case route.IDs != nil && route.IDs.Kind == "artifact", holdsSegments(route.Pattern, "/artifacts/{id}"):
@@ -40,20 +31,10 @@ func documentPathOf(route apiRoute) projectPath {
 	return projectPathNone
 }
 
-// holdsSegments reports whether pattern holds part as whole path segments.
 func holdsSegments(pattern, part string) bool {
 	return strings.Contains(pattern+"/", part+"/")
 }
 
-// withinSeenDocument runs the project check of the documents a route's path names
-// (documentPathOf): a caller that does not read their project now is refused as the route refuses
-// documents that do not exist (readsDocumentProjectOf, missingDocumentAnswer), and the handler does
-// not run. routeLayers wraps it around the route's handler alone, inside every other layer, so
-// those - authentication, the gates, the body's decoder and the keyed layer - run in their own
-// order first. A block written short among the document's blocks is resolved further out, by the
-// prefix layer, which reads no block of such a document (resolveIDPrefixes). Whether a route names
-// a document is decided once, at mount, and every other route is returned unchanged and pays
-// nothing.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)
@@ -112,8 +93,6 @@ func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.Hand
 	}
 }
 
-// documentSocket is the document service's socket as register mounts it: its handler, its answer
-// to a room of a document the person may not see, and its answer to a sign-in that did not resolve.
 type documentSocket interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 	RefuseHiddenDocument(http.ResponseWriter)
@@ -143,11 +122,6 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			socket.RefuseSignIn(w, err)
 			return
 		}
-		// The document service resolves the same sign-in again to admit the socket, so the
-		// request carries this resolution to it and the open reads the sign-in once
-		// (identity.WithLogin, TestASocketOpenReadsTheIssueAndTheCallerOnce). The heartbeat
-		// reads a request made before this one, so it still reads the sign-in each time
-		// (whileCallerResolves).
 		r = r.WithContext(identity.WithLogin(r.Context(), login))
 		if s.roomReadBy(r, login) {
 			socket.ServeHTTP(w, r)
@@ -157,12 +131,6 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	}
 }
 
-// roomReadBy answers whether the person signed in as login at a browser reads the project of the
-// document whose room r's path names now (model.BrowserActor, callerReads): the rule
-// seenDocumentSocket opens the socket by and signInStillReadsRoom keeps it open by. A room that
-// resolves to no project - an agent's conversation's document, or no document at all - is read by
-// whomever the document service admits. A room whose project or whose person's viewer cannot be
-// read is not read, and the failed read is logged.
 func (s *server) roomReadBy(r *http.Request, login string) bool {
 	room := r.PathValue("room")
 	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
@@ -179,8 +147,6 @@ func (s *server) roomReadBy(r *http.Request, login string) bool {
 	return false
 }
 
-// canonicalUUID reports whether value is a uuid written as Dispatch writes one, lower case with
-// dashes: the one spelling the document socket opens a room by.
 func canonicalUUID(value string) bool {
 	id, err := uuid.Parse(value)
 	return err == nil && id.String() == value
@@ -197,8 +163,6 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	return viewerReads(viewer, project), nil
 }
 
-// callerReadsIssue answers whether caller reads the project of the issue key now (callerReads),
-// and true for a key no issue has, which names no project to hold it to.
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
 	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
 	if err != nil || project == "" {
@@ -207,9 +171,6 @@ func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key s
 	return s.callerReads(ctx, caller, project)
 }
 
-// documentAddressOf is the address of the document ref names, as the graph and the artifact's
-// ref_key spell it (text.TargetID): the document of a reference to a document or to a block of one.
-// A reference to anything else names none.
 func documentAddressOf(ref text.Ref) (string, bool) {
 	switch {
 	case ref.Kind == "artifact":
@@ -222,17 +183,11 @@ func documentAddressOf(ref text.Ref) (string, bool) {
 	return "", false
 }
 
-// The statements documentsHiddenFrom reads documents' projects by: by their addresses
-// (documentAddressOf) and by their ids, each a whole uuid.
 const (
 	documentProjectsByAddress = `select ref_key, project_key from public.artifacts where ref_key = any($1::text[]) and project_key is not null`
 	documentProjectsByID      = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
 )
 
-// hiddenDocumentRefs answers, for each of references, whether it names a document (documentAddressOf)
-// of a project caller does not read now: the rule withinSeenDocument holds a route's path to, for a
-// read whose query names documents by their addresses (documentsHiddenFrom). It answers nil where
-// none of them is hidden.
 func (s *server) hiddenDocumentRefs(ctx context.Context, caller model.Actor, references []text.Ref) ([]bool, error) {
 	addresses := make([]string, 0, len(references))
 	for _, ref := range references {

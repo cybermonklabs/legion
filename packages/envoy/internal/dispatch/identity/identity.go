@@ -51,7 +51,6 @@ type CookieIdentity struct {
 	Membership *Membership
 }
 
-// loginKey marks a request whose sign-in a handler has read already (WithLogin).
 type loginKey struct{}
 
 // WithLogin carries a sign-in a handler has read on ctx, so a handler it hands the request to

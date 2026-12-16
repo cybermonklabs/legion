@@ -347,8 +347,6 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
-	// projectPathMarkedDocument is the target of /me/marks/{kind}/{id}, a document where {kind}
-	// is one (projectOfMarkedDocument).
 	projectPathMarkedDocument
 )
 

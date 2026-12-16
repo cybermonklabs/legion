@@ -431,8 +431,6 @@ func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room str
 	return retired
 }
 
-// documentNotFound is the answer a document socket's request gets for a room it may not open as a
-// document: an id no document has, a document its delete marked, or one whose read failed.
 func documentNotFound(w http.ResponseWriter) {
 	http.Error(w, "document not found", http.StatusNotFound)
 }
@@ -461,7 +459,6 @@ func (s *Service) RefuseSignIn(w http.ResponseWriter, err error) {
 	refuseSignIn(w, err)
 }
 
-// refuseSignIn writes the refusal of a sign-in that did not resolve, err its failure.
 func refuseSignIn(w http.ResponseWriter, err error) {
 	if errors.Is(err, identity.ErrSignInUnavailable) {
 		identity.WriteError(w, err)

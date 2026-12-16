@@ -823,9 +823,11 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 		return 0, false
 	}
 	for _, write := range writes {
-		if canonical, ok := postgresUUID(write.id); write.kind == "document" && ok && hidden[canonical] {
-			s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "artifact not found"))
-			return 0, false
+		if write.kind == "document" && len(hidden) != 0 {
+			if canonical, ok := postgresUUID(write.id); ok && hidden[canonical] {
+				s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "artifact not found"))
+				return 0, false
+			}
 		}
 		if !s.requireMarkTarget(w, r, write.kind, write.id) {
 			return 0, false
@@ -870,7 +872,10 @@ func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map
 	}
 	var documents []string
 	for _, write := range writes {
-		if canonical, ok := postgresUUID(write.id); write.kind == "document" && ok {
+		if write.kind != "document" {
+			continue
+		}
+		if canonical, ok := postgresUUID(write.id); ok {
 			documents = append(documents, canonical)
 		}
 	}

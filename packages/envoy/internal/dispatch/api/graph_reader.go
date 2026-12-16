@@ -134,8 +134,6 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 	return r, true
 }
 
-// viewerReads answers whether viewer reads project now: the server's own viewer reads every
-// project, and any other reads the projects access.Resolve's Sees names.
 func viewerReads(viewer model.Viewer, project string) bool {
 	return viewer.All || slices.Contains(viewer.Sees, project)
 }

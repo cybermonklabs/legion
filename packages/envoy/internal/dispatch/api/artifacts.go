@@ -1350,8 +1350,6 @@ type artifactText struct {
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
 
-// getArtifactText answers the text routes, whose answer depends on the Dispatch-Asks header: each
-// declares VariesOnAsks, so every answer names that header in Vary (varyOnAsks).
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1403,10 +1401,6 @@ func readsAsks(r *http.Request) bool {
 	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
 }
 
-// varyOnAsks names Dispatch-Asks in the answer's Vary before handler writes anything, for a route
-// that declares VariesOnAsks: the markdown it answers depends on that header (readsAsks), so no
-// cache between a reader and Dispatch hands a reader that sent it the answer written for one that
-// did not, and each of the route's refusals carries the header too.
 func varyOnAsks(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", contracts.DispatchAsksHeader)
