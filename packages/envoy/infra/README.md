@@ -1099,8 +1099,9 @@ while `regionalNetwork` is true, the Subnetwork, Router and RouterNat `<hostname
 instance. That is the form of the `databaseInstance` output, so a consumer can pass the
 `connectionName` of its own replica. With it, the component registers no DatabaseInstance,
 Database or User, and the app pod's `cloud-sql-proxy` sidecar connects to the named instance. It
-still registers the network, every RandomPassword under the name it always had, the principal's
-Secret Manager grants and every Kubernetes object. Unset, the component makes the Cloud SQL
+still registers the network, unless `existingNetwork` is set, every RandomPassword under the name
+it always had, the principal's Secret Manager grants and every Kubernetes object. Unset, the
+component makes the Cloud SQL
 instance `<hostname>`.
 
 `existingNetwork` is a VPC network that another program makes and owns, the one the cluster
@@ -1263,6 +1264,9 @@ anything:
   projects/<project>/global/networks/<name>, which https://www.googleapis.com/compute/v1/ may start:
   a name is a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or
   digit, at most 63 characters`.
+- `databaseName` and `databaseUser` without `existingDatabaseInstance`, set at all, since another
+  name on the component's own instance would move Dispatch onto an empty database or a login that
+  owns no table ([Inputs](#inputs-1), `databaseName`).
 - `databasePassword` without `existingDatabaseInstance`, as `databasePassword is the password of
   the login on the instance existingDatabaseInstance names, and the login on the instance the
   component makes holds the component's generated password: set existingDatabaseInstance, or unset
@@ -1318,12 +1322,14 @@ Nothing the component registers then depends on any of the seven: its own Cloud 
 waits for no peering, and neither the app's nor the listener's Deployment waits for a seed grant.
 So the other program must hold them before the component needs them.
 
-The input is for a stack whose Network `<hostname>-network` exists already. The Router, the
-RouterNat and the Connection sit on that Network, which Pulumi names with a random suffix when it
-creates it and which no output gives, so the other program can put them there only once it
-exists. A new deployment applies once without the input, then hands the seven over as below. On
-a first apply with the input, nothing would give the component's own Cloud SQL instance a private
-services connection or its private nodes a NAT.
+Without `existingNetwork`, the input is for a stack whose Network `<hostname>-network` exists
+already. The Router, the RouterNat and the Connection sit on that Network, which Pulumi names with
+a random suffix when it creates it and which no output gives, so the other program can put them
+there only once it exists. A new deployment applies once without the input, then hands the seven
+over as below. On a first apply with the input, nothing would give the component's own Cloud SQL
+instance a private services connection or its private nodes a NAT. Beside `existingNetwork` the
+component registers no Network, Router, RouterNat or Connection whatever this input says, so the
+input then leaves out the NATS seed's four grants alone, and a first apply may set it.
 
 The peering must exist before the component creates its own Cloud SQL instance, which takes its
 private IP through it; an instance that exists already keeps that IP. Each grant by name must
@@ -1449,9 +1455,9 @@ instance's `deletionProtectionEnabled`, which refuses a delete from the API or t
 and the `dispatch` database's `deletionPolicy` `PREVENT` (otherwise `DELETE`), which keeps an
 instance replacement from deleting the database first.
 It guards only what the component makes: its own cluster, its own Cloud SQL instance and
-`dispatch` database, and the Tailscale Service. A cluster that `existingCluster` names and an
-instance that `existingDatabaseInstance` names keep only the protection that their own program
-gives them.
+`dispatch` database, and the Tailscale Service. A cluster that `existingCluster` names, an
+instance that `existingDatabaseInstance` names, with the database on it, and a network that
+`existingNetwork` names keep only the protection that their own program gives them.
 `existingNamespace`, `false` by default, makes the component use
 the namespace as it exists in the cluster rather than create it, for a deployment where another
 program owns the namespace. On a stack that has already applied, turning it on removes the
@@ -1857,6 +1863,10 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
+On an instance that `existingDatabaseInstance` names, every Dispatch and every other program on
+the instance share its `max_connections`, and the component cannot set the tier there: the
+program that owns the instance sizes it for all of them, each Dispatch's app pods during its own
+roll times `ConnectionsPerProcess` added to the rest.
 The previous default was `db-custom-1-3840` (3.75 GB, 100 connections), whose one vCPU served
 every query. A deployment that left `databaseTier` unset moves to the new default on its next
 update; one whose instance runs another tier, set by hand, sets `databaseTier` to that tier so the
@@ -1887,23 +1897,35 @@ instance's recorded dependencies never hold the URN the consumer's option named)
 instance waits for nothing of the consumer's.
 
 `databaseName` and `databaseUser`, `dispatch` by default, are the database and the login that
-`DATABASE_URL` names. Each is a plain string and a Postgres identifier: a lowercase letter, then
-lowercase letters, digits and underscores, at most 63 characters, which `DATABASE_URL` carries as
-written. The component refuses any other value by name before it registers a resource, as
-`<input> "<value>" must be a Postgres identifier: a lowercase letter, then lowercase letters, digits
-and underscores, at most 63 characters`. On the Cloud SQL instance the component makes, the
-Database and the User `<hostname>` take these names. Changing either on a running stack replaces
-that Database or User, and `deletionProtection` refuses the Database's delete. On an instance that
-`existingDatabaseInstance` names, the component registers neither: the program that owns the
-instance makes the database and the login, and these two inputs name them.
+`DATABASE_URL` names on an instance that `existingDatabaseInstance` names. Each is a plain string
+and a Postgres identifier: a lowercase letter, then lowercase letters, digits and underscores, at
+most 63 characters, which `DATABASE_URL` carries as written. The component refuses any other value
+by name before it registers a resource, as `<input> "<value>" must be a Postgres identifier: a
+lowercase letter, then lowercase letters, digits and underscores, at most 63 characters`. The
+component registers neither on that instance: the program that owns the instance makes the
+database and the login, and these two inputs name them. Changing either on a running stack points
+Dispatch at that other database or login on its next roll, and deletes nothing.
+
+Without `existingDatabaseInstance` the component refuses both inputs, set at all, the name
+`dispatch` included. Its own instance holds Dispatch's tables in the database `dispatch`, owned by
+the login `dispatch`. Another name there would replace the Database with an empty one, or the User
+with one that owns no table, while `DATABASE_URL` moved the pods onto it in the same update, and no
+apply can carry the tables across. The refusals are `databaseName names the database on the
+instance existingDatabaseInstance names; the instance the component makes holds Dispatch's tables
+in the database dispatch, which another name would replace with an empty database: set
+existingDatabaseInstance, or unset databaseName` and `databaseUser names the login on the instance
+existingDatabaseInstance names; the instance the component makes holds the login dispatch, which
+owns Dispatch's tables and which another name would replace with a login that owns none: set
+existingDatabaseInstance, or unset databaseUser`.
 
 `databasePassword`, unset by default, is a secret Pulumi input: the password of `databaseUser` on
 the instance `existingDatabaseInstance` names, which `DATABASE_URL` then carries in place of the
-generated one. `DATABASE_URL` escapes it as a URL's userinfo, so any character is safe. The
-component refuses it without `existingDatabaseInstance`, since the login on the instance the
-component makes holds the generated password. Once it resolves, the component refuses a blank
-value and one that holds an nkey seed, naming the input and never echoing the value. `clusterOnly`
-refuses all three inputs by name.
+generated one. The component refuses it without `existingDatabaseInstance`, since the login on the
+instance the component makes holds the generated password. `DATABASE_URL` carries it escaped as a
+URL's userinfo, so any character is safe: pgx's parse, the one envoy-dispatch reads `DATABASE_URL`
+with, gives it back as it was given. Once it resolves, the component refuses a blank value and one
+that holds an nkey seed,
+naming the input and never echoing the value. `clusterOnly` refuses all three inputs by name.
 
 `replicas`, `frontDoorReplicas` and `listenerReplicas` are the pod counts of the app, the front
 door and the listener: 1, 2 and 1 by default, each refused by name below 1 before the component
@@ -3076,8 +3098,8 @@ says what each apply registers, and what Pulumi then does.
 
 - Give every identity that previews or applies the stack `container.clusters.get` on the new
   cluster. The lookup runs in each preview and each update.
-- Make sure that the new cluster passes the lookup and runs on the component's Network ([A
-  cluster and a database instance the component does not
+- Make sure that the new cluster passes the lookup and runs on the component's Network, or on the
+  network `existingNetwork` names ([A cluster and a database instance the component does not
   make](#a-cluster-and-a-database-instance-the-component-does-not-make)). On a Standard cluster
   with node auto-provisioning off, give the pods a node pool or a compute class that fits them.
 - Create the PriorityClass that `priorityClassName` names in the new cluster. With
@@ -3089,9 +3111,11 @@ says what each apply registers, and what Pulumi then does.
 - Move each caller in a namespace that `allowedNamespaces` names to the new cluster, or give it
   another way to Dispatch. The app's Service and its NetworkPolicy move to the new cluster, so a
   pod in the old cluster no longer reaches Dispatch at that Service.
-- Make sure that the new instance holds the database `dispatch` and the login `dispatch` with the
-  component's password, on a private IP that the pods reach. A promoted replica of the
-  component's own instance does.
+- Make sure that the new instance holds the database `databaseName` and the login `databaseUser`,
+  each `dispatch` when unset, with the password `databasePassword`, or the component's password
+  when `databasePassword` is unset, on a private IP that the pods reach. A promoted replica of the
+  component's own instance holds the database and the login `dispatch` with the component's
+  password.
 - Make every federated credential that trusts `serviceAccountIssuer`, such as the Azure
   embedder's and the answerer's, trust the new cluster's issuer too. The new issuer is
   `https://container.googleapis.com/v1/projects/<project id>/locations/<location>/clusters/<name>`.
@@ -3100,8 +3124,9 @@ says what each apply registers, and what Pulumi then does.
 
 **What the switch stops registering.** Naming `existingCluster` stops the component registering
 its Cluster. Naming `existingDatabaseInstance` stops it registering its DatabaseInstance, Database
-and User. Pulumi deletes what a program no longer registers. With `deletionProtection` true, each
-of those deletes is refused or does harm:
+and User. Naming `existingNetwork`, beside both, stops it registering its Network, Subnetwork,
+Router, RouterNat, GlobalAddress and Connection. Pulumi deletes what a program no longer
+registers. With `deletionProtection` true, each of those deletes is refused or does harm:
 
 - The Cluster's `deletionProtection` refuses its delete.
 - The instance's `deletionProtection` and `deletionProtectionEnabled` refuse its delete. So does a
@@ -3109,6 +3134,8 @@ of those deletes is refused or does harm:
   `register_resource_transform` in Python).
 - The Database's `deletionPolicy` `PREVENT` refuses its delete.
 - The User's delete drops the login `dispatch` from the old instance.
+- The six network resources carry no deletion protection, so the apply deletes each one: while
+  the old cluster or the old instance still runs on that network, keep them in state too.
 
 With `deletionProtection` false, the apply deletes them. So keep them in state, by adoption or by
 retention. `pulumi state delete` alone does not work: it refuses a resource that others in state
@@ -3130,12 +3157,13 @@ the instance.
 
 1. With retention only: the apply that sets `retainOnDelete` and lifts `protect`, as above. It
    changes nothing in Google Cloud.
-2. The switch: set `existingCluster`, `existingDatabaseInstance` or both. With `existingCluster`,
-   unset `rbacSecurityGroup`, which the component refuses beside it; the old cluster keeps its
+2. The switch: set `existingCluster`, `existingDatabaseInstance` or both, and beside both, to run
+   on a network that another program owns, `existingNetwork`. With `existingCluster`, unset
+   `rbacSecurityGroup`, which the component refuses beside it; the old cluster keeps its
    security group, since the provider's field is computed. With `existingDatabaseInstance`,
    unset `databaseVersion`, `databaseTier`, `databaseAvailabilityType` and `databaseWaitsFor`,
-   which the component refuses beside it. With adoption, add the root declarations in this same
-   change.
+   which the component refuses beside it. With `existingNetwork`, unset `regionalNetwork`. With
+   adoption, add the root declarations in this same change.
 3. Later, with `existingCluster` set and once nothing uses the subnetwork: set
    `regionalNetwork: false`. That apply deletes the Subnetwork, Router and RouterNat `<hostname>`.
    It keeps the Network, the GlobalAddress and the Connection.
@@ -3169,7 +3197,8 @@ Naming `existingDatabaseInstance` alone replaces no Kubernetes object. It change
 
 **Before each apply.** Run `pulumi preview` on the stack. Then check two things in its output:
 
-- The Network, the GlobalAddress and the Connection show no step.
+- The Network, the GlobalAddress and the Connection show no step, unless the apply first sets
+  `existingNetwork`, whose deletes are named above.
 - The preview deletes or replaces only the resources that this section names.
 
 The transition tests (`gcp/dispatch_network_test.go`) derive these operations from the

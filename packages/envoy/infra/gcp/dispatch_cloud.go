@@ -608,8 +608,8 @@ func newDispatchSeedGrantByUID(ctx *pulumi.Context, comp *Dispatch, name string,
 // newDispatchOwnInstance registers the component's own Cloud SQL instance, which
 // existingDatabaseInstance replaces: DatabaseInstance <hostname> in region, which takes its
 // private IP on network through connection, the private services peering, and on it Database and
-// User <hostname>, the database databaseName and the login databaseUser with password, each
-// dispatch when its input is unset. connection is nil
+// User <hostname>, the database dispatch and the login dispatch with password, which hold
+// Dispatch's tables and so never take another name (dispatchOwnInstanceRefusals). connection is nil
 // with callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering
 // and the instance waits for nothing of it. It answers with the instance's connection name and the
 // resources that must come before anything that waits out its in-place restart
@@ -666,11 +666,11 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	if s.deletionProtection {
 		databasePolicy = "PREVENT"
 	}
-	_, err = sql.NewDatabase(ctx, s.hostname, &sql.DatabaseArgs{Instance: instance.Name, Name: pulumi.String(s.databaseName), DeletionPolicy: pulumi.String(databasePolicy)}, child)
+	_, err = sql.NewDatabase(ctx, s.hostname, &sql.DatabaseArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), DeletionPolicy: pulumi.String(databasePolicy)}, child)
 	if err != nil {
 		return pulumi.StringOutput{}, nil, err
 	}
-	_, err = sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String(s.databaseUser), Password: password.Result}, child)
+	_, err = sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), Password: password.Result}, child)
 	if err != nil {
 		return pulumi.StringOutput{}, nil, err
 	}

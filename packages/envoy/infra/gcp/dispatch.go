@@ -41,8 +41,9 @@ const (
 	// consumer sets databaseTier for its replica count.
 	defaultDispatchDatabaseTier = "db-custom-4-15360"
 	defaultDispatchNamespace    = "dispatch"
-	// defaultDispatchDatabase is the database and the login DATABASE_URL names when databaseName
-	// and databaseUser are unset, the names the component's own instance has always held.
+	// defaultDispatchDatabase is the database and the login of the component's own instance, which
+	// hold Dispatch's tables, and the ones DATABASE_URL names when databaseName and databaseUser are
+	// unset.
 	defaultDispatchDatabase = "dispatch"
 	defaultDispatchReplicas = 1
 
@@ -175,11 +176,12 @@ var (
 	// underscores, at most 63 characters, Postgres's identifier length.
 	postgresIdentifierRule = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 	// existingNetworkRule is a VPC network named by its name (a lowercase letter, then at most 62
-	// lowercase letters, digits or hyphens, ending in a letter or digit), or by its self link,
-	// projects/<project>/global/networks/<name> with the project as connectionNameRule takes it,
-	// which computeAPIPrefix may start. The relative path, the self link less that prefix, is the
-	// first group.
-	existingNetworkRule = regexp.MustCompile(`^(?:` + regexp.QuoteMeta(computeAPIPrefix) + `)?((?:projects/(?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+:)?[a-z][-a-z0-9]{4,28}[a-z0-9]/global/networks/)?[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)$`)
+	// lowercase letters, digits or hyphens, ending in a letter or digit), the second group, or by
+	// its self link, projects/<project>/global/networks/<name> with the project as
+	// connectionNameRule takes it, which computeAPIPrefix may start, the relative path less that
+	// prefix being the first group. The prefix stands before a whole path alone, never before a
+	// bare name, which is no self link.
+	existingNetworkRule = regexp.MustCompile(`^(?:(?:` + regexp.QuoteMeta(computeAPIPrefix) + `)?(projects/(?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+:)?[a-z][-a-z0-9]{4,28}[a-z0-9]/global/networks/[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)|([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?))$`)
 )
 
 // secretKeyChars are the characters of a key of a Secret's data.
@@ -555,13 +557,14 @@ type DispatchArgs struct {
 	// resources the value came from are used, which is what pulumi.DependsOnInputs reads off it.
 	// Unset, the instance's ordering is what it is today.
 	DatabaseWaitsFor pulumi.StringInput `pulumi:"databaseWaitsFor,optional"`
-	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, each
-	// dispatch when unset: a Postgres identifier, a lowercase letter, then lowercase letters,
-	// digits or underscores, at most 63 characters, which DATABASE_URL carries as written. On the
-	// Cloud SQL instance the component makes, its Database and User <hostname> take these names, so
-	// a stack that sets neither registers both as before. On the instance existingDatabaseInstance
-	// names the component registers neither: the program that owns that instance makes the
-	// database and the login, and these name them. Each is refused with clusterOnly.
+	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names on the
+	// instance existingDatabaseInstance names, each dispatch when unset: a Postgres identifier, a
+	// lowercase letter, then lowercase letters, digits or underscores, at most 63 characters, which
+	// DATABASE_URL carries as written. The program that owns that instance makes the database and
+	// the login, and the component registers neither there. Each is refused without
+	// existingDatabaseInstance: the component's own instance holds Dispatch's tables in the
+	// database dispatch, owned by the login dispatch, and another name would replace either with
+	// an empty one while DATABASE_URL moved the pods onto it. Each is refused with clusterOnly.
 	DatabaseName *string `pulumi:"databaseName,optional"`
 	DatabaseUser *string `pulumi:"databaseUser,optional"`
 	// DatabasePassword is the password of databaseUser on the instance existingDatabaseInstance
@@ -2321,13 +2324,15 @@ func resolveDispatchRbacSecurityGroup(args *DispatchArgs) (string, error) {
 // dropped. The check runs before the resolver judges the four's own values, so one sent beside it
 // is refused for being sent at all, an empty databaseTier as much as a valid one. The connection
 // name is a Pulumi Input, judged once it resolves (dispatchDatabaseConnectionName). Unset, the
-// login on the component's own instance holds the component's generated password, so
-// databasePassword is refused, as a core.InputError naming it.
+// component's own instance holds the database dispatch and the login dispatch with the generated
+// password, so databaseName, databaseUser and databasePassword are each refused, in that order, as
+// a core.InputError naming it (dispatchOwnInstanceRefusals).
 func newDispatchExistingDatabaseInstance(args *DispatchArgs) (bool, error) {
 	if args.ExistingDatabaseInstance == nil {
-		if args.DatabasePassword != nil {
-			return false, core.InputErrorf("databasePassword",
-				"databasePassword is the password of the login on the instance existingDatabaseInstance names, and the login on the instance the component makes holds the component's generated password: set existingDatabaseInstance, or unset databasePassword")
+		for _, in := range dispatchOwnInstanceRefusals(args) {
+			if in.set {
+				return false, core.InputErrorf(in.input, "%s: set existingDatabaseInstance, or unset %s", in.why, in.input)
+			}
 		}
 		return false, nil
 	}
@@ -2338,6 +2343,32 @@ func newDispatchExistingDatabaseInstance(args *DispatchArgs) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// dispatchOwnInstanceRefusal is one input the component's own instance refuses: its schema name,
+// whether the consumer set it, and why the instance refuses it.
+type dispatchOwnInstanceRefusal struct {
+	input string
+	set   bool
+	why   string
+}
+
+// dispatchOwnInstanceRefusals are the three inputs that name the database, the login and the
+// password on an instance existingDatabaseInstance names, each with why the component's own
+// instance refuses it. That instance has always held the database dispatch and the login dispatch,
+// which hold Dispatch's tables: a new name there would replace the Database with an empty one, or
+// the User with one that owns no table, while DATABASE_URL moved the pods onto it, and no apply of
+// this component can carry the tables across, so a name is taken only where another program owns
+// the database and the login.
+func dispatchOwnInstanceRefusals(args *DispatchArgs) []dispatchOwnInstanceRefusal {
+	return []dispatchOwnInstanceRefusal{
+		{"databaseName", args.DatabaseName != nil,
+			"databaseName names the database on the instance existingDatabaseInstance names; the instance the component makes holds Dispatch's tables in the database dispatch, which another name would replace with an empty database"},
+		{"databaseUser", args.DatabaseUser != nil,
+			"databaseUser names the login on the instance existingDatabaseInstance names; the instance the component makes holds the login dispatch, which owns Dispatch's tables and which another name would replace with a login that owns none"},
+		{"databasePassword", args.DatabasePassword != nil,
+			"databasePassword is the password of the login on the instance existingDatabaseInstance names, and the login on the instance the component makes holds the component's generated password"},
+	}
 }
 
 // dispatchDatabaseIdentifier resolves databaseName or databaseUser, input: defaultDispatchDatabase
@@ -2388,12 +2419,15 @@ func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 			"existingNetwork %q must be a VPC network's name, or its self link, projects/<project>/global/networks/<name>, which %s may start: a name is a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 63 characters",
 			*args.ExistingNetwork, computeAPIPrefix)
 	}
-	return match[1], nil
+	if match[1] != "" {
+		return match[1], nil
+	}
+	return match[2], nil
 }
 
 // dispatchDeletionProtection resolves deletionProtection, true when the consumer sets nothing. It
 // guards what the component makes: its own cluster, its own Cloud SQL instance and the database
-// databaseName on it, and the Tailscale Service. A cluster existingCluster names, an instance
+// dispatch on it, and the Tailscale Service. A cluster existingCluster names, an instance
 // existingDatabaseInstance names and a network existingNetwork names are not the component's, and
 // it guards none of them. clusterOnly makes
 // its own cluster too, so both resolvers default it the same way.

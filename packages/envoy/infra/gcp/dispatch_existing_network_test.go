@@ -171,6 +171,10 @@ func TestDispatchResolverRefusesAnExistingNetworkItCannotUse(t *testing.T) {
 		"https://example.com/compute/v1/" + exampleExistingNetworkPath,
 		"http://www.googleapis.com/compute/v1/" + exampleExistingNetworkPath,
 		"/" + exampleExistingNetworkPath,
+		// The API's prefix stands before a whole path alone: before a bare name, or before a path
+		// cut short, it makes no self link.
+		"https://www.googleapis.com/compute/v1/" + exampleExistingNetwork,
+		"https://www.googleapis.com/compute/v1/networks/" + exampleExistingNetwork,
 	} {
 		t.Run(strconv.Quote(value), func(t *testing.T) {
 			_, err := gcp.ResolveDispatch(existingNetworkArgs(value))
