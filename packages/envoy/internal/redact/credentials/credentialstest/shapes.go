@@ -192,7 +192,8 @@ func Shapes() []Shape {
 		{"a JWT", "bearer " + jwt, []string{jwt}, "bearer " + jwtHead + "." + jwtBody},
 		{"an Anthropic API key", "key " + anthropicKey, []string{anthropicKey}, "key " + anthropicKey[:len(anthropicKey)-3] + "AA"},
 	}
-	return append(append(append(shapes, earlierShapes()...), gateShapes()...), allowlistShapes()...)
+	shapes = append(append(shapes, earlierShapes()...), gateShapes()...)
+	return append(append(append(shapes, allowlistShapes()...), lowEntropyShapes()...), curlShapes()...)
 }
 
 // earlierShapes are the shapes the line and the broker hid before the detector, each a credential:
@@ -300,30 +301,78 @@ func gateShapes() []Shape {
 // allowlistShapes are credentials one of gitleaks' rule allowlists matches as no secret, though
 // each is one: a curl -u password that starts with x, test, token, pass, pwd or changeit, which
 // curl-auth-user's allowlist `[^:]+:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)` reads
-// with no anchor after the word; a password or client secret that holds Admin, one of
-// generic-api-key's stopwords, which it reads as substrings; and a client secret of letters alone,
-// which generic-api-key's allowlist `^[a-zA-Z_.-]+$` reads as a name.
+// with no anchor after the word; an auth token or client secret that holds Admin, one of
+// generic-api-key's stopwords, which it reads as substrings, after a name no other rule reads; and
+// a client secret of letters alone, which generic-api-key's allowlist `^[a-zA-Z_.-]+$` reads as a
+// name.
 func allowlistShapes() []Shape {
 	var shapes []Shape
 	for i, start := range []string{"x", "test", "token", "pass", "pwd", "changeit"} {
 		login := join("deploy:", start, noise(alnum, 16, 3+4*i))
 		shapes = append(shapes, Shape{"a curl -u password that starts with " + start,
-			join("curl -u ", login, " https://api.example/v1"), []string{login}, "curl -u deploy https://api.example/v1"})
+			join("curl -u ", login, " https://api.example/v1"), []string{login}, "curl -s https://api.example/v1"})
 	}
-	admin := join("Admin", noise(base64, 16, 27))
+	authToken := join("Admin", noise(alnum, 16, 27))
 	adminSecret := join("Admin", noise(alnum, 16, 33))
 	letters := noise(upper+lower, 20, 11)
 	return append(shapes,
-		Shape{"a PGPASSWORD that holds a stopword", join("PGPASS", "WORD=", admin, " psql"), []string{admin}, ""},
+		Shape{"an auth token that holds a stopword", join("auth", "_token=", authToken, " ok"), []string{authToken}, ""},
 		Shape{"a client secret that holds a stopword", join("client_sec", "ret=", adminSecret, " ok"), []string{adminSecret}, ""},
 		Shape{"a client secret of letters alone", join("client_sec", "ret=", letters, " ok"), []string{letters}, ""},
 	)
 }
 
+// lowEntropyShapes are assigned secrets of low entropy, which generic-api-key's entropy gate
+// skips: a short value of a client secret, an API token, an API key or a secret key, of ten to
+// sixteen characters, one of letters alone, and a service account key's private_key_id.
+func lowEntropyShapes() []Shape {
+	clientSecret := noise(alnum, 10, 21)
+	apiToken := join("Kq7m", "Zx2w", "Kq7m")
+	apiKey := join("Rt5n", "Hy8c", "Rt5n")
+	secretKey := join("Wn4P", "z8Wn", "4Pz8", "LrLr")
+	letters := join("QwEr", "QwEr", "TyUi", "TyUi")
+	keyID := strings.Repeat(join("dead", "beef"), 5)
+	return []Shape{
+		{"a client secret of 10 characters", join("client_sec", "ret=", clientSecret, " ok"), []string{clientSecret}, ""},
+		{"an API token of 12 characters", join("API_TO", "KEN=", apiToken, " ok"), []string{apiToken}, ""},
+		{"an API key of 12 characters", join("api", "_key=", apiKey, " ok"), []string{apiKey}, ""},
+		{"a secret key of 16 characters", join("SECRET", "_KEY=", secretKey, " ok"), []string{secretKey}, ""},
+		{"a client secret of letters alone of low entropy", join("client_sec", "ret=", letters, " ok"), []string{letters}, ""},
+		{"a private_key_id of low entropy", join(`"private_`, `key_id": "`, keyID, `",`), []string{keyID}, ""},
+	}
+}
+
+// curlShapes are credentials a curl command's option takes, written on one line: a cookie after a
+// cluster of short options that ends in b, and one attached to its -b; a client key's passphrase
+// after --pass; a certificate and its password after -E; a TLS password after --tlspassword; and a
+// bearer token after --oauth2-bearer.
+func curlShapes() []Shape {
+	cluster := noise(alnum, 26, 29)
+	attached := noise(alnum, 26, 31)
+	phrase := noise(alnum, 14, 35)
+	certPassword := noise(alnum, 14, 43)
+	tlsPassword := noise(alnum, 14, 47)
+	bearer := noise(alnum, 24, 39)
+	return []Shape{
+		{"a cookie after a curl option cluster that ends in b", join("curl -sb sid=", cluster, " https://app.example/api"),
+			[]string{"sid=" + cluster}, "curl -s -o out.bin https://app.example/api"},
+		{"a cookie attached to a curl -b", join("curl -bsid=", attached, " https://app.example/api"), []string{"sid=" + attached}, ""},
+		{"a passphrase after curl --pass", join("curl --key client.key --pa", "ss ", phrase, " https://app.example/api"), []string{phrase},
+			"curl --key client.key https://app.example/api"},
+		{"a certificate and its password after curl -E", join("curl -E client.pem:", certPassword, " https://app.example/api"),
+			[]string{"client.pem:" + certPassword}, "curl -X GET https://app.example/api"},
+		{"a TLS password after curl --tlspassword", join("curl --tlsuser deploy --tlspass", "word ", tlsPassword, " https://app.example/api"),
+			[]string{tlsPassword}, ""},
+		{"a token after curl --oauth2-bearer", join("curl --oauth2-", "bearer ", bearer, " https://app.example/api"), []string{bearer}, ""},
+	}
+}
+
 // Readable are texts that hold no credential and must stay as written: commit SHAs, whole and
-// short, where a result line names them; the -b of a command that is not curl; and a URL whose
-// query names no credential. A rule of any 40 base64 characters, which an AWS secret key is, would
-// hide each SHA.
+// short, where a result line names them; the -b of a command that is not curl; curls whose options
+// take no credential; a URL whose query names no credential; links to an issue; and hosts after a
+// label that holds a key's word (auth host:, api_base=), which a lowercase DNS name is and no
+// credential is. A rule of any 40 base64 characters, which an AWS secret key is, would hide each
+// SHA.
 func Readable() []string {
 	sha := noise(hex, 40, 2)
 	return []string{
@@ -331,6 +380,22 @@ func Readable() []string {
 		"commit " + sha,
 		"HEAD is now at " + sha[:12] + " fix the line",
 		"git checkout -b fix/session-cookie",
+		"curl -s -o out.bin https://app.example/api",
+		"curl --cookie-jar jar.txt https://app.example/api",
+		"curl -c jar.txt https://app.example/api",
 		"fetched https://api.example/v1?api_version=2&page=3 ok",
+		"see https://github.com/cybermonklabs/legion/issues/9740",
+		"see dispatch://INFRA-4192 and INFRA-4192",
+		"theorem-labs/agent-infra#4173 on dispatch.theorem.dev for sami@theorem.dev",
+		"auth host: dispatch.theorem.dev",
+		"token audience: dispatch.theorem.dev",
+		"api host: agent-infra.theorem.dev answered 200",
+		"api_base=dispatch.theorem.dev",
+		"auth: dispatch.theorem.dev",
+		"token=dispatch.theorem.dev",
+		"token issuer: accounts.google.com",
+		"token audience: theorem.dev",
+		"gh pr view 4173 -R theorem-labs/agent-infra",
+		"dispatch read --issue INFRA-4192 --host dispatch.theorem.dev",
 	}
 }

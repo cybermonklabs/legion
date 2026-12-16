@@ -65,25 +65,28 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 	return logged
 }
 
-// curlCredentialOptions are curl's options whose value is a credential that no rule of the
-// detector finds in an argument alone: a cookie (-b, --cookie), a user and password (-u, --user,
-// -U, --proxy-user) and a bearer token (--oauth2-bearer). curlCredentialShort are the letters of
-// the short ones.
+// curlCredentialOptions are curl's long options whose value is a credential that no rule of the
+// detector finds in an argument alone: a cookie (--cookie), a user and password (--user,
+// --proxy-user), a client certificate with its password (--cert, --proxy-cert), a passphrase or TLS
+// password (--pass, --proxy-pass, --tlspassword, --proxy-tlspassword) and a bearer token
+// (--oauth2-bearer). A certificate's path is hidden with its password, which costs the record
+// little. curlCredentialShort are the letters of the short ones: -b, -u, -U and -E.
 var curlCredentialOptions = map[string]bool{
-	"-b": true, "--cookie": true, "-u": true, "--user": true, "-U": true, "--proxy-user": true, "--oauth2-bearer": true,
+	"--cookie": true, "--user": true, "--proxy-user": true, "--cert": true, "--proxy-cert": true, "--pass": true,
+	"--proxy-pass": true, "--tlspassword": true, "--proxy-tlspassword": true, "--oauth2-bearer": true,
 }
 
-const curlCredentialShort = "buU"
+const curlCredentialShort = "buUE"
 
 // curlCredentialArguments is, for each argument of command, whether a curl the command runs reads
-// it as a credential: the argument after one of curlCredentialOptions, or after a cluster of short
-// options whose last letter is b, u or U (-sb); and an argument that holds such a value itself, a
-// long option with = (--user=…) or a cluster with more after its b, u or U (-bsid=…). A curl is an
-// argument whose base name is curl, so `sudo /usr/bin/curl` counts, and no argument before it is
-// read. A header after -H needs nothing here: the detector's header rules read an Authorization or
-// Cookie header in its argument alone. A cluster in which an option that takes a value of its own
-// comes before a b, u or U (-obuild.log) is read as a credential too, which hides more and never
-// less.
+// it as a credential: the argument after one of curlCredentialOptions, or after a short option or
+// cluster of them whose last letter is one of curlCredentialShort (-b, -sb); and an argument that
+// holds such a value itself, a long option with = (--user=…) or a cluster with more after that
+// letter (-bsid=…). A curl is an argument whose base name is curl, so `sudo /usr/bin/curl` counts,
+// and no argument before it is read. A header after -H needs nothing here: the detector's header
+// rules read an Authorization or Cookie header in its argument alone. A cluster in which an option
+// that takes a value of its own comes before such a letter (-obuild.log) is read as a credential
+// too, which hides more and never less.
 func curlCredentialArguments(command []string) []bool {
 	hidden := make([]bool, len(command))
 	curl := false
@@ -100,7 +103,7 @@ func curlCredentialArguments(command []string) []bool {
 			next = true
 		case attached && strings.HasPrefix(arg, "--") && curlCredentialOptions[name]:
 			hidden[i] = true
-		case len(arg) > 2 && arg[0] == '-' && arg[1] != '-':
+		case len(arg) >= 2 && arg[0] == '-' && arg[1] != '-':
 			if at := strings.IndexAny(arg[1:], curlCredentialShort); at == len(arg)-2 {
 				next = true
 			} else if at >= 0 {

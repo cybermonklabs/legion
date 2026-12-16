@@ -148,7 +148,8 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 // release handed out of eight bytes or more, each string of eight bytes or more inside a stored
 // JSON value, each token inside a minted document, each airlock placeholder, every credential the
 // detector finds (credentials.Spans), whatever its source, the argument a curl reads as a cookie,
-// a password or a bearer token, and the last word of an argument the cut may have ended. A secret
+// a password, a client certificate, a passphrase or a bearer token, and the last word of an
+// argument the cut may have ended. A secret
 // that is none of these — a value from another store, a password typed
 // in, a token the detector has no rule for — is logged as the session typed it. A session passes
 // its secrets in the command's environment, as the exec form does, and never on its command line.

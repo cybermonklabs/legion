@@ -60,12 +60,14 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 }
 
 // TestTheArgumentACurlReadsAsACredentialIsRedacted: a release redacts the argument a curl reads as
-// a cookie, a user and password or a bearer token, which no rule of the detector finds in an
-// argument alone: the one after -b, --cookie, -u, --user, -U, --proxy-user or --oauth2-bearer, or
-// after a cluster of short options that ends in b, u or U, and an argument that holds the value
-// itself (-bsid=…, --user=…). A header after -H, split from its option the same way, is redacted
-// by the detector's header rules. The controls are the -b of git, a curl option that takes no
-// credential, and a curl's other arguments, which stay as written.
+// a cookie, a user and password, a client certificate with its password, a passphrase or TLS
+// password, or a bearer token, which no rule of the detector finds in an argument alone: the one
+// after -b, --cookie, -u, --user, -U, --proxy-user, -E, --cert, --pass, --proxy-pass,
+// --tlspassword or --oauth2-bearer, or after a cluster of short options that ends in b, u, U or E,
+// and an argument that holds the value itself (-bsid=…, --user=…, --cert=…). A header after -H,
+// split from its option the same way, is redacted by the detector's header rules. The controls are
+// the -b of git, curl options that take no credential (-o, -c and --cookie-jar among them), and a
+// curl's other arguments, which stay as written.
 func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 	t.Parallel()
 	cookie := shaped("sid=", "q7Wm2Kx9", "Lp4Rt8Vz", "N3hYc6Bd")
@@ -84,12 +86,23 @@ func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 		{"curl --user=", []string{"curl", "--user=" + login, url}, []string{"curl", "[redacted]", url}},
 		{"curl -U", []string{"curl", "-U", login, url}, []string{"curl", "-U", "[redacted]", url}},
 		{"curl --oauth2-bearer", []string{"curl", "--oauth2-bearer", bearer, url}, []string{"curl", "--oauth2-bearer", "[redacted]", url}},
+		{"curl --pass", []string{"curl", "--cert", "client.pem", "--pass", login, url}, []string{"curl", "--cert", "[redacted]", "--pass", "[redacted]", url}},
+		{"curl -E", []string{"curl", "-E", "client.pem:" + login, url}, []string{"curl", "-E", "[redacted]", url}},
+		{"curl --cert=", []string{"curl", "--cert=client.pem:" + login, url}, []string{"curl", "[redacted]", url}},
+		{"curl --tlspassword", []string{"curl", "--tlsuser", "deploy", "--tlspassword", login, url},
+			[]string{"curl", "--tlsuser", "deploy", "--tlspassword", "[redacted]", url}},
+		{"curl --proxy-pass", []string{"curl", "--proxy-pass", login, url}, []string{"curl", "--proxy-pass", "[redacted]", url}},
 		{"a curl named by its path after sudo", []string{"sudo", "/usr/bin/curl", "-b", cookie, url}, []string{"sudo", "/usr/bin/curl", "-b", "[redacted]", url}},
 		{"curl -H Authorization", []string{"curl", "-H", "Authorization: Bearer " + bearer, url},
 			[]string{"curl", "-H", "Authorization: Bearer [redacted]", url}},
 		{"curl --header Cookie", []string{"curl", "--header", "Cookie: " + cookie, url}, []string{"curl", "--header", "Cookie: [redacted]", url}},
 		{"control: the -b of git", []string{"git", "checkout", "-b", "fix/session-cookie"}, []string{"git", "checkout", "-b", "fix/session-cookie"}},
 		{"control: a curl option that takes no credential", []string{"curl", "-sSLo", "out.bin", url}, []string{"curl", "-sSLo", "out.bin", url}},
+		{"control: curl -s -o", []string{"curl", "-s", "-o", "out.bin", url}, []string{"curl", "-s", "-o", "out.bin", url}},
+		{"control: curl --cookie-jar", []string{"curl", "--cookie-jar", "jar.txt", url}, []string{"curl", "--cookie-jar", "jar.txt", url}},
+		{"control: curl -c", []string{"curl", "-c", "jar.txt", url}, []string{"curl", "-c", "jar.txt", url}},
+		{"control: curl --user-agent", []string{"curl", "--user-agent", "theorem-bot/1.0", "https://dispatch.theorem.dev/api/v1/issues/INFRA-4192"},
+			[]string{"curl", "--user-agent", "theorem-bot/1.0", "https://dispatch.theorem.dev/api/v1/issues/INFRA-4192"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := loggedCommand(row.command, nil); !reflect.DeepEqual(got, row.want) {

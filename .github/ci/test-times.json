@@ -1172,57 +1172,9 @@
       "uncached_seconds": 43.6,
       "uncached_runs": ["49384068897"]
     },
-    "//packages/dispatch:e2e_full_shard_1": {
-      "uncached_seconds": 1082.6,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_full_shard_2": {
-      "uncached_seconds": 1508,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_full_shard_3": {
-      "uncached_seconds": 1076,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_full_shard_4": {
-      "uncached_seconds": 1472.6,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_full_shard_5": {
-      "uncached_seconds": 1088,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_full_shard_6": {
-      "uncached_seconds": 1415.2,
-      "uncached_runs": ["49384068897"]
-    },
     "//packages/dispatch:e2e_multiprocess": {
       "uncached_seconds": 260.7,
       "uncached_runs": ["49384059347"]
-    },
-    "//packages/dispatch:e2e_pull_request_shard_1": {
-      "uncached_seconds": 156.7,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_pull_request_shard_2": {
-      "uncached_seconds": 214,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_pull_request_shard_3": {
-      "uncached_seconds": 150.4,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_pull_request_shard_4": {
-      "uncached_seconds": 193.9,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_pull_request_shard_5": {
-      "uncached_seconds": 169.6,
-      "uncached_runs": ["49384068897"]
-    },
-    "//packages/dispatch:e2e_pull_request_shard_6": {
-      "uncached_seconds": 236.2,
-      "uncached_runs": ["49384068897"]
     },
     "//packages/dispatch:e2e_visual": {
       "uncached_seconds": 140.7,
