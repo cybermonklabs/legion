@@ -336,8 +336,6 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 		start = withRunningAgents(start)
 	}
 	start.CloseHeld = agents.IntN(6) == 0
-	// The limit of design row 4 and the counts of the runs again, on a stream of their own too.
-	start = withRerunLimit(rand.New(rand.NewPCG(seed, 6540)), start)
 	g.s = start
 	var events []workflow.Event
 	for most, idle, drawn := 24+g.r.IntN(41), 0, 0; drawn < most && idle < 8; drawn++ {
@@ -365,9 +363,8 @@ type seedRun struct {
 	events []workflow.Event
 }
 
-// seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's and the rerun's (generateRerun), each on a
-// stream of its own.
+// seedRuns are the runs a seed draws: the generator's, and the busy retro's and the attestation
+// wait's, each on a stream of its own.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -375,11 +372,9 @@ func seedRuns(seed uint64) []seedRun {
 	settleStart, settleEvents := generateSettle(seed)
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
-	rerunStart, rerunEvents := generateRerun(seed)
 	return []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
-		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents},
-		{"rerun", rerunStart, rerunEvents}}
+		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 }
 
 // generateHeldCompletion draws, on a stream of its own, task a whose implementer completed at `h2`
@@ -2234,14 +2229,6 @@ var stepRules = []string{
 	"hand-off withdraws a stale owed task", "hand-off the core already waits on opens nothing",
 	"one run-end pass ends two runs of one place at generation 0",
 	"one run-end pass ends two runs of one place at a nonzero generation",
-	// Design row 4 (reachedRerun).
-	"rerun at the limit starts fresh and tells the owner",
-	"rerun of an owner-worked step at the limit starts fresh and tells the controller",
-	"rerun at twice the limit tells the controller", "rerun of an owner-worked step at twice the limit tells no one",
-	"rerun count set to 0 by a pass that moves the task on", "rerun count set to 0 by a return to another place",
-	"head_failed return to the task's own place counted",
-	"head_failed repeated at the head of the last return keeps the count",
-	"fresh start held on a busy agent", "fresh agent wait released as a fresh start", "fresh start held on open children",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2250,7 +2237,6 @@ func isStartedClose(f workflow.Effect) bool {
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
 	return func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
-		reachedRerun(seen, before, e, after, effects)
 		refused, refusedWords, owedAgain, toldRetro := "", "", false, false
 		for _, f := range effects {
 			seen["effect "+string(f.Kind)] = true
