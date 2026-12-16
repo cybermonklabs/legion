@@ -45,7 +45,7 @@
   Check a test the pull request leaves out as `CONTRIBUTING.md` says, and start no whole `ci.yaml` run by hand.
 
 - **No test of a prompt's words.**
-  `docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md` states the rule: no test compares, counts, requires or forbids the words of a role prompt, a skill or a task agent. Prove such a change by the check its spec names.
+  No test compares, counts, requires or forbids the words of a role prompt, a skill or a task agent. Prove such a change by the check its spec names.
 
 - **The architecture records.**
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
