@@ -51,7 +51,10 @@ from bazel_patterns import QueryFailed, path_of, query  # noqa: E402
 from tree_aggregates import nested  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
-BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
+# Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
+# runner, deadline.sh before it, or with-tools.sh.
+BUN_TAG = "bun-runner"
+BUN_TARGETS = f'attr(tags, "{BUN_TAG}", tests(//...))'
 F1 = Path("bazel/testdata/f1")
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
@@ -219,7 +222,7 @@ def shell_pins_read(execution):
 def pin_inputs(execution):
     bun = ask(BUN_TARGETS)
     if bun == []:
-        problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+        problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs {BUN_RUNNER}, so no Bun test target exists")
     elif bun is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
     held_by([".bazelversion"], "tests(//...)", "every test target")

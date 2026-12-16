@@ -104,7 +104,7 @@ if [ -n "$expression" ]; then
   fi
   touch "$STUB_DIR/missing"
   case $expression in
-    'attr(srcs, '*) cat "$STUB_DIR/bun" ;;
+    'attr(tags, "bun-runner", '*) cat "$STUB_DIR/bun" ;;
     'let u = '*)
       while read -r label target; do
         [[ $expression != *"\"$label\""* ]] || echo "$target"
@@ -476,8 +476,8 @@ pair > "$(case_dir nobun)/rules.jsonl"
 : > "$work/nobun/bun"
 run nobun
 check "it fails" "$(is "$(cat "$work/nobun.status")" 1)"
-check "it says no target runs the Bun runner" \
-  "$(contains "$(cat "$work/nobun.out")" "::error::no test target runs //bazel/bun:runner.sh, so no Bun test target exists")"
+check "it says no target carries the Bun macros' tag" \
+  "$(contains "$(cat "$work/nobun.out")" "::error::no test target carries the tag bun-runner, which bazel/bun/defs.bzl gives each that runs //bazel/bun:runner.sh, so no Bun test target exists")"
 
 echo "graph query fails"
 pair > "$(case_dir graphq)/rules.jsonl"
@@ -485,7 +485,7 @@ touch "$work/graphq/graph-fails"
 run graphq
 check "it fails" "$(is "$(cat "$work/graphq.status")" 1)"
 check "it names the query and Bazel's error" \
-  "$(contains "$(cat "$work/graphq.out")" "::error::bazel query attr(srcs, .* fails: ERROR: no such package 'graph'")"
+  "$(contains "$(cat "$work/graphq.out")" "::error::bazel query attr(tags, .* fails: ERROR: no such package 'graph'")"
 
 echo "answer lost a test"
 make_tree "$work/tree-f1"

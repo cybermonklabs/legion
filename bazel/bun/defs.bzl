@@ -93,6 +93,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # Bazel expands Make variables in env: each $ of the script is written $$ for it.
         env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
     tags = test_tags(list(tags or []))
+
+    # bazel/test-inventory.sh and .github/scripts/graph_inputs.py select every Bun test target by
+    # this tag, whatever runs first: the runner, deadline.sh before it, or with-tools.sh.
+    tags.append("bun-runner")
     if not install:
         # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
         # but these.

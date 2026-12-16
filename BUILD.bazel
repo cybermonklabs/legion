@@ -567,7 +567,6 @@ filegroup(
         "//.github/actions/go-cpu-start:all_files",
         "//.github/actions/go-test-events-upload:all_files",
         "//.github/actions/install-changie:all_files",
-        "//.github/actions/install-claude-code:all_files",
         "//.github/actions/install-crane:all_files",
         "//.github/actions/install-docker-plugin:all_files",
         "//.github/actions/install-elan:all_files",

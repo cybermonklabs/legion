@@ -24,8 +24,8 @@ func OMP(t *testing.T) string {
 	return binary(t, "LEGION_TEST_OMP", "Oh My Pi")
 }
 
-// Claude is the pinned Claude Code binary LEGION_TEST_CLAUDE names
-// (.github/actions/install-claude-code).
+// Claude is the pinned Claude Code binary LEGION_TEST_CLAUDE names: in CI the declared claude tool
+// of the test that runs it (bazel/tools/defs.bzl), the release .claude-code-pin names.
 func Claude(t *testing.T) string {
 	t.Helper()
 	return binary(t, "LEGION_TEST_CLAUDE", "Claude Code")
