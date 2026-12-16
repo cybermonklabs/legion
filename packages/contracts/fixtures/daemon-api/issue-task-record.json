@@ -53,7 +53,7 @@
   "tasks": [
     {
       "id": "a",
-      "state": "stopped",
+      "state": "held",
       "needs": [
         "b",
         "c",
@@ -67,7 +67,6 @@
       "role": "implementer",
       "agent": "implementer",
       "claim": "legion-legion-legion-208-implementer",
-      "stoppedReason": "its owner stopped it",
       "pullRequest": {
         "repo": "acme/widgets",
         "number": 1250,
