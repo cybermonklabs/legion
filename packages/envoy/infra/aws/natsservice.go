@@ -395,7 +395,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	comp.EfsId = data.fileSystem.ID().ToStringOutput()
 	comp.LogGroupName = logGroup.Name
 	comp.TaskDefinitionArn = task.Arn
-	comp.InternalUrl = pulumi.Sprintf("nats://%s.%s:%d", cloudMap.Name, ns.name, rendering.NatsClientPort)
+	comp.InternalUrl = pulumi.Sprintf("tls://%s.%s:%d", cloudMap.Name, ns.name, rendering.NatsClientPort)
 	comp.MetricNamespace = pulumi.String(s.metricNamespace).ToStringOutput()
 	comp.VpcId, comp.SubnetIds = network.exported()
 	comp.SecurityGroupId = taskGroup
@@ -408,7 +408,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 // defaultNatsServerArgs are nats-server's arguments when serverArgs is unset: JetStream with its
 // store at /data, where the component mounts the JetStream file system, and the client and
 // monitoring ports the task maps.
-var defaultNatsServerArgs = []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"}
+var defaultNatsServerArgs = []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222", "--tls"}
 
 // natsSettings are a NatsService's inputs with each value left out replaced by its default.
 type natsSettings struct {

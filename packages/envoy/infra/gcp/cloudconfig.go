@@ -37,7 +37,7 @@ const (
 	// tailnetInterface is the interface tailscaled's kernel networking (TS_USERSPACE=false) makes.
 	tailnetInterface = "tailscale0"
 	// localNATS is NATS as a process on the VM's host network reaches it.
-	localNATS = "nats://127.0.0.1:4222"
+	localNATS = "tls://127.0.0.1:4222"
 
 	fetchKeyService   = "fetch-tailnet-key.service"
 	tailscaledService = "tailscaled.service"
@@ -414,7 +414,7 @@ func (v vm) natsUnit() string {
 		"-v", dataMount + "/nats:/data",
 		"-v", natsConfPath + ":" + natsConfPath + ":ro",
 		v.natsImage,
-		"-c", natsConfPath, "-js", "--store_dir", "/data", "-m", strconv.Itoa(monitorPort), "--server_name", v.hostname,
+		"-c", natsConfPath, "-js", "--store_dir", "/data", "-m", strconv.Itoa(monitorPort), "--server_name", v.hostname, "--tls",
 	}, "ExecStop=/usr/bin/docker stop -t 30 nats")
 }
 

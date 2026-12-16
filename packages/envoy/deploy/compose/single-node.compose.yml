@@ -33,6 +33,7 @@ services:
       - --http_port=${NATS_MONITOR_PORT:-8222}
       - --jetstream
       - --store_dir=/data
+      - --tls
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${NATS_MONITOR_PORT:-8222}/healthz?js-enabled-only=true"]
@@ -83,7 +84,7 @@ services:
     command:
       - buckets
       - create
-      - --nats=nats://127.0.0.1:${NATS_PORT:-4222}
+      - --nats=tls://127.0.0.1:${NATS_PORT:-4222}
       - --this-machine
       - --connz=http://127.0.0.1:${NATS_MONITOR_PORT:-8222}
       - --bucket=envoy_interests
@@ -120,7 +121,7 @@ services:
       ENVOY_LISTEN_HOST: 127.0.0.1
       ENVOY_MACHINE_ID: ${ENVOY_MACHINE_ID:?set ENVOY_MACHINE_ID (this machine's name)}
       # This machine's own NATS, above, so the listener needs no ENVOY_ALLOW_REMOTE_NATS.
-      NATS_URLS: nats://127.0.0.1:${NATS_PORT:-4222}
+      NATS_URLS: tls://127.0.0.1:${NATS_PORT:-4222}
       # Optional on loopback: when set, every /v1 caller must send it as a bearer token.
       ENVOY_API_TOKEN: ${ENVOY_API_TOKEN:-}
       # Dispatch's identity, for a Dispatch that sends through this listener, whose every send

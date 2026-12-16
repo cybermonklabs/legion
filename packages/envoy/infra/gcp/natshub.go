@@ -327,6 +327,7 @@ func newSettings(args *NatsHubArgs) (settings, error) {
 	if err != nil {
 		return settings{}, authorizationRefusal(err, "listener", true)
 	}
+	conf += "tls {\n  cert_file: \"/etc/nats/tls/cert.pem\"\n  key_file: \"/etc/nats/tls/key.pem\"\n}\n"
 	s.vm = vm{
 		hostname:       args.Hostname,
 		keySecret:      args.Hostname + tailnetAuthKeySuffix,
@@ -909,7 +910,7 @@ func NewNatsHub(ctx *pulumi.Context, name string, args *NatsHubArgs, opts ...pul
 
 	// Registering replaces every output field with one the engine's answer resolves, so the
 	// outputs are set after it.
-	comp.NatsUrl = pulumi.String(fmt.Sprintf("nats://%s:%d", hostname, natsPort)).ToStringOutput()
+	comp.NatsUrl = pulumi.String(fmt.Sprintf("tls://%s:%d", hostname, natsPort)).ToStringOutput()
 	comp.InstanceGroup = group.Name
 	return comp, nil
 }

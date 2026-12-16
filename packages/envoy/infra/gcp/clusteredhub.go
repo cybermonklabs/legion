@@ -515,7 +515,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		name:        args.Name,
 		namespace:   args.Namespace,
 		serviceName: args.ServiceName,
-		serviceURL:  fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
+		serviceURL:  fmt.Sprintf("tls://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
 	}
 	s.images.nats, s.images.reloader, s.images.exporter = args.NatsImage, args.ReloaderImage, args.ExporterImage
 	if args.NatsReplicas != nil {
@@ -590,6 +590,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
+	s.authConf += "tls {\n  cert_file: \"/etc/nats/tls/cert.pem\"\n  key_file: \"/etc/nats/tls/key.pem\"\n}\n"
 	if args.SessionUser != nil {
 		s.sessionNKey = args.SessionUser.NKey
 	}
@@ -869,7 +870,7 @@ func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, e
 		return nil, core.InputErrorf("tailnet.tailscaleImage", "tailnet.tailscaleImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", t.TailscaleImage)
 	}
 	host := core.TailnetHostName(t.ServiceName, t.TailnetDnsName)
-	tailnet.natsURL = fmt.Sprintf("nats://%s:%d", host, natsPort)
+	tailnet.natsURL = fmt.Sprintf("tls://%s:%d", host, natsPort)
 	tailnet.envoyURL = fmt.Sprintf("http://%s:%d", host, core.DefaultListenerPort)
 	return tailnet, nil
 }

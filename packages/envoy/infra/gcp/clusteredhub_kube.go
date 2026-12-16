@@ -340,6 +340,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 				"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
 			},
 			"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+			"nats":    pulumi.Map{"tls": pulumi.Map{"enabled": pulumi.Bool(true)}},
 			"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
 		},
 		"configMap": pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
