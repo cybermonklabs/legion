@@ -65,11 +65,12 @@ export function codexOf(rig: Rig): CodexRuntime {
  * `main` fetched from `origin` by name first, since a clone's `origin/main` can be older than the
  * `main` the change merges onto, or missing where the clone holds only its own branches: the Codex
  * host of c-codex-old-plugin, and of c-codex-history's control, which answers no history page.
- * `env` is git's.
+ * `env` is git's, and `remedy`, where given, ends each refusal.
  */
 export async function codexMergeBase(
   checkout: string,
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  remedy?: string
 ): Promise<string> {
   const git = async (...args: string[]) => {
     const child = Bun.spawn(["git", "-C", checkout, ...args], {
@@ -93,16 +94,39 @@ export async function codexMergeBase(
     "origin",
     "+refs/heads/main:refs/remotes/origin/main"
   );
+  const then = remedy === undefined ? "" : `; ${remedy}`;
   if (fetched.status !== 0) {
-    throw new Error(`${derived} git fetch of main in ${checkout} failed: ${fetched.err}`);
+    throw new Error(`${derived} git fetch of main in ${checkout} failed: ${fetched.err}${then}`);
   }
   const base = await git("merge-base", "origin/main", "HEAD");
   if (base.status !== 0 || base.out === "") {
     throw new Error(
-      `${derived} git merge-base origin/main HEAD in ${checkout} failed: ${base.err}`
+      `${derived} git merge-base origin/main HEAD in ${checkout} failed: ${base.err}${then}`
     );
   }
   return base.out;
+}
+
+/**
+ * The merge base the driver derives (`codexMergeBase`), or undefined where it needs none: the Codex
+ * host of c-codex-old-plugin is built from it and must match it, and a baseline of c-codex-history
+ * whose plugins `--plugins-from` does not name (`pluginsFrom`) takes it as their revision, so only
+ * that baseline's refusal can name the flag as a way round the fetch.
+ */
+export function driverMergeBase(
+  run: { oldPlugin: boolean; baseline: boolean; codexHistory: boolean; pluginsFrom?: string },
+  checkout: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<string | undefined> {
+  if (run.oldPlugin) return codexMergeBase(checkout, env);
+  if (run.pluginsFrom !== undefined || !run.baseline || !run.codexHistory) {
+    return Promise.resolve(undefined);
+  }
+  return codexMergeBase(
+    checkout,
+    env,
+    "--plugins-from names the plugins' revision instead and skips the fetch"
+  );
 }
 
 /** Each line of the c-codex-frames rollout as written, and the SHA-256 of the file. */

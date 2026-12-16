@@ -30,6 +30,7 @@ import {
 } from "./live-conversation-check";
 import {
   codexMergeBase,
+  driverMergeBase,
   OLD_HOST_FRAME_SHAPE,
   oldHostWitness,
   oldPluginRefusals,
@@ -1614,6 +1615,29 @@ test("The Codex host's revision is the checkout's merge base with origin/main, w
   await expect(codexMergeBase(alone, gitEnvironment(home))).rejects.not.toThrow("--plugins-from");
 });
 
+test("The driver derives the merge base for the older Codex host and an unnamed c-codex-history baseline, and only the baseline's failure names --plugins-from", async () => {
+  const directory = temporary();
+  const home = join(directory, "home");
+  mkdirSync(home);
+  const alone = join(directory, "alone");
+  git(home, ["init", "--quiet", "--initial-branch=main", alone]);
+  const env = gitEnvironment(home);
+  const run = { oldPlugin: false, baseline: true, codexHistory: true };
+  // --plugins-from still skips the fetch for a c-codex-history baseline, so its failure names it.
+  await expect(driverMergeBase(run, alone, env)).rejects.toThrow(
+    "--plugins-from names the plugins' revision instead and skips the fetch"
+  );
+  // The older Codex host derives it whatever --plugins-from names.
+  const older = driverMergeBase({ ...run, oldPlugin: true, pluginsFrom: "main" }, alone, env);
+  await expect(older).rejects.toThrow("the merge base is derived from origin's main");
+  await expect(
+    driverMergeBase({ ...run, oldPlugin: true, pluginsFrom: "main" }, alone, env)
+  ).rejects.not.toThrow("--plugins-from");
+  expect(await driverMergeBase({ ...run, pluginsFrom: "main" }, alone, env)).toBeUndefined();
+  expect(await driverMergeBase({ ...run, baseline: false }, alone, env)).toBeUndefined();
+  expect(await driverMergeBase({ ...run, codexHistory: false }, alone, env)).toBeUndefined();
+});
+
 test("The Codex host's revision is the merge base with origin's main of now, not with a stale origin/main", async () => {
   const directory = temporary();
   const home = join(directory, "home");
@@ -1992,7 +2016,7 @@ test("Claude Code's pane holds case 2's Send once Dispatch has its accept, while
   expect(bridgeWaiting(ended)).toEqual([...earlier, peer, sent]);
 });
 
-test("The task reminder case takes the queued turn's reminder, else the journal's first, and fails only on a journal with none", () => {
+test("The task reminder case takes the queued turn's reminder, else the phase's first, says which, and fails only on a phase with none", () => {
   const row = (line: number, uuid: string, entry: Fields): TranscriptRow => ({
     line,
     uuid,
@@ -2015,11 +2039,24 @@ test("The task reminder case takes the queued turn's reminder, else the journal'
     tokens(189, "3bad0a58-54af-4ec0-be66-7ebcfe4a503a"),
     compacted,
   ];
-  expect(taskReminder(journal, 173, 188)).toBe(first);
-  expect(taskReminder(journal, undefined, undefined)).toBe(first);
+  const queuedTurn = { bashResult: 173, queuedInput: 188 };
+  expect(taskReminder(journal, 173, 188)).toEqual({
+    row: first,
+    taken: "the phase's first",
+    queuedTurn,
+  });
+  expect(taskReminder(journal, undefined, undefined)).toEqual({
+    row: first,
+    taken: "the phase's first",
+    queuedTurn: {},
+  });
   // A reminder inside the window is the one taken.
   const inside = reminder(180, "35b7ece4-e983-4d7e-ad69-e8c100a15507");
-  expect(taskReminder([...journal, inside], 173, 188)).toBe(inside);
+  expect(taskReminder([...journal, inside], 173, 188)).toEqual({
+    row: inside,
+    taken: "the queued turn's",
+    queuedTurn,
+  });
   expect(taskReminder(journal.slice(1, 3), 173, 188)).toBeUndefined();
 });
 

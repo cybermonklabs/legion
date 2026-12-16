@@ -240,7 +240,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   const [
     { withBrowser },
     { claudeCommandScenario, claudeStopScenario, historyPageScenario, scenarios },
-    { codexHistoryScenario, codexMergeBase, codexOldPluginScenario },
+    { codexHistoryScenario, codexOldPluginScenario, driverMergeBase },
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
@@ -254,16 +254,15 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
   ]);
-  // The merge base: the plugins' revision when --plugins-from names none, for the older Codex host
-  // and for c-codex-history's control, and for the older host the revision its build must match.
-  // Each other step's own control sets a baseline's plugins.
-  const mergeBase =
-    oldPlugin ||
-    (values["plugins-from"] === undefined &&
-      values.baseline === true &&
-      codexSteps.includes("codex-history"))
-      ? await codexMergeBase(resolve(import.meta.dir, "../.."))
-      : undefined;
+  const mergeBase = await driverMergeBase(
+    {
+      oldPlugin,
+      baseline: values.baseline === true,
+      codexHistory: codexSteps.includes("codex-history"),
+      pluginsFrom: values["plugins-from"],
+    },
+    resolve(import.meta.dir, "../..")
+  );
   if (mergeBase !== undefined)
     console.log(`Merge base: ${mergeBase} (git merge-base origin/main HEAD)`);
   const defaultRevision = (): string | undefined => {

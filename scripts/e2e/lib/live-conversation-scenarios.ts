@@ -214,22 +214,31 @@ function claudeAttachment(kind: string, operation: string, source: string, type:
   };
 }
 
+/** The task reminder case's row (`taskReminder`), and where it took it from. */
+export type TaskReminderTaken = {
+  row: TranscriptRow;
+  taken: "the queued turn's" | "the phase's first";
+  queuedTurn: { bashResult?: number; queuedInput?: number };
+};
+
 /**
- * A `task_reminder` attachment of the journal `rows`: the first written after line `after` and
+ * A `task_reminder` attachment of the phase's rows `rows`: the first written after line `after` and
  * before line `before` (the queued turn's Bash result and its queued input) where there is one,
- * and else the journal's first, since Claude Code writes a task reminder at a cadence of its own.
+ * and else the phase's first, since Claude Code writes a task reminder at a cadence of its own.
  */
 export function taskReminder(
   rows: readonly TranscriptRow[],
   after: number | undefined,
   before: number | undefined
-): TranscriptRow | undefined {
+): TaskReminderTaken | undefined {
   const reminders = rows.filter(attachment("task_reminder"));
-  return (
-    reminders.find(
-      (row) => after !== undefined && before !== undefined && row.line > after && row.line < before
-    ) ?? reminders[0]
+  const queuedTurn = { bashResult: after, queuedInput: before };
+  const inside = reminders.find(
+    (row) => after !== undefined && before !== undefined && row.line > after && row.line < before
   );
+  if (inside !== undefined) return { row: inside, taken: "the queued turn's", queuedTurn };
+  const first = reminders[0];
+  return first === undefined ? undefined : { row: first, taken: "the phase's first", queuedTurn };
 }
 
 /** The row of what the slash command `command` printed, which Claude Code writes after its echo. */
@@ -1935,6 +1944,11 @@ export async function scenarios(
       nonempty(/^<summary>([\s\S]*?)<\/summary>\r?$/m.exec(text(fields(row.message).content))?.[1]),
     claudeSource
   );
+  // The task reminder case keeps the queued operation, whose failure invalidates it and which keys
+  // main's drawing of it in a reference report, though its row need not be the queued turn's: its
+  // report records which row its select took, and from where.
+  const reminderKind = "model-facing attachment (task reminder)";
+  let reminder: TaskReminderTaken | undefined;
   await check([
     {
       ...promptEvent(
@@ -2016,17 +2030,13 @@ export async function scenarios(
       baseline: "wrong source",
     },
     {
-      ...claudeAttachment(
-        "model-facing attachment (task reminder)",
-        ccQueued,
-        "task reminder",
-        "task_reminder"
-      ),
+      ...claudeAttachment(reminderKind, ccQueued, "task reminder", "task_reminder"),
       select: (rows) => {
         const call = queued?.callId;
         const result =
           call === undefined ? undefined : rows.find((row) => bashResult(row, "cc", call));
-        return taskReminder(rows, result?.line, rows.find(queuedInput)?.line);
+        reminder = taskReminder(rows, result?.line, rows.find(queuedInput)?.line);
+        return reminder?.row;
       },
     },
     words(
@@ -2096,6 +2106,13 @@ export async function scenarios(
       },
     },
   ]);
+  const reminderReport = reports.find(
+    (report) => report.phase === phase && report.kind === reminderKind
+  );
+  if (reminderReport !== undefined && reminder !== undefined) {
+    const { row, taken, queuedTurn } = reminder;
+    reminderReport.evidence = { taskReminder: { line: row.line, taken, queuedTurn } };
+  }
 
   await arm("Claude Code compaction");
   await attempt("Claude Code local /compact", () => promptWhenIdle(rig.cc, "/compact", signal));
