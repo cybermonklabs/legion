@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -32,6 +33,13 @@ type CoreEvents interface {
 	// the one wait for that agent, and the engine writes no wait of its own.
 	AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 		begun record.WaitedStart) error
+	// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key
+	// (the core's sign_off event): its refusal, or else the acceptance's sign-off written and the
+	// task moved where the core's sign-off pass moves it, in the fact's transaction.
+	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
+	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
+	// never written: its refusal, or else the task it accepts.
+	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
 }
 
 // useOwnCore gives e the door to a workflow core of its own, the one the daemon builds over its

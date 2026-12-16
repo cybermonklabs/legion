@@ -414,7 +414,9 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 // and, by chance, task s standing at its owner's acceptance after its review with no wait, signed
 // off by chance, which a settle of a plan that does not attest moves on (settleSignOffs) unless the
 // tree lingers or a hold on the acceptance holds it. The events are the settle and the settle before
-// a start of task a at one of its places; task s is drawn after them, so it changes no event.
+// a start of task a at one of its places, then, by chance, the owner's sign-off (sign_off); task s,
+// the sign-off and the issue's own states its standing reads (AwaitingPerson, OwnState) are drawn
+// after the settles, so they change no settle event.
 func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6536))
 	claim := genClaim(workflow.Implementer)
@@ -535,6 +537,16 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 			s.Rows = append(s.Rows, workflow.Row{Task: "s", Place: 2, Role: workflow.Architect, Completed: 160})
 		}
 	}
+	// The owner's sign-off (sign_off), by chance, after the settles: naming no task, task s, task a or
+	// a task the plan does not hold, and by chance again; drawn last, so it changes nothing before it.
+	if r.IntN(2) == 0 {
+		for range 1 + r.IntN(2) {
+			events = append(events, workflow.NewSignOff(at, []string{"", "", "s", "a", "z"}[r.IntN(5)]))
+			at += core.Time(1 + r.IntN(50))
+		}
+	}
+	s.AwaitingPerson = r.IntN(8) == 0
+	s.OwnState = []string{"", "", "", "verifying", "done"}[r.IntN(5)]
 	return s, events
 }
 
@@ -2184,6 +2196,7 @@ var stepRules = []string{
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
 	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
+	"refuse SIGNOFF_OUTSIDE_ACCEPTING", "refuse SIGNOFF_CHILD_OPEN", "refuse TASK_NOT_AT_PHASE", "the sign-off event moves its task",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
@@ -2372,6 +2385,12 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 		}
 		switch e.Kind {
+		case workflow.EventSignOff:
+			for i, t := range before.Tasks {
+				if i < len(after.Tasks) && after.Tasks[i].At != t.At {
+					seen["the sign-off event moves its task"] = true
+				}
+			}
 		case workflow.EventSettleStart:
 			for _, o := range before.OpenRuns {
 				if o.Task != e.Starting.Task || o.Place != e.Starting.Place ||
@@ -3223,6 +3242,56 @@ func stepCases() []stepCase {
 				wantKinds(t, "the attestation settle of the sign-off", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
 				if states[0].Tasks[0].At != 6 {
 					t.Fatalf("the attesting sign-off left task a at %d, want its retro, 6", states[0].Tasks[0].At)
+				}
+			},
+		},
+		{
+			name: "sign_off_event_moves",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Rows = s.Rows[:len(s.Rows)-1]
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSignOff(300, ""), workflow.NewSignOff(400, "")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the sign-off", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				wantKinds(t, "a second sign-off", effects[1], workflow.EffectRefuse)
+				if states[0].Tasks[0].At != 6 || effects[1][0].Refuse.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
+					t.Fatalf("the sign-off left task a at %d and the second answered %+v; want its retro, 6, and SIGNOFF_OUTSIDE_ACCEPTING",
+						states[0].Tasks[0].At, effects[1][0].Refuse)
+				}
+			},
+		},
+		{
+			name: "sign_off_event_refused",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Beneath = []string{"LEG-9", "LEG-10"}
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSignOff(300, ""), workflow.NewSignOff(310, "z"), workflow.NewSignOff(320, "a")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for i, code := range []string{"SIGNOFF_CHILD_IN_WORKFLOW", "TASK_NOT_AT_PHASE", "SIGNOFF_CHILD_IN_WORKFLOW"} {
+					wantKinds(t, "a refused sign-off", effects[i], workflow.EffectRefuse)
+					if effects[i][0].Refuse.Code != code {
+						t.Fatalf("sign-off %d answered %+v, want %s", i+1, effects[i][0].Refuse, code)
+					}
+				}
+			},
+		},
+		{
+			name: "sign_off_event_waiting",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Tasks[0].At, s.Tasks[0].State = 4, workflow.TaskAwaitingChildren
+				s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSignOff(300, "")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the sign-off of a waiting issue", effects[0], workflow.EffectRefuse)
+				if effects[0][0].Refuse.Code != "WAITING_ON_CHILDREN" {
+					t.Fatalf("the sign-off answered %+v, want WAITING_ON_CHILDREN", effects[0][0].Refuse)
 				}
 			},
 		},

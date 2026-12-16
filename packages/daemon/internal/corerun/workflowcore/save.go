@@ -108,7 +108,10 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // role's row of the task and place, as the store keys it, a new one where the role has none
 // there. It writes the fields the core holds and leaves the rest of the row, its counts among them,
 // as they stand. A row's failed tasks and rating are no column's: the evidence keeps the one and
-// the rate_retro carrier writes the other.
+// the rate_retro carrier writes the other. The row of an owner's acceptance is no phases row: its
+// completion is the owner's sign-off (the core's sign_off event), which the store keeps as the
+// place's sign-off (record.Store.MarkSignedOff, keeping the first moment of a generation), as the
+// load presents it (signOffRows).
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
@@ -118,6 +121,14 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		l, ok := lineOf(lines, row.Task)
 		if !ok {
 			return fmt.Errorf("save the row of %s at place %d of task %s of %s: the plan holds no such task", row.Role, row.Place, row.Task, issue)
+		}
+		if row.Place >= 1 && row.Place <= int64(len(l.phases)) && l.phases[row.Place-1] == phase.Accepting {
+			if row.Completed != 0 {
+				if err := c.store.MarkSignedOff(ctx, tx, l.task.ID, l.taskPlace(row.Place), clockOf(row.Completed)); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		if phases == nil {
 			var err error

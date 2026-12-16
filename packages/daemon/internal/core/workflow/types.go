@@ -104,6 +104,13 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+
+	// AwaitingPerson says the issue's root waits on a person before its first step
+	// (record.Issue.Awaiting), and OwnState is the issue's own state (record.Issue.OwnState: "",
+	// verifying or done): the two own states of the issue no task row holds, which the issue's
+	// standing reads over its tasks' (issueStanding, the engine's derivedStanding).
+	AwaitingPerson bool
+	OwnState       string
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -285,6 +292,10 @@ const (
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
+	// EventSignOff is the owner's sign-off of the task SignOffTask names, "" for none (the engine's
+	// signOff): judged, and refused, as the engine's sign_off route and fact judge it, otherwise the
+	// acceptance's row completes and the settle's sign-off pass runs.
+	EventSignOff EventKind = "sign_off"
 )
 
 type Event struct {
@@ -301,6 +312,8 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
+
+	SignOffTask string
 }
 
 // StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
@@ -383,6 +396,11 @@ func NewSettle(at core.Time) Event {
 // it ends the issue's own runs that are over, the run of that place among them.
 func NewSettleStart(at core.Time, task string, place int64) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
+}
+
+// NewSignOff is the owner's sign-off of task, "" where the call names none.
+func NewSignOff(at core.Time, task string) Event {
+	return Event{Kind: EventSignOff, At: at, SignOffTask: task}
 }
 
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.

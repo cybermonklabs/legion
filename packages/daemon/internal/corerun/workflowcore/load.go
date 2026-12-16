@@ -81,7 +81,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
-		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
+		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
@@ -154,6 +155,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if i >= 0 {
 			err = c.subjectOf(ctx, tx, *issue, stored, s.Tasks[i].ID, &s)
 		}
+	case workflow.EventSignOff:
+		task := e.SignOffTask
+		if i := slices.IndexFunc(s.Tasks, atAcceptance); task == "" && i >= 0 {
+			task = s.Tasks[i].ID
+		}
+		err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 	}
 	if err != nil {
 		return workflow.State{}, err
