@@ -617,6 +617,91 @@
       "test": "TestLean_RevokeRules_settle_keeps_pass"
     },
     {
+      "name": "Workflow.RevokeRules.Started.not_revocable",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_Started_not_revocable"
+    },
+    {
+      "name": "Workflow.RevokeRules.Started.owed",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_Started_owed"
+    },
+    {
+      "name": "Workflow.RevokeRules.retroHold_held",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_retroHold_held"
+    },
+    {
+      "name": "Workflow.RevokeRules.entry_owedAt_other",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_entry_owedAt_other"
+    },
+    {
+      "name": "Workflow.RevokeRules.entry_started",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_entry_started"
+    },
+    {
+      "name": "Workflow.RevokeRules.waitAttestation_owed",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_waitAttestation_owed"
+    },
+    {
+      "name": "Workflow.RevokeRules.revokeInv_base",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_revokeInv_base"
+    },
+    {
+      "name": "Workflow.RevokeRules.revokeInv_step",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_revokeInv_step"
+    },
+    {
+      "name": "Workflow.RevokeRules.returnAttested_meets",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_returnAttested_meets"
+    },
+    {
+      "name": "Workflow.RevokeRules.revoke_meets_wait",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_revoke_meets_wait"
+    },
+    {
+      "name": "Workflow.RevokeRules.contract_of_eq",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_contract_of_eq"
+    },
+    {
+      "name": "Workflow.RevokeRules.contract_of_set",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_contract_of_set"
+    },
+    {
+      "name": "Workflow.RevokeRules.contract_failBase",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_contract_failBase"
+    },
+    {
+      "name": "Workflow.Faults.RevokeWaitKeepsOwed.copy_withdraws",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_copy_withdraws"
+    },
+    {
+      "name": "Workflow.Faults.RevokeWaitKeepsOwed.base_facts",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_base_facts"
+    },
+    {
+      "name": "Workflow.Faults.RevokeWaitKeepsOwed.fires",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_fires"
+    },
+    {
+      "name": "Workflow.Faults.RevokeWaitKeepsOwed.control_here",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_control_here"
+    },
+    {
       "name": "Workflow.Witnesses.RevokeInputs.done_input_revoked",
       "module": "Cores.Workflow.Witnesses.RevokeInputs",
       "test": "TestLean_Witnesses_RevokeInputs_done_input_revoked"
@@ -6279,6 +6364,16 @@
       "test": "TestLean_Faults_ReviewModelSol_ignoreNonFix_refused",
       "valid": "Workflow.Rows.ReturnRule.return_rule",
       "valid_test": "TestLean_Rows_ReturnRule_return_rule"
+    },
+    {
+      "id": "revoke-wait-keeps-owed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "refutes": "Workflow.RevokeRules.RevokeMeetsWait",
+      "witness": "Workflow.Faults.RevokeWaitKeepsOwed.refutes",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_refutes",
+      "valid": "Workflow.Faults.RevokeWaitKeepsOwed.control",
+      "valid_test": "TestLean_Faults_RevokeWaitKeepsOwed_control"
     }
   ]
 }
