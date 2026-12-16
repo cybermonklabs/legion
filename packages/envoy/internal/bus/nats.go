@@ -1064,6 +1064,13 @@ type Client struct {
 	recovering int32
 	stopCh     chan struct{}
 	closeOnce  sync.Once
+	// connClosing is closed when the client's own stop closes its connection: by Close, right after
+	// it stops the client and before it closes the connection, and by Drain, right before it closes
+	// the connection, once its deliveries and drain hooks have made their requests over it
+	// (markConnClosing). A request's watch ends at it (connWatch.stop, earlyWatch.stop), not at
+	// stopCh, which Drain closes first while its connection still carries those requests.
+	connClosing     chan struct{}
+	connClosingOnce sync.Once
 
 	// keeperDone is closed when the keeper of a ConnectOwningStream client ends (keep), nil on a
 	// client that runs none, or none yet: one that connects in the background starts it on its first
@@ -1320,6 +1327,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
+		connClosing:                 make(chan struct{}),
 		logger:                      opts.logger,
 	}
 	stream := opts.streamConfig()
@@ -2816,6 +2824,16 @@ func (c *Client) stop() {
 	c.closeOnce.Do(func() { close(c.stopCh) })
 }
 
+// markConnClosing records that the client's own stop is closing its connection (connClosing), once
+// whichever of Close and Drain gets there first, and once only when both do.
+func (c *Client) markConnClosing() {
+	c.connClosingOnce.Do(func() {
+		if c.connClosing != nil {
+			close(c.connClosing)
+		}
+	})
+}
+
 func (c *Client) stopped() bool {
 	select {
 	case <-c.stopCh:
@@ -2836,6 +2854,7 @@ func (c *Client) Close() {
 	}
 	c.subscriptionsMu.Unlock()
 	c.stop()
+	c.markConnClosing()
 	c.mu.Lock()
 	if c.Conn != nil {
 		// The close reports itself (noteConnection), but only once nats.go has run its callback:
@@ -2891,7 +2910,12 @@ func (c *Client) Drain(timeout time.Duration) error {
 	c.drainedReconnects = conn.Stats().Reconnects
 	c.mu.Unlock()
 	defer c.awaitKeeper()
-	defer conn.Close()
+	// The deliveries and the drain hooks made their requests over the connection while it was
+	// live; a request's watch ends at the close from here on (connClosing).
+	defer func() {
+		c.markConnClosing()
+		conn.Close()
+	}()
 	if conn.IsReconnecting() {
 		// Nothing sent while reconnecting reaches the server, so no subscription would drain and
 		// a reconnect would re-send them: the connection is closed at once. The drain hooks still

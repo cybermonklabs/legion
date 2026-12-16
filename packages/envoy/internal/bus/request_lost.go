@@ -98,9 +98,10 @@ type connWatch struct {
 	// connection that nats.go closed with no socket to close, so no epoch moved: a close made while
 	// nats.go waits between reconnect attempts. nil for a watch that follows no connection.
 	quit <-chan struct{}
-	// stop is the client's stop channel (Client.stopCh), closed by Close and Drain before they close
-	// the connection: a request that the client's stop cut off answers nats.ErrConnectionClosed
-	// (lostOrClosed). nil for a connection no client owns.
+	// stop is closed when the client's own stop closes conn (Client.connClosing): by Close at once,
+	// and by Drain only once its deliveries and drain hooks have made their requests over the live
+	// connection. A request that the owner's close cut off answers nats.ErrConnectionClosed
+	// (lostOrClosed, which reads the client's stop). nil for a connection no client owns.
 	stop <-chan struct{}
 	// reconnects is conn's reconnect count when the watch began (nats.Conn.Stats): the count
 	// moves on a reconnect in place, which drops the request while the connection stays the same
@@ -127,7 +128,7 @@ type connWatch struct {
 // is a wait to the request's deadline. A client with no connection answers a watch whose conn is
 // nil, which follows nothing.
 func (c *Client) watchConnection() connWatch {
-	watch := connWatch{client: c, changed: c.ConnectionChanged(), stop: c.stopCh}
+	watch := connWatch{client: c, changed: c.ConnectionChanged(), stop: c.connClosing}
 	if watch.conn = c.Connection(); watch.conn != nil {
 		watch.epoch, _ = captureOf(watch.conn)
 		life := lifeOf(watch.conn)
@@ -686,7 +687,7 @@ func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool)
 // nothing ends the request, and nats.go's refusal of it is its answer. A request nats.go sends
 // after a reconnect is on a socket whose close moves this epoch, so the next drop ends it.
 func (c *Client) downStartWatch(read connWatch) connWatch {
-	watch := connWatch{client: c, conn: read.conn, quit: read.quit, stop: c.stopCh, downStart: true}
+	watch := connWatch{client: c, conn: read.conn, quit: read.quit, stop: c.connClosing, downStart: true}
 	watch.epoch, _ = captureOf(read.conn)
 	return watch
 }

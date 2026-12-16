@@ -972,10 +972,11 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, early ea
 // earlyWatch is what a generic watched call (watchedBy, BoundedOn, BoundedOnConnection) takes of
 // its connection before the call starts, with no lock of nats.go's and no I/O, so a watch whose
 // own goroutine runs late, or waits for nats.go's lock, leaves the call ending at the connection's
-// loss all the same (boundedBeside): the connection's loss epoch (captureOf), the client's stop
-// channel, and the connection's close for good, known at once for a connection something already
-// follows (connLife.quit) and otherwise published by a terminal worker beside the call
-// (publication). The zero earlyWatch follows nothing.
+// loss all the same (boundedBeside): the connection's loss epoch (captureOf), the channel the
+// client's own stop closes as it closes the connection (Client.connClosing), and the connection's
+// close for good, known at once for a connection something already follows (connLife.quit) and
+// otherwise published by a terminal worker beside the call (publication). The zero earlyWatch
+// follows nothing.
 type earlyWatch struct {
 	client      *Client
 	epoch       <-chan struct{}
@@ -995,7 +996,7 @@ type earlyWatch struct {
 func earlyWatchOf(client *Client, conn *nats.Conn) earlyWatch {
 	early := earlyWatch{client: client}
 	if client != nil {
-		early.stop = client.stopCh
+		early.stop = client.connClosing
 	}
 	if conn == nil {
 		return early
