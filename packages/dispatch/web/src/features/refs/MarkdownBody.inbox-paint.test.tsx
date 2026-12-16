@@ -1169,3 +1169,39 @@ test("an option the selection leaves and comes back to while the opens overlap r
     view.unmount();
   }
 });
+
+test("a renewal while an Inbox body's preserving repaint is still attaching moves none of its nodes, so all of the repaint's words reach the page", async () => {
+  const before = "First paragraph.\n\nAfter.";
+  // More inline nodes than one task attaches, so the paragraph's new words reach it across tasks.
+  const after = `${"*a* ".repeat(400).trim()}\n\nAfter.`;
+  const tasks = stepPageTasks();
+  const draw = (text: string) => (
+    <InboxOpenPaintScope threadId="thread-1">
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={text}
+        preservePaintedNodes
+        tree={displayTree(text)}
+      />
+    </InboxOpenPaintScope>
+  );
+  const view = render(draw(before));
+  try {
+    const body = bodyOf(view.container);
+    await taskEnds();
+    expect(witness(body).textContent).toBe("First paragraph.");
+    view.rerender(draw(after));
+    const emphasis = () => body.querySelector("p")?.querySelectorAll("em").length ?? 0;
+    tasks.stepUntil(() => emphasis() > 0 && emphasis() < 400);
+    expect(body).toHaveAttribute("data-markdown-pending");
+    // A byline settling renews the result's bodies while this one is still attaching.
+    renewInboxOpenBodies([body]);
+    await taskEnds();
+    tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
+    await taskEnds();
+    expect([body.querySelectorAll("p").length, emphasis()]).toEqual([2, 400]);
+  } finally {
+    view.unmount();
+    tasks.restore();
+  }
+});
