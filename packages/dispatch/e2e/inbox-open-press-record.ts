@@ -36,7 +36,7 @@ import {
   isInboxOpenIdentifier,
 } from "../web/src/lib/inbox-open-end";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
+import { PRESS_LIMIT_MS, RENDER_SOURCE } from "../web/src/lib/timing-contract";
 
 /** Each layout of the Inbox the Verification names: the reading column beside the list from 1280
  *  px, the reading view below it, and the phone's own view below 768 px. */
@@ -825,15 +825,35 @@ export type InsertionProbeEnd =
   | { readonly missing: readonly []; readonly reason: typeof INBOX_OPEN_MISSING.nothingInView }
   | { readonly noFreshElement: true };
 
+/** The moment a press's end rule reads at: where its page mark arrived, except for an estimate the
+ *  candidate's application marked, which it sends only after waiting for a native entry, so that
+ *  open completed at the estimate, its press's start plus `duration_ms`. `main` writes no
+ *  `element_timing` and sends its estimate at completion, so a base mark is read where it arrived. */
+export function probeDecisionMoment(
+  decision: InsertionProbeDecision,
+  mark: PressRecord["mark"] | undefined
+): number {
+  const context = mark?.context;
+  const duration = context?.duration_ms;
+  const toMark = context?.press_to_mark_ms;
+  if (
+    context?.render_source !== RENDER_SOURCE.frameBound ||
+    typeof context.element_timing !== "string" ||
+    typeof duration !== "number" ||
+    typeof toMark !== "number"
+  ) {
+    return decision.moment;
+  }
+  return decision.moment - toMark + duration;
+}
+
 /** The end rule over the elements in view at the press's decision that carry this open's
- *  application identifier or the press's probe identifier, on either build; null where the page
- *  made no mark. */
-export function insertionProbeEnd({
-  decision,
-  entries,
-  insertions,
-  prefix,
-}: InsertionProbeRecord): InsertionProbeEnd | null {
+ *  application identifier or the press's probe identifier, on either build, read at
+ *  `probeDecisionMoment`; null where the page made no mark. */
+export function insertionProbeEnd(
+  { decision, entries, insertions, prefix }: InsertionProbeRecord,
+  mark?: PressRecord["mark"]
+): InsertionProbeEnd | null {
   if (decision === null) return null;
   const inView = decision.inView.filter(
     ({ identifier }) =>
@@ -863,22 +883,35 @@ export function insertionProbeEnd({
     }
     return latest;
   };
+  const moment = probeDecisionMoment(decision, mark);
+  const nextInsertion = (element: number) => {
+    let next: number | undefined;
+    for (const at of inserted.get(element) ?? []) {
+      if (at > moment && (next === undefined || at < next)) next = at;
+    }
+    return next;
+  };
   // The probe records only insertions from its arming at the press on.
   const fresh = inView.some(
-    ({ element, identifier }) =>
-      ours(identifier) && latestInsertion(element, decision.moment) !== undefined
+    ({ element, identifier }) => ours(identifier) && latestInsertion(element, moment) !== undefined
   );
   if (inView.length > 0 && !fresh) return { noFreshElement: true };
+  // The probe keeps entries until it stops, past the decision; an entry painted after the element
+  // was put in again past the decision is that later draw's, which the page had not shown.
+  const drawn = entries.filter((entry) => {
+    const next = entry.element === null ? undefined : nextInsertion(entry.element);
+    return next === undefined || (entry.paintTime ?? entry.renderTime) <= next;
+  });
   // The end rule takes one prefix: each identifier of this open is read under one of its own.
   const open = "open:";
   const result = inboxOpenEnd<number>({
-    entries: entries.map((entry) => ({
+    entries: drawn.map((entry) => ({
       ...entry,
       identifier: ours(entry.identifier) ? `${open}${entry.identifier}` : entry.identifier,
     })),
     inView: inView.map(({ element }) => element),
     latestInsertion,
-    moment: decision.moment,
+    moment,
     prefix: open,
   });
   if ("end" in result || "reason" in result) return result;

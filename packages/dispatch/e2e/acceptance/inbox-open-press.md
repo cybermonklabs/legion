@@ -57,6 +57,8 @@ The build is the one `TIMING_SIDE` names (`candidate` or `base`), which `timing-
 On each build the list names exactly what that build times: on the candidate, the painter's holders inside a body it paints timed and the owners' text boxes, which `web/src/lib/inbox-open-holder-kinds.test.tsx` holds equal to the set the application tags on real owners; on `main`, the counterparts in its own Markdown body and decision content.
 The base gates and the eligibility control's gate run use it, so the base, which tags nothing, is timed by the same end rule (`inboxOpenEnd`) over the same words as the candidate; the candidate gates run without it and are judged on the application's own mark through the same function.
 A probe run's own marks are frame estimates, shown as "frame estimate, not compared", which give only the decision moment; a missing observation of a run with no recorded holds stays unknown time, its lower bound one-sided; a press that finds no fresh element gets no figure; and its percentile is not gating.
+The probe reads the view the page held when its mark arrived, at the moment the end rule decided (`probeDecisionMoment`): where the mark arrived, except for an estimate the candidate's application marked, which it sends only after waiting for a native entry, so that open completed at its press's start plus `duration_ms`; `main` writes no `element_timing` and sends its estimate at completion, so a base mark is read where it arrived.
+An entry painted after its element was put in again past that moment belongs to that later draw and never ends the open.
 On the base, a kind that `main` cannot complete gets no figure for any press, with or without the probe, with the reason in the press's cause and the sequence's note, and is never scored at the bound: `retired-decision`, whose room `main` refuses so it mounts no result (`BASE_CANNOT_COMPLETE` in the report, which reads the side from `run.json`'s placement).
 A base press over the bound whose decision card stands below the scroller's view while another decision's card stands in it is late content, and its cause names `main`'s placement (the view left at that other card), so `c-causes` carries it.
 The probe, the seed's rows and the snapshots at the mark and the bound read a press's result by `pressResultSelector` (`e2e/inbox-open-press-record.ts`): the application's own result selector (`inboxOpenResultSelector`), so an approval's result holds the pane head where Approve stands, and, for an ask, its decision block (`pressBlockClause`), where `main` draws the question.
@@ -530,7 +532,7 @@ From `packages/dispatch`, after installing dependencies, run the base first and 
 bun run build:contracts && bun run build:web &&
   DISPATCH_E2E_THREAD_PARITY_BUILD=candidate \
   DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS=<the base run's output directory> \
-  DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE=<the frozen base's 40-hex commit> \
+  DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE=<the commit the base run's checkout stood at> \
   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
     --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
     --output /work/out/results e2e/inbox-thread-parity.e2e.ts

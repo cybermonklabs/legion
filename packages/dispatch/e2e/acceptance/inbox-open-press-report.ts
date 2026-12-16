@@ -115,6 +115,7 @@ import {
   type PressSeed,
   type PressureFile,
   type PressureLine,
+  probeDecisionMoment,
   REQUIRED_PRESSES,
   type RecordedSeed,
   type ResourceEntry,
@@ -516,7 +517,7 @@ function probeJudgementOf(
       decisionMs:
         record?.decision === null || record?.decision === undefined
           ? null
-          : fromInput(record.decision.moment),
+          : fromInput(probeDecisionMoment(record.decision, press.mark)),
       ms: null,
       noFigure: true,
       taggedNothing: record !== null && Object.values(record.tagged).every((count) => count === 0),
@@ -532,8 +533,9 @@ function probeJudgementOf(
     };
   }
   const taggedNothing = Object.values(record.tagged).every((count) => count === 0);
-  const decisionMs = record.decision === null ? null : fromInput(record.decision.moment);
-  const end = insertionProbeEnd(record);
+  const decisionMs =
+    record.decision === null ? null : fromInput(probeDecisionMoment(record.decision, press.mark));
+  const end = insertionProbeEnd(record, press.mark);
   if (end === null) {
     return {
       cause:

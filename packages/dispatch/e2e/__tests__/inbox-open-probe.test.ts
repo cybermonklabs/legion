@@ -247,6 +247,80 @@ test("the probe records each insertion, the demanded elements in view at the mar
 });
 
 /**
+ * A record as the eligibility control's decision press made it: the option spans put in at the
+ * open's draw and again by the document's placement after completion, each painted after each
+ * insertion; the page's mark arriving after the application's native wait. Input at 1000.
+ */
+const placedAgain: InsertionProbeRecord = {
+  decision: {
+    inView: [
+      { element: 1, identifier: `${PREFIX}1`, name: "span: The list" },
+      { element: 2, identifier: `${PREFIX}2`, name: "span: The thread" },
+    ],
+    moment: 2_080,
+  },
+  entries: [1, 2].flatMap((element) => [
+    {
+      element,
+      identifier: `${PREFIX}${element}`,
+      intersectionRect: { height: 20, width: 80 },
+      renderTime: 1_083,
+    },
+    {
+      element,
+      identifier: `${PREFIX}${element}`,
+      intersectionRect: { height: 20, width: 80 },
+      renderTime: 1_395,
+    },
+  ]),
+  insertions: [1, 2].flatMap((element) => [
+    { at: 1_072, element },
+    { at: 1_382, element },
+  ]),
+  prefix: PREFIX,
+  tagged: { option: 2 },
+};
+
+test("an estimate the candidate's application marked after its native wait is read at its completion, the press's start plus its duration, so a later placement of the same elements moves no end", () => {
+  const estimate = {
+    at: 2_080,
+    context: {
+      duration_ms: 78.4,
+      element_timing: "supported",
+      press_to_mark_ms: 1_080,
+      render_source: "frame_bound",
+    },
+  };
+  expect(insertionProbeEnd(placedAgain, estimate)).toEqual({ end: 1_083 });
+});
+
+test("a mark of `main`, which writes no element_timing and sends its estimate at completion, and a native mark, are read where they arrived", () => {
+  const base = {
+    at: 2_080,
+    context: { duration_ms: 78.4, press_to_mark_ms: 1_080, render_source: "frame_bound" },
+  };
+  expect(insertionProbeEnd(placedAgain, base)).toEqual({ end: 1_395 });
+  const native = {
+    at: 2_080,
+    context: {
+      duration_ms: 83,
+      element_timing: "supported",
+      press_to_mark_ms: 1_080,
+      render_source: "element",
+    },
+  };
+  expect(insertionProbeEnd(placedAgain, native)).toEqual({ end: 1_395 });
+});
+
+test("an entry painted after the element was put in again past the decision belongs to that later draw, never to the end", () => {
+  const record = {
+    ...placedAgain,
+    decision: { ...placedAgain.decision, moment: 1_200 },
+  };
+  expect(insertionProbeEnd(record, null)).toEqual({ end: 1_083 });
+});
+
+/**
  * Each part of a result, drawn as the frozen base, `main`, draws it, and the words it shows. A
  * React owner's part is drawn on `main` with no box of its own: an option's text in its row's
  * flex item, a failed picture's words in the Markdown block that holds its link, the deletion
