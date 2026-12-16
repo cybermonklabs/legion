@@ -22,7 +22,8 @@ import (
 // subscription, and their handler still runs. Those replies are the ones the read exists for.
 //
 // The row holds the reply handler on a first reply and has a second reply queued behind it, read
-// by the connection (the subscription's pending count). It has the reply hold keep the PONG of
+// by the connection (the subscription's pending count reads 2: nats.go lowers it only once a
+// handler returns, so the held first reply still counts). It has the reply hold keep the PONG of
 // ReadDelivered's flush (testnats.ReplyHold.HoldFlush, which keeps the PONG of the first PING after
 // a publish on its prefix, so the row publishes there just before the read), and drops the link
 // once that PONG is kept, while the flush waits for it. ReadDelivered must give no answer through
@@ -62,12 +63,17 @@ func TestReadDeliveredWaitsForTheRepliesItsConnectionReadWhenTheLinkDropsUnderIt
 	if err := responder.Publish(inbox+".second", []byte("done")); err != nil {
 		t.Fatalf("publish the second reply: %v", err)
 	}
+	if err := responder.Flush(); err != nil {
+		t.Fatalf("flush the second reply: %v", err)
+	}
 	consumers.client.subscriptionsMu.Lock()
 	replies := consumers.client.subscriptions[coreSubscription].active
 	consumers.client.subscriptionsMu.Unlock()
+	// nats.go lowers a subscription's pending count only once its handler returns, so the held
+	// first reply still counts: 2 is the held reply and the second one queued behind it.
 	testwait.Until(t, "the connection to read the second reply and queue it behind the held handler", func() (string, bool) {
 		queued, _, err := replies.Pending()
-		return fmt.Sprintf("%d queued (%v)", queued, err), err == nil && queued == 1
+		return fmt.Sprintf("%d pending (%v)", queued, err), err == nil && queued == 2
 	})
 
 	conn := consumers.client.Connection()

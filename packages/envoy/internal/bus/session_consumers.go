@@ -515,8 +515,8 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 // its own and is waited for within ctx (Bounded): a relay's pause or hand-back (cmd/listener
 // readReplies) waits no longer than the bound it gives the read. A read left running ends once
 // nats.go lets the lock go, at its flush, which then finds ctx ended, or at its wait for the
-// barrier, and changes nothing. A ctx that can never end bounds nothing: Bounded makes the read on
-// the caller's goroutine.
+// barrier, and changes nothing. ctx must carry a deadline: nats.go refuses a flush under a ctx
+// with none (nats.ErrNoDeadlineContext), and the read then answers that error.
 func (s *SessionConsumers) ReadDelivered(ctx context.Context) error {
 	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.readDelivered(ctx) })
 	return err
