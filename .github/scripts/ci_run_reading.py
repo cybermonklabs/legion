@@ -43,25 +43,25 @@ Each run, in the order given:
   `bazel test` the job ran: a leg's ordinary run, the image tests its prepare step runs, and a
   scheduled run's fresh run. Lines inside a failed test's own log (between `==================== Test
   output for` and Bazel's 80-`=` rule, which may end the log's last line) are the test's text and
-  are not read. Executed: a
-  result not `(cached)` that has a time. Its test seconds are Bazel's `in Ns`, or for a test Bazel
-  ran more than once (shards, attempts) the `Stats over N runs` line's avg times N, the sum of its
-  runs. A target is counted once a run, and its test-minutes sum every execution of it in the run.
-  Cached: a target whose every result in the run is `(cached)`. No result: a target with neither (NO
-  STATUS, FAILED TO BUILD); after Bazel's `(Skipping other failed to build tests)` the tests its
-  summary counts and does not name are printed apart. Longest executed test: the largest `in Ns`,
-  which for a test run more than once is its longest run.
+  are not read. Executed: a result not `(cached)` that has a time. Its test seconds are Bazel's
+  `in Ns`, or for a test Bazel ran more than once (shards, attempts) the `Stats over N runs` line's
+  avg times N, the sum of its runs. A target is counted once a run, and its test-minutes sum every
+  execution of it in the run. Cached: a target whose every result in the run is `(cached)`. No
+  result: a target with neither (NO STATUS, FAILED TO BUILD); after Bazel's `(Skipping other failed
+  to build tests)` the tests its summary counts and does not name are printed apart. Longest
+  executed test: the largest `in Ns`, which for a test run more than once is its longest run.
   These are UNKNOWN for a run when the log of a job that got a runner cannot be read (GitHub has
   none, or refuses it); when a summary has no `Executed N out of M tests` line after it (a cut log),
   or its lines disagree with that line (N executed, M in all; after that Skipping line only N is
   held); when a `bazel test` that showed a test running (`[n / m] ... Testing //...`) or said what
   it found (`INFO: Found N test targets`) printed no summary before its step or the log ended, in
-  any job; when a failed test's own log has no closing rule; when a test leg's step does not hold the summary of
-  each `bazel test` it ran (its ordinary run, each image test of its prepare step, its fresh run),
-  or has no end in the log (a leg with an empty part owes none); when a leg's part is not empty and
-  the log holds no ordinary run of it; and when a test had some of its runs served from the cache
-  (`(k/n cached)`), for which Bazel's summary gives no executed seconds. UNKNOWN is never printed as
-  0.
+  any job; when a failed test's own log has no closing rule; when a test leg's step does not hold
+  the summary of each `bazel test` it ran (its ordinary run, each image test of its prepare step,
+  its fresh run), or has no end in the log (a leg with an empty part owes none); when a leg's part
+  is not empty and the log holds no ordinary run of it; and when a test had some of its runs served
+  from the cache (`(k/n cached)`), for which Bazel's summary gives no executed seconds. UNKNOWN is
+  never printed as 0. A crash before Bazel's first test-progress line, outside a test leg, leaves no
+  line to read, so it is not seen.
 - Control: each leg's own `actual executed test work N s` line (ci-leg.sh's reading of its BEP),
   against this reading of the summary of the same ordinary run.
 
