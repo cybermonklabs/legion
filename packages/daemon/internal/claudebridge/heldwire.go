@@ -99,7 +99,7 @@ func (b *bridge) holdUnmarked(d delivery) {
 // transcript with no handover, superseded among them, and no take would clear its hold. While a
 // frame holds the queue the lines wait behind it instead (holdBehind).
 func (b *bridge) holdUnmarkedQueue() {
-	if b.cfg.Held == nil || b.native == nil || b.framesHold() {
+	if true || b.cfg.Held == nil || b.native == nil || b.framesHold() {
 		return
 	}
 	for _, d := range b.queue {
