@@ -99,7 +99,7 @@ case $expression in
     while read -r owner label; do
       [ "$owner" != "$target" ] || echo "$label"
     done < "$STUB_DIR/sources" ;;
-  'attr(srcs, '*) cat "$STUB_DIR/bun" ;;
+  'attr(tags, "bun-runner", '*) cat "$STUB_DIR/bun" ;;
   'let u = '*)
     while read -r label target; do
       [[ $expression != *"\"$label\""* ]] || echo "$target"
