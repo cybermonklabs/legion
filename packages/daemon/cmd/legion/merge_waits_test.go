@@ -14,6 +14,7 @@ import (
 )
 
 func TestMergeWaitsIncludesEachTaskAndPreservesLegacyIssueWait(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	waitA := &api.MergeWaitView{WaitsOn: "aaaaaaa1", MergeState: "blocked", HeadUpdatedAt: &stamp}
 	waitZ := &api.MergeWaitView{WaitsOn: "zzzzzzz2", MergeState: "behind", HeadUpdatedAt: &stamp}
@@ -68,6 +69,7 @@ func TestMergeWaitsIncludesEachTaskAndPreservesLegacyIssueWait(t *testing.T) {
 
 // The plain command must expose both actionable waits with their own pull requests.
 func TestPlainStateShowsEachIndependentMergeWait(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},"pendingStatusWrites":[],"issues":{"LEGION-460":{"key":"LEGION-460","generation":1,"phase":"reviewing","status":"needs_review","tasks":[{"id":"a","state":"running","needs":[],"pullRequest":{"repo":"acme/widgets","number":41,"head":"aaaaaaa1","state":"open"},"mergeWait":{"waitsOn":"aaaaaaa1","mergeState":"blocked","headUpdatedAt":"2026-12-12T09:00:00Z"}},{"id":"z","state":"running","needs":[],"pullRequest":{"repo":"acme/widgets","number":42,"head":"zzzzzzz2","state":"open"},"mergeWait":{"waitsOn":"zzzzzzz2","mergeState":"behind","headUpdatedAt":"2026-12-12T09:00:00Z"}}],"mergeWait":{"waitsOn":"zzzzzzz2","mergeState":"behind","headUpdatedAt":"2026-12-12T09:00:00Z"}}}}`
 	if !json.Valid([]byte(served)) {
 		t.Fatal("invalid state fixture")
