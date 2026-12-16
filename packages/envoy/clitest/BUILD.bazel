@@ -23,6 +23,7 @@ go_test(
         "clitest_unix_test.go",
     ],
     embed = [":clitest"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/fixtureenv",

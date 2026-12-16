@@ -1,6 +1,0 @@
-{
-  "text-checks": {
-    "tools": {"patterns": ["//tools/..."], "runs": [{"steps": [{"command": "test", "flags": ["--config=race"]}]}]},
-    "packages": {"patterns": ["//packages/..."]}
-  }
-}

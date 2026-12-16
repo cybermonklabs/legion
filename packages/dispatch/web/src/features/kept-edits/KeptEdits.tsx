@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -7,6 +7,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { copyText } from "../../lib/clipboard";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
+  dangerText,
   linkHoverText,
   linkText,
   secondaryButtonCompact,
@@ -118,20 +119,27 @@ function savedRange(entry: KeptEntry): string {
 
 /** One entry: when its edits were saved, their text as text whose place is unknown, and the two
  *  things a person may do with it, copy it or discard it. Discard removes this entry's rows and
- *  no other row. */
+ *  no other row; where the browser's store refuses it, the entry says so and stays. */
 function KeptEditEntry({ entry }: { readonly entry: KeptEntry }): ReactNode {
   const queryClient = useQueryClient();
+  const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const text = entryText(entry);
   return (
     <li className="space-y-1" data-testid="kept-edit">
       <p className={`text-xs ${textSecondaryOnSurface}`}>Edits saved {savedRange(entry)}</p>
       {text === undefined ? (
         <p className={textSecondaryOnSurface}>
-          This entry holds only deletions or formatting changes.
+          This entry holds no text to copy: a deletion, a formatting change, or content of another
+          kind, an image among them.
         </p>
       ) : (
         <p className={`whitespace-pre-wrap break-words ${textPrimaryOnSurface}`}>
           Position unknown: “{text}”
+        </p>
+      )}
+      {refusal === undefined ? null : (
+        <p className={dangerText} role="alert">
+          {refusal}
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
@@ -148,8 +156,18 @@ function KeptEditEntry({ entry }: { readonly entry: KeptEntry }): ReactNode {
           className={secondaryButtonCompact}
           onClick={() =>
             void (async () => {
-              const { discardPendingEdits } = await loadKeptStore();
-              await discardPendingEdits(entry.keys);
+              setRefusal(undefined);
+              try {
+                const { discardPendingEdits } = await loadKeptStore();
+                await discardPendingEdits(entry.keys);
+              } catch (error) {
+                setRefusal(
+                  `These edits are still here: the browser refused to discard them. ${
+                    error instanceof Error ? error.message : String(error)
+                  }`
+                );
+                return;
+              }
               // Every query of this view sits under `kept-edits`, so each reads again.
               await queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
             })()
@@ -201,7 +219,9 @@ export function KeptEditsPanel({
   const read = useQuery({
     enabled: answer === undefined && shows,
     queryFn: () => readDocumentAnswer(artifactId),
-    queryKey: ["kept-edits", "answer", artifactId],
+    // By the login too: the answer is that person's own read, and another login's read of the
+    // same document can answer otherwise (a project they may not read).
+    queryKey: ["kept-edits", "answer", artifactId, login],
     staleTime: 0,
   });
   const documentAnswer = answer ?? read.data;
@@ -212,18 +232,39 @@ export function KeptEditsPanel({
     queryFn: () => nameFromDispatch(artifactId),
     queryKey: ["kept-edits", "name", artifactId],
   });
+  // The text of an entry is read from its rows' Yjs updates, which a render must not redo: the
+  // groups and their entries are made again only when the rows, the answer or the transport
+  // change.
+  // The answer is compared by what it says, not by its object: a host draws the panel with a new
+  // `{ kind: "removed" }` on every render of its own.
+  const answerKind = documentAnswer?.kind;
+  const answerDeleteCount =
+    documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
+  const grouped = useMemo(() => {
+    const transportModule = transport.data;
+    if (transportModule === undefined || rows.data === undefined || answerKind === undefined) {
+      return [];
+    }
+    const said: DocumentAnswer =
+      answerKind === "live"
+        ? { deleteCount: answerDeleteCount, kind: "live" }
+        : { kind: answerKind };
+    return keptGroups(rows.data, said, waitingReadOnly).map(({ reason, rows: group }) => ({
+      entries: transportModule.keptEntries(group),
+      reason,
+    }));
+  }, [transport.data, rows.data, answerKind, answerDeleteCount, waitingReadOnly]);
   if (transport.data === undefined || rows.data === undefined || documentAnswer === undefined) {
     return null;
   }
-  const groups = keptGroups(rows.data, documentAnswer, waitingReadOnly);
-  if (groups.length === 0) {
+  if (grouped.length === 0) {
     return null;
   }
   const name = recorded ?? dispatchName.data ?? "A removed document";
   return (
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
       <p className={textSecondaryOnSurface}>{name}</p>
-      {groups.map(({ reason, rows: grouped }) => (
+      {grouped.map(({ reason, entries }) => (
         <div className="space-y-2" key={reason}>
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
             {KEPT_HEADINGS[reason]}
@@ -234,7 +275,7 @@ export function KeptEditsPanel({
             </p>
           ) : null}
           <ul className="space-y-3">
-            {transport.data.keptEntries(grouped).map((entry) => (
+            {entries.map((entry) => (
               <KeptEditEntry entry={entry} key={entry.keys.map((key) => key.join(":")).join(" ")} />
             ))}
           </ul>

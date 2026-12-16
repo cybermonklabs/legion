@@ -306,7 +306,7 @@ func podPython(ctx context.Context, pods projectPods, pod string, stdin io.Reade
 // where its fstat says a directory. opendir answers None where nothing, or something that is no
 // directory, is there; a link, and any other error, fail the script with the path and the error
 // on stderr.
-const podScriptPrelude = `import errno, os, stat, sys
+const podScriptPrelude = `import os, stat, sys
 
 FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 LINK = "is a symbolic link, which this run does not follow"
@@ -354,7 +354,7 @@ def openroot(root):
     names = plain(root)
     if not names:
         fail("%s is no absolute path of plain names" % shown(root))
-    fd = os.open(b"/", FLAGS | os.O_DIRECTORY)
+    fd = os.open(b"/", FLAGS | os.O_NOCTTY)
     for i, name in enumerate(names):
         child = opendir(fd, name, b"/" + b"/".join(names[:i + 1]))
         if child is None:
@@ -741,7 +741,13 @@ def directory(root, parent):
         except (FileNotFoundError, NotADirectoryError):
             child = None
         except OSError as err:
-            if err.errno not in (errno.ELOOP, errno.ENXIO):
+            try:
+                mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                mode = 0
+            except OSError:
+                mode = None
+            if mode is None or stat.S_ISDIR(mode):
                 os.close(fd)
                 return None, "its directory %s could not be read: %s" % (shown(parent), why(err))
             child = None

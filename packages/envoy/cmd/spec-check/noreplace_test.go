@@ -3,6 +3,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -72,21 +74,25 @@ func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 		return got
 	}
 	wantOthers := map[string]string{"README": "The spec files.\n", "notes/a.txt": "A note.\n", "link": "terms.yaml"}
-	refuse := func(ops ...string) callFS {
+	refuse := func(refusal error, ops ...string) callFS {
 		return callFS{func(op, path string, do func() error) error {
 			if slices.Contains(ops, op) {
-				return &os.PathError{Op: op, Path: path, Err: syscall.EINVAL}
+				return &os.PathError{Op: op, Path: path, Err: refusal}
 			}
 			return do()
 		}}
 	}
+	// macOS answers a refused flag with ENOTSUP or EOPNOTSUPP, numbers of its own, which Go reads
+	// as errors.ErrUnsupported, as it reads ENOSYS; the last row stands for them on any system.
+	unsupported := fmt.Errorf("the flag: %w", errors.ErrUnsupported)
 	for _, row := range []struct {
 		name string
 		fsys fileSystem
 	}{
 		{"the control: the file system of the process", osFileSystem{}},
-		{"a file system that refuses a rename with no-replace", refuse("move")},
-		{"a file system that refuses a rename with no-replace and a second name", refuse("move", "link")},
+		{"a file system that refuses a rename with no-replace", refuse(syscall.EINVAL, "move")},
+		{"a file system that refuses a rename with no-replace and a second name", refuse(syscall.EINVAL, "move", "link")},
+		{"a file system that answers a rename with no-replace as unsupported", refuse(unsupported, "move")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -109,7 +115,7 @@ func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 	t.Run("a file system that refuses each move refuses print before any change", func(t *testing.T) {
 		t.Parallel()
 		dir := setUp(t)
-		code, stderr := run(t, dir, refuse("move", "link", "rename"))
+		code, stderr := run(t, dir, refuse(syscall.EINVAL, "move", "link", "rename"))
 		if code != 2 || !strings.Contains(stderr, "invalid argument") || !strings.Contains(stderr, "run print on a checkout on a local file system") {
 			t.Fatalf("print: exit %d, stderr %q, want exit 2, the system's refusal and the way out", code, stderr)
 		}

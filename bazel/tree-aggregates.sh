@@ -20,7 +20,7 @@
 #   those packages embed and the sources of every package of this repository they import. A step
 #   that type-checks or walks the directory's packages reads these files.
 # A package added under such a directory is missing from its lists until this script runs again,
-# and .github/scripts/ci-bazel-jobs.test.sh's tree-aggregates-complete case fails until it does.
+# and bazel/test-inventory.sh's tree-aggregates check fails until it does.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's two
 # queries.
 #

@@ -181,6 +181,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = [
         "external",
+        "native-envoy-go",
         "requires-network",
     ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
@@ -248,6 +249,8 @@ go_test(
     ],
 )
 
+# After its tests pass, envoy-go skips's store-form count over this run's log: the test must pass
+# on every store of the registry (check).
 # keep
 go_test_part(
     name = "api_backend_count_test",
@@ -256,6 +259,10 @@ go_test_part(
         "-test.run",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
+    check = "//packages/envoy/scripts:backend_count_check",  # keep
+    deadline = 900,
+    # Its own tags, none: its tests read no server, so it may be reused, and it does not take
+    # native-envoy-go from api_test, since the native envoy-go legs skip its tests.
     tags = [],
 )
 
