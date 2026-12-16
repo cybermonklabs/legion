@@ -10,12 +10,12 @@ import (
 // it through prepares nothing on that schedule's rig. A schedule's cleanup waits for such a route,
 // and gives that wait up near the test binary's deadline; the next schedule then resets the store
 // the route's preparation would read. This test forces that order: the next schedule's reset comes
-// while the route is held, and the schedule's cleanup comes after it. Before, the cleanup let the
-// route through to the daemon's preparation (prepareObserved), which found the issue no longer
-// recorded and read its repository through the rig's workflow runtime, which holds none (the
-// merged-new-work rig reads no repository, as each issue it prepares is recorded): a nil
-// dereference that ended the whole test binary (scheduled run 49746745356). Each table the reset
-// empties is still empty after that cleanup: the route wrote nothing for the next schedule to find.
+// while the route is held, and the schedule's cleanup comes after it. A route let through at that
+// point would reach the daemon's preparation (prepareObserved), find the issue no longer recorded
+// and read its repository through the rig's workflow runtime, which holds none (the merged-new-work
+// rig reads no repository, as each issue it prepares is recorded): a nil dereference that ends the
+// whole test binary. Each table the reset empties is still empty after that cleanup: the route
+// wrote nothing for the next schedule to find.
 func TestARouteHeldAtItsPreparationPreparesNothingOnceItsScheduleEnds(t *testing.T) {
 	t.Parallel()
 	d, client, rootSeq := causalDispatch(t)
