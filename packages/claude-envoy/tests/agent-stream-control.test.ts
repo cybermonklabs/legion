@@ -3745,6 +3745,52 @@ test("a row the follower reads before the transcript's first placed row and the 
   }
 })
 
+// A restart's restore draws every row that stands below the follower's cut. When the transcript
+// holds only a row read before its report, which stands at its slot below its own time, the cut
+// stands above that slot, so the restore draws the row there; nothing else draws it.
+test("a restart whose transcript holds only a row read before its report draws that row at its slot", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const live = running(undefined, SESSION, options)
+  let at = Number.NaN
+  try {
+    await live.control(SESSION, watchRequest)
+    await replayOf(live, "_INBOX.restored")
+    await appendFile(path, outputLine("output", null, 1_000, "Set model to sonnet"))
+    // A step goes out only once the follower has read through the transcript's head.
+    live.mod.push(stepAt("turn", "A draft.", 5_000, false))
+    await waitFor(async () => placesById(live.frames(SESSION)).has("a:turn:0"), "the step")
+    live.mod.push(outputReport("output", "Set model to sonnet", 60_000))
+    await settle()
+    at = placesById(live.frames(SESSION)).get("e:output")?.[0] ?? Number.NaN
+    expect(at).toBeGreaterThan(999)
+    expect(at).toBeLessThan(1_000)
+    await waitFor(
+      async () =>
+        /"uuid":"output".*"place"/.test(await readFile(identities, "utf8").catch(() => "")),
+      "the output row's place to reach disk",
+    )
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+
+  const restarted = running(undefined, SESSION, options)
+  try {
+    await restarted.control(SESSION, watchRequest)
+    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual([
+      { at, id: "e:output" },
+    ])
+  } finally {
+    restarted.runner.stop()
+    restarted.mod.close()
+  }
+})
+
 // Past the last slot of a millisecond, a row that takes no place of its own takes the next whole
 // place, and the transcript reader gives it that place too, so a row read there before its report
 // still keeps one place live and after a restart, between the rows around it.

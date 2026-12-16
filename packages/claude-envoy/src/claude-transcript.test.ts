@@ -486,6 +486,70 @@ test("a read places a row with no timestamp a millisecond after the row before i
   ])
 })
 
+/** A row Claude Code writes that no frame draws: a `todo` attachment, stamped `AT`. */
+function hiddenRow(uuid: string, parentUuid: string | null) {
+  return native(uuid, parentUuid, { attachment: { content: [], type: "todo" }, type: "attachment" })
+}
+
+/** A date context row, stamped `AT`, which the view draws. */
+function dateRow(uuid: string, parentUuid: string | null) {
+  return native(uuid, parentUuid, {
+    attachment: { type: "date" },
+    rendered: [{ content: `The date context of ${uuid}.` }],
+    renderedRole: "system",
+    type: "attachment",
+  })
+}
+
+/** One slot of a millisecond (`SLOTS_PER_MS`). */
+const slot = 1 / 1_024
+
+// The restore draws the rows that stand below the cut and leaves the rest to the live view, so the
+// cut is the smallest place a row read after the transcript's end can take: the next slot of its
+// millisecond, or past the last one the millisecond after. Every row before it, a slot among
+// them, stands below it.
+test.each([
+  ["a whole place", [dateRow("ready", null)], AT + slot],
+  [
+    "a slot after a whole place",
+    [dateRow("ready", null), hiddenRow("hidden", "ready")],
+    AT + 2 * slot,
+  ],
+  ["a slot before any whole place", [hiddenRow("hidden", null)], AT - 1 + 2 * slot],
+  [
+    "the last slot of a millisecond",
+    [
+      dateRow("ready", null),
+      ...Array.from({ length: 1_023 }, (_, index) =>
+        hiddenRow(`hidden-${index}`, index === 0 ? "ready" : `hidden-${index - 1}`),
+      ),
+    ],
+    AT + 1,
+  ],
+] as const)(
+  "the restore cut after %s is the smallest place a later row can take",
+  async (_label, rows, cut) => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    await mkdir(project, { recursive: true })
+    await writeFile(
+      join(project, `${SESSION}.jsonl`),
+      `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+    )
+    const stream = createClaudeAgentStream({ isPane: false, now: () => AT, record: () => true })
+    const read = await createClaudeTranscript({
+      appendMessages: stream.appendMessages,
+      canShowNativeAppend: stream.canShowNativeAppend,
+      configDir,
+      sessionId: SESSION,
+      warn: (warning) => {
+        throw new Error(warning)
+      },
+    }).read()
+    expect(read?.liveFrom(Number.POSITIVE_INFINITY)).toBe(cut)
+  },
+)
+
 // Claude Code 2.1.310 writes a batch of parallel tool calls as one call row on another, and each
 // result's parent is its own call row; the next response hangs off the result written last. So
 // the first call's result is on no parent chain from the newest row (real rows 27 to 31 of a
@@ -2400,8 +2464,6 @@ test("a warm history page from a 512 MiB Claude transcript meets the replay dead
     await writer
   }
 }, 120_000)
-
-const slot = 1 / 1_024
 
 // The one rule the transcript follower and the reader both place a row by, given the chain's last
 // whole place and last slot, the place the row's identity keeps, whether the row takes a place of

@@ -737,11 +737,10 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
 }
 
 /** Where a read of the transcript places its rows: each row's place, and the follower's chain
- *  after each row, by the byte the row starts at, in file order: its last whole place, or 0 below
- *  a slot taken before it held one. */
+ *  after each row (`TimelineChain`), by the byte the row starts at, in file order. */
 interface TimelinePlaces {
   readonly places: ReadonlyMap<string, number>
-  readonly cut: readonly (readonly [start: number, chain: number])[]
+  readonly chains: readonly (readonly [start: number, chain: TimelineChain])[]
 }
 
 /**
@@ -759,18 +758,16 @@ function timelinePlaces(
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
 ): TimelinePlaces {
   const places = new Map<string, number>()
-  const cut: (readonly [start: number, chain: number])[] = []
+  const chains: (readonly [start: number, chain: TimelineChain])[] = []
   let chain: TimelineChain = { lastSlot: undefined, placed: undefined }
   for (const row of native.rows.values()) {
     const kept = identityOf(row.uuid)?.place
     const step = timelineStep(chain, kept, row.takesPlace, row.time)
     chain = step.chain
-    const drawn = kept !== undefined || row.takesPlace
-    if (drawn) places.set(row.uuid, step.place)
-    if (chain.placed !== undefined) cut.push([row.start, chain.placed])
-    else if (drawn) cut.push([row.start, 0])
+    if (kept !== undefined || row.takesPlace) places.set(row.uuid, step.place)
+    chains.push([row.start, chain])
   }
-  return { cut, places }
+  return { chains, places }
 }
 
 function transcriptMessages(
@@ -1307,7 +1304,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       return warnRead(new TranscriptChanged(unsettledReason("the transcript")))
     }
     // A later read adds to the rows map this snapshot shares, so the places are its own.
-    const { cut, places } = timelinePlaces(snapshot, identityOf)
+    const { chains, places } = timelinePlaces(snapshot, identityOf)
     return {
       dispatchMessageIdOf: (message) =>
         message.role !== "user" || message.tag === undefined ? undefined : tagOf(message.tag),
@@ -1317,12 +1314,15 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
         const at = row === undefined ? undefined : places.get(row.uuid)
         return at === undefined ? undefined : { at }
       },
-      // The chain rises in file order, so the last row that starts before `through` holds the
-      // greatest whole place of the rows before it, which every later row stands above.
+      // The cut is the place the next row that takes none of its own would take after the last
+      // row that starts before `through`: the next slot of its millisecond, or the millisecond
+      // after. Every row before it stands below that, and every later row at it or above.
       liveFrom: (through) => {
-        let before = Number.NEGATIVE_INFINITY
-        for (const [start, place] of cut) if (start < through) before = place
-        return before + 1
+        let before: TimelineChain | undefined
+        for (const [start, chain] of chains) if (start < through) before = chain
+        return before === undefined
+          ? Number.NEGATIVE_INFINITY
+          : timelineStep(before, undefined, false, undefined).place
       },
       messages: transcriptMessages(snapshot, identityOf, tagOf, options),
       async withMessageBodies(use) {
