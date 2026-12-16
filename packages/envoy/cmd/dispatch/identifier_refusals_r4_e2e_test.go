@@ -387,7 +387,7 @@ func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBu
 	window := beginR4Window(t, s.Pool, s.Role+" "+req.Method)
 	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
 	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
-	observed.Clocks = clocks
+	observed.Clocks, observed.BuiltCommit = clocks, s.Input.DispatchCommit
 	observed.RequestEffects = r4WindowRoute(window.end(t), req.Method, req.Path)
 	return ans, observed, logs
 }
