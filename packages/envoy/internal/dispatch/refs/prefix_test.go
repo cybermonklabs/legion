@@ -705,3 +705,83 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	}
 	requireShortIDAmbiguous(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b3000000")
 }
+
+// A Viewer reads the items of the projects its Projects sees and of no other, and one whose
+// Projects is the zero model.Viewer - a caller that set none - reads no item of a project: a
+// comment, an ask and a message of a project's issue, an ask on a project's document, that document
+// and a block of it, latest and pinned, are no candidate for it through ResolvePrefix and
+// ResolvePrefixes alike (requireNoPrefixMatch), and neither are they for a viewer that sees another
+// project. A direct message, which belongs to no project, is read whatever Projects holds. A viewer
+// that sees the project, and the server's own (model.ServerViewer, which the index-time resolver
+// reads with), read each of them.
+func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	issueKey := "CORE-1"
+	const (
+		comment  = "5e100000-0000-4000-8000-000000000001"
+		ask      = "5e200000-0000-4000-8000-000000000001"
+		message  = "5e300000-0000-4000-8000-000000000001"
+		document = "5e400000-0000-4000-8000-000000000001"
+		onIt     = "5e500000-0000-4000-8000-000000000001"
+		direct   = "5e600000-0000-4000-8000-000000000001"
+	)
+	insertPrefixComment(t, tx, comment, issueKey, "A comment of the project's issue.")
+	insertPrefixAsk(t, tx, ask, &issueKey, nil, "An ask of the project's issue?")
+	insertPrefixMessage(t, tx, message, &issueKey, `{"kind":"user","id":"alice"}`, "A message of the project's issue.", nil, nil)
+	handbook := insertPrefixDocument(t, tx, document, nil, "CORE", "handbook", "Handbook", false)
+	documentID := document
+	insertPrefixAsk(t, tx, onIt, nil, &documentID, "An ask on the project's document?")
+	insertPrefixBlock(t, tx, document, handbook, "5e7b10000", "A block of the project's document.", 1)
+	pinned := "A block of the project's document at version 1."
+	insertPrefixBlockText(t, tx, document, "5e8b10000", 1, &pinned)
+	target := "session:sess-one"
+	insertPrefixMessage(t, tx, direct, nil, `{"kind":"user","id":"alice"}`, "A direct message.", &target, nil)
+	items := []struct {
+		kind   string
+		scope  Scope
+		prefix string
+		id     string
+	}{
+		{"comment", Scope{}, "5e100000", comment},
+		{"comment", Scope{IssueKey: issueKey}, "5e100000", comment},
+		{"ask", Scope{IssueKey: issueKey}, "5e200000", ask},
+		{"message", Scope{IssueKey: issueKey}, "5e300000", message},
+		{"artifact", Scope{}, "5e400000", document},
+		{"ask", Scope{Document: handbook}, "5e500000", onIt},
+		{"block", Scope{Document: handbook}, "5e7b1000", "5e7b10000"},
+		{"block", Scope{Document: handbook, Version: 1}, "5e8b1000", "5e8b10000"},
+	}
+	for name, viewer := range map[string]Viewer{
+		"the zero Viewer":                    {},
+		"a human whose Projects is zero":     {Human: true},
+		"a viewer that sees another project": seeingProjects("WEB"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, item := range items {
+				requireNoPrefixMatch(t, tx, item.kind, item.scope, item.prefix, viewer)
+			}
+			if got := resolvedPrefix(t, tx, "message", Scope{}, "5e600000", viewer); got.ID != direct {
+				t.Errorf("the direct message = %#v, want %s", got, direct)
+			}
+		})
+	}
+	for name, viewer := range map[string]Viewer{
+		"a viewer that sees the project": seeingProjects("CORE"),
+		"the server's own viewer":        {Projects: model.ServerViewer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, item := range items {
+				if got := resolvedPrefix(t, tx, item.kind, item.scope, item.prefix, viewer); got.ID != item.id {
+					t.Errorf("the %s prefix %q in %#v = %#v, want %s", item.kind, item.prefix, item.scope, got, item.id)
+				}
+			}
+		})
+	}
+}
+
+// seeingProjects is a Viewer whose Projects sees projects alone, as access.Resolve answers a
+// full member whose projects they are.
+func seeingProjects(projects ...string) Viewer {
+	return Viewer{Projects: &model.Viewer{Open: true, Sees: projects}}
+}
