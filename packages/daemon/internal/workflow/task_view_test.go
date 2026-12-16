@@ -40,8 +40,7 @@ type planTask struct {
 // case's state and place (recordtest.PutPlan), a stopped task stopped by its owner, each after the
 // tasks it needs (needsFirst), then it updates the issue's copy from those rows (standAsRows). A
 // task that joins keeps its step's wait for the join of its first start (record.StepWaitJoin), with
-// what a first start keeps for after the wait (record.WaitedStart.StartFirst). The issue must be
-// recorded.
+// what that start keeps for after the wait (firstStartKept). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -56,7 +55,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			row.StoppedReason = "the owner stopped it"
 		}
 		if task.joins {
-			row.StepWait, row.WaitedStart = record.StepWaitJoin, record.WaitedStart{StartFirst: true}
+			row.StepWait, row.WaitedStart = record.StepWaitJoin, firstStartKept
 		}
 		rows = append(rows, row)
 		for i, word := range task.steps {
@@ -86,6 +85,11 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	})
 	standAsRows(t, pool, key)
 }
+
+// firstStartKept is what the engine's first start of a task waiting at no act keeps for after the
+// wait of its step (startReady): the phase the task left, admitted, and the mark of a first start,
+// with no reason, pull request or re-admission of its own.
+var firstStartKept = record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
 
 // needsFirst is rows with each task after every task of rows it needs, and otherwise in rows'
 // order: the order in which recordtest.PutPlan takes them where they stand, since a start is refused

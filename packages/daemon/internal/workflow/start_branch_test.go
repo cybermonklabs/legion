@@ -41,20 +41,8 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 	issue := branchStartIssue()
 	seedIssue(t, pool, issue)
 	seedTasks(t, pool, issue.Key, 1,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskWaiting})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for _, id := range []string{"a", "b"} {
-			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), issue.Key, 1, id)); err != nil {
-				return err
-			}
-			records := record.NewStore()
-			if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, issue.Key, 1, id), stepPlace(1), record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)})
 	standAsRows(t, pool, issue.Key)
 	// Each task's step started, and its start wrote the run its worker runs (startStep).
 	seedRun(t, pool, issue.Key, 1, "a", 1, agentClaim(t, issue.Key, "implementer"), true)

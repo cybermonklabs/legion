@@ -284,25 +284,27 @@ func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 // mergingTaskOfTwo writes the plan of the issue seedConflictIssue left in merging, at
 // generation 1: task b, `implementer tester`, done, and task a, `implementer tester`, which needs
 // b, so a is the task that merges, standing at its merge on the issue's own branch, the branch of
-// #42. Each step is its own agent's (seedTasks), and no task has a step of the merger's: the merger
-// works a's merge, which no plan step names.
+// #42, which it took when it started alone before a later version added b (aWaitsOnB); once b was
+// done, a started again and reached its merge. Each step is its own agent's, and no task has a step
+// of the merger's: the merger works a's merge, which no plan step names.
 func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedTasks(t, pool, "LEGION-208", 1,
-		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, needs: []string{"b"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "test-c"}, state: record.TaskWaiting})
+	root := record.Issue{Key: "LEGION-208", Generation: 1}
+	aWaitsOnB(t, pool, root, []string{"implementer", "tester"}, []claim.Agent{"implementer", "tester"},
+		[]string{"implementer", "tester"}, []claim.Agent{"implementer-2", "test-c"}, 2)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		// a takes its branch first, while no other task holds one, so it takes the issue's own.
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, task)); err != nil {
-				return err
-			}
-		}
-		if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "b"), stepPlace(2), record.TaskDone); err != nil {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "LEGION-208", 1, "b"), stepPlace(2), record.TaskDone); err != nil {
 			return err
 		}
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		a := storedTaskID(t, tx, records, "LEGION-208", 1, "a")
+		if _, err := records.StartTask(ctx, tx, a, stepPlace(1), stepClock); err != nil {
+			return err
+		}
+		if err := records.EndJoin(ctx, tx, "LEGION-208", 1, "a", nil, false); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, a, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
 	})
 	seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "a", Kind: record.PlaceMerge},
 		wakeTokenOf(t, "LEGION-208", claim.RoleMerger), record.RunEntry{Entry: 1}, stepClock, true)
