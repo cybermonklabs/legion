@@ -1314,7 +1314,7 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 		case 1:
 			return r4PreparedResource{"issues", held[0]}
 		default:
-			return parent
+			return r4PreparedResource{"issues", held[0]}
 		}
 	}
 	switch {
