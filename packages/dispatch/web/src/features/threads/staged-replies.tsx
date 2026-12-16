@@ -65,11 +65,12 @@ function firstDrawnEnd(shown: readonly { readonly body: string }[], from: number
  * before the paint until that place is below the view. It paints its first screen, and draws the
  * rest `LATER_REPLIES_PER_FRAME` a frame after, below every reply already drawn, so nothing the
  * reader sees moves. `later` holds the place of the replies still to draw (`LaterReplies`). Until
- * all are drawn, every one is drawn at once, in the same task and before the browser acts on it,
- * by: a press, a wheel or a touch in the scroller that holds that place, which the listeners take
- * as cancellable so the browser waits for them rather than scrolling first; a key of `VIEW_KEYS`;
- * a scroll that brings that place within two screens; and `finish`. New data of the thread
- * (`dataAt`) is drawn whole at once too, so no update waits on the staging.
+ * all are drawn, every one is drawn at once, in the same task, by: a press, a wheel or a touch in
+ * the scroller that holds that place, heard passively so the scroll never waits for the draw and
+ * a compositor scroll can show the place's laid-out stand-in for a frame first; a key of
+ * `VIEW_KEYS`, before the browser acts on it; a scroll that brings that place within two screens;
+ * and `finish`. New data of the thread (`dataAt`) is drawn whole at once too, so no update waits
+ * on the staging.
  */
 export function useStagedReplies<Reply extends { readonly id: string; readonly body: string }>(
   shown: readonly Reply[],
@@ -125,7 +126,7 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
       const place = later.current?.getBoundingClientRect();
       if (place !== undefined && place.top < 2 * window.innerHeight) drawAll();
     };
-    const taking = { capture: true, passive: false } as const;
+    const taking = { capture: true, passive: true } as const;
     for (const type of ["pointerdown", "touchstart", "wheel"] as const) {
       scroller.addEventListener(type, pressed, taking);
     }

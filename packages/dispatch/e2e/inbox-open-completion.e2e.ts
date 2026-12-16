@@ -2857,7 +2857,14 @@ async function guardRun(
     await selectRow(page, replyRowId(seed.g));
     await expect(g.locator(`${turnOf(seed.g)} td`).first()).toBeVisible();
     await expect(g.locator(`${turnOf(seed.g)} [data-markdown-pending]`)).toHaveCount(0);
-    await expect(g.locator("[data-inbox-open-naming]")).toHaveCount(1);
+    await expect(
+      g.locator(turnOf(seed.reviewer)),
+      "cannot decide: thread G did not draw the reviewer's reply, as it folds a read reply older than its two newest"
+    ).toBeAttached();
+    await expect(
+      g.locator("[data-inbox-open-naming]"),
+      "cannot decide: the reviewer's byline never stood unsettled, holding the thread's opening"
+    ).toHaveCount(1);
     await take("the sliced body complete");
     // The diagrams draw, and the renderer refuses one, while the reviewer's byline still holds
     // the thread's opening, so each run's hold answers each of them.

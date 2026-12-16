@@ -733,6 +733,41 @@ for (const [input, fire] of [
   });
 }
 
+// A wheel heard actively would hold a compositor scroll until the draw of every reply ends; heard
+// passively, the scroll runs at once and the draw comes in the same task.
+test("a first wheel before the rest of a long thread is drawn is heard passively and draws every reply", () => {
+  const heard: { type: string; passive: boolean | undefined }[] = [];
+  const add = window.addEventListener.bind(window);
+  const listen = spyOn(window, "addEventListener").mockImplementation(
+    (
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions
+    ) => {
+      if (typeof options === "object") heard.push({ passive: options.passive, type });
+      add(type, listener, options);
+    }
+  );
+  const view = render(drawLong(longThread(200)));
+  try {
+    expect(drawnReplies(view.container)).toBe(40);
+    const staging = heard.filter(({ type }) =>
+      ["pointerdown", "touchstart", "wheel"].includes(type)
+    );
+    expect(staging.length, "the staging listens for a press, a touch and a wheel").toBeGreaterThan(
+      0
+    );
+    expect(staging.every(({ passive }) => passive === true)).toBe(true);
+    const wheel = new WheelEvent("wheel", { cancelable: true, deltaY: 100 });
+    act(() => window.dispatchEvent(wheel));
+    expect(drawnReplies(view.container)).toBe(200);
+    expect(wheel.defaultPrevented).toBe(false);
+  } finally {
+    view.unmount();
+    listen.mockRestore();
+  }
+});
+
 test("a key that only moves to another row draws no more of a long thread", () => {
   const view = render(drawLong(longThread(200)));
   try {
