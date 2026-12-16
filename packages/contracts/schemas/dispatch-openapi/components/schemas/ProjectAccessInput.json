@@ -5,7 +5,7 @@
       "type": "string"
     },
     "visibility": {
-      "description": "public: every full member sees the project. private: its owner and the people its list names alone see it.",
+      "description": "public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release.",
       "enum": [
         "public",
         "private"

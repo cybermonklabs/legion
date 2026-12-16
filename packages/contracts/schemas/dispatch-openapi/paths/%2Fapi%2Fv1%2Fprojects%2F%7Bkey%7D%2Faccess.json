@@ -65,7 +65,7 @@
     ]
   },
   "put": {
-    "description": "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator (DISPATCH_ADMINS), each a full member; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. visibility private hides the project from every full member its list does not name; public shows it to every full member again. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. Answers the project's access as the write left it.",
+    "description": "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator (DISPATCH_ADMINS), each a full member; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. visibility public shows the project to every full member. visibility private is refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release, before anything is read or written: a later release makes a project private. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. Answers the project's access as the write left it.",
     "operationId": "putApiV1ProjectsByKeyAccess",
     "parameters": [
       {
