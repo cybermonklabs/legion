@@ -91,11 +91,13 @@ func seedSeenTreeAndBoard(t *testing.T, f *sightFixture) {
 //   - in getArchitectureTree, delete the call of treeIssuesSeen: the tree subtest fails;
 //   - in getLegionBoard, delete the call of legionBoardCardsSeen: both board subtests fail;
 //   - in legionBoardCardsSeen, make seenKeys return keys as they are: the blockers subtest fails
-//     at "the board's card of SEEN-... names the outsider the blockers [HIDDEN-... SEEN-9999],
-//     want no HIDDEN-...";
-//   - in issueKeysHiddenFrom, write `false` for the else arm's `exists (...)`: the blockers subtest
-//     fails at "the board's card of SEEN-... names the outsider the blockers [SEEN-9999
-//     HIDDEN-9999], want no HIDDEN-9999";
+//     at "the board's card of SEEN-... names the outsider the blockers [HIDDEN-... SEEN-9999
+//     HIDDEN-9999], want no HIDDEN-...";
+//   - in issueKeyHiddenSQL (sight.go), write `false` for the else arm's `exists (...)`: the
+//     blockers subtest fails at "the board's card of SEEN-... names the outsider the blockers
+//     [SEEN-9999 HIDDEN-9999], want no HIDDEN-9999". The predicate is every hidden-key reader's
+//     (issueKeysHiddenFrom, the observations' statement), so the board, admission blocks and
+//     observations subtests fail too, each at its "... to the outsider holds \"HIDDEN\"" line;
 //   - in admissionBlocksSeen, return nil first: the admission blocks subtest fails at "SEEN's
 //     admission block to the outsider holds \"HIDDEN\"";
 //   - in listLegionObservations, write `held := false`: the observations subtest fails at "SEEN's

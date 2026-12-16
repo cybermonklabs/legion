@@ -347,8 +347,12 @@ func TestTheSessionReadsNameAHiddenSessionToNoViewerWhoDoesNotSeeIt(t *testing.T
 // reads.
 //
 // The answer hold (answer_hold.go) blanks HIDDEN's session id in every answer to the outsider, so
-// a row the read keeps for that session still stands, its id empty: a control fails at the line
-// that reads what the hold does not blank, the title or the count.
+// a row a list keeps for that session still stands, its id empty: a control of a list fails at
+// the line that reads what the hold does not blank, the title or the count. A decision's decider
+// is an actor, and the hold answers a hidden session's actor as its kind and a blank id alone, its
+// title gone with the rest, so the mounted read of the decisions cannot tell whether the read
+// held its decider itself. The deciders the read holds (decidersSeenBy) are therefore read on the
+// read's own value too, decisionEntries called with each caller's viewer, before any hold.
 //
 // Controls, each a scratch change that fails the test:
 //   - in collaboratorAgents, drop the sessionRowsSeenBy call: the outsider's two collaborator
@@ -358,12 +362,24 @@ func TestTheSessionReadsNameAHiddenSessionToNoViewerWhoDoesNotSeeIt(t *testing.T
 //   - in sessionRowsSeenBy, return rows before the viewer is read: all six fail there;
 //   - in sessionRowsSeenBy, drop every row instead (`return !seen[session(row)]` to `return
 //     true`): "the control reads ... without HIDDEN's session" fails for all six;
-//   - in decisionEntries, drop the decidersSeenBy call: the decider keeps the title the hold does
-//     not blank, failing at "the outsider reads the decision seen-keeps-its-own-counsel decided
-//     by {session  The HIDDEN session's own title}, want the hidden actor" and at "the outsider
-//     reads the decisions of SEEN's issue naming HIDDEN";
-//   - in decidersSeenBy, hold every decider (drop the `!seen[...]` test): "the control reads the
-//     decision seen-keeps-its-own-counsel decided by {session  }" fails.
+//   - in decisionEntries, delete the `if err := decidersSeenBy(ctx, tx, entries); ...` statement:
+//     the decider keeps its id, which decisionDeciderTitles then names, and the outsider's direct
+//     read fails at "the decisions read holds for outsider@example.com the decision
+//     seen-keeps-its-own-counsel decided by {Kind:session ID:<HIDDEN's session> Title:The HIDDEN
+//     session's own title}, want {Kind:session ID: Title:}". The mounted read does not fail under
+//     this control alone: the hold answers that decider {"kind":"session","id":""};
+//   - delete that statement, and in answerNames.mask drop from a hidden session's actor its origin
+//     alone (`hiddenSession && member.key == "origin"` in place of `hiddenSession && member.key !=
+//     "kind" && member.key != "id"`): the direct read fails as above, and the mounted read keeps
+//     the title beside the blanked id, failing at "the outsider reads the decision
+//     seen-keeps-its-own-counsel decided by {Kind:session ID: Title:The HIDDEN session's own
+//     title}, want the hidden actor" and at "the outsider reads the decisions of SEEN's issue
+//     naming HIDDEN";
+//   - in decidersSeenBy, hold every session decider (drop `&& !seen[entry.DecidedBy.ID]` from the
+//     loop's test): the control's direct read fails at "the decisions read holds for
+//     control@example.com the decision seen-keeps-its-own-counsel decided by {Kind:session ID:
+//     Title:}", and its mounted read at "the control reads the decision seen-keeps-its-own-counsel
+//     decided by {Kind:session ID: Title:}".
 func TestTheIssueRowReadsNameNoSessionTheCallerDoesNotSee(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -458,16 +474,41 @@ func TestTheIssueRowReadsNameNoSessionTheCallerDoesNotSee(t *testing.T) {
 		})
 	}
 	decisions := "/api/v1/issues/" + f.seen.issue + "/decisions"
+	named := decisionDecider{Kind: graphstore.KindSession, ID: f.hiddenSession, Title: sightHiddenTitle}
+	hidden := decisionDecider{Kind: graphstore.KindSession}
+	// The decision is found by its node, which holds the block's id, so a document that still owes
+	// its block index answers it as an indexed one does.
+	ofSeenDecision := func(entry decisionEntry) bool { return strings.HasSuffix(entry.Node.ID, "#"+sightSeenDecisionBlock) }
+	t.Run("the deciders the decisions read holds", func(t *testing.T) {
+		for _, caller := range []struct {
+			login string
+			want  decisionDecider
+		}{{sightControl, named}, {sightOutsider, hidden}} {
+			ctx := context.WithValue(context.Background(), viewerKey{}, resolvedViewer(t, f.rig.database, caller.login))
+			entries, _, err := tour.served.decisionEntries(ctx, model.BrowserActor(caller.login).Recorded(), f.seen.issue, nil)
+			if err != nil {
+				t.Fatalf("read the decisions of %s as %s: %v", f.seen.issue, caller.login, err)
+			}
+			index := slices.IndexFunc(entries, ofSeenDecision)
+			if index < 0 || entries[index].DecidedBy == nil {
+				t.Fatalf("the decisions of %s read as %s hold no decided entry of the block %s: %+v",
+					f.seen.issue, caller.login, sightSeenDecisionBlock, entries)
+			}
+			if got := *entries[index].DecidedBy; got != caller.want {
+				t.Errorf("the decisions read holds for %s the decision %s decided by %+v, want %+v",
+					caller.login, sightSeenDecisionBlock, got, caller.want)
+			}
+		}
+	})
 	t.Run("the decisions of SEEN's issue", func(t *testing.T) {
 		// The decision stays for both callers: only its decider is of a project the outsider does
-		// not see. The entry is found by its node, which holds the block's id, so a document that
-		// still owes its block index answers it as an indexed one does.
+		// not see.
 		decidedBy := func(t *testing.T, login string) (decisionDecider, string) {
 			t.Helper()
 			response := read(t, decisions, login)
 			body := response.Body.String()
 			for _, entry := range decodeBody[issueDecisions](t, response).Entries {
-				if !strings.HasSuffix(entry.Node.ID, "#"+sightSeenDecisionBlock) {
+				if !ofSeenDecision(entry) {
 					continue
 				}
 				if entry.DecidedBy == nil {
@@ -479,11 +520,9 @@ func TestTheIssueRowReadsNameNoSessionTheCallerDoesNotSee(t *testing.T) {
 				f.seen.issue, login, sightSeenDecisionBlock, body)
 			return decisionDecider{}, body
 		}
-		named := decisionDecider{Kind: graphstore.KindSession, ID: f.hiddenSession, Title: sightHiddenTitle}
 		if got, _ := decidedBy(t, sightControl); got != named {
 			t.Errorf("the control reads the decision %s decided by %+v, want %+v", sightSeenDecisionBlock, got, named)
 		}
-		hidden := decisionDecider{Kind: graphstore.KindSession}
 		got, body := decidedBy(t, sightOutsider)
 		if got != hidden {
 			t.Errorf("the outsider reads the decision %s decided by %+v, want the hidden actor %+v", sightSeenDecisionBlock, got, hidden)

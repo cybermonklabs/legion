@@ -186,11 +186,15 @@ func TestAQuestionMapConditionalReadCostsNoStatementOfItsOwn(t *testing.T) {
 // belonging to no document anyone can see.
 //
 // Control: in viewerOf (graph_reader.go), drop the promise's error (`if viewer, held :=
-// viewerFrom(r.Context()); held { return viewer, nil }`): the three reads answer as they did
-// before, and the lines "want the server's error" fail with 200, 404 and 404. Where this process
-// remembers no viewer of the caller, questionMapSightAAD reads the promise before them and
-// answers the same failure, so dropping its `case err != nil` arm alone leaves this test green:
-// the read behind it answers the error either way.
+// viewerFrom(r.Context()); held { return viewer, nil }`). The read by an id written short binds no
+// validator, so viewerOf is the one reader of the failed promise on its way, and its line "want
+// the server's error" fails with 404: that arm proves this control. The two reads by a whole id
+// meet questionMapSightAAD first. Where this process remembers no viewer of alice's credential
+// (AnswerNames.rememberedViewer), it reads the promise and answers its error through its own `case
+// err != nil` arm, and those two lines still pass; where it remembers one, it reads no promise,
+// and they fail with 200 and 404. Nothing here fixes which, so only the short id's failure is
+// certain. Dropping questionMapSightAAD's `case err != nil` arm alone leaves this test green:
+// viewerOf, behind it, answers the error either way.
 func TestAQuestionMapWhoseCallersSightCannotBeReadAnswersTheServersError(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})

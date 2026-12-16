@@ -289,8 +289,10 @@ func TestTheAnswerHoldCostOfALargeAnswer(t *testing.T) {
 // the only statements the counted answer could send are the decisions of its own candidates.
 //
 // Control: make scanAnswerCandidates take every session-shaped string for a candidate (drop the
-// `known == nil` test of sessionCandidate so it reads text.IsSessionID always): the uuids and the
-// keys of the answer are then asked about, and the count is no longer zero.
+// `known == nil` test of sessionCandidate so it reads text.IsSessionID always): the answer's
+// member keys, which the scan reads whatever the known set holds and each of which is
+// session-shaped, are then asked about, and the count is no longer zero. Its uuids are not: a
+// value with no escape and no "@" is read only where the known set names one of its segments.
 func TestTheAnswerHoldReadsNothingForAnAnswerThatNamesNoName(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -553,9 +555,11 @@ func resolvedCallerContext(t *testing.T, tour *routeTour, login string) context.
 // and the decisions of the answer's own names alone.
 //
 // Controls, each a scratch change that fails the test:
-//   - in heldBody, read the viewer (requestViewer and the switch after it) before
-//     answerCandidates, as answerHoldWriter.decide did: each answer naming nothing sends the
-//     resolve's statement, and "an answer naming nothing" fails for both callers;
+//   - in heldBody, read the viewer before the scan, as answerHoldWriter.decide did: move its two
+//     lines `request, viewer, held, err := w.server.requestViewer(w.request)` and `w.request =
+//     request` above the answerCandidates call, leaving the switch where it stands, since its
+//     `case scanErr != nil` reads the scan: each answer naming nothing then sends the resolve's
+//     statement, and "an answer naming nothing" fails for both callers;
 //   - in heldBody, answer nil in place of body on the viewerSeesEveryRow arm, as the first draft
 //     of this change did: sightOutsider's answer naming HIDDEN's session is empty, and "the bytes
 //     as written" fails.
@@ -620,9 +624,12 @@ func TestAnOwnRowReadsItsCallersViewerOnlyForAnAnswerThatNamesAName(t *testing.T
 //   - in heldBody, answer the scan's error before the viewer is read (`if scanErr != nil { return
 //     nil, false, scanErr }` ahead of requestViewer, as the hold read before): sightOutsider's two
 //     answers are then the server's error, and both "want the bytes as written" lines fail;
-//   - in heldBody, answer the bytes on the scan's error whatever the viewer (drop the `case
-//     scanErr != nil` arm): sightRestricted is then answered the body the hold could not read, and
-//     both "want the server's error" lines fail.
+//   - in heldBody, answer the bytes on the scan's error whatever the viewer (in the `case scanErr
+//     != nil` arm, write `return body, false, nil` in place of `return nil, false, scanErr`):
+//     sightRestricted is then answered 200 and the body the hold could not read, and both "want
+//     the server's error and no name of HIDDEN's session" lines fail; the coded body keeps its
+//     coding too, failing "kept its content coding "br"". Not by dropping that arm: heldBody would
+//     then dereference the nil candidates of the body it could not read, and panic before any line.
 func TestAFullViewerIsAnsweredTheBytesTheHoldCannotRead(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
