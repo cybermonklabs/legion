@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -53,10 +52,10 @@ const ciCopyAPI = "$JS.API.STREAM.MSG.GET." + CIEventsStream
 // id: it cannot compute it, but it can read it off an earlier copy (a source of the stream, a
 // stream made again). So a duplicate counts as stored only once the record it names is read
 // (ciCopyAPI) and is the client's own signed copy of the delivery on item's topic. When it is not,
-// the message is published once more under the id the key derives for that delivery and the
-// record's sequence, which no other client can compute before the copy exists, and that answer is
-// judged the same way; a duplicate whose record still fails, or that cannot be read, wraps
-// ErrCINotStored.
+// the message is published once more under the id the key derives, under a key of its own, for
+// that delivery and the record's sequence (contracts.CISigner.HeldMessageID), which no delivery id
+// can spell and no other client can compute before the copy exists, and that answer is judged the
+// same way; a duplicate whose record still fails, or that cannot be read, wraps ErrCINotStored.
 //
 // The publish expects that stream (nats.go's expected-stream header), so no other stream stores it,
 // and a publish no stream answers fails rather than reaching a core subscriber alone. An
@@ -108,7 +107,7 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 		return ack, err
 	}
 	held := ack.Sequence
-	ack, err = c.publishCICopy(ctx, item.Topic, data, header, c.ciSigner.MessageID(item.Topic, item.SourceEventID+"@"+strconv.FormatUint(held, 10)))
+	ack, err = c.publishCICopy(ctx, item.Topic, data, header, c.ciSigner.HeldMessageID(item.Topic, item.SourceEventID, held))
 	if err != nil || !ack.Duplicate {
 		return ack, err
 	}

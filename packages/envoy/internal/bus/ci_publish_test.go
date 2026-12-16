@@ -93,14 +93,21 @@ func TestACIPublishWithNoSigningKeySendsNothing(t *testing.T) {
 // it, and the delivery would be answered 2xx with no signed copy stored. Two ids such a record can
 // take: the one the envelope names (github.<delivery>), which anyone computes, and the listener's
 // own message id for the delivery, which a client that read an earlier copy's headers (a source of
-// the stream, a recreated stream) holds. In each row the CI publish stores a copy of its own,
-// signed for the delivery, and a resend of the same delivery is the stream's duplicate of that
-// copy.
+// the stream, a recreated stream) holds. In the third row the client also has the listener sign
+// and store a delivery whose id is the first delivery's id with the held record's sequence
+// appended, so that a fallback id derived from that text would hold another delivery's signed
+// copy. In each row the CI publish stores a copy of its own, signed for the delivery, and a resend
+// of the same delivery is the stream's duplicate of that copy.
 func TestAnUnsignedRecordUnderAnIDOfTheDeliveryDoesNotSuppressTheCIPublish(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, id string }{
-		{"the envelope's id", "github.d-pre-stored"},
-		{"the listener's observed id", testCISigner.MessageID(ciItem("d-pre-stored").Topic, "d-pre-stored")},
+	observed := testCISigner.MessageID(ciItem("d-pre-stored").Topic, "d-pre-stored")
+	for _, row := range []struct {
+		name, id string
+		spell    bool
+	}{
+		{"the envelope's id", "github.d-pre-stored", false},
+		{"the listener's observed id", observed, false},
+		{"the observed id, and a delivery that spells the fallback", observed, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -112,8 +119,15 @@ func TestAnUnsignedRecordUnderAnIDOfTheDeliveryDoesNotSuppressTheCIPublish(t *te
 			}
 			item := ciItem("d-pre-stored")
 			forged := &nats.Msg{Subject: item.Topic, Data: []byte(`{"forged":true}`), Header: nats.Header{nats.MsgIdHdr: []string{row.id}}}
-			if ack, err := client.JS().PublishMsg(forged, nats.Context(rowWait(t))); err != nil || ack.Duplicate {
-				t.Fatalf("pre-store the unsigned record: %+v, %v", ack, err)
+			pre, err := client.JS().PublishMsg(forged, nats.Context(rowWait(t)))
+			if err != nil || pre.Duplicate {
+				t.Fatalf("pre-store the unsigned record: %+v, %v", pre, err)
+			}
+			if row.spell {
+				spelled := ciItem("d-pre-stored@" + strconv.FormatUint(pre.Sequence, 10))
+				if stored, err := client.PublishCI(rowWait(t), spelled); err != nil || stored.Duplicate {
+					t.Fatalf("store the delivery %s: %+v, %v", spelled.SourceEventID, stored, err)
+				}
 			}
 			keys, err := contracts.ParseCIVerifyKeys(testCISigner.KeyID())
 			if err != nil {

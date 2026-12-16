@@ -226,6 +226,36 @@ func TestTheCIMessageIDIsStableAndNeedsTheKey(t *testing.T) {
 	}
 }
 
+// The id a copy is stored under after another record held the delivery's id is bound to that
+// record's sequence and comes from a key of its own, so no delivery id spells it: not the delivery
+// with the sequence appended, nor any other text a webhook header can carry. It is stable for one
+// delivery and sequence, and another sequence, delivery, subject or key gives another id.
+func TestTheHeldMessageIDIsBoundToTheSequenceAndNoDeliverySpellsIt(t *testing.T) {
+	t.Parallel()
+	signer, other := newTestCISigner(t), newTestCISigner(t)
+	subject := GithubCISubject("acme", "widgets", GithubWorkflowJob)
+	const delivery = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
+	id := signer.HeldMessageID(subject, delivery, 7)
+	if again := signer.HeldMessageID(subject, delivery, 7); again != id {
+		t.Fatalf("one delivery's held id is %q, then %q; want the same", id, again)
+	}
+	for _, spelled := range []string{delivery, delivery + "@7", delivery + "\n7", delivery + "\nheld 7", "7"} {
+		if signer.MessageID(subject, spelled) == id {
+			t.Errorf("the delivery id %q spells the held id %q", spelled, id)
+		}
+	}
+	for name, got := range map[string]string{
+		"another sequence": signer.HeldMessageID(subject, delivery, 8),
+		"another delivery": signer.HeldMessageID(subject, delivery+"0", 7),
+		"another subject":  signer.HeldMessageID(GithubCISubject("acme", "widgets", "check_run"), delivery, 7),
+		"another key":      other.HeldMessageID(subject, delivery, 7),
+	} {
+		if got == id {
+			t.Errorf("%s gives the same held id %q", name, id)
+		}
+	}
+}
+
 // The signer verifies a message its own key signed and refuses one another key signed, so the
 // publisher can tell its own copy from any other record held under the same message id.
 func TestTheSignerVerifiesItsOwnMessagesAlone(t *testing.T) {

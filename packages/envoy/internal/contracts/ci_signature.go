@@ -55,16 +55,28 @@ type CISigner struct {
 	keyID string
 	// idKey keys MessageID: an HMAC key derived from the seed under ciMessageIDLabel.
 	idKey []byte
+	// heldKey keys HeldMessageID: an HMAC key derived from the seed under ciHeldMessageIDLabel.
+	heldKey []byte
 }
 
-// ciMessageIDLabel derives CISigner.idKey from the seed.
-const ciMessageIDLabel = "envoy-ci-message-id-v1"
+// ciMessageIDLabel and ciHeldMessageIDLabel derive CISigner.idKey and CISigner.heldKey from the
+// seed. The two keys differ, so no input of MessageID gives an id of HeldMessageID's.
+const (
+	ciMessageIDLabel     = "envoy-ci-message-id-v1"
+	ciHeldMessageIDLabel = "envoy-ci-held-message-id-v1"
+)
 
 // NewCISigner signs with key.
 func NewCISigner(key ed25519.PrivateKey) *CISigner {
-	derive := hmac.New(sha256.New, key.Seed())
-	derive.Write([]byte(ciMessageIDLabel))
-	return &CISigner{key: key, keyID: base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey)), idKey: derive.Sum(nil)}
+	derive := func(label string) []byte {
+		mac := hmac.New(sha256.New, key.Seed())
+		mac.Write([]byte(label))
+		return mac.Sum(nil)
+	}
+	return &CISigner{
+		key: key, keyID: base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+		idKey: derive(ciMessageIDLabel), heldKey: derive(ciHeldMessageIDLabel),
+	}
 }
 
 // MessageID is the Nats-Msg-Id the listener stores a CI-lane message for GitHub's delivery on
@@ -76,6 +88,17 @@ func NewCISigner(key ed25519.PrivateKey) *CISigner {
 func (s *CISigner) MessageID(subject, delivery string) string {
 	mac := hmac.New(sha256.New, s.idKey)
 	mac.Write([]byte(subject + "\n" + delivery))
+	return "ci." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// HeldMessageID is the Nats-Msg-Id the listener stores a CI-lane message for GitHub's delivery on
+// subject under when the stream already held another record, at sequence held, under the
+// delivery's MessageID (bus.Client.PublishCI): an HMAC of the subject, the delivery and held under
+// a key of its own. No delivery id, which a webhook header chooses, can give it, since MessageID's
+// key is another, and another client cannot compute it before the copy exists.
+func (s *CISigner) HeldMessageID(subject, delivery string, held uint64) string {
+	mac := hmac.New(sha256.New, s.heldKey)
+	mac.Write([]byte(subject + "\n" + delivery + "\n" + strconv.FormatUint(held, 10)))
 	return "ci." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
