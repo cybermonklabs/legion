@@ -14,17 +14,20 @@ import (
 
 // A failed step whose report names no step and that has no step of the type implementation
 // before it runs again itself (R7 of the amendment, dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585):
-// a return to itself, counted as every return is, its agent started again with the report, and
-// its owner told at the cap. In `critic implementer`, the critic's fail leaves the task at the
-// critic's step, running, starts the critic once more with its report and not the implementer,
-// counts one pass and, since the critic's type is review, one round, and the critic's step record
-// says failed, returned to step 1. Three such fails reach review_round_cap=3, and the owner is
-// told once. In `tester implementer`, the tester's fail starts the tester again and counts a pass
-// and no round.
+// its agent is started again with its report, and the rerun counts no pass, no round and no move
+// pair and tells no owner; the prompt carries the limit
+// (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32). In `critic implementer`, the
+// critic's fail leaves the task at the critic's step, running, starts the critic once more with
+// its report and not the implementer, and the critic's step record says failed, returned to step
+// 1. Three such fails leave every count at zero and send no pr-blocked notice, though the critic's
+// type is review and review_round_cap is 3. In `tester implementer`, the tester's fail starts the
+// tester again, its counts at zero.
 //
-// The fault it catches is a failed step with no step to return to that its task leaves standing
+// The faults it catches are a failed step with no step to return to that its task leaves standing
 // where no agent works it (its control: Walk.returnTarget answering no place for a step with no
-// step of the type implementation before it, under which no start of the critic is written).
+// step of the type implementation before it, under which no start of the critic is written), and
+// a rerun counted as a return (its control: Walk.reruns answering false, under which the counts
+// rise and the third fail tells the owner).
 func TestAFailedStepWithNoImplementationBeforeItRunsAgainItself(t *testing.T) {
 	t.Parallel()
 	t.Run("a step of a role the deployment defines, of the type review", func(t *testing.T) {
@@ -44,8 +47,8 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainItself(t *testing.T) {
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 0 {
 			t.Fatalf("the implementer's starts = %+v, want none: no step of the type implementation stands before the critic", starts)
 		}
-		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 || counts.Rounds != 1 {
-			t.Fatalf("the task counts %+v, want one pass and one round: the critic's own return is a return of a review", counts)
+		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 || counts.Rounds != 0 || len(counts.BackwardMoves) != 0 {
+			t.Fatalf("the task counts %+v, want none: a rerun counts nothing", counts)
 		}
 		if end := lastEndOfStep(t, pool, root.Key, 1); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 1 {
 			t.Fatalf("the critic's step record = %+v (result %q), want failed and returned to step 1", end, resultOf(end))
@@ -53,8 +56,11 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainItself(t *testing.T) {
 
 		stepVerdict(t, pool, engine, root.Key, "critic", "fail", report+" Again.")
 		stepVerdict(t, pool, engine, root.Key, "critic", "fail", report+" Still.")
-		if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.Contains(blocked[0].Reason, "review_round_cap=3") {
-			t.Fatalf("the pr-blocked notices = %+v, want one to the owner naming review_round_cap=3", blocked)
+		if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 0 {
+			t.Fatalf("the pr-blocked notices = %+v, want none: a rerun tells no owner", blocked)
+		}
+		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 || counts.Rounds != 0 {
+			t.Fatalf("the task counts after three reruns %+v, want none", counts)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
 	})
@@ -73,8 +79,8 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainItself(t *testing.T) {
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 || !strings.Contains(starts[0].Task, "the widget does not render") {
 			t.Fatalf("the tester's starts = %+v, want one whose task holds its report", starts)
 		}
-		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 || counts.Rounds != 0 {
-			t.Fatalf("the task counts %+v, want one pass and no round", counts)
+		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 || counts.Rounds != 0 {
+			t.Fatalf("the task counts %+v, want none: a rerun counts nothing", counts)
 		}
 	})
 }

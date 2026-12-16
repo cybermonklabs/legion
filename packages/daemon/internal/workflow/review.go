@@ -2163,11 +2163,6 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 	if openMergeForHead(pr) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
-	// A failed step's return to itself (Walk.MovesBack) moves from a phase to the same phase, which
-	// no pair of phase.MovePairs names but step-step: its pass counts, and no pair and no hook does.
-	if !phase.IsMovePair(from, to) {
-		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
-	}
 	if counts.BackwardMoves == nil {
 		counts.BackwardMoves = make(map[string]int, 1)
 	}

@@ -328,15 +328,22 @@ func (w Walk) afterSteps() phase.Phase {
 
 // MovesBack says whether row moves w's task back by the task's own order: whether the row's
 // ToPlace ranks below its FromPlace (record.TaskPlace.Rank), an earlier step by its place, every
-// step before the retro, the retro before the merge, or whether it is the return of a failed step
-// to itself (StoredTableOf), which asks for the work of that step again. So a move from step 3
-// back to step 2 goes back though both run as step, and a task in another order than today's
-// counts its move back from testing to reviewing (the steps `implementer reviewer tester`), and
-// not the review's approval from reviewing to testing, which moves it on. A walk with no plan rows
-// walks today's line, phase.Order, whose places rank its phases in that order, so its answer for
-// each row of its table is phase.MovesBack's of the row's two phases.
+// step before the retro, the retro before the merge, or whether it is a failed step's rerun of
+// itself (reruns), which asks for the work of that step again. So a move from step 3 back to step 2
+// goes back though both run as step, and a task in another order than today's counts its move back
+// from testing to reviewing (the steps `implementer reviewer tester`), and not the review's
+// approval from reviewing to testing, which moves it on. A walk with no plan rows walks today's
+// line, phase.Order, whose places rank its phases in that order, so its answer for each row of its
+// table is phase.MovesBack's of the row's two phases.
 func (w Walk) MovesBack(row Row) bool {
-	return row.ToPlace.Kind != "" && (row.ToPlace.Rank() < row.FromPlace.Rank() || returnsWork(row.Trigger) && row.ToPlace == row.FromPlace)
+	return row.ToPlace.Kind != "" && (row.ToPlace.Rank() < row.FromPlace.Rank() || w.reruns(row))
+}
+
+// reruns says whether row is a failed step's rerun of itself: the return of its work to its own
+// place (StoredTableOf, Walk.returnTarget), which a step with no step of the type implementation
+// before it takes. The rerun counts nothing and tells no owner (Engine.transition).
+func (w Walk) reruns(row Row) bool {
+	return row.ToPlace.Kind != "" && returnsWork(row.Trigger) && row.ToPlace == row.FromPlace
 }
 
 // taskStanding is where an issue stands for w's task alone (record.TaskStanding) at the phase its

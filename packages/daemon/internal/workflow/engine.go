@@ -4381,8 +4381,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// A move back out of the retro or the merge is a return for a cause that stays, and it carries
 	// each open defect reported in this generation (carryReturn), which the start task of the phase
 	// it reaches names: the returned work takes them, and this generation's merge ends them (D7).
+	// A failed step's rerun of itself (Walk.reruns) counts no pass, no round and no pair, and tells
+	// no owner: its prompt carries the limit (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32).
+	rerun := w.reruns(row)
 	var carried []record.Defect
-	if movedBack {
+	if movedBack && !rerun {
 		if err := e.recordPass(ctx, tx, s, at, row.To, pr, len(open) > 0); err != nil {
 			return err
 		}
@@ -4400,7 +4403,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		}
 		reviewFailed = found && w.reviewFails(run)
 	}
-	if trigger == TriggerReviewRejected || reviewFailed {
+	if (trigger == TriggerReviewRejected || reviewFailed) && !rerun {
 		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
 			return err
 		}
