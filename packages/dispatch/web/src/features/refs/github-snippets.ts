@@ -537,7 +537,7 @@ export function drawGitHubSnippets(
     const source = drawnSources.get(figure);
     if (source !== undefined) withdrawFigure(figure, source, continued);
   }
-  for (const holder of root.querySelectorAll(PARAGRAPH_HOLDERS)) {
+  for (const holder of root.querySelectorAll("p[data-no-snippet-control]")) {
     const standalone = standaloneGitHubLineLink(holder);
     if (standalone === undefined) continue;
     const { box, href, link } = standalone;
