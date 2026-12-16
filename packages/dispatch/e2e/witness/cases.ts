@@ -2112,10 +2112,12 @@ const listScenarios: readonly Scenario[] = [
       placement: itemTwo(shape, keptInStrongItem.words, keptInStrongItem.text),
       ...(move.writer === "api"
         ? {
+            // The rewrite in place puts KEPT, typed inside the strong run, after KLAST's first
+            // letter, as main's does (measured at the merge base).
             previousApi: inBothApiOrders({
               item: "KTARGET",
               list: {
-                items: [item("KFIRST"), item("KLASTKEPT"), item(strongItem.text)],
+                items: [item("KFIRST"), item("KKEPTLAST"), item(strongItem.text)],
                 type: "bullet_list",
               },
               words: strongItem.words,

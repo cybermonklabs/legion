@@ -634,6 +634,88 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
     },
   ],
   [
+    "K-api-move-nested-strong api-while-held",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KLAST" },
+              {
+                checked: null,
+                text: "KFIRST",
+                list: {
+                  items: [{ checked: null, text: "KTARGET STRONGTAIL" }],
+                  type: "bullet_list",
+                },
+              },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KLAST" },
+            {
+              checked: null,
+              text: "KFIRST",
+              list: { items: [{ checked: null, text: "KTARGET STRONGTAIL" }], type: "bullet_list" },
+            },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-api-move-nested-strong page-before-api",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KLAST" },
+              {
+                checked: null,
+                text: "KFIRST",
+                list: {
+                  items: [{ checked: null, text: "KTARGET STRONGTAIL" }],
+                  type: "bullet_list",
+                },
+              },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KLAST" },
+            {
+              checked: null,
+              text: "KFIRST",
+              list: { items: [{ checked: null, text: "KTARGET STRONGTAIL" }], type: "bullet_list" },
+            },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
     "K-api-move-paragraph api-while-held",
     {
       lost: [],
@@ -652,6 +734,70 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         blocks: ["PFIRST", "PLASTKEPT", "PTARGET"],
         paragraph: "PLAST",
         words: [{ marks: [], word: "PLASTKEPT" }],
+      },
+    },
+  ],
+  [
+    "K-api-move-strong api-while-held",
+    {
+      lost: ["word KLAST"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KKEPTLAST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KKEPTLAST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-api-move-strong page-before-api",
+    {
+      lost: ["word KLAST"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KKEPTLAST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KKEPTLAST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
       },
     },
   ],
@@ -801,6 +947,102 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
     },
   ],
   [
+    "K-drag-strong a-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-drag-strong b-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-drag-strong both-local",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
     "K-list-order a-first",
     {
       lost: ["word KEPT"],
@@ -884,6 +1126,102 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
           type: "ordered_list",
         },
         words: [{ marks: [], word: "KTARGET" }],
+      },
+    },
+  ],
+  [
+    "K-list-order-strong a-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "ordered_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "ordered_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-list-order-strong b-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "ordered_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "ordered_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-list-order-strong both-local",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "ordered_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "ordered_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
       },
     },
   ],
@@ -1184,6 +1522,70 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
     },
   ],
   [
+    "K-markdown-replace-strong api-while-held",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-markdown-replace-strong page-before-api",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
     "K-move-down a-first",
     {
       lost: ["word KEPT"],
@@ -1271,6 +1673,102 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
     },
   ],
   [
+    "K-move-down-strong a-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-move-down-strong b-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-move-down-strong both-local",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
     "K-move-up a-first",
     {
       lost: ["word KEPT"],
@@ -1354,6 +1852,102 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
           type: "bullet_list",
         },
         words: [{ marks: [], word: "KTARGET" }],
+      },
+    },
+  ],
+  [
+    "K-move-up-strong a-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-move-up-strong b-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-move-up-strong both-local",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "bullet_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "bullet_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
       },
     },
   ],
@@ -1714,6 +2308,102 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
           type: "ordered_list",
         },
         words: [{ marks: [], word: "KTARGET" }],
+      },
+    },
+  ],
+  [
+    "K-set-markup-strong a-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "ordered_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "ordered_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-set-markup-strong b-first",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "ordered_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "ordered_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
+      },
+    },
+  ],
+  [
+    "K-set-markup-strong both-local",
+    {
+      lost: ["word KEPT"],
+      placement: {
+        document: [
+          "Intro",
+          {
+            items: [
+              { checked: null, text: "KFIRST" },
+              { checked: null, text: "KTARGET STRONGTAIL" },
+              { checked: null, text: "KLAST" },
+            ],
+            type: "ordered_list",
+          },
+        ],
+        item: "KTARGET",
+        list: {
+          items: [
+            { checked: null, text: "KFIRST" },
+            { checked: null, text: "KTARGET STRONGTAIL" },
+            { checked: null, text: "KLAST" },
+          ],
+          type: "ordered_list",
+        },
+        words: [
+          { marks: ["strong"], word: "KTARGET" },
+          { marks: ["strong"], word: "STRONGTAIL" },
+        ],
       },
     },
   ],

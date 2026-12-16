@@ -631,15 +631,21 @@ function editShapeShown(
       if (anchor < 0) return `the item reading ${edit.text} has no sibling reading ${edit.of}`;
       const wanted = [...rest];
       wanted.splice(edit.edge === "before" ? anchor : anchor + 1, 0, moved);
-      // An agent's read-back may hold a page's edits since: text typed after an item's words,
-      // text cut from their end, or a whole item deleted. Each item it holds still reads, in
-      // order, as an item of the wanted list.
+      // An agent's read-back may hold a page's edits since: text typed among an item's words (a
+      // rewrite in place can put it anywhere in them), text cut from their end, or a whole item
+      // deleted. Each item it holds still reads, in order, as an item of the wanted list.
+      const typedInto = (text: string, want: string) => {
+        for (let at = 0; at <= want.length; at += 1) {
+          if (text.startsWith(want.slice(0, at)) && text.endsWith(want.slice(at))) return true;
+        }
+        return false;
+      };
       const has = siblingTexts(is);
       let next = 0;
       const same = has.every((text) => {
         for (; next < wanted.length; next += 1) {
           const want = wanted[next] ?? "";
-          if (text.startsWith(want) || (text !== "" && want.startsWith(text))) break;
+          if (typedInto(text, want) || (text !== "" && want.startsWith(text))) break;
         }
         next += 1;
         return next <= wanted.length;

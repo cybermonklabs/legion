@@ -226,6 +226,8 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
   for (const record of records) {
     const rowClass = record.expectation?.class;
     if (rowClass === undefined || notMain[rowClass] || record.case.control !== null) continue;
+    // A row that met an error measured nothing.
+    if (record.errors.length > 0) continue;
     const witnessCase = witnessCases.find((candidate) => candidate.id === record.case.id);
     const order = record.order.id as OrderId;
     const head = witnessCase?.placement?.[order];

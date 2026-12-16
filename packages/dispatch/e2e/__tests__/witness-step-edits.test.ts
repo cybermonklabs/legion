@@ -447,6 +447,11 @@ test("each outliner and API move qualifies only with the item beside its named n
     );
     expect(apiEditShown(step, bullet, typed), id).toBeUndefined();
   }
+  // Main's rewrite in place can put the page's word among an item's words, as `KKEPTLAST`.
+  const step = caseStep("K-api-move", "api");
+  const inside = retext(moved([0, 2, 1]), "KLAST", "KKEPTLAST");
+  expect(apiEditShown(step, bullet, inside)).toBeUndefined();
+  expect(apiEditShown(step, bullet, retext(bullet, "KLAST", "KKEPTLAST"))).toContain("where");
 });
 
 test("an API move's read-back may hold a page's cut from the item's end or its delete of another item, never the item unmoved", () => {
