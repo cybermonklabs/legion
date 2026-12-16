@@ -25,6 +25,7 @@ import (
 // after the stale incarnation. Either way the relaunch is the next generation, and its agent
 // registers and is ready again.
 func TestAStaleAddressRelaunchesTheClaimChargingNothing(t *testing.T) {
+	t.Parallel()
 	for _, state := range liveStates {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -62,6 +63,7 @@ func TestAStaleAddressRelaunchesTheClaimChargingNothing(t *testing.T) {
 // (fake.Runtime.RefuseRunningPrevious), so the one resume each case asks for comes up only because
 // the replacement stopped the running process first, and nothing is charged.
 func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// up walks a claim to where the replacement is raised, and answers what raises it.
@@ -133,6 +135,7 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 // follows over the process the stop could not reach, and the start that comes up leaves no
 // unconfirmed stop behind.
 func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	running := h.locator()
@@ -178,6 +181,7 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 // notion of registration, so a stale pod is reported whatever state the claim's own machine is
 // in, and the machine must not wait for a hello that pod can never send.
 func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
@@ -200,6 +204,7 @@ func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T)
 // runtime refuses is a launch failure, tried again at once (launch). A death charges one more for
 // the death itself (TestAResumeTheRuntimeRefusesIsALaunchFailure); this charges only the refusal.
 func TestAStaleAddressWhoseRelaunchIsRefusedChargesThatLaunchFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.ScriptResume(fake.SpawnResult{Err: errBoom})
@@ -216,6 +221,7 @@ func TestAStaleAddressWhoseRelaunchIsRefusedChargesThatLaunchFailure(t *testing.
 // but unlike a death nothing is charged. A turn in flight is lost; the agent resumes from its last
 // saved turn once the relaunch registers.
 func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -247,6 +253,7 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 // death does (endHeld): the claim is suspended at once and charged nothing, and no pod is launched
 // only to be suspended by the suspension's retry.
 func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -288,6 +295,7 @@ func profileStale(h *harness) RuntimeObservation {
 // address is (holdRepoint, afterTurn). Every other stale address is replaced mid-turn
 // (TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing).
 func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -319,6 +327,7 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 // A process whose role profile alone moved and that runs no turn is relaunched at once, as every
 // stale address is: nothing is left to wait for.
 func TestAStaleRoleProfileOutsideATurnRelaunchesAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateReady, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -336,6 +345,7 @@ func TestAStaleRoleProfileOutsideATurnRelaunchesAtOnce(t *testing.T) {
 // A claim whose process goes while its relaunch waits for the turn drops the hold with that
 // process (letGo): nothing relaunches for a profile the next launch is handed anyway.
 func TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})

@@ -901,9 +901,17 @@ Runtime inputs come from the declared producers, not a hash of the caller workfl
 host formatter, Git helpers/templates, GCC support files, the files python3 loads for PyYAML and
 libpq, and architecture, as `LEGION_RUNNER_TOOLS`.
 The service step of `.github/scripts/ci-leg.sh` calls the same Go writer's `services` mode over the
-running job services.
-It records pinned and actual platform-image digests, effective command/environment/resource
-settings and supplied manual-service extras as `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
+job's own container alone (test-browser's image and options; a host leg passes none), which every
+test of a container job runs in.
+It records it as `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
+The job's services are not passed: a test that reads one is
+`external` (below), so it executes on every invocation, and their identities in every test's key
+re-keyed each leg's cacheable tests, which read none of them, at each change of their image.
+No hash of `.github/ci-tools.yaml`, `.github/ci-images.yaml` or `.bazelrc` is a test input either:
+Bazel keys what an option line changes in a test's action, a tool a test runs from the runner is in
+`LEGION_RUNNER_TOOLS` or a declared tool, and the pinned Oh My Pi, Claude Code, uv and Codex are
+installed at a path that names the pinned bytes, which only the targets that run them inherit
+(`LEGION_TEST_OMP`, `LEGION_TEST_CLAUDE`, `LEGION_TEST_UV`, `LEGION_TEST_CODEX`).
 Postgres read-back remains a separate check of the requested settings.
 The values are explicit `test:ci --test_env` entries in the frozen runtime rc file, which both
 ordinary and daily invocations verify and read; a target must not override them with `env_inherit`.
@@ -961,18 +969,18 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   This covers client 18 even when a different client is on the host PATH, without hashing unrelated host libraries in every setup job.
   These identities record actual content, not version banners or a weekly runner image name.
 
-- `services` takes `toJSON(job.services)` with `--services-json` and prints `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
+- `services` takes a job's service containers by name with `--services-json` (CI's legs pass none) and prints `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
   Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
-  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over `toJSON(job.services)` and the supplied manual-service extras.
+  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without); a Playwright test-browser leg calls its `browser <lane>` mode instead, which reads the same container with the shards' other inputs.
   Its ordinary and daily test commands read the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
   Browser shard jobs build the program in their own step and call `browser <lane>` to record
   browser service identities in `GITHUB_ENV` before their configured run.
 
-- `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`.
+- `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`, such as a container job's own container.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
   The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the legs run are Bazel outputs the targets declare, so no projection reads them.

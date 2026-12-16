@@ -84,6 +84,7 @@ go_library(
         "display_trees.go",
         "doc.go",
         "document_as_of.go",
+        "document_project.go",
         "document_test_hooks.go",
         "duplicates.go",
         "embedding_project_key_fill.go",
@@ -1586,6 +1587,8 @@ go_test(
         "priority_speed_test.go",
         "priority_test.go",
         "private_project_cascade_test.go",
+        "private_project_document_socket_test.go",
+        "private_project_documents_test.go",
         "private_project_sweep_test.go",
         "private_project_writes_test.go",
         "project_artifacts_test.go",
@@ -2542,9 +2545,8 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The tables the Bun tests of //packages/envoy-client read by relative path (the decision-block
-# inserts askgate-new-asks.test.ts reads, and the status-change answers
-# dispatch-status-rule.test.ts reads).
+# The tables the Bun tests of //packages/envoy-client read by relative path (the text refusals
+# dispatch-cli.test.ts reads, and the status-change answers dispatch-status-rule.test.ts reads).
 # keep
 filegroup(
     name = "reads_envoy_client",

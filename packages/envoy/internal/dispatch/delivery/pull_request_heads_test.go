@@ -1726,7 +1726,7 @@ func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 // under gadgetsRepo and under Acme/Gadgets, two spellings that differ in letter case alone, as a
 // writer that keyed each row by the name it was given stored them, and answers them as a write of
 // the pull request takes them: surviving, the row the write lands on (storedHeadSpelling), and
-// dropped, the other, which upsertHeadKeepingOneRow drops once the write lands.
+// dropped, the other, which the write drops once it lands (rekeyAndDropHead).
 func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
 	t.Helper()
 	spellings := []string{gadgetsRepo, "Acme/Gadgets"}
@@ -1757,7 +1757,7 @@ func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, num
 // A rekey keeps the later cutoff of the two rows (check_states_rekey_former_heads): where the
 // dropped row was reopened at T2 and the surviving row holds no bound, and where the surviving row
 // holds the reopen and the dropped row none, the surviving row holds opened_at T2 once a write
-// under the dropped row's spelling drops it (upsertHeadKeepingOneRow), a delayed push stamped
+// under the dropped row's spelling drops it (rekeyAndDropHead), a delayed push stamped
 // before T2 adds no former head, and a push after T2 adds one. A former head the dropped row kept
 // under its own bounds, from before T2, is dropped where the surviving row holds the reopen. It
 // fails at main, where no row bounds a lifetime and a push records no former head.
@@ -1790,7 +1790,7 @@ func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
 			}
 			read := foldHead(dropped, number, formerH1)
 			read.EventAt = &refreshed
-			if err := upsertHeadKeepingOneRow(ctx, pool, nil, read); err != nil {
+			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
 				t.Fatalf("write #%d under %s: %v", number, dropped, err)
 			}
 			lifetime := lifetimeOf(t, ctx, pool, surviving, number)
@@ -1854,7 +1854,7 @@ func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
 			}
 			read := foldHead(dropped, number, formerH1)
 			read.EventAt = &refreshed
-			if err := upsertHeadKeepingOneRow(ctx, pool, nil, read); err != nil {
+			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
 				t.Fatalf("write #%d under %s: %v", number, dropped, err)
 			}
 			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
@@ -1931,11 +1931,11 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
 		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: &AttributionInputs{TitleKeys: []string{issue}},
+		Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{issue}}),
 	}); err != nil {
 		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
 	}
-	if _, err := attributor.AttributePullRequests(ctx, pool, 100); err != nil {
+	if _, err := attributor.AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute the stored pull requests: %v", err)
 	}
 	if got := storedIssueKey(t, ctx, pool, gadgetsRepo, 525); got != issue {

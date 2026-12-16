@@ -2119,10 +2119,6 @@
       "uncached_seconds": 219.5,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/pi-envoy:bun_test_askgate_omp": {
-      "uncached_seconds": 130.1,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/pi-envoy:bun_test_delivery_omp": {
       "uncached_seconds": 300.8,
       "uncached_runs": ["49384059347"]
