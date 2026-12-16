@@ -44,14 +44,22 @@ bun_test(
     ],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/, whose tests
-# import @legion/test-fixtures).
-bun_script_test(
-    name = "typecheck",
-    data = glob(
+# What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and
+# @legion/test-fixtures, which src/'s tests import. The control test of issue-create-clients.sh's
+# signin-scopes reads them too (//scripts:control_issue_create_clients_signin_scopes).
+filegroup(
+    name = "typecheck_files",
+    srcs = glob(
         ["**"],
         exclude = _GENERATED,
     ) + ["//packages/test-fixtures:srcs"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
+bun_script_test(
+    name = "typecheck",
+    data = [":typecheck_files"],
 )
 
 # Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
