@@ -118,6 +118,7 @@ import {
 } from "./test";
 import { type Dist, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
+import { decodeFrame, frameBytes } from "./witness/doc-wire";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
 /**
@@ -2563,14 +2564,18 @@ test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of 
     await changeIssueStatus(issue, { status: "done" }, { process: "a" });
     await pinContext(context, "b", "b");
     const older = await context.newPage();
+    const admissions = documentAdmissions(older);
     await older.goto(document.path);
     await expect(documentEditor(older)).toContainText(stored.trim());
     // Read-only, as R-1 asks: a writable admission would drop the same rows by its restore, which
-    // is R-2 and not this pass's.
-    await expect(
-      documentEditor(older),
-      `${builds.b}'s page of the closed issue's document, admitted read-only`
-    ).toHaveAttribute("contenteditable", "false");
+    // is R-2 and not this pass's. The scope is read from the server's answer on the document
+    // socket: that build draws a closed issue's document uneditable whatever the admission, so
+    // the editor says nothing of it.
+    await expect
+      .poll(() => [...new Set(admissions)], {
+        message: `${builds.b}'s page of the closed issue's document, admitted read-only`,
+      })
+      .toEqual(["readonly"]);
     // A pruned row has nothing on the page to say it has gone: the count waits, bounded, for all
     // of them, and reports how many went (`missingCount`).
     pruned = await missingCount(older, document.id, copies);
@@ -2586,6 +2591,22 @@ test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of 
   // pass read nothing - that page's read-only admission pruned none - so it is no result.
   test.skip(pruned === 0, "no row was pruned: this pass read nothing of R-1");
 });
+
+/** The scopes the server grants a page's document sockets from here on, in order (`readonly` or
+ *  `read-write`), as Hocuspocus's authenticated answer names them (`decodeFrame`); a refusal
+ *  reads `denied: <reason>`. */
+function documentAdmissions(page: Page): string[] {
+  const scopes: string[] = [];
+  page.on("websocket", (socket) => {
+    if (!/\/ws\/doc\//u.test(new URL(socket.url()).pathname)) return;
+    socket.on("framereceived", ({ payload }) => {
+      const frame = decodeFrame(typeof payload === "string" ? payload : frameBytes(payload));
+      if (frame.kind !== "auth" || frame.subtype === "token") return;
+      scopes.push(frame.subtype === "authenticated" ? frame.text : `denied: ${frame.text}`);
+    });
+  });
+  return scopes;
+}
 
 // R-2 of the spec's residuals in the older build's tabs, counted rather than asserted: a page of
 // a build before the kept rows, admitted writable, restores the saved rows of its own key and
