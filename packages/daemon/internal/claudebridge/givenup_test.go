@@ -189,14 +189,14 @@ func TestAnOlderPluginsSendTheBridgeHandsOverItselfIsGivenUpWithItsReply(t *test
 	}
 }
 
-// A person's Send of claude-envoy 7.3.0 or 9.0.x whose line is undecided before the transcript
-// shows a hook's removal of it is reported held under its message (undecided_input), which
-// Dispatch shows as "Held: … may run it twice"; the bridge then hands the line over again itself
-// under a row id of its own, where it runs. The take of that offer clears the hold in Dispatch once
-// the take is durable, so the person's card reads "Delivered to …'s conversation" for a Send that
-// ran, and the session's held count returns to 0. A head that retires the hold at the removal
-// clears nothing at the take, and the card keeps its held line until a reply, a Stop or the next
-// bridge start.
+// A person's Send of claude-envoy 7.3.0 or 9.0.x, whose line takes no receipts, is reported held
+// under its message from its handover on (awaiting_take), and undecided_input once its line is
+// undecided before the transcript shows a hook's removal of it, which Dispatch shows as "Held: …
+// may run it twice"; the bridge then hands the line over again itself under a row id of its own,
+// where it runs. The take of that offer clears the hold in Dispatch once the take is durable, so
+// the person's card reads "Delivered to …'s conversation" for a Send that ran, and the session's
+// held count returns to 0. A head that retires the hold at the removal clears nothing at the take,
+// and the card keeps its held line until a reply, a Stop or the next bridge start.
 func TestTheTakeOfAnOlderSendHandedOverAgainClearsTheHoldReportedBeforeItsDrop(t *testing.T) {
 	const script = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
 	for _, plugin := range olderSendLines {
@@ -209,6 +209,7 @@ func TestTheTakeOfAnOlderSendHandedOverAgainClearsTheHoldReportedBeforeItsDrop(t
 				t.Fatalf("dispatch-f got %+v, want refused plainly while held; the bridge logged:\n%s", got, r.log)
 			}
 			row := unannouncedRow(t, r, "dispatch-f")
+			awaiting := heldCall{method: "Message", message: "dispatch-f", reason: HeldAwaitingTake}
 			hold := heldCall{method: "Message", message: "dispatch-f", reason: HeldUndecidedInput}
 			cleared := heldCall{method: "Message", message: "dispatch-f", reason: HeldNone}
 			if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return slices.Contains(held.taken(), cleared) }) {
@@ -219,8 +220,8 @@ func TestTheTakeOfAnOlderSendHandedOverAgainClearsTheHoldReportedBeforeItsDrop(t
 			}
 			calls := held.taken()
 			reports := slices.DeleteFunc(slices.Clone(calls), func(c heldCall) bool { return c.method != "Message" })
-			if reports[0] != hold || slices.Index(reports, cleared) != len(reports)-1 {
-				t.Fatalf("want dispatch-f held undecided_input, and that hold cleared last; it reported:\n%s", heldCallsString(calls))
+			if reports[0] != awaiting || !slices.Contains(reports, hold) || slices.Index(reports, cleared) != len(reports)-1 {
+				t.Fatalf("want dispatch-f held awaiting_take from its handover, then undecided_input, and that hold cleared last; it reported:\n%s", heldCallsString(calls))
 			}
 			lastSession := func() heldCall {
 				sessions := slices.DeleteFunc(held.taken(), func(c heldCall) bool { return c.method != "Session" })
