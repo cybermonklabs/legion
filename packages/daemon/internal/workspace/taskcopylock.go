@@ -108,16 +108,20 @@ func openTaskCopyLock(dir string) (*os.File, error) {
 }
 
 // tryFlock takes an exclusive flock of file when no other open file holds one, waiting for
-// nothing, and reports whether it took it. A flock the kernel refuses for another reason is an
-// error naming the file.
-func tryFlock(file *os.File) (bool, error) {
-	err := flockFD(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+// nothing, and reports whether it took it (tryFlockHow).
+func tryFlock(file *os.File) (bool, error) { return tryFlockHow(file, unix.LOCK_EX) }
+
+// tryFlockHow takes the flock how (unix.LOCK_EX or unix.LOCK_SH) of file when no other open file
+// holds one that excludes it, waiting for nothing, and reports whether it took it. A flock the
+// kernel refuses for another reason is an error naming the file.
+func tryFlockHow(file *os.File, how int) (bool, error) {
+	err := flockFD(int(file.Fd()), how|unix.LOCK_NB)
 	switch {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, unix.EWOULDBLOCK):
 		return false, nil
 	default:
-		return false, fmt.Errorf("flock %s, the lock of a task's working copy: %w", file.Name(), err)
+		return false, fmt.Errorf("flock %s: %w", file.Name(), err)
 	}
 }

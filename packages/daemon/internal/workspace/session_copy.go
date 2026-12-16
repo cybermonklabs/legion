@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 // AgentEnv names the agent session a role's process is, the name its claim token ends in
@@ -165,21 +168,87 @@ func issueLocation(dir, issue string) (Workspace, error) {
 	return located, nil
 }
 
+// sessionLeaseSuffix follows the name of agent's copy of the issue's own branch (CopyName of the
+// issue's key) in the name of the file whose flock is the lease of that agent's live session on
+// all its working copies (HoldSession). No copy is at that name: an agent's name holds no dot, so
+// the part after the last agentCopyMarker of a copy's name never ends in this suffix.
+const sessionLeaseSuffix = ".session"
+
+// sessionLease is the file of agent's session lease beside the issue's workspace issue.
+func sessionLease(issue Workspace, agent claim.Agent) string {
+	return filepath.Join(filepath.Dir(issue.Dir), CopyName(filepath.Base(issue.Dir), agent)+sessionLeaseSuffix)
+}
+
+// HoldSession takes the lease of agent's live session on its working copies beside the issue's
+// workspace issueWorkspace, a shared flock of the session's lease file, and returns the function
+// that lets it go. A tmux pane's shim holds it from its launch until its agent has exited, where
+// the generation before of the same agent can still be removing its copies: RemoveSessionCopies
+// takes the lease exclusive and without waiting, and removes nothing while a later session holds
+// it, so no removal of one generation deletes a copy the next one made or uses. A lease the
+// removal holds is waited for, every taskCopyLockPoll until ctx ends, and the wait is told in log
+// before it begins. The flock belongs to this call's own open file, so the kernel lets it go when
+// its holder exits.
+func HoldSession(ctx context.Context, issueWorkspace string, agent claim.Agent, log func(string)) (func(), error) {
+	issue, err := locationOf(issueWorkspace)
+	if err != nil {
+		return nil, err
+	}
+	path := sessionLease(issue, agent)
+	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY|unix.O_CREAT, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open the lease of %s's session on its working copies, %s: %w", agent, path, err)
+	}
+	took, err := tryFlockHow(file, unix.LOCK_SH)
+	if err == nil && !took {
+		log(fmt.Sprintf("The generation before of %s is removing its working copies, under the exclusive lease %s; this session waits for it", agent, path))
+		tick := time.NewTicker(taskCopyLockPoll)
+		defer tick.Stop()
+		for err == nil && !took {
+			select {
+			case <-ctx.Done():
+				err = fmt.Errorf("wait for the lease of %s's session on its working copies, %s: %w", agent, path, context.Cause(ctx))
+			case <-tick.C:
+				took, err = tryFlockHow(file, unix.LOCK_SH)
+			}
+		}
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return func() { _ = file.Close() }, nil
+}
+
 // RemoveSessionCopies removes each working copy of agent's session beside the issue's own
 // workspace issueWorkspace (SessionCopies) once the session has ended and the copy holds nothing
 // origin does not hold, so a pod's disk holds a copy only while its session runs or while the copy
 // holds unpushed work: a copy with work stays for the session's next launch, whose `legion
-// working-copy` finds it as it was. Each copy is read under its own lock (lockTaskCopy), which a
-// `legion working-copy` of the same copy takes, so a next launch of the session that makes the copy
-// again waits for the removal, and the read snapshots the copy before it asks what it holds
-// (copyWorkRevset). The removal itself is Remove's, under the clone's lock (CloneLock). It answers
-// the directories it removed, and the first error it met, after trying every copy.
+// working-copy` finds it as it was. It first takes agent's session lease exclusive, without
+// waiting (HoldSession), and holds it across the listing and every removal: a later session of the
+// same agent that holds the lease keeps every copy, which the log says, and one that launches while
+// the removal runs waits for it. The caller lets go of any lease of its own first. Each copy is
+// then read under its own lock (lockTaskCopy), which a `legion working-copy` of the same copy
+// takes, and the read snapshots the copy before it asks what it holds (copyWorkRevset). The
+// removal itself is Remove's, under the clone's lock (CloneLock). It answers the directories it
+// removed, and the first error it met, after trying every copy.
 func RemoveSessionCopies(ctx context.Context, run Runner, issueWorkspace, issue string, agent claim.Agent, log func(string)) ([]string, error) {
-	copies, err := SessionCopies(issueWorkspace, issue, agent)
+	located, err := issueLocation(issueWorkspace, issue)
 	if err != nil {
 		return nil, err
 	}
-	located, err := issueLocation(issueWorkspace, issue)
+	path := sessionLease(located, agent)
+	lease, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY|unix.O_CREAT, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open the lease of %s's session on its working copies, %s: %w", agent, path, err)
+	}
+	defer func() { _ = lease.Close() }()
+	if took, err := tryFlockHow(lease, unix.LOCK_EX); err != nil {
+		return nil, err
+	} else if !took {
+		log(fmt.Sprintf("a later session of %s holds the lease %s on its working copies; they stay", agent, path))
+		return nil, nil
+	}
+	copies, err := SessionCopies(issueWorkspace, issue, agent)
 	if err != nil {
 		return nil, err
 	}

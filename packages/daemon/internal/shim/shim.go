@@ -261,10 +261,20 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
+	release := func() {}
+	if s.cfg.RemoveOwnCopies {
+		held, err := s.holdSession(ctx)
+		if err != nil {
+			return 1, err
+		}
+		release = held
+	}
 	if err := s.restoreAtLaunch(); err != nil {
+		release()
 		return 1, err
 	}
 	code, err := s.run()
+	release()
 	if s.cfg.RemoveOwnCopies {
 		s.removeOwnCopies()
 	}

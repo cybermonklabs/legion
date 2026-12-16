@@ -147,13 +147,27 @@ func (s *shim) restoreAtLaunch() error {
 	return nil
 }
 
+// holdSession takes the lease of the shim's agent session on its working copies
+// (workspace.HoldSession) for the shim's life, before its restore and its agent make any copy, and
+// returns the function that lets it go: the removal of the generation before of the same agent
+// (removeOwnCopies) removes nothing while it is held, and one that is running is waited for, as
+// long as the shim's ctx lasts. A shim told no workspace, issue or agent has no copies to lease.
+func (s *shim) holdSession(ctx context.Context) (func(), error) {
+	dir, agent := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE"), shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
+	if dir == "" || agent == "" {
+		return func() {}, nil
+	}
+	return workspace.HoldSession(ctx, dir, claim.Agent(agent), func(line string) { s.log.Printf("[worker-shim] %s", line) })
+}
+
 // removeOwnCopies removes each working copy of the shim's agent session (workspace.AgentEnv)
 // beside the issue's workspace that holds nothing origin does not hold, once its agent has exited
-// (workspace.RemoveSessionCopies), so a tmux host keeps a session's copies only while the session
-// runs or while a copy holds unpushed work, which the session's next launch finds as it was. The
-// read snapshots each copy under its lock before it decides. A shim told no workspace, issue or
-// agent has none to remove, and a failed removal is logged and leaves the copy for the issue's
-// removal.
+// and the shim has let go of its session lease (holdSession), so a tmux host keeps a session's
+// copies only while the session runs or while a copy holds unpushed work, which the session's next
+// launch finds as it was. A later session of the same agent that holds the lease keeps every copy
+// (workspace.RemoveSessionCopies). The read snapshots each copy under its lock before it decides.
+// A shim told no workspace, issue or agent has none to remove, and a failed removal is logged and
+// leaves the copy for the issue's removal.
 func (s *shim) removeOwnCopies() {
 	dir, issue, agent := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE"), shimwire.EnvValue(s.cfg.Env, "LEGION_ISSUE"), shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
 	if dir == "" || issue == "" || agent == "" {

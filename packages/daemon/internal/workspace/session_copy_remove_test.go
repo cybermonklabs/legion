@@ -64,3 +64,41 @@ func TestASessionsEndRemovesOnlyItsCopiesThatHoldNothingUnpushed(t *testing.T) {
 		t.Fatalf("the clone still lists the removed copy's workspace %s: %q", filepath.Base(own), listed)
 	}
 }
+
+// A removal of an agent's copies removes nothing while a later session of the same agent holds the
+// lease of its working copies (HoldSession), as a tmux pane's next generation holds it from its
+// launch, so the removal of the generation before never deletes a copy the next one made or uses.
+// Once that lease is let go, the same removal removes the clean copy.
+func TestARemovalLeavesTheCopiesOfALaterSessionOfTheAgent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	made, err := ProvisionTask(ctx, ctx, run, issue.Dir, issue.Bookmark, "implementer", req.Log)
+	if err != nil {
+		t.Fatalf("ProvisionTask: %v", err)
+	}
+	release, err := HoldSession(ctx, issue.Dir, "implementer", req.Log)
+	if err != nil {
+		t.Fatalf("HoldSession: %v", err)
+	}
+	var logged []string
+	removed, err := RemoveSessionCopies(ctx, run, issue.Dir, "WIDGETS-42", "implementer", func(line string) { logged = append(logged, line) })
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("RemoveSessionCopies under a later session's lease = %q, %v; want nothing removed", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(made.Dir, ".jj")); err != nil {
+		t.Fatalf("the copy %s a later session holds is gone: %v", made.Dir, err)
+	}
+	if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "a later session of implementer") }) {
+		t.Fatalf("the removal logged %q, want a line saying a later session of implementer holds its copies", logged)
+	}
+	release()
+	if removed, err := RemoveSessionCopies(ctx, run, issue.Dir, "WIDGETS-42", "implementer", req.Log); err != nil || !slices.Equal(removed, []string{made.Dir}) {
+		t.Fatalf("RemoveSessionCopies once the lease is let go = %q, %v; want %s removed", removed, err, made.Dir)
+	}
+}
