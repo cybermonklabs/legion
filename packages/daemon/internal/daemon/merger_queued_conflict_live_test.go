@@ -450,8 +450,8 @@ type queuedTokens struct {
 }
 
 // Token is the recorder's lease of role's App, whose identity is that App's bot.
-func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := q.workflowTokenRecorder.Token(ctx, role, owner)
+func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	lease, err := q.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
 	lease.Identity = appauth.GitIdentity{Name: queuedReviewBot, Email: queuedReviewBotEmail}
 	if role == appauth.Implement {
 		lease.Identity = appauth.GitIdentity{Name: queuedImplementBot, Email: queuedImplementBotEmail}

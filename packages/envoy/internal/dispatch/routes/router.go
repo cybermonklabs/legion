@@ -229,6 +229,9 @@ type AppContextOptions struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
+	// api.Deps.ProjectRepositoryReaders.
+	ProjectRepositoryReaders []string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
@@ -388,6 +391,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:          opts.AgentSecretsURL,
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
 		IssueCreateScope:         opts.IssueCreateScope,
+		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,

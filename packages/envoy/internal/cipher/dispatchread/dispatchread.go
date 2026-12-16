@@ -1,8 +1,9 @@
 // Package dispatchread is the broker's one GET of a Dispatch access route, the read both of the
-// broker's clients of the Dispatch at BROKER_PROJECT_ACCESS_URL make: internal/cipher/projectaccess
-// (whether a person may see a project, and their member kind) and internal/cipher/projectrepos
-// (the repositories a project's issues resolve to). It holds what the two must not do two ways:
-// the read of the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), the bound on one
+// broker's clients of Dispatch make: internal/cipher/projectaccess (whether a person may see a
+// project, and their member kind, at BROKER_PROJECT_ACCESS_URL) and internal/cipher/projectrepos
+// (the repositories a project's issues resolve to, at BROKER_PROJECT_REPOSITORIES_URL). It holds
+// what the two must not do two ways: the read of the broker's own account token (each setting's
+// token file), the bound on one
 // call, the headers (the User-Agent naming which client asks among them), the bounded read of the
 // body, which failures are that token's and not Dispatch's (ErrBrokerRefused), and which are
 // Dispatch giving no answer at all (ErrNoAnswer). It decodes no answer: each client reads its own
@@ -58,8 +59,9 @@ type Reader struct {
 	limit   int
 }
 
-// New is a reader of the Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL) for the client program
-// names, presenting account (BROKER_PROJECT_ACCESS_TOKEN_FILE's reader) on every call. A nil
+// New is a reader of the Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL or
+// BROKER_PROJECT_REPOSITORIES_URL) for the client program names, presenting account (that setting's
+// token file's reader) on every call. A nil
 // httpClient is http.DefaultClient. Each call, the dial and the body's read included, is bounded by
 // timeout on the real clock whatever the client, and a body longer than limit bytes is an error.
 func New(program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {

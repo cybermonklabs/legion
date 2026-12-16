@@ -122,9 +122,10 @@ func fetchControllerCredential(ctx context.Context, daemonURL, secret, defaultOw
 func controllerGHDir(stateDir string) string { return filepath.Join(stateDir, "gh") }
 
 // controllerReach is the owners the controller's addressing names (daemon.RepositoriesSentence,
-// which says of each that the role's GitHub App is installed on it and that its token reaches
-// every repository of it): the owners of installed, the accounts the daemon read the review App
-// installed on, that bundle also holds a directory for, in installed's order, which is sorted.
+// which says of each that the role's GitHub App is installed on it and that its token reaches the
+// repositories of its work there): the owners of installed, the accounts the daemon read the
+// review App installed on, that bundle also holds a directory for, which is an owner of a
+// repository of the project, in installed's order, which is sorted.
 //
 // Both are consulted because each proves one half of that sentence and neither proves both.
 // The bundle's directories prove the token and not the installation: a bundle also holds a
@@ -133,7 +134,7 @@ func controllerGHDir(stateDir string) string { return filepath.Join(stateDir, "g
 // installed on at all. An alias is never named, because it is not in installed. The
 // installations prove the installation and not the token: an owner can be in installed while
 // GitHub refused its reading lease, so the bundle holds no directory for it (appauth's
-// mintBundle), and "its token reaches every repository of those owners" would be false of that
+// mintBundle), and "its token reaches the repositories of your work there" would be false of that
 // owner. The installed owners the bundle also holds a directory for are the only set the whole
 // sentence is true of.
 func controllerReach(installed []string, bundle ghconfig.Bundle) []string {
@@ -176,7 +177,7 @@ func controllerStartGitHubCredential(ctx context.Context, daemonURL, secret, sta
 		case "GITHUB_TOKEN_SOURCE_UNAVAILABLE":
 			line = "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody"
 		case "GITHUB_OWNER_UNCONFIGURED":
-			line = "[legion] the review App is installed on no account, so the controller has no GitHub owner; the controller's gh acts as nobody"
+			line = "[legion] the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner; the controller's gh acts as nobody"
 		default:
 			return noop, "", nil, err
 		}

@@ -3022,8 +3022,8 @@ func (c *roleProfileClaim) sent(text string) string {
 // working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
-func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository)
+func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string, _ []string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository, []string{"legion"})
 	if err == nil && lease.Identity.Email == "" {
 		lease.Identity.Email = "1+" + lease.Identity.Name + "@users.noreply.github.com"
 	}

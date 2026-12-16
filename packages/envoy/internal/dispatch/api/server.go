@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -218,6 +219,10 @@ type Deps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders are the subjects of the verified service-account tokens that may read
+	// GET /api/v2/access/projects/{key}/repositories (cmd/dispatch:
+	// DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses every caller.
+	ProjectRepositoryReaders []string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -529,6 +534,9 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
+	// Deps.ProjectRepositoryReaders.
+	ProjectRepositoryReaders []string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -685,6 +693,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:           input.AgentPublisher,
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
+		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
@@ -1264,7 +1273,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = s.decideBrokerToken(routeContext(handler))
+	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1873,7 +1882,11 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused.
+// reads its token as refused. A token whose subject DISPATCH_PROJECT_REPOSITORY_READERS
+// lists resolves on the project repositories routes alone, and anywhere else is the
+// 401 UNAUTHORIZED of a bearer Dispatch does not know (errReaderOffItsRoute), so a
+// credential the broker holds to read repositories acts on nothing else. The access-log
+// line still names its subject.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -1891,6 +1904,9 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
+	if slices.Contains(s.deps.ProjectRepositoryReaders, claims.Subject) && !readerAdmittedAt(r.Context()) {
+		return model.Actor{}, false, errReaderOffItsRoute
+	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
 	return model.Actor{Service: &claims.Subject, Credential: serviceAccountCredential}, false, nil

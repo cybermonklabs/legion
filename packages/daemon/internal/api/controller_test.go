@@ -142,11 +142,11 @@ func (h *harness) controllerGitHubCredential(secret string) *httptest.ResponseRe
 // failingTokens is a token source whose every mint fails, for the credential routes' 502.
 type failingTokens struct{}
 
-func (failingTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (failingTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{}, errors.New("github is down")
 }
 
-func (failingTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (failingTokens) ReadToken(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{}, errors.New("github is down")
 }
 
@@ -172,11 +172,11 @@ type refusingTokens struct {
 	owner string
 }
 
-func (t refusingTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t refusingTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	if strings.EqualFold(owner, t.owner) {
 		return appauth.Lease{}, fmt.Errorf("%w (owner %s)", appauth.ErrNarrowingRefused, owner)
 	}
-	return t.handoffTokens.ReadToken(ctx, role, owner)
+	return t.handoffTokens.ReadToken(ctx, role, owner, []string{"legion"})
 }
 
 // rateLimitedTokens refuses owner's read leases as GitHub's rate limit does: the narrowing
@@ -186,14 +186,14 @@ type rateLimitedTokens struct {
 	owner string
 }
 
-func (t rateLimitedTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t rateLimitedTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	if strings.EqualFold(owner, t.owner) {
 		return appauth.Lease{}, &appauth.TransientError{
 			Err: fmt.Errorf("%w: GitHub App token exchange failed (422): you have exceeded a secondary rate limit (owner %s)",
 				appauth.ErrNarrowingRefused, owner),
 		}
 	}
-	return t.handoffTokens.ReadToken(ctx, role, owner)
+	return t.handoffTokens.ReadToken(ctx, role, owner, []string{"legion"})
 }
 
 // The route that mints a controller capability answers only the operator's bearer, and a refusal
@@ -605,12 +605,11 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 
 // A review App installed on no account at all answers the credential route's
 // GITHUB_OWNER_UNCONFIGURED, which legion controller start reads as a daemon with nothing to
-// act as: the bundle's directories are the App's installations, so an App installed nowhere is
-// a bundle with no directory to serve (appauth.ControllerCredential). The code keeps its name for
-// the clients already deployed, and the sentence says what is true, that the App is installed on
-// no account, so the controller has no GitHub owner, and names no configuration
-// (dispatch://INFRA-4401 A3, check a-go, item 12). Control: with contract 152's text put back
-// (`no repository owner is configured for GitHub App tokens`), the answer's text is refused.
+// act as: the bundle's directories are the App's installations of the project's repositories, so
+// an App installed nowhere is a bundle with no directory to serve (appauth.ControllerCredential).
+// The code keeps its name for the clients already deployed, and the sentence says what is true,
+// that the App is installed on no account a repository of the project is of, so the controller
+// has no GitHub owner, and names no configuration.
 func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -624,7 +623,7 @@ func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
 	}
 	var failure Failure
 	decodeInto(t, served, &failure)
-	want := Failure{Code: "GITHUB_OWNER_UNCONFIGURED", Error: "the review App is installed on no account, so the controller has no GitHub owner"}
+	want := Failure{Code: "GITHUB_OWNER_UNCONFIGURED", Error: "the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner"}
 	if failure != want {
 		t.Fatalf("failure = %+v, want %+v", failure, want)
 	}

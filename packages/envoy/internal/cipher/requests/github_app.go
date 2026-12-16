@@ -222,10 +222,11 @@ func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester po
 // gitHubAppProfile is the name a request for the stored secret name carrying narrowing is served
 // as: of the profiles the one gate answers (checkGitHubAppField), in the profiles file's order
 // with name's own entry first, one the policy grants requester at once and whose scope holds
-// narrowing's target. Where none is, and where the gate refuses, the request is refused
-// (ErrGitHubAppFieldRefused): there is no wider path. A name served as a profile of another
-// source is refused too: a released client names the stored secret.
-func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
+// narrowing's target, a project-form profile's held to repositories, what Dispatch answered of the
+// requesting credential's projects' repositories (gitHubScope). Where none is, and where the gate
+// refuses, the request is refused (ErrGitHubAppFieldRefused): there is no wider path. A name served
+// as a profile of another source is refused too: a released client names the stored secret.
+func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string, repositories *projectRepositories) (string, error) {
 	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
 		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
 	}
@@ -243,7 +244,7 @@ func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *
 		if e, err := m.evaluate(set, []string{candidate}, requester, reason); err != nil || e.state != "granted" {
 			continue
 		}
-		scope, err := gitHubScope(candidate, narrowedServed(served, narrowing), narrowing.target())
+		scope, err := gitHubScope(candidate, narrowedServed(served, narrowing), narrowing.target(), repositories)
 		if err != nil {
 			continue
 		}

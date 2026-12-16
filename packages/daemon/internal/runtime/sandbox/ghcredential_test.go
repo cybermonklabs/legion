@@ -1390,11 +1390,11 @@ func (l *namedLeases) lease(role appauth.AppRole, owner, kind string) (appauth.L
 	return appauth.Lease{Token: leaseNamed(role, owner, kind), ExpiresAt: staticCredentialExpiry}, nil
 }
 
-func (l *namedLeases) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (l *namedLeases) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return l.lease(role, strings.ToLower(owner), "write")
 }
 
-func (l *namedLeases) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (l *namedLeases) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return l.lease(role, strings.ToLower(owner), "read")
 }
 
@@ -1428,10 +1428,10 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 	installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 	installs := installedOnServed{repos: listed}
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, nil)
-		o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
+		o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, claimsOfListed(listed), nil)
+		o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, listed, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
+			return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
 		}
 	}))
 	g.spawn(rootSpec(t))
@@ -1692,9 +1692,10 @@ func (i installedOnOwners) InstalledOwners(context.Context, appauth.AppRole) ([]
 // of every bundle built after it, and a live pod's refresh goes on all the same. A pair resolves
 // only while the daemon serves its `to` and not its `from` (ghrepo.Renames.Moving), and a bundle's
 // default is the directory the issue's repository routes to by the pairs that resolve
-// (appauth's bundleDirs). So with the App installed on both owners, the issue recorded on
-// sjawhar/legion-smoke defaults to sjawhar while the daemon serves both names, and to
-// cybermonklabs once it no longer serves the old name.
+// (appauth's bundleDirs). So with the App installed on both owners and the claim working
+// sjawhar/oh-my-pi beside the served names, so each owner's directory holds a lease of its own,
+// the issue recorded on sjawhar/legion-smoke defaults to sjawhar while the daemon serves both
+// names, and to cybermonklabs once it no longer serves the old name.
 //
 // The pod's GH_CONFIG_DIR stays at the directory its launch recorded. The directory set is the
 // same two owners in both states and the pod projects the pairs file, so nothing opens an
@@ -1737,10 +1738,11 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 				o.CacheRepositories = listed
 				o.Tokens = servingTokens{served: served, renames: renames}
-				o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, nil)
-				o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
+				claims := claimsOfListed(func() []ghrepo.Repository { return append(listed(), ghrepo.MustParse("sjawhar/oh-my-pi")) })
+				o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, claims, nil)
+				o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, listed, nil)
 				o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-					return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
+					return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
 				}
 			}))
 			g.spawn(rootSpec(t))

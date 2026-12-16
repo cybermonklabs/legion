@@ -29,6 +29,12 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
 			Description: "Audience those service-account tokens must carry." +
 				" Set the audience your tokens carry, for example `dispatch`."},
+		{Name: "DISPATCH_PROJECT_REPOSITORY_READERS", Required: "no",
+			Description: "Whitespace-separated subjects (`sub`) of verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`), such as `system:serviceaccount:<namespace>:<name>`, that may read `GET /api/v1/access/projects/{key}/repositories` and its `/api/v2` path: the repositories every issue of a project resolves to, a private project's included." +
+				" Every other caller, a broker token whose service is one of these subjects included, is refused `403 " +
+				"PROJECT_REPOSITORY_READER_REQUIRED`; unset, every caller is. A listed subject's token reads that " +
+				"route alone: every other route, public ones included, answers it `401 UNAUTHORIZED` before anything " +
+				"is read, as a bearer Dispatch does not know."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

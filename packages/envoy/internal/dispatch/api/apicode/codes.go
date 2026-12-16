@@ -717,6 +717,12 @@ var (
 	// path, whose set holds the repositories of private projects. The rule is the api package's
 	// provesServiceAlone (covered_repositories.go).
 	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
+	// ProjectRepositoryReaderRequired refuses GET /api/v2/access/projects/{key}/repositories and
+	// its /api/v1 path, whose answer names a private project's repositories, to an authenticated
+	// caller other than a verified service-account token whose subject
+	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
+	// readsProjectRepositories (project_repositories.go).
+	ProjectRepositoryReaderRequired = both("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
 )
 
 // The codes only /api/v2 answers.

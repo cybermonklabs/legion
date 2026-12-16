@@ -29,13 +29,14 @@ func (installedOnBoth) InstalledOwners(context.Context, appauth.AppRole) ([]stri
 }
 
 // bothInstalledBundle writes the bundle appauth.GitHubCredential builds for an implementer whose
-// issue is recorded on sjawhar/legion, in a project that serves cybermonklabs/legion with the pair
-// sjawhar/legion -> cybermonklabs/legion configured and the App installed on both owners.
+// issue is recorded on sjawhar/legion and whose claim works sjawhar/ygo too, in a project that
+// serves cybermonklabs/legion with the pair sjawhar/legion -> cybermonklabs/legion configured and
+// the App installed on both owners.
 func bothInstalledBundle(t *testing.T) (root, defaultDir string) {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	served := servesOneOf([]ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")})
-	credential := appauth.GitHubCredential(installedOnBoth{}, served, pair, nil, nil, appauth.RoleApps{}, slog.Default())
+	credential := appauth.GitHubCredential(installedOnBoth{}, served, pair, nil, nil, appauth.RoleApps{}, claimsSjawharYgo, slog.Default())
 	bundle, err := credential(context.Background(), "", legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)

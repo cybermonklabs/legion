@@ -488,11 +488,11 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		owners []string
 		want   string
 	}{
-		{"two owners", owners, own + "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository of those owners."},
+		{"two owners", owners, own + "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches only the repositories of your work there."},
 		{
 			"one owner",
 			[]string{"acme"},
-			own + "your role's GitHub App is installed on the owner acme, and its token reaches every repository of that owner.",
+			own + "your role's GitHub App is installed on the owner acme, and its token reaches only the repositories of your work there.",
 		},
 		{"no installation", nil, own + "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
@@ -514,7 +514,7 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	s.appOwners = func(app appauth.AppRole, _ claim.Role) []string {
 		return []string{string(app) + "-owner"}
 	}
-	if got, want := launch(), own+"your role's GitHub App is installed on the owner implement-owner, and its token reaches every repository of that owner."; !strings.HasSuffix(got, want) {
+	if got, want := launch(), own+"your role's GitHub App is installed on the owner implement-owner, and its token reaches only the repositories of your work there."; !strings.HasSuffix(got, want) {
 		t.Fatalf("the implementer's addressing = %q, want it to end with %q", got, want)
 	}
 
@@ -563,7 +563,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		}
 		return spec.Prompt.Addressing
 	}
-	const reach = "your role's GitHub App is installed on the owners acme, zeta, and its token reaches every repository of those owners."
+	const reach = "your role's GitHub App is installed on the owners acme, zeta, and its token reaches only the repositories of your work there."
 	const sentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T07:30:00Z. " +
 		"Your issue's branch and your issue's pull request are on acme/widgets. " +
 		"Your work on this issue is on zeta/tools now."
@@ -718,12 +718,12 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 		{
 			"two owners",
 			[]string{"acme", "sjawhar"},
-			"Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository of those owners.",
+			"Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches only the repositories of your work there.",
 		},
 		{
 			"one owner",
 			[]string{"acme"},
-			"Your role's GitHub App is installed on the owner acme, and its token reaches every repository of that owner.",
+			"Your role's GitHub App is installed on the owner acme, and its token reaches only the repositories of your work there.",
 		},
 		// A deployment with no installation is a state a running project reaches, never a
 		// refusal to launch.

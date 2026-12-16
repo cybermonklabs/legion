@@ -267,9 +267,10 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 }
 
 // controllerGitHubCredential is `legion controller start`'s refresh call: proving the current
-// controller capability buys the review App's fresh read-only tokens for every owner that App
-// is installed on, each reaching every repository its own installation holds
-// (appauth.ControllerCredential), each rendered as the two files `gh` reads. The capability
+// controller capability buys the review App's fresh read-only tokens of the project's
+// repositories (Options.ProjectRepositories), one directory for each owner of one that App is
+// installed on, each lease naming that owner's repositories (appauth.ControllerCredential), each
+// rendered as the two files `gh` reads. The capability
 // compare runs under controllerMu, the same lock the mint and the controller-session grant take,
 // so a capability a concurrent mint just replaced is never matched; the token mints run after the
 // lock is released, since GitHub is the slow step and holding the lock across it would block every
@@ -288,8 +289,9 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 // account grants the App those permissions. A caller that names no owner is answered from the
 // owners the mint did reach, so this is the recorded default's case alone.
 //
-// A review App installed on no account (runtime.ErrNoGitHubOwner) leaves the controller no GitHub
-// owner, and the answer says exactly that. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
+// A bundle with no directory at all (runtime.ErrNoGitHubOwner) — the review App installed on no
+// account, or on none of the accounts the project's repositories are of — leaves the controller no
+// GitHub owner, and the answer says so. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
 // configuration names an owner: a `legion controller start` already deployed reads that code as a
 // daemon with nothing to act as (cmd/legion's controllerStartGitHubCredential), and a deployed
 // client must still read the answer.
@@ -334,10 +336,10 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 	// and reaches a `legion controller start` that rewrites its own gh directory every minute,
 	// so no pod's fixed projection is ever compared against it.
 	read := appauth.NewInstalled()
-	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, read, nil, s.log)(r.Context(), req.Default)
+	bundle, err := appauth.ControllerCredential(s.tokens, s.served, s.renames, read, nil, s.projectRepositories, s.log)(r.Context(), req.Default)
 	switch {
 	case errors.Is(err, runtime.ErrNoGitHubOwner):
-		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "the review App is installed on no account, so the controller has no GitHub owner")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED", "the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner")
 		return
 	case errors.Is(err, appauth.ErrDefaultOwnerNotInstalled):
 		s.log.Warn("api: refused a controller GitHub credential: DEFAULT_OWNER_NOT_INSTALLED", "default", strings.ToLower(req.Default))

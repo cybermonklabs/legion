@@ -379,6 +379,30 @@ func (r *repositories) liveNames() map[string]ghrepo.Repository {
 	return maps.Clone(r.live)
 }
 
+// liveRepositories is the repositories the project's live records name (live), sorted by their
+// lowercased <owner>/<name>: the repositories the controller's gh bundle names
+// (appauth.ControllerCredential) and the drift check reads the controller's pod against
+// (appauth.GitHubDirs), each of which turns a name through the renames itself. A nil repository
+// state names none.
+func (r *repositories) liveRepositories() []ghrepo.Repository {
+	if r == nil {
+		return nil
+	}
+	return sortedRepositories(r.liveNames())
+}
+
+// servedLiveRepositories is liveRepositories each under the name GitHub holds it by now
+// (serving), sorted by that name: what the rate reading names in each installation's read lease
+// (rateReader.readCounters), which mints on the installation GitHub lists the owner under.
+func (r *repositories) servedLiveRepositories() []ghrepo.Repository {
+	served := map[string]ghrepo.Repository{}
+	for _, repo := range r.liveRepositories() {
+		serving := r.serving(repo)
+		served[strings.ToLower(serving.String())] = serving
+	}
+	return sortedRepositories(served)
+}
+
 // isLive is whether a live record of the project names repo, compared without case (live).
 func (r *repositories) isLive(repo ghrepo.Repository) bool {
 	r.mu.RLock()

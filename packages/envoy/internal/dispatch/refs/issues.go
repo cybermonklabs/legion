@@ -292,10 +292,11 @@ const (
 // This is the server's one repository-resolution rule. The issue page resolves a page of issues
 // through these terms (api's issue reads), the listing through IssueRepoTermsOn, the same answer
 // read from the one walk its other values share, whose repo_open flag takes this walk's steps
-// (IssueParentInProject, issueRowNoRepo), IssueRepository resolves one key through them, and
-// delivery's attribution splices them over the candidate keys of a pull request to hold its issue
-// to the repository it is in, so the results read and the pull-request head attribution can never
-// disagree with the issue page.
+// (IssueParentInProject, issueRowNoRepo), IssueRepository resolves one key through them,
+// ProjectRepositories every issue of one project, and delivery's attribution splices them over the
+// candidate keys of a pull request to hold its issue to the repository it is in, so the results
+// read, the pull-request head attribution and the repositories a project's credentials may name
+// can never disagree with the issue page.
 var IssueRepoTerms = `repo_chain as (
 		select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
 		from subjects s join issues i on i.key = s.key
@@ -492,9 +493,16 @@ func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string,
 		return nil, fmt.Errorf("resolve the repository of %s: %w", key, err)
 	}
 	if tooDeep {
-		return nil, fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
+		return nil, errIssueRepoTooDeep(key)
 	}
 	return resolved, nil
+}
+
+// errIssueRepoTooDeep is the refusal of an issue whose parent chain the repository walk could not
+// finish (IssueRepoTooDeep): such a chain names no answer, and the project's default would be a
+// wrong one.
+func errIssueRepoTooDeep(key string) error {
+	return fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
 }
 
 // IssuePriorityTerms resolve the priority of every issue of `subjects`, the one-column term of

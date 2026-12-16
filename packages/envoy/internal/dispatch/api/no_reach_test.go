@@ -739,6 +739,10 @@ var routesNoSeedAnswers = map[string]string{
 	// Served at both versions by one row; every caller of the probe is a header identity.
 	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
 	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
+
+	// Served at both versions by one row; it answers a listed reader's service-account token alone.
+	"GET /api/v1/access/projects/{key}/repositories": "a verified service-account token whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists, which the probe's person is not",
+	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists, which the probe's person is not",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each

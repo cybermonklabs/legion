@@ -326,11 +326,11 @@ type refusingMints struct {
 // leaseAskedLine is the message of the line refusingMints writes for each lease it is asked for.
 const leaseAskedLine = "test: the token source was asked for a lease"
 
-func (m *refusingMints) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (m *refusingMints) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return m.refuse(role, owner)
 }
 
-func (m *refusingMints) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (m *refusingMints) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return m.refuse(role, owner)
 }
 

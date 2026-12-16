@@ -33,6 +33,9 @@ Half the pair refuses to boot, naming the missing variable; neither leaves beare
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
 A JWT the verifier rejects is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+`GET /api/v1/access/projects/{key}/repositories`, and its `/api/v2` path, answers this credential and no other: the repositories every issue of a project resolves to, which the secrets broker holds a GitHub credential's repositories to.
+It answers such a token whose verified subject `DISPATCH_PROJECT_REPOSITORY_READERS` lists, and every other caller with a credential, a broker token whose service is a listed subject among them, is `403 PROJECT_REPOSITORY_READER_REQUIRED` before anything is read; with the setting unset, every caller is.
+A listed subject's token reads that route alone: every other route, public ones and the live socket included, answers it `401 UNAUTHORIZED` before anything is read, as a bearer Dispatch does not know (`serviceTokenActor`, and `decideServiceToken` for the routes that never resolve their caller).
 
 With `DISPATCH_AGENT_SECRETS_URL` set, an access token the secrets broker issued is a fifth credential, and the only one that proves a session of its own.
 It is presented under RFC 9449's DPoP scheme
