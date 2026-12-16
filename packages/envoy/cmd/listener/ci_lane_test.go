@@ -297,8 +297,8 @@ func githubLaneSubjects(t *testing.T, js natsgo.JetStreamContext) []string {
 // difference. A completed workflow_job posted signed to the webhook route lands once on the
 // stream, under GitHub's delivery GUID as its message id, with GitHub's body byte for byte in the
 // envelope's payload; the same delivery sent again leaves one message. The queued, in_progress
-// and waiting deliveries are answered 2xx and store nothing, and check_run and check_suite are
-// answered as before and store nothing on the lane. The notification stream holds what the route
+// and waiting deliveries are answered 2xx and store nothing, and check_run, check_suite and
+// status are answered as before and store nothing on the lane. The notification stream holds what the route
 // published there before the lane, and nothing of a workflow_job.
 func TestTheWebhookListenerStoresEachCompletedWorkflowJobOnceOnTheCILane(t *testing.T) {
 	t.Parallel()
@@ -324,6 +324,20 @@ func TestTheWebhookListenerStoresEachCompletedWorkflowJobOnceOnTheCILane(t *test
 		requireDelivered(t, listener, event, guid, body)
 		expected = append(expected, baseNotificationTopics(t, event, guid, body)...)
 	}
+	// GitHub documents no status example in the recorded set, so this one carries the check run
+	// example's repository and head.
+	var checkRun map[string]any
+	if err := json.Unmarshal(recordedDelivery(t, "check_run-completed"), &checkRun); err != nil {
+		t.Fatal(err)
+	}
+	head, _ := checkRun["check_run"].(map[string]any)["head_sha"].(string)
+	status, err := json.Marshal(map[string]any{"id": 1, "sha": head, "name": "example-org/example-repo", "state": "success", "context": "ci", "repository": checkRun["repository"], "sender": checkRun["sender"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusGUID := uuid.NewString()
+	requireDelivered(t, listener, "status", statusGUID, status)
+	expected = append(expected, baseNotificationTopics(t, "status", statusGUID, status)...)
 
 	held := streamMessages(t, hub.js, ciLaneStreamName)
 	if len(held) != 1 {

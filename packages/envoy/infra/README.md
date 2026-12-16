@@ -5067,11 +5067,23 @@ flag and this section.
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`.
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
 when no consumer wants it.
+
+`ENVOY_CI_EVENTS` is the CI lane's stream: it captures `notifications.ci.>`, where the webhook
+listener stores each completed GitHub `workflow_job` with `ENVOY_CI_LANE=on`.
+It uses limits retention, file storage, three replicas, discard old, a 72-hour age and a 2-minute
+duplicate window, and declares no consumer: a reader reads up to 72 hours back.
+Its byte limit holds 72 hours of the busiest hour's completed jobs at 70%, from the readings in
+`topology/testdata/ci-events-readings.json`; past it, or past a longer outage of a reader, the
+oldest messages are dropped.
+Three replicas need a hub of three or more servers.
+Until a provisioning Job runs `apply`, the webhook listener creates the stream at its start when
+the hub lacks it, exactly as the table declares it, and never updates it: it logs each way a held
+stream differs from its row and uses the stream as the hub holds it.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \

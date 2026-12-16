@@ -46,3 +46,17 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 	header := nats.Header{nats.ExpectedStreamHdr: []string{CIEventsStream}}
 	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header)
 }
+
+// APIRequester sends one JetStream API request at a time over a client's connection, as
+// internal/topology's Requester takes them: each through requestConfirmed, so a request the
+// connection's grant refuses ends at once with ErrPublishDenied naming the subject, rather than at
+// the end of its wait as a request nothing answered.
+type APIRequester struct{ client *Client }
+
+// APIRequester is c's APIRequester.
+func (c *Client) APIRequester() APIRequester { return APIRequester{client: c} }
+
+// RequestWithContext sends data on subject within ctx and returns the answer.
+func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return r.client.requestConfirmed(ctx, subject, data)
+}
