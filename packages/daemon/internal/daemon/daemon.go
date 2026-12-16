@@ -884,20 +884,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
 		// The project's pause runs its stops on this runtime's outbox, so
 		// it is built with the workflow, before supervision: the machines are handed its flag, its
-		// stop transaction and its let-out stamp (openSupervision), and the boot loads its flag
-		// before any claim is restored (supervision.start).
-		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log)
+		// stop transaction and its let-out stamp (openSupervision), the Kubernetes runtime's
+		// repository cache sweep reads its flag through the holder the runtime's factory closed
+		// over (plan.pauseFlag), which newProjectPause fills before the runtime is built, and the
+		// boot loads its flag before any claim is restored (supervision.start).
+		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			workflow.stop()
 			st.Close()
 			return err
 		}
 		workflow.pauses = pauses
-		// The Kubernetes runtime's repository cache sweep reads the pause's flag through the
-		// holder its factory closed over (pauseFlag), filled here, before the runtime is built.
-		if plan.pauseFlag != nil {
-			plan.pauseFlag.bind(pauses.service.Paused)
-		}
 		// The memory guards' kill holder is filled here, once the workflow is open
 		// (memoryGuardKills).
 		if plan.memoryGuardKills != nil {
