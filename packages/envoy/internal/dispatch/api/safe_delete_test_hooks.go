@@ -39,7 +39,7 @@ func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input safeDeleteSwitchesInput
-	if err := decodeJSON(r, &input); err != nil {
+	if err := decodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -91,7 +91,7 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input deleteMarkInput
-	if err := decodeJSON(r, &input); err != nil {
+	if err := decodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -226,7 +226,7 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input testEventInput
-	if err := decodeJSON(r, &input); err != nil {
+	if err := decodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
