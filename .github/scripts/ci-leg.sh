@@ -74,11 +74,8 @@
 #             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
-#             where the part holds a label under //tools, `go mod download` in tools, which fills
-#             the exported GOMODCACHE with every module of the workspace's graph, since
-#             legion-carry_test builds with the host go and GOPROXY=off; where a test of the part
-#             inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a bazel query of the
-#             part's env_inherit), the listener
+#             where a test of the part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a
+#             bazel query of the part's env_inherit), the listener
 #             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
 #             (with --nocache_test_results: a cached result would load no image into this
 #             runner's Docker), and the held-port image built on it by its own image target,
@@ -410,15 +407,6 @@ cmd_prepare() {
     bazel run --config=ci //bazel/tools:publish_bun_checkout
   else
     bun install --frozen-lockfile --ignore-scripts
-  fi
-  local tools=false label
-  for label in "${labels[@]}"; do
-    case "$label" in
-      //tools:* | //tools/*) tools=true ;;
-    esac
-  done
-  if [ "$tools" = true ]; then
-    (cd tools && go mod download) || fail "go mod download in tools failed, so legion-carry_test's offline build would miss modules"
   fi
   # The listener image, which is also the base of the held-port image: built here, in the one leg
   # whose part holds its readers, and only here. A cached result of its image target would load

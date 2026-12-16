@@ -493,7 +493,7 @@ jobs:
           token: ''
           cache: false
       # go-daemon, then go-envoy-test, for the tests that run the host go (api_census_test,
-      # supervise_table_pins_test, legion-carry_test, the textcheck targets, the API's counted
+      # supervise_table_pins_test, the textcheck targets, the API's counted
       # coverage build in api_norace_counted_test, and cmd/cipher's agent-secrets builds):
       # restored before setup-bazel and any module download, and passed at one fixed path (GOCACHE
       # in the leg's runtime.bazelrc).

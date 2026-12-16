@@ -93,8 +93,8 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
-the test-arm64 legs' api_census_test, supervise_table_pins_test, legion-carry_test and textcheck
-targets do. Bazel compiles a job's own Go tests with its own Go SDK and reads no family. The tests
+the test-arm64 legs' api_census_test, supervise_table_pins_test and textcheck targets do. Bazel
+compiles a job's own Go tests with its own Go SDK and reads no family. The tests
 of the plugin-pack and envoy-go-checks jobs, which the graph-only CI deleted and whose targets the
 test-x86_64 legs run, read none: daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and
 its host go reads no module; envoy-go-checks' targets hold no go_test, and its harnesses that name

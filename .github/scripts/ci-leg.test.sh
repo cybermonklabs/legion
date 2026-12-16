@@ -41,9 +41,8 @@
 #     edited-migrations-base.sh --hold fetched, and a base that is not an ancestor of HEAD, or a
 #     fetch that fails, refused by name; and, with the real git, a merge group whose group ahead
 #     merged after targets ran (run 49732616412) holding targets' base rather than main's tip;
-#   - prepare's publication of @bun_checkout; its `go mod download` in tools for a part under
-#     //tools and for no other; its list of the part's Go tests, a go_test and a wrapper whose data
-#     holds a ci-inner go_test, never a shell harness or the inner;
+#   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
+#     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner;
 #     the listener image, built in the leg (uncached) only for its inheritors and the held-port
 #     image's, before the held-port image built on it, each built once (the ordinary run builds
 #     neither again) and read back by its ID and its linux/amd64 platform; a part with no
@@ -1172,12 +1171,26 @@ query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
-check "downloads no Go module for a part with no label under //tools, and builds no Envoy stack" "$(is "$go_calls" "")"
+check "runs no go, and builds no Envoy stack" "$(is "$go_calls" "")"
 check "records no stack directory, and makes none" \
   "$(is "$(test -e "$temp/leg/envoy-stack" && echo record) $(test -e "$temp/$stack_bin" && echo directory)" " ")"
 check "runs neither the Runner.Worker case nor the client's install" "$(is "$script_calls" "")"
 check "fetches no history, and writes no stamp option or record" \
   "$(is "$git_calls $(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" "  ")"
+
+new_case "prepare runs no go for a part with labels under //tools"
+# legion-carry_test and carry_test once built legion-carry with the host go and GOPROXY=off, so
+# prepare downloaded the tools module's modules wherever the part held a //tools label. They run
+# the binary Bazel built now, and no part makes prepare run go.
+for labels in '["//:pass_test", "//tools/moves/registry:registry_test"]' '["//tools:bazelci_test"]' \
+  '["//tools/moves/cmd/legion-carry:legion-carry_test", "//tools/moves/internal/carry:carry_test"]'; do
+  select_leg test-arm64 1 "$labels" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+  export STUB_INHERITS=$inherits_all
+  rm -f "$temp/go.log"
+  leg prepare test-arm64 1
+  check "exits 0 for $labels" "$(is "$status" 0)"
+  check "runs no go for $labels" "$(is "$go_calls" "")"
+done
 
 new_case "prepare lists direct and service-wrapped Go tests without their internal runners"
 select_leg test-arm64 1 '["//pkg:harness_test", "//pkg:plain_test", "//pkg:wrapped_test", "//pkg:service_test", "//pkg:timed_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -1273,20 +1286,6 @@ new_case "evidence of a run other than ordinary or fresh is a usage error"
 leg evidence test-arm64 1 daily
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$err" "evidence keeps an ordinary or a fresh run, not daily")"
-
-new_case "prepare downloads the workspace's Go modules in tools for a part with a label under //tools"
-select_leg test-arm64 1 '["//:pass_test", "//tools/moves/registry:registry_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-leg prepare test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-check "runs go mod download once, in tools" "$(is "$go_calls" "tools mod download")"
-select_leg test-arm64 1 '["//tools:bazelci_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-rm -f "$temp/go.log"
-leg prepare test-arm64 1
-check "a label of the tools package itself counts" "$(is "$go_calls" "tools mod download")"
-select_leg test-arm64 1 '["//toolsx:x_test", "//packages/tools:y_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-rm -f "$temp/go.log"
-leg prepare test-arm64 1
-check "a package whose name only starts with tools, or holds tools deeper, does not" "$(is "$go_calls" "")"
 
 # The image cases run in test-x86_64's image leg, its last (15 here, the job's most), where
 # targets.py puts every reader; prepare follows the part's inheritors whatever its job and leg.
