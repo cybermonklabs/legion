@@ -229,7 +229,15 @@ def inputHeadWords (input issue verdict head source task : String) : String :=
   s!"Task {input} of {issue} {verdict} attestation at head {head} (implementation head {source}). Task {task} needs its work. " ++
     "Your step and session are unchanged. Decide when to take this head. Preserve your own commits."
 
-/-- Go's `mergedForward`. -/
+-- The step types of `review.go`. They stand here, before `Review.lean`, because rule 14a's words read
+-- `TypeReview`.
+def TypePlanning : String := "planning"
+def TypeImplementation : String := "implementation"
+def TypeTesting : String := "testing"
+def TypeReview : String := "review"
+
+/-- Go's `mergedForward`. `review` is whether the reporting step, the step the task stands at, is of the
+type review. -/
 structure MergedForward where
   issue : String
   role : String
@@ -241,6 +249,7 @@ structure MergedForward where
   landed : String
   wait : Bool
   own : String
+  review : Bool
   deriving Inhabited
 
 def MergedForward.words (f : MergedForward) : String := Id.run do
@@ -258,7 +267,7 @@ def MergedForward.words (f : MergedForward) : String := Id.run do
     next := s!"Pull request #{f.number} stands at head {f.head} now, and the merge of {f.base} forward onto head {f.head} is asked and has not landed. Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, then {again}; this completion changed nothing"
   else if f.own != "" then
     next := s!"Pull request #{f.number} stands at head {f.head} now, and the merge of {f.base} forward onto head {f.head} is asked of you, as the {f.own}, and has not landed: the merge is yours to make. Merge {f.base} forward and push it, do the phase's work at the head that merge leaves, then {again}; this completion changed nothing"
-  else if f.role == Reviewer then
+  else if f.role == Reviewer || f.review then
     let mut since := ""
     if f.replaced != "" then
       since := s!" and `git diff {f.replaced} {f.head}`"
@@ -289,7 +298,8 @@ def mergedForwardRefusal (s : State) (t : Task) (r : Report) (reported : Phase) 
   if mf.head == "" || r.commit == pr.head then
     return ("", false)
   let mut f : MergedForward := { issue := s.issue, role := r.role, reported, number := pr.number, head := pr.head,
-                                 base := mf.base, replaced := "", landed := "", wait := false, own := "" }
+                                 base := mf.base, replaced := "", landed := "", wait := false, own := "",
+                                 review := (stepAt t t.«at»).1.type == TypeReview }
   if r.commit == "" then
     f := { f with landed := mf.landed }
     if f.landed == "" && mf.earlier.length > 0 then

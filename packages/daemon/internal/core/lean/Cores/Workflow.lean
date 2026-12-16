@@ -57,6 +57,7 @@ import Cores.Workflow.Faults.SettleGateFaults
 import Cores.Workflow.Faults.FailReturns
 import Cores.Workflow.Witnesses.DoneInputs
 import Cores.Workflow.Faults.DoneInputsWait
+import Cores.Workflow.Witnesses.MergedForwardReview
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly
