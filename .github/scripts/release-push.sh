@@ -209,18 +209,23 @@
 #            $GITHUB_SHA, write the commit that moves PREVIOUS_RELEASE_COMMIT
 #            of packages/envoy/scripts/dispatch-build-pins.txt to $GITHUB_SHA,
 #            on $GITHUB_SHA, with git's plumbing alone (no checkout, index or
-#            work tree of the clone is written), and push it over HTTPS to the
-#            branch release-pin/<tag> with $GH_TOKEN, the job's GITHUB_TOKEN
-#            (contents: write), never the deploy key. The token reaches git
-#            through its environment (GIT_CONFIG_*), in no argument and no
-#            file. It opens no pull request: INFRA's controller opens the pull
-#            request from release-pin/<tag> (INFRA-7803's spec, "Who moves the
-#            pins"). A file with no single PREVIOUS_RELEASE_COMMIT line, a tag
-#            this clone lacks, a tag on another commit, and no GH_TOKEN or
-#            GITHUB_REPOSITORY, are each an ::error::, with nothing pushed. The
-#            commit's author is github-actions[bot], its dates the release
-#            commit's, so a re-run writes the same commit and its push changes
-#            nothing; its message names the release.
+#            work tree of the clone is written), force-push it over HTTPS to
+#            the branch release-pin with $GH_TOKEN, the job's GITHUB_TOKEN
+#            (contents: write), never the deploy key, read the branch back, and
+#            open or update the one standing pull request from it. The token
+#            reaches git through its environment (GIT_CONFIG_*), in no argument
+#            and no file. One branch, moved to each release, so no release
+#            leaves a branch nobody merges. A file with no single
+#            PREVIOUS_RELEASE_COMMIT line, a tag this clone lacks, a tag on
+#            another commit, no GH_TOKEN or GITHUB_REPOSITORY, a refused push,
+#            and a branch that after the push holds another commit, are each an
+#            ::error::, with nothing pushed or the branch head named. A refused
+#            pull request is an ::error:: and leaves the release whole: the
+#            branch holds the commit, and the scheduled newest-release run
+#            still compares main with the newest release. The commit's author
+#            is github-actions[bot], its dates the release commit's, so the
+#            commit for a release is one value a reader can check for; its
+#            message names the release, with a type that bumps no version.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -959,6 +964,39 @@ run_commit_sha() {
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
 }
 
+# The branch push-pin moves to each release: one branch, with one pull request that stands, so no
+# release leaves a branch nobody merges (.github/ci-notes/release-envoy-listener.md).
+readonly pin_branch=release-pin
+
+# pin_pull_request <tag> <commit> <title>: open the standing pull request from pin_branch, or bring
+# the open one to this release's title and body. The branch already holds <commit>: the caller
+# pushed it and read it back. A refusal is an ::error::, naming what the release left behind, and
+# does not fail the release: the branch is pushed, the pin is not lost, and the scheduled
+# newest-release run still compares main with the newest release.
+pin_pull_request() {
+  local tag=$1 commit=$2 title=$3 body number
+  body="The two-build tests of //packages/envoy/cmd/dispatch run beside the release that
+packages/envoy/scripts/dispatch-build-pins.txt pins. This moves that pin to $tag ($commit),
+the release just published, so the next merge group pairs each change with it.
+
+The release workflow writes this branch and this pull request; it holds one commit, which changes
+the one PREVIOUS_RELEASE_COMMIT line. Merging it reruns the tests that read the pin once."
+  leak_guard 'the pin pull request' -- "$title" "$body"
+  number=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$pin_branch" --state open --json number --jq '.[0].number') ||
+    {
+      echo "::error::reading the open pull request from $pin_branch failed; the branch holds $commit, and $tag is not paired until someone opens it"
+      return 0
+    }
+  if [ -n "$number" ]; then
+    gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body" ||
+      echo "::error::updating pull request #$number from $pin_branch failed; it still asks for an older release than $tag"
+    echo "updated pull request #$number from $pin_branch for $tag"
+    return 0
+  fi
+  gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$pin_branch" --title "$title" --body "$body" ||
+    echo "::error::opening the pull request from $pin_branch failed; the branch holds $commit for $tag, and GitHub refuses a pull request from GITHUB_TOKEN unless the repository allows GitHub Actions to create pull requests, so open it by hand or give this step a token that may"
+}
+
 # checkout_run_commit: put the checkout back on $GITHUB_SHA, the commit the run
 # releases, with nothing untracked left in it, so what a publish step names from
 # the checkout's files is that commit's. git's lines go to stderr: stdout is
@@ -1659,13 +1697,13 @@ case "$command" in
     pinned=$(printf '%s\n' "$text" | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p')
     is_commit_sha "$pinned" ||
       fail_error "$pins at $GITHUB_SHA gives PREVIOUS_RELEASE_COMMIT no single commit of 40 lower-case hex"
-    message="test(dispatch): the two-build tests' previous release is $tag"
+    message="ci(dispatch): the two-build tests' previous release is $tag"
     [ -n "${GH_TOKEN:-}" ] ||
       fail_error "GH_TOKEN holds the job's GITHUB_TOKEN (contents: write) to push the branch with; it is unset or empty."
     [ -n "${GITHUB_REPOSITORY:-}" ] || fail_error "GITHUB_REPOSITORY names the repository to push to; it is unset or empty."
     # Before anything is written: the branch's name and the commit's message are what this write
     # puts on GitHub beside the moved line.
-    leak_guard 'the pin push' -- "release-pin/$tag" "$message"
+    leak_guard 'the pin push' -- "$pin_branch" "$message"
     blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$GITHUB_SHA/" |
       git hash-object -w --stdin) || fail_error "writing the moved $pins failed"
     scratch=$(mktemp -d)
@@ -1675,8 +1713,8 @@ case "$command" in
     tree=$(GIT_INDEX_FILE=$scratch/index git write-tree) || fail_error "writing the tree failed"
     # Gone before the push, so nothing of this command is on disk while it pushes.
     rm -rf -- "$scratch"
-    # The release commit's own date for both dates: a re-run writes the same commit, which the
-    # branch already holds, so its push changes nothing rather than being refused.
+    # The release commit's own date for both dates: the commit this release writes is one value,
+    # which a re-run writes again, so a reader can check the branch holds this job's commit.
     date=$(git log -1 --format=%cI "$GITHUB_SHA") || fail_error "reading the date of $GITHUB_SHA failed"
     commit=$(GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
       git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
@@ -1688,8 +1726,18 @@ case "$command" in
     export "GIT_CONFIG_KEY_$n=http.https://github.com/.extraheader" \
       "GIT_CONFIG_VALUE_$n=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
     export GIT_CONFIG_COUNT=$((n + 1))
-    git push "https://github.com/$GITHUB_REPOSITORY.git" "$commit:refs/heads/release-pin/$tag"
-    echo "pushed release-pin/$tag at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
+    remote_url=https://github.com/$GITHUB_REPOSITORY.git
+    # One branch for every release, moved to each: the pull request from it stands, and a release
+    # whose pin pull request has not merged yet moves it on.
+    if ! git push --force "$remote_url" "$commit:refs/heads/$pin_branch"; then
+      head=$(git ls-remote "$remote_url" "refs/heads/$pin_branch" | cut -f1)
+      fail_error "pushing $pin_branch was refused; its head is $(quote_all "${head:-none}"), not this job's commit $commit"
+    fi
+    head=$(git ls-remote "$remote_url" "refs/heads/$pin_branch" | cut -f1)
+    [ "$head" = "$commit" ] ||
+      fail_error "after the push, $pin_branch holds $(quote_all "${head:-none}"), not this job's commit $commit"
+    echo "pushed $pin_branch at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
+    pin_pull_request "$tag" "$commit" "$message"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"

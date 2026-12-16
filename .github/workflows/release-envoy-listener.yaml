@@ -1012,21 +1012,18 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release --upload-to-published \
             --notes "Envoy listener release — Go binary + Docker image, plus agent-secrets and agent-secrets-helper host binaries, and dispatch-grant.json, the NATS grant of Dispatch's user." \
             "$TAG" "$TAG" "${assets[@]}"
-      # release-pin/<tag>: the branch that moves the cacheable two-build tests' previous release to
-      # this release, pushed with the job's GITHUB_TOKEN (contents: write), not the deploy key, once
-      # the release is published; INFRA's controller opens its pull request. A refused push warns:
-      # the release stays whole, the pin stays where it was, and the scheduled run still compares
-      # main with the newest release.
-      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-release-pintag
-      - name: Push the two-build tests' previous-release pin
+      # release-pin: the one branch that moves the cacheable two-build tests' previous release to
+      # each release, force-pushed with the job's GITHUB_TOKEN (contents: write), not the deploy
+      # key, once the release is published, with one standing pull request the same step opens or
+      # updates. A refusal is an ::error:: of its own and leaves the release whole: the pin stays
+      # where it was, and the scheduled run still compares main with the newest release.
+      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch
+      - name: Move the two-build tests' previous-release pin
         if: steps.release.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.assets.outputs.tag }}
-        run: |
-          if ! "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"; then
-            echo "::warning::release-pin/$TAG was not pushed, so the two-build tests' previous release stays at its pin; re-run this job to push it"
-          fi
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"'
       # The entries release_build rendered from this release's fragments, under the runner's
       # temporary directory, outside the checkout.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

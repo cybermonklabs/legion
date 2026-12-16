@@ -1712,7 +1712,7 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
-echo "Case: push-pin pushes release-pin/<tag>, which moves the two-build tests' previous release to the tag's commit"
+echo "Case: push-pin pushes release-pin, which moves the two-build tests' previous release to the tag's commit"
 # The run's commit R carries the pins file; the tag names R. The branch's one commit, on R, moves
 # PREVIOUS_RELEASE_COMMIT to R and changes nothing else, and the clone's HEAD, index and work tree
 # stay as they were. The push goes to https://github.com/<repo>.git, which GIT_CONFIG_* rewrites to
@@ -1777,15 +1777,15 @@ push_pin() {
 }
 pin_header="GIT_CONFIG_VALUE_1=AUTHORIZATION: basic $(printf 'x-access-token:%s' pin-test-token | base64 -w0)"
 push_pin legion-envoy-v9.9.9
-pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin/legion-envoy-v9.9.9) || pinned=
+pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) || pinned=
 [ "$rc" = 0 ] || printf '%s\n' "$out" | sed 's/^/    push-pin: /'
-check "pushes: exits 0, and origin holds release-pin/<tag>" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
+check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
 check "pushes: the branch's commit is on the release commit" \
   "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
 check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
   "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n'"+PREVIOUS_RELEASE_COMMIT=$release")"
 check "pushes: github-actions[bot] wrote it, and its message names the release" \
-  "$(is "$(git -C "$pp/origin.git" log -1 --format='%an|%s' "$pinned")" "github-actions[bot]|test(dispatch): the two-build tests' previous release is legion-envoy-v9.9.9")"
+  "$(is "$(git -C "$pp/origin.git" log -1 --format='%an|%s' "$pinned")" "github-actions[bot]|ci(dispatch): the two-build tests' previous release is legion-envoy-v9.9.9")"
 check "pushes: the clone's HEAD, index and work tree are as they were" \
   "$(is "$(git -C "$pp/a" rev-parse HEAD)|$(git -C "$pp/a" status --porcelain)" "$release|")"
 check "pushes: one push, to https://github.com/<repo>.git, whose arguments hold no token" \
@@ -1796,7 +1796,7 @@ check "pushes: no file was under TMPDIR while the push ran, so no key and no tok
   "$(is "$seen|$left" "|0")"
 push_pin legion-envoy-v9.9.9
 check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
-  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin/legion-envoy-v9.9.9)" "0|$pinned")"
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pinned")"
 push_pin legion-envoy-v0.0.0
 check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$calls|$left" 'true||0' || echo false)"
@@ -1973,10 +1973,10 @@ leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
 git -C "$pp/a" tag "$leak_pin_tag" "$release"
 push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
 check "the pin push, refused over the branch name and message: exits 1, and no push ran" \
-  "$(is "$rc|$calls|$seen|$(git -C "$pp/origin.git" branch --list "release-pin/$leak_pin_tag")" "1|||")"
+  "$(is "$rc|$calls|$seen|$(git -C "$pp/origin.git" branch --list "release-pin")" "1|||")"
 push_pin "$leak_pin_tag"
-check "the pin push, a passing engine: exits 0 and origin holds release-pin/<tag>" \
-  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin/$leak_pin_tag" >/dev/null && echo held)" "0|held")"
+check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
 
 echo
 echo "Case: a refusal names the write it refused and carries neither what matched nor the class"

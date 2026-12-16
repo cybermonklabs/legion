@@ -12,24 +12,24 @@
 # caller sets GOTOOLCHAIN, so a commit that needs another Go toolchain gets it.
 #
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha> (--repo <git-dir> | --archive <tar>) [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
 # --web-only builds only the web app (web/) and COMMIT, without go, the server binary, the CLI
-# bundle, or the server floor-release check. --repo <git-dir> reads --commit from that repository
-# instead of this checkout, and makes neither history check below (the ancestor of HEAD, the floor
-# release), which read this checkout's history: its caller pins the commit and fetches it alone into
-# a scratch repository before this script runs (packages/dispatch/web_build.bzl for a web app,
-# dispatch_release_source in packages/envoy/scripts/defs.bzl for a full build). --archive <tar>
+# bundle, or the server floor-release check. --repo <git-dir> needs --web-only: it reads --commit
+# from that repository instead of this checkout, and makes neither history check below (the
+# ancestor of HEAD, the floor release), for a caller that pins the commit and fetches it alone into
+# a scratch repository before this script runs (packages/dispatch/web_build.bzl). --archive <tar>
 # reads the commit's tree from that tar (git archive's output) instead of a repository, for a build
 # with no git at all: --commit then gives the sha COMMIT records, and the history checks are skipped
-# as with --repo (dispatch_release_source makes the tar). --node-modules <tar>
-# extracts that tar of the commit's install, every node_modules directory at its path from the
-# root, into the archive in place of `bun install`, so the build reads no package registry: the
-# caller made the install before (dispatch_release_source again). go build takes GOTOOLCHAIN from
-# the caller, auto where it sets none.
+# as with --repo (dispatch_release_source in packages/envoy/scripts/defs.bzl makes the tar).
+# --node-modules <tar> extracts that tar of the commit's install, every node_modules directory at
+# its path from the root, into the archive in place of `bun install`, so the build reads no package
+# registry: the caller made the install before (dispatch_release_source again). go build takes
+# GOTOOLCHAIN from the caller, auto where it sets none.
 # --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
 # `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
 # builds the current branch the same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
@@ -76,7 +76,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha> (--repo <git-dir> | --archive <tar>) [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]\n' "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" >&2
   exit 2
 }
 
@@ -194,6 +194,9 @@ done
 [[ -n "$commit" && -z "$previous_release" || -z "$commit" && -n "$previous_release" ]] || usage
 [[ -z "$previous_release" || -z "$repo" ]] || usage
 [[ -z "$repo" || -z "$archive" ]] || usage
+# A full build from --repo has no caller and would skip the floor-release check; --archive is the
+# way to build a commit this checkout's history does not hold.
+[[ -z "$repo" || -n "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$receipt" ]] || usage
 [[ -z "$resolve" || -z "$repo" ]] || usage

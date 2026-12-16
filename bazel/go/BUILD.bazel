@@ -42,6 +42,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# This repository's one Go module downloader (module_proxy.bzl), which dispatch_release_source
+# (packages/envoy/scripts/defs.bzl) runs over a release commit's tree as well.
+exports_files(
+    ["module-proxy.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 # wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
 # inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
 # that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the
