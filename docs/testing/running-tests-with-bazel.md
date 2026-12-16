@@ -94,7 +94,7 @@ The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `cla
 Each but `bun`, `bun_checkout`, `go`, `postgresql` and `postgresql_server` (described below) is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
 `omp` has an x86_64 build alone: a test that names it is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
 `//bazel/tools:tool_<name>_test` is the control of each of those tools and of `go`: under the wrapper, its name answers to the declared runfile and prints the pinned release.
-`claude`, `codex` and `omp` also set `LEGION_TEST_CLAUDE`, `LEGION_TEST_CODEX` and `LEGION_TEST_OMP` to that runfile; `nats_servers` sets `TESTNATS_SERVER_2_10_29`, `TESTNATS_SERVER_2_15_1` and `TESTNATS_SERVER_2_15_3`; `quint` sets `QUINT_HOME` to the directory holding its pinned evaluator.
+`claude`, `codex` and `omp` also set `LEGION_TEST_CLAUDE`, `LEGION_TEST_CODEX` and `LEGION_TEST_OMP` to that runfile; `nats_servers` sets `TESTNATS_SERVER_2_10_29` and `TESTNATS_SERVER_2_15_4`; `quint` sets `QUINT_HOME` to the directory holding its pinned evaluator.
 Five tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.

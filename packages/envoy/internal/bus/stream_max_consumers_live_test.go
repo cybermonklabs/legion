@@ -1,7 +1,7 @@
 //go:build natslive
 
 // The cases of the consumer cap that no server in this process can show, each against a real
-// nats-server image. packages/envoy/go.mod links nats-server v2.15.1, the server every in-process
+// nats-server image. packages/envoy/go.mod links nats-server v2.15.4, the server every in-process
 // test of this package runs, and a 2.15 release as the hubs run: the raise of an uncapped stream,
 // the keeper's restore of a cap an operator lowered or unset and the version read each pass makes
 // are therefore proved in process
@@ -108,9 +108,9 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 //     words, so an operator reading it knows both what was refused and what takes it.
 //
 // Only the "2.10" cases need a server this process cannot run: the module links nats-server
-// v2.15.1, so the "hub" cases above are each proved in process as well
+// v2.15.4, so the "hub" cases above are each proved in process as well
 // (TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset). They stay
-// here because the image the clustered hub runs (testnats.HubImage, nats-server 2.15.3) is the one
+// here because the image the clustered hub runs (testnats.HubImage, nats-server 2.15.4) is the one
 // the deployment reconciles its stream on, and only a real image is that.
 func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereALowerCapIsRefused(t *testing.T) {
 	t.Parallel()

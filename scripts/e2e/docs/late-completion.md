@@ -179,7 +179,7 @@ Neither a synthetic contract nor a synthetic exemption is used.
 With `--plugins-ref OLD`, OLD supplies the first daemon, plugins and helpers.
 The proof runs twice, each run on a store, issue and evidence directory of its own, and swaps OLD for the selected server, H by default, in each.
 The runs share the proof's one broker, which the second run empties before it creates its stream.
-So an OLD row installs nats-server v2.15.3, the oldest release whose stream delete a following create cannot race, and the reset refuses an older broker.
+So an OLD row installs nats-server v2.15.4; 2.15.3 is the oldest release whose stream delete a following create cannot race, and the reset refuses an older broker.
 OLD holds one claim's phase task while another claim of the issue is in a turn in the working copy they share, so the early retro and the merger are never mid-turn together.
 In `old-early-retro`, the implementer's early retro is held across the swap, and OLD's own log shows the merger's merging task held behind that turn.
 The retained OLD retro reports under the server's mid-turn exemption; the server relaunches the idle OLD merger, and the relaunched merger takes its merging task on the current plugin.

@@ -130,7 +130,7 @@ case $tool in
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   nats_servers)
-    for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_1 TESTNATS_SERVER_2_15_3; do
+    for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
       server=${!variable:-}
       case $server in "$runfiles"/*) ;; *) fail "$variable is '$server', which is no runfile" ;; esac
       wanted=${variable#TESTNATS_SERVER_}
