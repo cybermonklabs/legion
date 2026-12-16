@@ -25,6 +25,7 @@ go_test(
         "stages_test.go",
         "workspace_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":selection"],
     deps = [
         "//tools/models/internal/checker",

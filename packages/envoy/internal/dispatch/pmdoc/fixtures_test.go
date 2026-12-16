@@ -111,7 +111,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"byte-order-mark-before-a-task-item-holding-a-comment", "byte-order-mark-before-an-ask-block",
 		"byte-order-mark-before-front-matter", "byte-order-mark-in-the-middle-of-a-line",
 		"byte-order-marks-two-before-a-heading",
-		"callout-blocks", "callout-nested", "callout",
+		"callout-blocks", "callout-holding-two-paragraphs", "callout-nested", "callout",
 		"carriage-return-references",
 		"checked-task-form-then-three-hundred-paragraphs", "checked-task-holding-only-a-block-level-tag",
 		"code-directive-example", "code-fence", "code-span-line-ends", "code-span-tag-line-in-containers", "code",

@@ -11,4 +11,5 @@ go_test(
     name = "migrationid_test",
     srcs = ["migrationid_test.go"],
     embed = [":migrationid"],
+    tags = ["native-envoy-go"],
 )

@@ -141,6 +141,15 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
+	t.Run("MarkHeld", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(streamInfo, "")
+		r.bound("MarkHeld", held, func() error {
+			_, err := r.writer.MarkHeld(context.Background(), ciHead, 1, 1)
+			return err
+		})
+	})
+
 	t.Run("ask", func(t *testing.T) {
 		r := newBoundRig(t)
 		now := r.fake.Now().UnixMilli()
@@ -173,6 +182,29 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
 			t.Fatalf("the verify request not read leaves the wait %+v, want it kept with no request, asked at %d", kept, now)
+		}
+	})
+
+	t.Run("askStream", func(t *testing.T) {
+		r := newBoundRig(t)
+		now := r.fake.Now().UnixMilli()
+		z := newSummarizer(r.store(), 0)
+		wait := verifyWait{generation: 1, hash: "claimed", since: now}
+		// ask reads the stream the bucket is held in before it reads or writes the request, within
+		// a RecordWait of its own; a stream it cannot read still leaves the wait with its request,
+		// and with no stream, so the wait counts no hold.
+		held := r.withhold(streamInfo, "")
+		logs := &logtest.Buffer{}
+		r.bound("askStream", held, func() error {
+			z.ask(t.Context(), logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
+			return loggedError(logs, "checks verify stream not read")
+		})
+		kept := z.verifying[h.key()]
+		if kept.requested == 0 || kept.stream != 0 {
+			t.Fatalf("the stream not read leaves the wait %+v, want it kept with its request and no stream", kept)
+		}
+		if kept.requested = 0; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
+			t.Fatalf("the stream not read leaves the wait %+v (its request aside), want it as asked at %d", kept, now)
 		}
 	})
 

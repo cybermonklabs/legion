@@ -57,6 +57,10 @@ const tables = [
   "branch_compare_refusals",
   "repository_default_branches",
   "comparison_reads_owed",
+  // The issues whose check states are due to settle (migration 20261206090012_check_states). No
+  // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
+  // does not find it: a mark a row left would settle the next row's issue that takes the same key.
+  "check_states_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
@@ -224,6 +228,15 @@ const tables = [
   "delivery_run_warnings",
   "github_rate_limits",
   "github_read_attempts",
+  // Reader-linked GitHub state and the shared snippet cache carry no project foreign keys.
+  "github_connections",
+  "github_pending_links",
+  "github_repository_generations",
+  "github_repository_visibility",
+  "github_reader_proofs",
+  "github_snippet_files",
+  "github_snippet_refs",
+  "github_read_claims",
   "pull_request_attribution_moves",
   "pull_request_link_reads",
   "pull_request_reads_owed",

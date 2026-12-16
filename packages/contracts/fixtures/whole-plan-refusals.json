@@ -253,7 +253,7 @@
     {
       "name": "a steps word that joins two roles",
       "blocks": [{ "id": "build", "type": "plan_task", "steps": "implementer tester+reviewer" }],
-      "refused": "malformed-steps"
+      "refused": null
     },
     {
       "name": "keyed steps words",
