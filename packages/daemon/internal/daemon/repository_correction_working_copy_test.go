@@ -35,9 +35,9 @@ const (
 // task: the record over a database of its own with the issue's plan, the workflow engine that
 // composes the task under the directory the runtime gives the record's repository
 // (engineWorkspaceDir), the outbox runner that runs the start it writes, and a claim supervisor
-// whose Deps.WorkingCopy is the daemon's own answer (workflowRuntime.workingCopy), as daemon.go
-// wires it, and whose every launch is built from the issue's record as it stands at that launch,
-// as the daemon's own spec builder builds one (recordSpecs).
+// whose Deps.WorkingCopy is the daemon's own answer (workflowRuntime.workingCopy), as
+// daemon_supervision.go wires it, and whose every launch is built from the issue's record as it
+// stands at that launch, as the daemon's own spec builder builds one (recordSpecs).
 type workingCopyRig struct {
 	t        *testing.T
 	ctx      context.Context
