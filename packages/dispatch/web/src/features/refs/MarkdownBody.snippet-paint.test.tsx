@@ -1,25 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { GitHubSnippetRead } from "@legion/contracts";
-import { act, type RenderResult } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act } from "@testing-library/react";
 
-import { displayTree } from "../../__tests__/display-trees";
-import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
-import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { layOut, onTimedInboxPage, type TimedInboxPage } from "../../__tests__/timed-inbox-open";
 import { api } from "../../api/client";
-import {
-  beginNamedPress,
-  drawInboxOpenResult,
-  holdFirstScreenWithoutContent,
-  identifyBrowserUser,
-  observeBrowserTimings,
-  startBrowserVisit,
-} from "../../lib/browser-timings";
-import { InboxOpenPaintScope, renewInboxOpenBodies } from "../../lib/inbox-open-paint";
+import { renewInboxOpenBodies } from "../../lib/inbox-open-paint";
 import { invalidateGitHubSnippets } from "./github-snippets";
-import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
 // The page keeps each link's answer, so the next row's body would draw this one's at once.
@@ -41,105 +28,20 @@ function notes(): GitHubSnippetRead {
   };
 }
 
-/** Lays the page out as `place` says: each element it places is a box 200 px wide at the top and
- *  of the height it gives, and every other element has no box. A renewal's fresh element copies
- *  its target's attributes, so `place` finds it where it found the target. */
-function layOut(place: (element: Element) => readonly [number, number] | undefined): () => void {
-  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const box = place(this);
-    return box === undefined ? new DOMRect(0, 0, 0, 0) : new DOMRect(0, box[0], 200, box[1]);
-  });
-  return () => reads.mockRestore();
-}
-
-/** A page under a stand-in for Chromium's paint observer, whose route answers a snippet's read
- *  with `answer`. `show` draws the thread `thread-1` on it, one body for each of `bodies`, in the
- *  scope of an Inbox open's paint only where `scoped` says, as a change of selection does: with no
- *  new paint. `open` presses at 100 ms to open that thread, and its result's watch claims renewal
- *  from 110 ms. `targets` are what carries that open's tag, and `paint` has Chromium paint
- *  `elements` at `at`. */
+/** A timed page (`onTimedInboxPage`) whose route answers a snippet's read with `answer`; `reads`
+ *  counts those reads. */
 async function onTimedPage(
   answer: Promise<GitHubSnippetRead>,
   bodies: readonly string[],
-  body: (page: {
-    readonly main: HTMLElement;
-    readonly open: () => void;
-    readonly paint: (elements: readonly Element[], at: number) => void;
-    readonly reads: () => number;
-    readonly screen: ReturnType<typeof mockFirstScreen>;
-    readonly show: (scoped: boolean) => void;
-    readonly targets: () => HTMLElement[];
-  }) => Promise<void>
+  body: (page: TimedInboxPage & { readonly reads: () => number }) => Promise<void>
 ): Promise<void> {
-  const main = document.createElement("main");
-  main.id = "main-content";
-  const screen = mockFirstScreen(main);
-  const release = holdFirstScreenWithoutContent("inbox");
   const route = spyOn(api, "getGitHubSnippet").mockReturnValue(answer);
-  // A new tree paints the body again, which draws its snippet again.
-  const trees = bodies.map((markdown) => [markdown, displayTree(markdown)] as const);
-  const thread = (scoped: boolean): ReactNode => (
-    <section id="inbox-pane">
-      <div data-inbox-thread="thread-1">
-        <InboxOpenPaintScope threadId={scoped ? "thread-1" : undefined}>
-          {trees.map(([markdown, tree]) => (
-            <MarkdownBody
-              key={markdown}
-              markdown={markdown}
-              taskComments={WHOLE_TEXT}
-              tree={tree}
-            />
-          ))}
-        </InboxOpenPaintScope>
-      </div>
-    </section>
-  );
-  let view: RenderResult | undefined;
   try {
-    screen.observe("/", observeBrowserTimings);
-    startBrowserVisit("/", "/", "inbox", undefined);
-    await body({
-      main,
-      open: () => {
-        screen.now.mockReturnValue(100);
-        const press = beginNamedPress("dispatch.inbox.open", {
-          isTrusted: true,
-          target: main,
-          timeStamp: 100,
-          type: "click",
-        });
-        if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
-        screen.now.mockReturnValue(110);
-        drawInboxOpenResult(
-          press,
-          '#inbox-pane [data-inbox-thread="thread-1"]',
-          () => true,
-          false,
-          "thread-1"
-        );
-      },
-      paint: (elements, at) => {
-        screen.now.mockReturnValue(at + 10);
-        screen.emit(elements.map((element) => elementPaint(element, at)));
-      },
-      reads: () => route.mock.calls.length,
-      screen,
-      show: (scoped) => {
-        if (view === undefined) view = render(thread(scoped), { container: main });
-        else view.rerender(thread(scoped));
-      },
-      targets: () => [
-        ...main.querySelectorAll<HTMLElement>('[elementtiming^="inbox-open:thread-1:"]'),
-      ],
-    });
+    await onTimedInboxPage(bodies, (page) =>
+      body({ ...page, reads: () => route.mock.calls.length })
+    );
   } finally {
-    view?.unmount();
     route.mockRestore();
-    release();
-    identifyBrowserUser(undefined);
-    screen.restore();
   }
 }
 
@@ -152,7 +54,7 @@ async function withSnippetDrawn(
     readonly drawn: readonly HTMLElement[];
     readonly main: HTMLElement;
     readonly paint: () => void;
-    readonly screen: ReturnType<typeof mockFirstScreen>;
+    readonly screen: TimedInboxPage["screen"];
   }) => void | Promise<void>
 ): Promise<void> {
   const answer = Promise.withResolvers<GitHubSnippetRead>();
