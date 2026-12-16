@@ -222,6 +222,15 @@ const (
 // row inherits through from priority_members_page_order's entry, which carries them (migration
 // 20261216074806), so the scan is still the index's alone, in its order, stopping one entry past
 // the page, and the count reads the same entries.
+//
+// The held rows are numbered by a running count of the members the caller reaches, over a scan of
+// the priority's members that the test does not filter, and kept after it (priorityPageRead.seen):
+// Postgres cannot tell how many members the test keeps, which is nearly all of them, and estimated
+// 27% where it kept 98.5%. A scan filtered by the test was sized for that share, so with lagging
+// statistics Postgres sorted the priority's 7,421 members rather than read the index in its order
+// (offset 100: 27.6 ms against a bound of 24.3 ms, run measure-e2cprio-4), and planned the complete
+// listing's joins for 113 rows. Over the unfiltered scan its estimates are a caller's who sees every
+// row, and the page asks for $3 + 1 kept rows after the offset's, not for the offset's too.
 func priorityPageQuery(source issueListingSource, from priorityPageFrom, held bool) string {
 	read, reads := priorityPageWhole, listingReadsOf(source, listingPageSeed)
 	if held {
@@ -229,6 +238,7 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom, held bo
 		inherited := priorityMemberInheritedSeen("m", viewer)
 		read = priorityPageRead{
 			members:         priorityPageMembers + ` and ` + priorityMemberSeen(viewer),
+			seen:            priorityMemberSeen(viewer),
 			inherited:       inherited,
 			inheritedColumn: inherited + ` as inherited`,
 			childrenSeen:    issueChildrenSeen(viewer),
@@ -239,17 +249,29 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom, held bo
 		return priorityPageAllQuery(source, read)
 	}
 	members := read.members
-	cursor, offset, position := "", "\n\t\toffset $4", "p.place - $4"
+	cursor, offset, heldOffset, position := "", "\n\t\toffset $4", " and s.place > $4", "p.place - $4"
 	if from == priorityPageAfter {
-		cursor, offset, position = `
-		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "p.place"
+		cursor, offset, heldOffset, position = `
+		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "", "p.place"
 	}
-	return `with recursive priority_page as materialized (
-		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
+	page := `select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
 		where ` + members + ` and ` + priorityPageLive + cursor + `
 		order by ` + priorityPageOrder + `
-		limit $3 + 1` + offset + `
+		limit $3 + 1` + offset
+	if read.seen != "" {
+		page = `select s.key, s.place
+		from (
+			select m.issue_key as key, ` + read.seen + ` as seen,
+			       count(*) filter (where ` + read.seen + `) over (order by ` + priorityPageOrder + ` rows unbounded preceding) as place
+			from priority_members m
+			where ` + priorityPageMembers + ` and ` + priorityPageLive + cursor + `
+		) s
+		where s.seen` + heldOffset + `
+		limit $3 + 1`
+	}
+	return `with recursive priority_page as materialized (
+		` + page + `
 	), priority_page_count as materialized (
 		select count(*) as total
 		from priority_members m
@@ -272,13 +294,15 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom, held bo
 }
 
 // priorityPageRead is how a statement of a listing of one priority's issues reads the rows of
-// priority_members m: members, the test of the members it counts and lists; inherited, the test
-// that a row's priority is among its issue's inherited ids, and inheritedColumn, the same as the
-// column `inherited`; and childrenSeen, what the count of a row's children adds
-// (issueChildrenSeen). priorityPageWhole is the read of a caller who sees every row
+// priority_members m: members, the test of the members it counts and lists; seen, for a caller who
+// does not see every row, the part of that test that holds them to the caller (priorityMemberSeen),
+// which numbers and keeps the listed rows over a scan it does not filter (priorityPageQuery says
+// why); inherited, the test that a row's priority is among its issue's inherited ids, and
+// inheritedColumn, the same as the column `inherited`; and childrenSeen, what the count of a row's
+// children adds (issueChildrenSeen). priorityPageWhole is the read of a caller who sees every row
 // (priorityPageQuery's held says the other's).
 type priorityPageRead struct {
-	members, inherited, inheritedColumn, childrenSeen string
+	members, seen, inherited, inheritedColumn, childrenSeen string
 }
 
 var priorityPageWhole = priorityPageRead{members: priorityPageMembers, inherited: `m.inherited`, inheritedColumn: `m.inherited`}
@@ -306,12 +330,23 @@ const priorityPageMovedColumns = `null::timestamptz, null::jsonb`
 // other live priorities, joins all narrow per-key relations first, and joins the scanned issue
 // rows once at the end. Key joins compare in byte order so the generic plan keeps hash joins
 // rather than probing default-collation indexes per member. read is how it reads the rows of
-// priority_members (priorityPageRead).
+// priority_members (priorityPageRead); a held read numbers and keeps its members over a scan it does
+// not filter, as priorityPageQuery's pages do.
 func priorityPageAllQuery(source issueListingSource, read priorityPageRead) string {
 	membersBase := `select m.issue_key as key, m.own, ` + read.inheritedColumn + `,
 		       row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
 		where ` + read.members + ` and ` + priorityPageLive
+	if read.seen != "" {
+		membersBase = `select s.key, s.own, s.inherited, s.place
+		from (
+			select m.issue_key as key, m.own, ` + read.inheritedColumn + `, ` + read.seen + ` as seen,
+			       count(*) filter (where ` + read.seen + `) over (order by ` + priorityPageOrder + ` rows unbounded preceding) as place
+			from priority_members m
+			where ` + priorityPageMembers + ` and ` + priorityPageLive + `
+		) s
+		where s.seen`
+	}
 	var (
 		issuesScan = `issues_scan as materialized (
 		select ` + issueListRowColumns + `
