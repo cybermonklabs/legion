@@ -578,6 +578,14 @@ func (s *server) planStatusChangeUnderLocks(
 			return statusChangePlan{}, nil, detachRefusal(fmt.Sprintf("the status change of %s with unlink_children was not made", key))
 		}
 	}
+	// Each step's status is judged here, before the first step writes and for a dry run as well, so
+	// a call one of whose steps its writer has no right to writes no step; each step's writeIssue
+	// judges it again under its own locks.
+	for _, step := range writes.steps {
+		if err := refuseStatusWriteWithoutRight(ctx, tx, writer, step, false); err != nil {
+			return statusChangePlan{}, nil, err
+		}
+	}
 	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err

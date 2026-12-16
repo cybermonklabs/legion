@@ -1,0 +1,173 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// writesAsIssueDaemon reports whether writer is the Legion daemon that writes key's records, by the
+// rule isIssueDaemon reads from a request, read here from the writer the request resolved
+// (requestWriter): the session legion-daemon:<project of key> on its own broker token, which holds
+// legion-status and proves that session, or on a credential that acts for no person and names that
+// session in the body; or another project's daemon, legion-daemon:<P>, on a broker token that holds
+// legion-status, names P and proves that session. A credential that holds person is no daemon's.
+func writesAsIssueDaemon(writer issueWriter, key string) bool {
+	actor, credential := writer.actor, writer.credential
+	if actor.Kind != "session" || credential.Holds(model.ScopePerson) {
+		return false
+	}
+	proved := credential != nil && credential.Session != ""
+	if actor.ID == legionDaemonSessionOf(key) {
+		if proved {
+			return credential.Session == actor.ID && credential.Holds(model.ScopeLegionStatus)
+		}
+		return actor.Owner == nil
+	}
+	project, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
+	return daemon && proved && credential.Session == actor.ID && writer.callerProject == project &&
+		credential.Holds(model.ScopeLegionStatus)
+}
+
+// refuseStatusWriteWithoutRight refuses step, a write of one issue, where it moves a child to a
+// status its writer has no right to, with 403 STATUS_WRITE_NOT_PERMITTED under a challenge for
+// person. A child is an issue with a parent before the step or after it. A person, Dispatch's own
+// system actor, a credential that holds person, the child's project's proven controller and the
+// project's Legion daemon (writesAsIssueDaemon), which writes for the controller's and the
+// operator's requests too, write every status. Any other agent session is refused backlog, icebox,
+// triage and done, and todo unless it is the proven architect of an issue above the child
+// (provenArchitectOver) and the child is in triage: in backlog or icebox a person or the controller
+// parked it, since no one else moves a child there, and in any later status it started. A status
+// of work (in_progress, testing, needs_review, retro) is the daemon's to write, and none of these
+// rights judges it. lock holds the controller's binding and the architect's role row through the
+// write that holds q.
+func refuseStatusWriteWithoutRight(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, lock bool) error {
+	if !step.changesStatus() || !detachNeedsController(writer) {
+		return nil
+	}
+	status := *step.statusAfter
+	switch status {
+	case model.IssueStatusTriage, "backlog", "icebox", "done", "todo":
+	default:
+		return nil
+	}
+	parent := step.parentBefore
+	if step.reparent && step.parentAfter != nil {
+		parent = step.parentAfter
+	}
+	if parent == nil || writesAsIssueDaemon(writer, step.key) {
+		return nil
+	}
+	statement := controllerP0Select
+	if lock {
+		statement += ` for share`
+	}
+	controller, err := detachAuthorized(ctx, q, writer, statement, step.project)
+	if err != nil || controller {
+		return err
+	}
+	if status != "todo" {
+		return statusWriteRefusal(fmt.Sprintf("%s stays %s: an agent session does not move a child to %s.", step.key, step.statusBefore, status))
+	}
+	manages, err := provenArchitectOver(ctx, q, writer, *parent, lock)
+	switch {
+	case err != nil:
+		return err
+	case !manages:
+		return statusWriteRefusal(fmt.Sprintf("%s stays %s: an agent session sets a child to todo only as the architect of an issue above it, "+
+			"on a broker credential that proves its session.", step.key, step.statusBefore))
+	case step.statusBefore != model.IssueStatusTriage:
+		return statusWriteRefusal(fmt.Sprintf("%s stays %s: its architect sets a child to todo only from triage, "+
+			"before the child starts and while no person or controller has parked it.", step.key, step.statusBefore))
+	}
+	return nil
+}
+
+// statusWriteRefusal is the 403 STATUS_WRITE_NOT_PERMITTED whose message begins with refused, under
+// a challenge for person, the scope that would make the write.
+func statusWriteRefusal(refused string) error {
+	refusal := missingScopeError(model.ScopePerson, refused+personOrControllerClause("child"))
+	refusal.code = apicode.StatusWriteNotPermitted
+	return refusal
+}
+
+// refuseStatusWriteBeforeSettlement is refuseStatusWriteWithoutRight for a close, read on the pool
+// before the close settles the issue's documents, so a refused close settles nothing. parent and
+// parentProvided are the parent the close's body names. The check under the owner lock decides
+// each close this read lets through.
+func (s *server) refuseStatusWriteBeforeSettlement(ctx context.Context, writer issueWriter, key, status string, parentProvided bool, parent *string) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	step := issueWriteStep{key: key, statusAfter: &status, reparent: parentProvided, parentAfter: parent}
+	err = pool.QueryRow(ctx, `select project_key, status, parent_key from issues where key = $1`, key).Scan(&step.project, &step.statusBefore, &step.parentBefore)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return refuseStatusWriteWithoutRight(ctx, pool, writer, step, false)
+}
+
+// refuseLegionLabelRemoval refuses a write that leaves issue with labels, where issue holds the
+// legion label in any case it was typed in and labels holds none, from an agent session that is
+// not the issue's project's proven controller and whose credential does not hold person: 403
+// LEGION_LABEL_NOT_PERMITTED under a challenge for person. The project's Legion daemon is such a
+// session: only people and the controller take an issue out of Legion. lock holds the controller's
+// binding through the write that holds q.
+func refuseLegionLabelRemoval(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, labels []string, lock bool) error {
+	held := legionLabelOf(issue.Labels)
+	if held == "" || legionLabelOf(labels) != "" || !detachNeedsController(writer) {
+		return nil
+	}
+	statement := controllerP0Select
+	if lock {
+		statement += ` for share`
+	}
+	controller, err := detachAuthorized(ctx, q, writer, statement, issue.Project)
+	if err != nil || controller {
+		return err
+	}
+	refusal := missingScopeError(model.ScopePerson, fmt.Sprintf("%s keeps the label %s: an agent session does not take an issue out of Legion.", issue.Key, held)+
+		personOrControllerClause("issue"))
+	refusal.code = apicode.LegionLabelNotPermitted
+	return refusal
+}
+
+// legionLabelOf is the label of labels that is legion.Label in any case, as the Legion daemon reads
+// it (strings.EqualFold, packages/daemon's CarriesLegionLabel), and "" for none.
+func legionLabelOf(labels []string) string {
+	for _, label := range labels {
+		if strings.EqualFold(label, legion.Label) {
+			return label
+		}
+	}
+	return ""
+}
+
+// statusRightsText is what each route that writes a status says of refuseStatusWriteWithoutRight,
+// so the routes cannot tell it apart.
+const statusRightsText = "A status write on a child, an issue with a parent, is judged by who writes it. A person, a " +
+	"credential that holds the person scope, the child's project's registered controller on its own broker credential " +
+	"and the project's Legion daemon write any status. Any other agent session, an issue's architect among them, is " +
+	"refused backlog, icebox, triage and done, and todo unless it is the architect of an issue above the child, on a " +
+	"broker credential that proves its session, and the child is in triage, neither started nor parked: such a write is " +
+	"403 STATUS_WRITE_NOT_PERMITTED under a WWW-Authenticate challenge for person, whatever " +
+	"DISPATCH_ISSUE_CREATE_SCOPE says, and writes nothing, a close's settlement of the issue's documents included. A " +
+	"status of work (in_progress, testing, needs_review, retro), and a root's status, are judged by none of this. "
+
+// legionLabelRightsText is what each route that writes labels says of refuseLegionLabelRemoval.
+const legionLabelRightsText = "A labels write that leaves out the legion label the issue holds, in any case it was " +
+	"typed in, takes the issue out of Legion, so from an agent session it needs a credential that holds the person " +
+	"scope, or the project's registered controller on its own broker credential: any other agent session, the issue's " +
+	"architect and the project's Legion daemon among them, is 403 LEGION_LABEL_NOT_PERMITTED under a WWW-Authenticate " +
+	"challenge for person, and writes nothing. labels_add removes no label and needs neither. "
