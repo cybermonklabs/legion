@@ -41,13 +41,15 @@ const credentialQueryNames = `(?i:access_token|token|key|sig|signature|password|
 
 // credentialShapes are the credentials of a known shape that are no prefixed token:
 //   - a PEM private key, to its END line or, where the text ends first, to the text's end;
-//   - the password of a URL's userinfo, scheme://user:password@;
+//   - the password of a URL's userinfo, scheme://user:password@, which runs to the last @ before a
+//     blank: a password holding an unescaped / or @ is malformed but still a secret, and the cost
+//     is that a host:port URL with an @ later in the same word is taken for one too;
 //   - the value of a credential query parameter, ?name=value or &name=value;
 //   - a JSON Web Token: a header and a payload that are each base64url JSON, so each begins eyJ,
 //     and a signature, joined by full stops.
 var credentialShapes = []credentialShape{
 	{`(-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z))`, ""},
-	{`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:([^\s/?#@]+)@`, `[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:([^\s/?#@]+)`},
+	{`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:(\S+)@`, `[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:(\S+)`},
 	{`[?&]` + credentialQueryNames + `=([^&#\s]+)`, `[?&]` + credentialQueryNames + `=([^&#\s]+)`},
 	{`(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+)`, `(eyJ[A-Za-z0-9_.-]*)`},
 }

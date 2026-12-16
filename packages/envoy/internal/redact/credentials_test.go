@@ -36,6 +36,8 @@ func credentialRows() []credentialRow {
 			shaped("-----BEGIN ", "RSA PRIVATE KEY-----\nNotASecret\n-----END RSA PRIVATE KEY-----"),
 			"key " + shaped("-----BEGIN ", "PUBLIC KEY-----\nNotASecret\n-----END PUBLIC KEY-----") + " end"},
 		{"a password in a URL", "cloned " + shaped("https://deploy:", "hunter2", "@db.example/x") + " end", "hunter2", "cloned " + shaped("https://deploy", "@db.example/x") + " end"},
+		{"a password in a URL that holds an unescaped slash", "dial " + shaped("postgres://u:", "ab/cd", "@h/db") + " failed", "ab/cd", "dial postgres://db.example:5432/app failed"},
+		{"a password in a URL that holds an unescaped @", "dial " + shaped("postgres://u:", "p@ss", "@h/db") + " failed", "p@ss", "dial postgres://db.example:5432/app as ops@db.example failed"},
 		{"a credential query parameter, in any case", "fetched https://storage.example/o" + shaped("?X-Goog-", "Signature=", "NotASecret") + " end", "NotASecret", "fetched https://storage.example/o?X-Goog-Expires=600 end"},
 		{"an access token query parameter", "fetched https://api.example/v1?page=2" + shaped("&access", "_token=", "NotASecret") + " end", "NotASecret", "fetched https://api.example/v1?page=2&page_token=NotASecret end"},
 		{"a JWT", "bearer " + shaped("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJ", "zdWIiOiJOb3RBU2VjcmV0In0.", "Not_A-SecretSig") + " end", shaped("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJ", "zdWIiOiJOb3RBU2VjcmV0In0.", "Not_A-SecretSig"), "bearer " + shaped("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJ", "zdWIiOiJOb3RBU2VjcmV0In0") + " end"},
@@ -115,6 +117,8 @@ func TestCredentialAtEndFindsTheStartOfEachShape(t *testing.T) {
 		{"a Dispatch agent token", shaped("ds", "p_", "NotA-S"), shaped("ds", "p_", "NotA-S")},
 		{"an Anthropic key", shaped("sk-", "ant-api0"), shaped("sk-", "ant-api0")},
 		{"a password in a URL", shaped("https://deploy:", "hunt"), "hunt"},
+		{"a password in a URL that holds a slash", shaped("postgres://u:", "ab/c"), "ab/c"},
+		{"a password in a URL that holds an @", shaped("postgres://u:", "p@s"), "p@s"},
 		{"a credential query parameter", shaped("https://s.example/o?X-Amz-", "Signature=Not"), "Not"},
 		{"a JWT", shaped("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJz"), shaped("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJz")},
 	} {
