@@ -329,7 +329,7 @@ func (c *Branches) ReadDefaultBranchOf(
 // It is readCommitOnBranch, which reads all of the above and writes no branch_commits row, then,
 // for a writer's read, the write of the answer a compare read earned to branch_commits; a rate
 // limit GitHub answers a compare read with is recorded for every caller
-// (githubapp.Client.request).
+// (githubapp.Client.recordRESTLimit).
 //
 // fetched is the compare read PrefetchDefaultBranchCommit made ahead of this read, nil for none.
 // It answers in place of the compare read only where this read reaches its GitHub step with its
