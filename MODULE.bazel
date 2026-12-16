@@ -178,7 +178,40 @@ deb_package(
 dockerfile_fetch = use_repo_rule("//bazel/oci:inputs.bzl", "dockerfile_fetch")
 
 # -- bases (Part A Task 5: oci_layout_pull of each FROM digest)
+# Each base the Dockerfile's FROM names by digest, as a one-platform OCI layout. One repository per
+# digest: the trixie digest is the FROM of toolchain, textsearch-build and runtime-base, and the
+# rule reads it from toolchain's line.
+oci_layout_pull = use_repo_rule("//bazel/oci:inputs.bzl", "oci_layout_pull")
 
+oci_layout_pull(
+    name = "worker_base_bun",
+    dockerfile = "//packages/daemon:docker/worker.Dockerfile",
+    stage = "bun",
+)
+
+oci_layout_pull(
+    name = "worker_base_bookworm",
+    dockerfile = "//packages/daemon:docker/worker.Dockerfile",
+    stage = "tools",
+)
+
+oci_layout_pull(
+    name = "worker_base_golang",
+    dockerfile = "//packages/daemon:docker/worker.Dockerfile",
+    stage = "go-base",
+)
+
+oci_layout_pull(
+    name = "worker_base_trixie",
+    dockerfile = "//packages/daemon:docker/worker.Dockerfile",
+    stage = "toolchain",
+)
+
+oci_layout_pull(
+    name = "worker_base_tar_build",
+    dockerfile = "//packages/daemon:docker/worker.Dockerfile",
+    stage = "tar",
+)
 
 # -- apt (Part A Task 3: apt_lock_debs of each lock, and the PGDG key)
 # The .debs of each apt lock of packages/daemon/docker/apt (scripts/apt-lock.sh writes them), and

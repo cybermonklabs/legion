@@ -15,7 +15,11 @@ this one is loaded as //packages/daemon:docker/contexts.bzl.
 # that name and the FROM line stays as it is. Each label is `@worker_base_<name>//:context`.
 WORKER_IMAGE_BASES = {
     # -- bases (Part A Task 5)
-
+    "ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4": "@worker_base_bun//:context",
+    "ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3": "@worker_base_bookworm//:context",
+    "ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb": "@worker_base_golang//:context",
+    "ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4": "@worker_base_trixie//:context",
+    "ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700": "@worker_base_tar_build//:context",
 }
 
 # The other contexts, each keyed by the name a COPY --from= or a mount's from= reads,
