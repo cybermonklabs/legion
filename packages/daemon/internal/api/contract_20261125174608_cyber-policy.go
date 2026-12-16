@@ -23,10 +23,11 @@ import "github.com/sjawhar/legion/daemon/internal/supervise"
 // reader of this entry takes it. A reader before this entry parses both with a `z.enum` of
 // the seven words before, and refuses the whole body for an eighth, so a caller whose contract (the
 // one it states, else its pod's lowest) is below it is served `provider_error` in its place
-// (withoutUnadmittedFailureCauses, this entry's value strip): the refusal is a provider error that
-// cannot clear, which is what such a reader was told of it before. No key of an answer moves: the
-// answer records of this entry are the contract's before it but for the domains of the four cause
-// fields, which admit `cyber_policy`, and its request record adds `code` to the turn outcome's.
+// (withoutUnadmittedFailureCauses, this entry's value strip): the daemon before this entry failed
+// such a claim as a provider error that cannot clear, and told such a reader so. No key of an
+// answer moves: the answer records of this entry are the contract's before it but for the domains
+// of the four cause fields, which admit `cyber_policy`, and its request record adds `code` to the
+// turn outcome's.
 const cyberPolicyContract = 20261125174608
 
 // cyberPolicyCause is `cyber_policy` as the four cause fields of a claim view take it, the

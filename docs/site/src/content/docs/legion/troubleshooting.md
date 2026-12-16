@@ -812,11 +812,11 @@ waits for the compaction's end instead, as everything the claim is owed does. An
 waits for none of this: the daemon publishes the round's message to the role's own topic, and the
 round ends at its bound whether or not a turn of that role succeeds.
 
-**One provider error holds the issue**, for its architect: an error whose HTTP status is a client
+**One provider error fails the claim**: an error whose HTTP status is a client
 error, 400 to 499, that is none of 401, 403, 408 and 429, and that is no `cyber_policy` refusal
 (below). A malformed request is the case it exists for. The claim fails with `why` reading
 `a provider error that cannot clear ended this claim's turn: <cause>`, where the cause names that
-status, and the hold is the architect's to retry or escalate as any held phase is. The claim's own
+status, and the workflow decides what that failure holds, as for any failed claim. The claim's own
 record carries that failure under the cause word `provider_error`, with the same sentence as its
 `detail`.
 

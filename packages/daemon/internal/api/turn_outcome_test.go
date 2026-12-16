@@ -298,6 +298,11 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 				Generation: before.Generation, Sequence: 1, Outcome: claim.TurnRefused, Message: "cyber_policy: synthetic refusal text",
 				HTTPStatus: status, Unprompted: true, Code: claim.TurnCodeCyberPolicy,
 			})
+			// The queued task waits for the refused turn's end: nothing is sent while that turn runs.
+			settled(h, token)
+			if waiting := conn.Prompts()[sent:]; len(waiting) != 0 {
+				t.Fatalf("the connection was sent %#v while the refused turn ran, want nothing before its end", waiting)
+			}
 			if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 				t.Fatalf("end the plugin's turn: %v", err)
 			}

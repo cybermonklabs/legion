@@ -94,7 +94,7 @@ func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
 			if p := h.pending(); !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 {
 				t.Fatalf("the refused turn's task is %+v, want it taken back unconfirmed and counted 1 send", p)
 			}
-			message := h.climbs(1, promptRetryFirst)
+			message := h.climbs(1, 30*time.Second)
 			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
 				strings.Contains(message, "synthetic refusal text") {
 				t.Fatalf("the ladder's first step sent %q, want the refused turn's task behind a sentence naming cyber_policy and none of the provider's own words", message)
@@ -110,6 +110,8 @@ func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
 
 			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
 				Message: "cyber_policy: synthetic refusal text", HTTPStatus: r.status, Unprompted: true, Code: r.code})
+			// The queued task waits for the refused turn's end: nothing is sent while that turn runs.
+			h.wantPrompts(sent)
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
 			if !h.outlivesTheRefusal(before, r.live) {
