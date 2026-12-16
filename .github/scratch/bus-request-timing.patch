@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/bus/kv.go b/packages/envoy/internal/bus/kv.go
+index 382fd343d3bf6..8ac99fdaf42e7 100644
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -1038,6 +1038,15 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client,
+ 		return answered(got)
+ 	default:
+ 	}
++	// scratch timing, never merged: what the request this wait gave up on answered, and when.
++	endedAt := time.Now()
++	go func() {
++		select {
++		case got := <-answers:
++			slog.Default().Warn("scratch-bus: a request answered after its wait ended", "after", time.Since(endedAt).String(), "err", fmt.Sprint(got.err), "answered", got.err == nil)
++		case <-time.After(2 * time.Minute):
++		}
++	}()
+ 	// ctx wins over a loss seen at the same moment.
+ 	if err := ctx.Err(); err != nil {
+ 		return zero, err

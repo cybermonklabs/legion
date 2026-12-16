@@ -1,0 +1,104 @@
+diff -r a/context.go b/context.go
+--- a/context.go	2026-12-16 13:53:08.005182954 +0000
++++ b/context.go	2026-12-16 13:53:19.552607456 +0000
+@@ -76,6 +76,7 @@
+ 			nc.mu.Lock()
+ 			delete(nc.respMap, token)
+ 			nc.mu.Unlock()
++			scratchNoteEnded(ctx, token, mch, subj)
+ 			return nil, ctx.Err()
+ 		}
+ 	}
+diff -r a/nats.go b/nats.go
+--- a/nats.go	2026-12-16 13:53:08.004906885 +0000
++++ b/nats.go	2026-12-16 13:53:13.920239559 +0000
+@@ -3963,6 +3963,7 @@
+ 		Sub:     sub,
+ 		wsz:     len(data) + len(subj) + len(reply),
+ 	}
++	scratchNoteRead(m)
+ 
+ 	// Check for message filters.
+ 	if mf != nil {
+@@ -4857,6 +4858,7 @@
+ 		}
+ 	}
+ 	nc.mu.Unlock()
++	scratchNoteDelivery(rt, mch, m)
+ 
+ 	// Don't block, let Request timeout instead, mch is
+ 	// buffered and we should delete the key before a
+diff -r a/scratch_timing.go b/scratch_timing.go
+--- a/scratch_timing.go	1970-01-01 00:00:00.000000000 +0000
++++ b/scratch_timing.go	2026-12-16 13:53:58.224772723 +0000
+@@ -0,0 +1,70 @@
++package nats
++
++import (
++	"context"
++	"log"
++	"strings"
++	"sync"
++	"time"
++)
++
++// Scratch timing, never merged: when the client read each reply from its socket, and, for a request
++// whose context ended first, whether its reply had been read already and when, against the
++// request's deadline. The reply's handler and the request each store their event first and then
++// read the other's, so whichever runs second sees the first.
++
++var (
++	scratchRead      sync.Map // *Msg -> time.Time: when processMsg read an inbox message
++	scratchDelivered sync.Map // token -> time.Time: when the reply the handler took for that token was read
++	scratchEnded     sync.Map // token -> [2]time.Time: the deadline and the end of a request whose context ended first
++)
++
++func scratchNoteRead(m *Msg) {
++	if strings.HasPrefix(m.Subject, "_INBOX.") {
++		scratchRead.Store(m, time.Now())
++	}
++}
++
++func scratchNoteDelivery(token string, mch chan *Msg, m *Msg) {
++	readAt := time.Now()
++	if v, ok := scratchRead.LoadAndDelete(m); ok {
++		readAt = v.(time.Time)
++	}
++	if mch == nil {
++		if v, ok := scratchEnded.Load(token); ok {
++			e := v.([2]time.Time)
++			log.Printf("scratch-natsgo: late reply token=%s read_before_deadline=false read %s after the deadline, %s after its request ended",
++				token, readAt.Sub(e[0]), readAt.Sub(e[1]))
++		}
++		return
++	}
++	scratchDelivered.Store(token, readAt)
++	if v, ok := scratchEnded.Load(token); ok {
++		e := v.([2]time.Time)
++		log.Printf("scratch-natsgo: reply taken for an ended request token=%s read_before_deadline=%t read %s before the deadline, request ended %s after the deadline",
++			token, readAt.Before(e[0]), e[0].Sub(readAt), e[1].Sub(e[0]))
++	}
++}
++
++func scratchNoteEnded(ctx context.Context, token string, mch chan *Msg, subj string) {
++	deadline, _ := ctx.Deadline()
++	now := time.Now()
++	scratchEnded.Store(token, [2]time.Time{deadline, now})
++	select {
++	case m := <-mch:
++		v, _ := scratchDelivered.Load(token)
++		r, _ := v.(time.Time)
++		log.Printf("scratch-natsgo: cancellation won over a queued reply subject=%s token=%s read_before_deadline=%t read %s before the deadline, the select ran %s after it, data=%q",
++			subj, token, r.Before(deadline), deadline.Sub(r), now.Sub(deadline), m.Data)
++		return
++	default:
++	}
++	if v, ok := scratchDelivered.Load(token); ok {
++		r := v.(time.Time)
++		log.Printf("scratch-natsgo: request ended while its reply was in the handler subject=%s token=%s read_before_deadline=%t read %s before the deadline, the select ran %s after it",
++			subj, token, r.Before(deadline), deadline.Sub(r), now.Sub(deadline))
++		return
++	}
++	log.Printf("scratch-natsgo: request ended with no reply read subject=%s token=%s the select ran %s after the deadline (%v)",
++		subj, token, now.Sub(deadline), ctx.Err())
++}

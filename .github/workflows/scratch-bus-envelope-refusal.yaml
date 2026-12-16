@@ -24,16 +24,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The loads of run 49801544164 that reproduced the failure (quota 1) and that came within a
-        # second of the 5 s bound without passing it (quota 2); the before and after runs take this
-        # same matrix.
+        # The load of run 49801544164 that reproduced the failure: the test's cgroup at 1% of one CPU.
         include:
           - { mode: quota, level: 1, count: 2, copy: 1 }
           - { mode: quota, level: 1, count: 2, copy: 2 }
           - { mode: quota, level: 1, count: 2, copy: 3 }
           - { mode: quota, level: 1, count: 2, copy: 4 }
-          - { mode: quota, level: 2, count: 4, copy: 1 }
-          - { mode: quota, level: 2, count: 4, copy: 2 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +51,19 @@ jobs:
       - name: Apply the timing patch
         # -C1: the fix rewrites a line in the context of the patch's first hunk.
         run: git apply -C1 .github/scratch/bus-envelope-ack-timing.patch && git diff --stat
+      # The publishing client's own view of each reply: when its socket read it (nats.go's processMsg),
+      # whether it was queued for its request when the request's context ended (requestWithContext),
+      # and what a request the bus's wait gave up on answered afterwards (RequestOnConnectionWithoutWait).
+      - name: Apply the request timing patches
+        run: |
+          git apply .github/scratch/bus-request-timing.patch
+          src=$(cd packages/envoy && go mod download github.com/nats-io/nats.go && go list -m -f '{{.Dir}}' github.com/nats-io/nats.go)
+          echo "nats.go source: $src"
+          cp -r "$src" "$RUNNER_TEMP/natsgo"
+          chmod -R u+w "$RUNNER_TEMP/natsgo"
+          patch -p1 -d "$RUNNER_TEMP/natsgo" < .github/scratch/natsgo-timing.patch
+          go work edit -replace=github.com/nats-io/nats.go="$RUNNER_TEMP/natsgo"
+          git diff --stat
       - name: Build the bus package's race test binary
         run: go test -race -c -o "$RUNNER_TEMP/bus.test" ./internal/bus/
         working-directory: packages/envoy
@@ -138,6 +147,21 @@ jobs:
             ' | sort
             echo
             grep -o 'ack-timing .*failed=true.*' "$log" || echo "no fitting publish failed"
+            echo '```'
+            echo
+            echo "The publishing client's requests whose context ended first, but for JetStream API reads (nats.go's view):"
+            echo '```'
+            grep -o 'scratch-natsgo: .*' "$log" | grep -v 'subject=\$JS' | head -n 60 || echo "none"
+            echo '```'
+            echo
+            echo "Every such line, JetStream API reads included, by kind and read_before_deadline:"
+            echo '```'
+            grep -o 'scratch-natsgo: .*' "$log" | awk '{ kind = $0; sub(/^scratch-natsgo: /, "", kind); sub(/ (subject|token)=.*/, "", kind); r = "-"; if (match($0, /read_before_deadline=[a-z]+/)) r = substr($0, RSTART, RLENGTH); print kind ", " r }' | sort | uniq -c
+            echo '```'
+            echo
+            echo "Requests the bus's wait gave up on, as they answered afterwards:"
+            echo '```'
+            grep -o 'scratch-bus: .*' "$log" | sort | uniq -c || echo "none"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           if [ $((pass + fail)) -ne "$COUNT" ]; then tail -n 80 "$log"; fi
