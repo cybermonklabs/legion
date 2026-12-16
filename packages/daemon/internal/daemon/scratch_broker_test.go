@@ -158,6 +158,28 @@ func (b *scratchBroker) presented(r *http.Request) (ciphertest.Introspection, bo
 	return answer, answer.Active
 }
 
+// daemonTransport is next, presenting the token the broker mints for project's daemon,
+// legion-daemon:<project>, under DPoP beside a proof a stand-in does not check: what a test that
+// opens a workflow over a Dispatch stand-in (dispatchBoard) without a boot hands it, in place of
+// the trade boot makes (dispatchCredential).
+func (b *scratchBroker) daemonTransport(project string, next http.RoundTripper) http.RoundTripper {
+	token := b.mint(dispatch.DaemonSession(project), project, true, "stand-in-jkt")
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "DPoP "+token)
+		r.Header.Set("DPoP", "a-proof-the-stand-in-does-not-check")
+		return next.RoundTrip(r)
+	})
+}
+
+// roundTripFunc is a function as an http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // answersWhoami is next behind the answers a Dispatch stand-in gives the two calls only a daemon on
 // dispatch_token_broker makes, for a token the broker minted: GET /api/v1/whoami, as Dispatch reads
 // such a token (broker_token.go's brokerTokenActor) — the session, the person as its owner, and
