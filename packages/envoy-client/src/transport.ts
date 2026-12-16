@@ -400,7 +400,9 @@ export type EnvoyClientConfig = {
    * credential answers such a request as it answers any other, so nothing else says it went
    * without one. `withoutCredentialOncePerSession` makes this one log line per session.
    */
-  readonly withoutCredential?: ((why: string, actingSession: string | undefined) => void) | undefined;
+  readonly withoutCredential?:
+    | ((why: string, actingSession: string | undefined) => void)
+    | undefined;
 };
 
 /**
@@ -420,9 +422,7 @@ export function withoutCredentialOncePerSession(
     if (named.has(own)) return;
     named.add(own);
     const who = own === "" ? "a caller acting as no session" : `session ${own}`;
-    log(
-      `${who} sent a request to the listener with no credential (said once per session): ${why}`
-    );
+    log(`${who} sent a request to the listener with no credential (said once per session): ${why}`);
   };
 }
 
@@ -1355,6 +1355,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // such a listener's answer does not say. A listener that did want one answers 401, and that is
     // reported as the failed trade it really is, below.
     let unminted: unknown;
+    // Why this attempt carries no credential, where it carries none and the reason is known: told
+    // to `withoutCredential` once the request may have reached the listener.
+    let without: string | undefined;
     // One deadline for the whole attempt, `deadlineMs` (the listener's 5 s), and the credential
     // waits on all of it but the request's reserve (`credentialDeadline`: 4 s of 5, the request
     // 1 s). A broker credential that hands over its live token when its wait ends leaves the
@@ -1382,8 +1385,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       sent.note(presented);
       for (const [name, value] of Object.entries(presented ?? {})) headers.set(name, value);
       if (presented === undefined) {
-        const why = unminted === undefined ? config.noCredential : unmintedText(unminted);
-        if (why !== undefined) config.withoutCredential?.(why, actingSession);
+        without = unminted === undefined ? config.noCredential : unmintedText(unminted);
       }
       // No call follows a redirect: the listener answers none, so a 3xx is something in its
       // place, and followed it would turn a POST into a GET (301, 302, 303) or send it again to
@@ -1396,10 +1398,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       });
     } catch (error) {
       // A name that did not resolve, or a connection nothing took, sent nothing to any listener:
-      // retried as an unanswered attempt is, but never one the listener may have acted on.
+      // retried as an unanswered attempt is, but never one the listener may have acted on. Only
+      // a request that may have left is told as sent without a credential.
       const failed = noAnswer(init.method, url, error);
-      return reachedNothing(error) ? { notSent: failed } : { unanswered: failed };
+      if (reachedNothing(error)) return { notSent: failed };
+      if (without !== undefined) config.withoutCredential?.(without, actingSession);
+      return { unanswered: failed };
     }
+    if (without !== undefined) config.withoutCredential?.(without, actingSession);
     if (unminted !== undefined && response.status === 401) {
       // The listener wanted the credential this machine could not mint: a listener that requires
       // one answers a request without it 401 at its auth gate, before any route runs

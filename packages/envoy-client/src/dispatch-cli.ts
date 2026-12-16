@@ -11,9 +11,9 @@ import {
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
-import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import {
   hostedDispatch,
   hostSessionDirectory,
@@ -28,6 +28,7 @@ import {
   uploadedFile,
 } from "./dispatch-commands/stored-text";
 import { type DispatchToolName, dispatchCommands } from "./dispatch-commands/table";
+import { ENVOY_CREDENTIAL_COMMAND } from "./dispatch-envoy-credential-command";
 import {
   checkDispatchCall,
   dispatchServerUrls,
@@ -35,7 +36,6 @@ import {
   type ExecuteDispatchToolInput,
   executeDispatchTool,
 } from "./dispatch-execute";
-import { ENVOY_CREDENTIAL_COMMAND } from "./dispatch-envoy-credential-command";
 import { unstorableBytes } from "./dispatch-file-text";
 import {
   DispatchClient,

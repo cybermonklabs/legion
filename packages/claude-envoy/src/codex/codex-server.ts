@@ -353,6 +353,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     hostFile:
       "replaces the shared device-login file (AGENT_SECRETS_DEVICE_LOGIN_FILE or ~/.config/legion/device-login.json) with a new sign-in",
     process: null,
+    secret: null,
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
@@ -372,6 +373,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   proxy: {
     hostFile: "creates a unix socket on the host at the caller-named --socket path",
     process: "starts the caller-named command as a host process outside Codex's sandbox",
+    secret: null,
     signIn: null,
   },
   read: SESSION_COMMAND,
@@ -1403,7 +1405,7 @@ function startCodexThreadRuntime(
         (line) => {
           warn(`dispatch: ${line}`)
         },
-        () => id.id
+        () => id.id,
       ),
       // The stop gate: once `stop` has begun, no call of the session's registration or role
       // state is sent, the DELETE of the stop apart.

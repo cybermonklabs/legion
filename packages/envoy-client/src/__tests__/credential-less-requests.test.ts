@@ -6,10 +6,9 @@
 // A listener that asks for no credential answers a request without one exactly as it answers one
 // with a token (`apiauth.go`), and its record counts the request as `credential=none`. So a
 // machine whose trade fails, or that has no broker route at all, sends credential-less requests
-// for as long as it runs and nothing on the machine says why. These rows hold the two halves of
-// the fix: the transport tells `withoutCredential` why, once per session, and
+// for as long as it runs, and only `withoutCredential`'s line says why on the machine.
 // `dispatch envoy-credential` hands the same credential to a caller with no Envoy client of its
-// own (`scripts/envoy`'s curl, a systemd timer's send).
+// own, such as a systemd timer's curl.
 //
 // Each row drives a real broker credential against a stand-in broker, or a stand-in credential
 // whose mint fails, so nothing here asserts on a mocked transport.
@@ -98,12 +97,43 @@ test("a send whose credential could not be minted says so once per session, nami
   expect(lines).toHaveLength(2);
   expect(lines[1]).toContain("session implementer-g2");
 
-  // A call that names the session it acts for is counted to that session, not the one the host is
-  // on now.
+  // A call that names the session it acts for is counted to that session, not to the one the host
+  // is on now: a third session, which neither line names yet.
+  const asked = listener.authorizations.length;
   await client
-    .send({ sourceSessionID: SESSION, targetSessionID: "ses_receiver", message: "hello" })
+    .send({ sourceSessionID: "implementer-g3", targetSessionID: "ses_receiver", message: "hello" })
     .catch(() => undefined);
-  expect(lines).toHaveLength(2);
+  expect(listener.authorizations.length).toBe(asked + 1);
+  expect(lines).toHaveLength(3);
+  expect(lines[2]).toContain("session implementer-g3");
+});
+
+// A request that reached nothing (a connection nobody took) sent nothing without a credential,
+// so it says nothing and leaves the session's one line for a request that does.
+test("a request that reaches no listener says nothing, and the session's next request does", async () => {
+  const lines: string[] = [];
+  const listener = stubListener();
+  const notice = withoutCredentialOncePerSession(
+    (line) => lines.push(line),
+    () => SESSION
+  );
+  let baseUrl = "http://127.0.0.1:1";
+  const client = () =>
+    createEnvoyClient({
+      baseUrl,
+      retry: false,
+      fetch: globalThis.fetch,
+      credential: unmintable("the secrets broker did not answer"),
+      withoutCredential: notice,
+    });
+  await client()
+    .getRole("implementer")
+    .catch(() => undefined);
+  expect(lines).toEqual([]);
+  baseUrl = listener.url;
+  await client().getRole("implementer");
+  expect(lines).toHaveLength(1);
+  expect(listener.authorizations).toEqual([""]);
 });
 
 // The control: nothing is said for a request that carries a credential, so a line in a log means
@@ -140,15 +170,15 @@ test("a machine with no bearer and no broker route says which settings name neit
     "ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and AGENT_SECRETS_URL names no secrets broker to trade it at"
   );
 
-  // The same machine with its identity half named says which variable is missing, so a line
-  // written from it names the thing to set.
-  const halfNamed = await envoySettings(
-    { ...env, AGENT_SECRETS_URL: "http://broker.test", AGENT_SECRETS_MACHINE_IDENTITY: "metadata" },
+  // A broker named with no identity says the identity is the gap, so a line written from it names
+  // the variable to set.
+  const noIdentity = await envoySettings(
+    { ...env, AGENT_SECRETS_URL: "http://broker.test" },
     config,
     { nats: false }
   );
-  expect(halfNamed.enabled === true && halfNamed.noCredential).toContain(
-    "AGENT_SECRETS_MACHINE_AUDIENCE is required by AGENT_SECRETS_MACHINE_IDENTITY=metadata"
+  expect(noIdentity.enabled === true && noIdentity.noCredential).toBe(
+    "ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves"
   );
 
   // The control: a machine with a route presents a credential and names no gap.
@@ -262,5 +292,30 @@ test("dispatch envoy-credential hands no credential to another origin", async ()
   expect(elsewhere.code).toBe(2);
   expect(elsewhere.stdout).toBe("");
   expect(elsewhere.stderr).toContain("names another origin than the Envoy listener");
+  expect(broker.trades).toEqual([]);
+});
+
+// `URL` reads a backslash as a path separator, and curl reads the bytes before an `@` as user
+// information: the same string names two hosts. Each such URL is refused before any trade.
+test("dispatch envoy-credential refuses a URL that curl could read to another host", async () => {
+  const broker = stubBroker(600);
+  const listener = stubListener();
+  const host = new URL(listener.url).host;
+  for (const url of [
+    `http://${host}\\@elsewhere.test/v1/sessions`,
+    `http://user@${host}/v1/sessions`,
+    `http://${host}/v1/sessions\n`,
+  ]) {
+    const refused = await envoyCredential(["--method", "GET", "--url", url], {
+      ...podEnvironment(broker.url, "http://dispatch.test"),
+      ENVOY_URL: listener.url,
+      ENVOY_CONFIG_FILE: path.join(tempDir(), "envoy.json"),
+    });
+    expect({ url, code: refused.code, stdout: refused.stdout }).toEqual({
+      url,
+      code: 2,
+      stdout: "",
+    });
+  }
   expect(broker.trades).toEqual([]);
 });

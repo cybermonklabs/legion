@@ -30,11 +30,20 @@ export interface EnvoyCredentialIo {
   readonly cwd: string;
 }
 
-/** `url`'s origin, or undefined where it is no http(s) URL. */
+/**
+ * `url`'s origin, or undefined where it is no plain http(s) URL. The caller hands the same string
+ * to curl, whose parser reads some URLs to another host than `URL` does (a backslash before an
+ * `@`, user information): such a URL is refused before it is parsed, so the origin checked is the
+ * host curl dials.
+ */
 function originOf(url: string): string | undefined {
+  const unusual = [...url].some((character) => {
+    const code = character.codePointAt(0) ?? 0;
+    return code <= 0x20 || code === 0x7f || character === "\\";
+  });
+  if (unusual || !/^https?:\/\/[^/?#@]+(?:[/?#].*)?$/i.test(url)) return undefined;
   try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : undefined;
+    return new URL(url).origin;
   } catch {
     return undefined;
   }
