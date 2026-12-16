@@ -1963,26 +1963,50 @@ func (s *Server) retire(ctx context.Context, sess *Session, why string) {
 	s.Log.Info("session retired", "runtime_id", cur.RuntimeID, "why", why)
 }
 
+// dormantLapse is how long after its session went away a dormant record's enrollments have all
+// lapsed: the longest lease the broker gives, since nothing renews an enrollment once its session
+// is gone. A broker that stopped serving meanwhile gives that time back to each lease, so then
+// each lapses within a lease of a broker serving again.
+const dormantLapse = leasetime.MaxLeaseSeconds * time.Second
+
 // SweepDormant ends the identity of every session that went dormant more than DormantGrace ago
 // and did not come back: it revokes each enrollment the record names, the one its key holds and
 // any it was still to revoke, and forgets the record once the broker has taken each of those
 // revokes. A record with a revoke that failed is kept, without its key (Registry.ExpiredDormant),
-// so the next sweep tries again, as a helper started again does. The helper runs it on a ticker
-// (SweepLoop); a test calls it directly.
+// so the next sweep tries again, as a helper started again does, until dormantLapse has passed
+// since its session went away. Then the sweep forgets it with no revoke: the broker ends a lapsed
+// enrollment as it ends a revoked one, and no key on this box holds it any more. The helper runs
+// it on a ticker (SweepLoop); a test calls it directly.
 func (s *Server) SweepDormant(ctx context.Context) {
-	expired := s.Registry.ExpiredDormant(s.clock().Now().Add(-s.dormantGrace()))
-	if len(expired) == 0 {
+	now := s.clock().Now()
+	taken := s.Registry.ExpiredDormant(now.Add(-s.dormantGrace()))
+	if len(taken) == 0 {
 		return
 	}
-	for _, rec := range expired {
-		s.Log.Info("a session did not come back; ending its enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", rec.enrollments())
+	// A retry of a record taken before changes nothing the records file holds; a first take
+	// removes a key, and a lapse removes a record.
+	changed := false
+	for _, t := range taken {
+		rec := t.Record
+		if rec.GoneAt != nil && now.Sub(*rec.GoneAt) > dormantLapse {
+			s.Log.Info("a session did not come back, and its enrollments have lapsed; forgetting its record", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", rec.enrollments())
+			s.Registry.EndedDormant(rec.SessionID, rec.enrollments())
+			changed = true
+			continue
+		}
+		if t.First {
+			s.Log.Info("a session did not come back; ending its enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", rec.enrollments())
+			changed = true
+		}
 		// Fired off, never waited for here: this runs on the one goroutine SweepLoop owns, and a
 		// revoke that fails costs about four seconds of bounded retries on top of its own HTTP
 		// timeouts. A reboot parks every recorded session, so one batch of twenty records would
 		// hold this loop, and its save below, for over a minute.
 		s.goCounted(func() { s.endDormant(ctx, rec) })
 	}
-	s.save()
+	if changed {
+		s.save()
+	}
 }
 
 // endDormant revokes each enrollment rec names, each with the bounded revoke's tries, and then

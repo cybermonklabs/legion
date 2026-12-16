@@ -686,37 +686,46 @@ func (r *Registry) parkLocked(rec Record) bool {
 	return true
 }
 
+// takenDormant is a record ExpiredDormant took. First says this sweep is the first to take it: the
+// one that took its key. A record parked with no key (Server.dormantRecord logs why) reads as
+// taken before.
+type takenDormant struct {
+	Record
+	First bool
+}
+
 // ExpiredDormant returns every dormant record that went dormant before cutoff and is not being
-// ended already: the sessions that did not come back, whose enrollments the caller revokes. Each
-// stays in the dormant set, and so in the records file, until the caller reports what it revoked
+// ended already: the sessions that did not come back, whose enrollments the caller ends. Each
+// stays in the dormant set, and so in the records file, until the caller reports what has ended
 // (EndedDormant), but without its key. The identity has ended: a session coming back under its
 // name gets a fresh one and revokes these enrollments before it enrols (reclaimIdentity), and a
 // key nothing will sign with again is exposure that buys nothing.
-func (r *Registry) ExpiredDormant(cutoff time.Time) []Record {
+func (r *Registry) ExpiredDormant(cutoff time.Time) []takenDormant {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []Record
+	var out []takenDormant
 	for id, rec := range r.dormant {
 		if r.ending[id] || rec.GoneAt != nil && !rec.GoneAt.Before(cutoff) {
 			continue
 		}
+		first := rec.Key != ""
 		rec.Key = ""
 		r.dormant[id] = rec
 		r.ending[id] = true
-		out = append(out, rec)
+		out = append(out, takenDormant{Record: rec, First: first})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
 	return out
 }
 
-// EndedDormant settles what ExpiredDormant began for sessionID: revoked are the enrollments whose
-// revoke the broker took. Each comes off the record kept for sessionID now, which is the one the
-// sweep took or, if the session came back and went away again meanwhile, the one it left, whose
-// lapsed id can be such an enrollment. A record left with no enrollment and no key is forgotten:
-// a session coming back gets nothing from it. An enrollment whose revoke failed stays named, for
-// the next sweep or a helper started again to revoke. It reports whether the dormant set changed,
-// which the caller then saves.
-func (r *Registry) EndedDormant(sessionID string, revoked []string) bool {
+// EndedDormant settles what ExpiredDormant began for sessionID: ended are the enrollments that
+// have ended, by a revoke the broker took or by a lapsed lease. Each comes off the record kept for
+// sessionID now, which is the one the sweep took or, if the session came back and went away again
+// meanwhile, the one it left, whose lapsed id can be such an enrollment. A record left with no
+// enrollment and no key is forgotten: a session coming back gets nothing from it. An enrollment
+// whose revoke failed stays named, for the next sweep or a helper started again to revoke. It
+// reports whether the dormant set changed, which the caller then saves.
+func (r *Registry) EndedDormant(sessionID string, ended []string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.ending, sessionID)
@@ -725,10 +734,10 @@ func (r *Registry) EndedDormant(sessionID string, revoked []string) bool {
 		return false
 	}
 	left := rec
-	if slices.Contains(revoked, left.EnrollmentID) {
+	if slices.Contains(ended, left.EnrollmentID) {
 		left.EnrollmentID = ""
 	}
-	if slices.Contains(revoked, left.LapsedEnrollmentID) {
+	if slices.Contains(ended, left.LapsedEnrollmentID) {
 		left.LapsedEnrollmentID = ""
 	}
 	if left.Key == "" && len(left.enrollments()) == 0 {
