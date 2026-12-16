@@ -392,8 +392,15 @@ const unreportedAnswered = new WeakSet<InboxOpenRenewal>();
  *  same result never counts a target that already painted under an earlier open. The element it
  *  took over loses its tag: one still on the page, as a tight list item around a snippet is, no
  *  longer draws those words, so Chromium would make no entry for it while the open waited on it;
- *  and one put back after the open has ended must time nothing. */
-export function continueInboxOpenTarget(element: HTMLElement, next: HTMLElement): void {
+ *  and one put back after the open has ended must time nothing. One put back while the open waits,
+ *  in the body `returnedIn`, may hold a paint the watch took under this tag before it gave the
+ *  words up, and Chromium makes one entry for a box: so that body is renewed, which hands the
+ *  words to a fresh element. */
+export function continueInboxOpenTarget(
+  element: HTMLElement,
+  next: HTMLElement,
+  returnedIn?: Element
+): void {
   if (!tagged.delete(element)) return;
   const identifier = element.getAttribute("elementtiming");
   element.removeAttribute("elementtiming");
@@ -402,6 +409,7 @@ export function continueInboxOpenTarget(element: HTMLElement, next: HTMLElement)
   holders.set(next, holders.get(element) ?? element);
   // A frame painted before `next` took the words says nothing of its paint.
   renewedAt.set(next, performance.now());
+  if (returnedIn !== undefined) renewInboxOpenBodies([returnedIn]);
 }
 
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {
@@ -696,8 +704,12 @@ function renewBatch(): void {
 }
 
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
-/** A body's candidate holders: the blocks of words and the images a renewal can time. */
-export const INBOX_OPEN_CANDIDATES = `${TEXT_BLOCKS}, img`;
+/** The elements Chromium credits words to: the text blocks, and the groups of a GitHub snippet's
+ *  header, each a flex item, so a box between the figure, or the list item around it, and the
+ *  words. */
+const TEXT_HOLDERS = `[data-snippet-part], ${TEXT_BLOCKS}`;
+/** A body's candidate holders: the holders of words and the images a renewal can time. */
+export const INBOX_OPEN_CANDIDATES = `${TEXT_HOLDERS}, img`;
 /** The text blocks' displays whose box a style-only recalc rebuilds in place. */
 const RETAINED_DISPLAYS: Readonly<Record<string, true>> = {
   block: true,
@@ -741,7 +753,7 @@ function paintTarget(
   let inspected: HTMLElement | undefined;
   for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
     if (text.textContent?.trim() === "") continue;
-    const holder = text.parentElement?.closest<HTMLElement>(TEXT_BLOCKS);
+    const holder = text.parentElement?.closest<HTMLElement>(TEXT_HOLDERS);
     if (holder === undefined || holder === null || holder === inspected || !root.contains(holder))
       continue;
     inspected = holder;

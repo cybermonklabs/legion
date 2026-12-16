@@ -904,8 +904,8 @@ export function useRenderedMarkdown(
         setAskHosts(drawn.asks);
         setAnchors(drawn);
         const bindDrawing = (): void => {
-          const continued = (source: HTMLElement, next: HTMLElement): void => {
-            continueInboxOpenTarget(source, next);
+          const continued = (source: HTMLElement, next: HTMLElement, returned?: boolean): void => {
+            continueInboxOpenTarget(source, next, returned === true ? element : undefined);
             // What now draws the words is what leaving the scope, or a newer target, untags.
             if (completedTarget.current === source) completedTarget.current = next;
           };

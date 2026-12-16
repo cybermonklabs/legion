@@ -496,16 +496,19 @@ export function requestGitHubSnippet(
 }
 
 /** What a caller that holds the element drawing a paragraph's words by identity is told
- *  (`drawGitHubSnippets`): `source` no longer draws them, and `next` does. */
-type WordsContinued = (source: HTMLElement, next: HTMLElement) => void;
+ *  (`drawGitHubSnippets`): `source` no longer draws them, and `next` does. `returned` says `next`
+ *  is what a figure was drawn in place of, put back, so it may have drawn them before. */
+type WordsContinued = (source: HTMLElement, next: HTMLElement, returned?: boolean) => void;
 
 /** Puts `source`, what `figure` was drawn in place of, back: the element that draws the
- *  paragraph's words takes over from the figure's lines (`continued`). */
+ *  paragraph's words takes over from the figure's lines, or from its header's groups, each of which
+ *  draws words of its own (`continued`). */
 function withdrawFigure(figure: HTMLElement, source: HTMLElement, continued?: WordsContinued) {
-  const lines = figure.querySelector<HTMLElement>("pre");
+  const drawers = figure.querySelectorAll<HTMLElement>("pre, [data-snippet-part]");
   figure.replaceWith(source);
   const holder = source.closest<HTMLElement>(PARAGRAPH_HOLDERS);
-  if (lines !== null && holder !== null) continued?.(lines, holder);
+  if (holder === null) return;
+  for (const drawer of drawers) continued?.(drawer, holder, true);
 }
 
 /**
@@ -520,8 +523,8 @@ function withdrawFigure(figure: HTMLElement, source: HTMLElement, continued?: Wo
  * `requestGitHubSnippet`, which a test names a stand-in for. A caller that holds the element that
  * draws a paragraph's words by identity follows it through `continued`: from the paragraph's
  * holder to the figure's lines as the figure is drawn, from those lines to their coloured clone,
- * and back to the holder as the figure is withdrawn. Answers the cancel of every answer and
- * colouring still owed.
+ * and back to the holder, from the lines or a group of the header, as the figure is withdrawn.
+ * Answers the cancel of every answer and colouring still owed.
  */
 export function drawGitHubSnippets(
   root: HTMLElement,
