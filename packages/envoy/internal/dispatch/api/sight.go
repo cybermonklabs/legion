@@ -484,18 +484,18 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		return func(w http.ResponseWriter, r *http.Request) {
 			r, _, _, err := s.requestViewer(r)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
+				s.writeAuthenticationError(w, r, err)
 				return
 			}
 			next(w, r)
 		}
 	case sightUntilPrivate:
-		return s.holdUntilPrivate(name, s.requestViewer, s.writeHandlerError, next)
+		return s.holdUntilPrivate(name, s.requestViewer, s.writeAuthenticationError, next)
 	case sightOpenOnly:
 		return func(w http.ResponseWriter, r *http.Request) {
 			r, viewer, resolved, err := s.requestViewer(r)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
+				s.writeAuthenticationError(w, r, err)
 				return
 			}
 			if resolved && viewer.Restricted {
@@ -526,7 +526,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 			}
 			r, viewer, resolved, err := s.requestViewer(r)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
+				s.writeAuthenticationError(w, r, err)
 				return
 			}
 			if !resolved || viewerSeesEveryRow(viewer) {

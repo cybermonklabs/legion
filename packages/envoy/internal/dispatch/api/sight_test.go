@@ -123,6 +123,15 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					case refusedByTheGate(route, response):
 						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
 							name, route.Sight, path, login, response.Code, response.Body.String())
+					case hiddenPrivate && login == sightOutsider && route.Sight == sightUntilPrivate &&
+						documentPathOf(route) == projectPathArtifact && !strings.Contains(route.Pattern, "{kind}"):
+						// The gate admits the full member, and the document check behind it on a
+						// route the gate does not hold (withinSeenDocument) answers a document it
+						// does not see as a missing one, so the handler does not run.
+						if runs != 0 || response.Code != http.StatusNotFound {
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want the document check's 404 of a missing document",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String())
+						}
 					case route.Method == http.MethodGet && (runs != 1 || !short && addressed && handed != hiddenValue):
 						t.Errorf("%s (%s) at %s as %s: ran %d times handed %q, answered %d %s; want once, handed %q",
 							name, route.Sight, path, login, runs, handed, response.Code, response.Body.String(), hiddenValue)
@@ -434,12 +443,12 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	}
 }
 
-// TestADocumentRouteResolvesItsCallerOnce: the document routes #9769 checks read the viewer the
-// sight gate carried (viewerOf, viewerAt), not one they resolve again. With a project private, a
-// full member not on its list reads the public project's document and the owner reads the private
-// one: by its id at each version, through its issue's list, and as a mark, the route where #9769's
-// own check stays (withinSeenDocument). Each request runs the viewer's statement exactly once
-// (withoutViewerResolve).
+// TestADocumentRouteResolvesItsCallerOnce: the document routes the document check covers read the
+// viewer the sight gate carried (viewerOf, viewerAt), not one they resolve again. With a project
+// private, a full member not on its list reads the public project's document and the owner reads
+// the private one: by its id at each version, through its issue's list, and as a mark, the route
+// where the document check itself stays (withinSeenDocument). Each request runs the viewer's
+// statement exactly once (withoutViewerResolve).
 func TestADocumentRouteResolvesItsCallerOnce(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -478,9 +487,10 @@ func TestADocumentRouteResolvesItsCallerOnce(t *testing.T) {
 // viewer (all but sightOwn and sightDeployment; a bearer-only row refuses a browser first), its
 // handler replaced by a counter, is sent its probe at a browser while every read of the sign-in
 // fails (flakyIdentity): no handler runs, and the gate answers the lookup's own 503
-// SIGNIN_UNAVAILABLE (requestViewer) on at least one row of each such class. Until #9769's tests
-// found it, the gate took a failed lookup for a caller that did not authenticate and passed the
-// request on for a layer behind to refuse, so a handler that reads no caller of its own served it.
+// SIGNIN_UNAVAILABLE (requestViewer) on at least one row of each such class. Before the document
+// check's own tests found it, the gate took a failed lookup for a caller that did not authenticate
+// and passed the request on for a layer behind to refuse, so a handler that reads no caller of its
+// own served it.
 func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})

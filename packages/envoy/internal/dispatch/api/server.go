@@ -1504,7 +1504,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewer, s.writeHandlerError,
+			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewer, s.writeAuthenticationError,
 				s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock(), s.deps.Logger)
 }
 
