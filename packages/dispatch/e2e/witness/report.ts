@@ -204,11 +204,15 @@ function topologyName(record: WitnessRecord): string {
 }
 
 /** The commits every record of `records` names, each once: the sources, the harnesses, and each
- *  process's serving commit with its dashboard build. */
+ *  process's serving commit with its dashboard build. The source is the checkout of the run that
+ *  wrote the record: a witness target's result that Bazel serves from its cache brings back that
+ *  run's record, so a later run can show an older commit, which declared the same inputs. */
 function commitsOf(records: readonly WitnessRecord[]): string[] {
   const lines = new Set<string>();
   for (const record of records) {
-    lines.add(`- Source commit: \`${record.commits.source ?? "unknown"}\``);
+    lines.add(
+      `- Source commit (the checkout of the run that wrote this record): \`${record.commits.source ?? "unknown"}\``
+    );
     lines.add(`- Harness commit: \`${record.commits.harness ?? "unknown"}\``);
     for (const [process, build] of Object.entries(record.commits.processes)) {
       const commit = build?.commit ?? "not stamped";
