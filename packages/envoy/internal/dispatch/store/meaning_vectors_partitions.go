@@ -17,21 +17,22 @@ const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
 // The bounds of a partition attach's transaction (attachMeaningVectorPartitionInTx), which holds the
 // meaning vectors' default partition ACCESS EXCLUSIVE from its lock to its end, the lock ATTACH
 // PARTITION takes to scan it. meaningVectorsAttachTransactionBound, its transaction_timeout, ends
-// the whole transaction's work on the server at 2.5 s, and meaningVectorsAttachIdleBound, its
-// idle_in_transaction_session_timeout, ends it sooner where the client stops between two
-// statements; neither ends a commit whose flush the storage holds, which no timeout ends. Inside
-// them each of its six statements before the move of the project's rows out of the default
-// partition runs under meaningVectorsAttachStepBound, and the move and ATTACH PARTITION, which scans
-// the default partition for rows of the project, each under meaningVectorsAttachMoveBound: 2.4 s in
-// all, so a slow statement ends at its own bound before the transaction's.
+// the whole transaction's work on the server at 4.5 s, within the 5 s every transaction of the
+// server keeps, and meaningVectorsAttachIdleBound, its idle_in_transaction_session_timeout, ends it
+// sooner where the client stops between two statements; neither ends a commit whose flush the
+// storage holds, which no timeout ends. Inside them each of its six statements before the move of
+// the project's rows out of the default partition runs under meaningVectorsAttachStepBound, and the
+// move and ATTACH PARTITION, which scans the default partition for rows of the project, each under
+// meaningVectorsAttachMoveBound: 4.4 s in all, so a slow statement ends at its own bound before the
+// transaction's.
 //
 // The three are variables only so a test can lift them past the time it holds an attach at a gate,
 // as embeddingProjectKeyProgressEvery is a variable only so a test can see a progress line; such a
 // test is not parallel.
 var (
 	meaningVectorsAttachStepBound        = 100 * time.Millisecond
-	meaningVectorsAttachMoveBound        = 900 * time.Millisecond
-	meaningVectorsAttachTransactionBound = 2500 * time.Millisecond
+	meaningVectorsAttachMoveBound        = 1900 * time.Millisecond
+	meaningVectorsAttachTransactionBound = 4500 * time.Millisecond
 )
 
 const meaningVectorsAttachIdleBound = 500 * time.Millisecond

@@ -382,9 +382,10 @@ func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, 
 // inboxCountSlice is how many asks one statement of the Inbox's counts counts at most
 // (countAskBacklinksInSlices). Five keeps a statement short when the index is cold: the five
 // most-cited asks of an Inbox read about 900 blocks, under 1 s at the 0.687 ms per block read
-// Cloud SQL took in production, where twenty read about 2,700, near the 2.5 s a transaction may
-// stay open after a failover. A smaller slice costs a cold request little, since it reads the same
-// blocks in all, in more statements.
+// Cloud SQL took in production, where twenty read about 2,700, 1.9 s. A statement's reads follow the
+// citations of the asks it counts, so the slice holds each one to five asks' worth, well within the
+// 5 s a transaction keeps, however large an Inbox grows. A smaller slice costs a cold request
+// little, since it reads the same blocks in all, in more statements.
 var inboxCountSlice = 5
 
 // inboxCountPlanMode is the first statement of each slice's transaction: it plans the slice's count

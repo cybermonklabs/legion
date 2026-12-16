@@ -436,7 +436,9 @@ const SearchItemsQueueBatch = 500
 // of its own whatever the budget: it read 268 to 406 pages and took 1.41 to 2.03 s, 1.68 to 2.23 s
 // charged, under manual and inline compaction alike (no spill inside its statement), on a machine
 // where the comments' batch above took 0.69 to 1.05 s; on a faster one, 0.77 to 0.80 s and 0.92 to
-// 1.00 s charged. Either stays under the 2.5 s a cold database allows.
+// 1.00 s charged. Either stays well within the 5 s a transaction keeps, and the budget is what
+// holds a batch there as a burst of long items grows: 500 changed 8 KB documents in one batch took
+// 6.2 to 7.0 s.
 const SearchItemsBatchBytes = 250 << 10
 
 // searchItemsQueueChunk is how many queue rows a batch reads and sizes at a time

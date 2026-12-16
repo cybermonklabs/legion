@@ -109,7 +109,6 @@ func TestALargerBM25MergePastItsTimeoutBacksOffWhileLevelZeroMergesRun(t *testin
 	}
 	clk := clocktest.New(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC))
 	c := newBM25Compaction(ctx, w.database, clk)
-	c.quiet = 0
 	c.steps.Statement = time.Millisecond
 
 	cut := bm25PassOf(t, c.tick(ctx), index)
@@ -229,7 +228,6 @@ func TestARebuiltIndexWithManyLargeLevelZeroSegmentsOwesNoRebuild(t *testing.T) 
 			index, rebuilt.Levels.Trimmed(), rebuilt.Size, rebuilt.PerLevel-1+bm25RebuildDebt)
 	}
 	c := newBM25Compaction(ctx, w.database, clocktest.New(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)))
-	c.quiet = 0
 	c.buildMemory = buildMemory
 	c.steps.Statement = time.Millisecond
 	tick := c.tick(ctx)
@@ -257,12 +255,11 @@ func TestAnIndexWhoseMergesPassOwesNoRebuild(t *testing.T) {
 	const project, index = "BMOK", "search_items_bm25_document"
 	w := newSearchAtCutWorld(t, project, "Compaction healthy", "An index whose merges pass.")
 	compactionDocuments(t, w.database, project, 0, 30)
-	if err := w.database.RebuildSearchIndex(ctx, index, bm25CompactionBounds, 0); err != nil {
+	if err := w.database.RebuildSearchIndex(ctx, index, bm25CompactionBounds); err != nil {
 		t.Fatalf("rebuild %s: %v", index, err)
 	}
 	fresh := bm25IndexOf(t, w.database, index)
 	c := newBM25Compaction(ctx, w.database, clocktest.New(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)))
-	c.quiet = 0
 	documents, most := 30, 0
 	full := func(read store.BM25Index) bool { return read.LevelZeroFull() }
 	for round := 0; round < 12 && most < bm25RebuildDebt; round++ {
@@ -300,7 +297,6 @@ func TestABurstWhoseLevelZeroMergesPassStartsNoRebuild(t *testing.T) {
 	}
 	documents := documentsUntil(t, w.database, project, index, 0, 1200, burst)
 	c := newBM25Compaction(ctx, w.database, clocktest.New(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)))
-	c.quiet = 0
 	tick := c.tick(ctx)
 	c.rebuilding.Wait()
 	pass := bm25PassOf(t, tick, index)
@@ -332,7 +328,6 @@ func TestALevelZeroWhoseMergeKeepsTimingOutStartsARebuildAtMostOnceAnInterval(t 
 	documents := documentsUntil(t, db, project, "search_items_bm25_document", 0, 900, owing)
 	start := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 	c := newBM25Compaction(ctx, db, clocktest.New(start))
-	c.quiet = 0
 	c.steps.Statement = time.Millisecond
 	tick := c.tick(ctx)
 	rebuilt := tick.rebuild
@@ -369,7 +364,6 @@ func TestALevelZeroWhoseMergeKeepsTimingOutStartsARebuildAtMostOnceAnInterval(t 
 	}
 	documentsUntil(t, db, project, rebuilt, documents, documents+900, owing)
 	again := newBM25Compaction(ctx, db, clocktest.New(start.Add(time.Hour)))
-	again.quiet = 0
 	again.steps.Statement = time.Millisecond
 	if second := again.tick(ctx); second.rebuild != "" {
 		t.Fatalf("a fresh loop rebuilt %s within %s of %s's rebuild, its debt %d", second.rebuild, bm25RebuildInterval, rebuilt,
@@ -383,7 +377,6 @@ func TestALevelZeroWhoseMergeKeepsTimingOutStartsARebuildAtMostOnceAnInterval(t 
 	}
 	recorded("7 hours")
 	mid := newBM25Compaction(ctx, db, clocktest.New(start.Add(7*time.Hour)))
-	mid.quiet = 0
 	mid.steps.Statement = time.Millisecond
 	if second := mid.tick(ctx); second.rebuild != "" {
 		t.Fatalf("a loop seven hours after %s's rebuild, its debt %d under %d, rebuilt %s within %s", rebuilt,
@@ -391,7 +384,6 @@ func TestALevelZeroWhoseMergeKeepsTimingOutStartsARebuildAtMostOnceAnInterval(t 
 	}
 	recorded("25 hours")
 	later := newBM25Compaction(ctx, db, clocktest.New(start.Add(25*time.Hour)))
-	later.quiet = 0
 	later.steps.Statement = time.Millisecond
 	if third := later.tick(ctx); third.rebuild != rebuilt {
 		t.Fatalf("a loop past %s of %s's rebuild started a rebuild of %q, want %s again", bm25RebuildInterval, rebuilt, third.rebuild, rebuilt)
@@ -425,7 +417,6 @@ func TestADebtOfFortyEightRebuildsAnIndexSixHoursAfterItsLastRebuild(t *testing.
 	tick := func(at time.Duration) bm25Tick {
 		t.Helper()
 		c := newBM25Compaction(ctx, db, clocktest.New(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC).Add(at)))
-		c.quiet = 0
 		c.steps.Statement = time.Millisecond
 		got := c.tick(ctx)
 		c.rebuilding.Wait()
@@ -442,51 +433,5 @@ func TestADebtOfFortyEightRebuildsAnIndexSixHoursAfterItsLastRebuild(t *testing.
 	}
 	if owed := bm25PassOf(t, late, late.rebuild).after.Debt(store.SearchIndexBuildMemory); owed < bm25RebuildUrgentDebt {
 		t.Errorf("the rebuilt %s owed %d, want at least %d", late.rebuild, owed, bm25RebuildUrgentDebt)
-	}
-}
-
-// A step whose session is younger than the quiet period merges nothing and leaves the index's
-// back-off alone, and its tick starts no rebuild: with level 0 full, a tick under a quiet period no
-// test session reaches leaves the levels as they were, and the tick with no quiet period merges
-// level 0.
-func TestNoBM25StepRunsOnASessionYoungerThanTheQuietPeriod(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const project, index = "BMQP", "search_items_bm25_document"
-	w := newSearchAtCutWorld(t, project, "Compaction quiet period", "No merge on a new session.")
-	compactionDocuments(t, w.database, project, 0, 260)
-	before := bm25IndexOf(t, w.database, index)
-	if !before.LevelZeroFull() {
-		t.Fatalf("fixture: %s holds %v, want level 0 full", index, before.Levels.Trimmed())
-	}
-	c := newBM25Compaction(ctx, w.database, clocktest.New(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)))
-	c.quiet = 1000 * time.Hour
-	quiet := c.tick(ctx)
-	if pass := bm25PassOf(t, quiet, index); pass.outcome != bm25Quiet || quiet.rebuild != "" || len(c.backoff) != 0 {
-		t.Fatalf("a tick under a quiet period of %s made %+v, back-offs %v, and started a rebuild of %q; want no step, no back-off and no rebuild",
-			c.quiet, pass, c.backoff, quiet.rebuild)
-	}
-	if read := bm25IndexOf(t, w.database, index); !slices.Equal(read.Levels, before.Levels) {
-		t.Fatalf("%s holds %v after the quiet tick, was %v: a step ran on a young session", index, read.Levels.Trimmed(), before.Levels.Trimmed())
-	}
-	c.quiet = 0
-	if pass := bm25PassOf(t, c.tick(ctx), index); pass.outcome != bm25Passed || !pass.levelZero {
-		t.Errorf("the tick with no quiet period made %+v of %s, want a level-0 merge that passed", pass, index)
-	}
-}
-
-// The shared pool closes a connection only once it has lived longer than bm25CompactionQuiet, and
-// keeps an idle one longer than the wait between two ticks, so a connection the ticks reuse comes
-// out of the quiet period and steps run on it until it is rotated. A pool that closed connections
-// within the quiet period would keep every step's session young, and the loop would never merge.
-func TestPoolRotationLeavesTimeForBM25StepsAfterTheQuietPeriod(t *testing.T) {
-	t.Parallel()
-	config, err := store.PoolConfig("postgres://dispatch@127.0.0.1:5432/dispatch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.MaxConnLifetime <= bm25CompactionQuiet || config.MaxConnIdleTime <= bm25CompactionInterval {
-		t.Errorf("the shared pool closes a connection after %s of life or %s idle; want longer than the %s quiet period and the %s between ticks",
-			config.MaxConnLifetime, config.MaxConnIdleTime, bm25CompactionQuiet, bm25CompactionInterval)
 	}
 }

@@ -237,14 +237,15 @@ func TestATickWithNothingOwedReadsNoTableWhole(t *testing.T) {
 	}
 }
 
-// The step's count keeps within the 2.5 s a transaction of Dispatch keeps after a failover: where a
-// read of its transaction runs past its bounds, here waiting behind a lock another transaction
-// holds on projects, PostgreSQL ends it at the count's own bound (57014 or 25P04) under 2.5 s after
-// the tick began, before the client gives up; the tick answers that error and counts nothing, and
-// once the lock is gone the next tick counts what is owed. The lock is let go 4 s on in any case,
-// past the bound, so a count no bound ends reads it then and the tick answers no error.
+// The step's count ends within the 5 s every transaction of the server keeps: where a read of its
+// transaction runs past its bounds, here waiting behind a lock another transaction holds on
+// projects, PostgreSQL ends it at the count's own bound (57014 or 25P04) under 5 s after the tick
+// began, before the client gives up; the tick answers that error and counts nothing, and once the
+// lock is gone the next tick counts what is owed. The lock is let go 4.25 s on in any case, past
+// the statement bound and before the client's deadline, so a count no bound ends reads it then and
+// the tick answers no error.
 func TestTheStepsCountEndsAtItsOwnBoundAndTheNextTickCounts(t *testing.T) {
-	// Not parallel: it holds a wall-clock bound, the 2.5 s a count's transaction keeps.
+	// Not parallel: it holds a wall-clock bound, the 5 s a count's transaction keeps.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	storeGatedProject(t, database, "BOUND")
@@ -259,7 +260,7 @@ func TestTheStepsCountEndsAtItsOwnBoundAndTheNextTickCounts(t *testing.T) {
 	var once sync.Once
 	release := func() { once.Do(func() { _ = holder.Rollback(context.Background()) }) }
 	defer release()
-	timer := time.AfterFunc(4*time.Second, release)
+	timer := time.AfterFunc(4250*time.Millisecond, release)
 	defer timer.Stop()
 	began := time.Now()
 	err = step.Tick(ctx)
@@ -268,8 +269,8 @@ func TestTheStepsCountEndsAtItsOwnBoundAndTheNextTickCounts(t *testing.T) {
 	if code := store.SQLState(err); code != "57014" && code != "25P04" {
 		t.Fatalf("the tick whose count waits behind the lock answered %v after %v, want PostgreSQL's own bound (57014 or 25P04)", err, elapsed)
 	}
-	if elapsed >= 2500*time.Millisecond {
-		t.Errorf("the tick whose count waits behind the lock answered %v after it began, want under 2.5 s", elapsed)
+	if elapsed >= 5*time.Second {
+		t.Errorf("the tick whose count waits behind the lock answered %v after it began, want under 5 s", elapsed)
 	}
 	if owed := step.Owed(); owed != nil {
 		t.Errorf("the tick whose count its bound ended counted %+v, want nothing counted", *owed)

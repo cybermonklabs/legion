@@ -681,11 +681,12 @@ func (window coverWindow) changeEnd(start int) int {
 }
 
 // coverChangeKeys is the most keys one change of rows holding no vector carries, so the texts it
-// builds stay within its transaction's bound on a cold cache. On the recipe's fixture with the
-// shared buffers emptied, at 0.687 ms a page read, repairStaleIssues built the texts of 500 issues
-// in 4,642 page reads (3.3 to 5.5 s) and of 50 in 638 (0.73 s). One issue row's HNSW inserts read
-// 2,170 to 2,920 pages (1.5 to 2.0 s, the most on a connection's first statement, which also reads
-// the catalogs), so a row holding a vector leaves no room for other texts and goes alone.
+// builds, whose pages follow its keys, stay well within its transaction's bound on a cold cache. On
+// the recipe's fixture with the shared buffers emptied, at 0.687 ms a page read, repairStaleIssues
+// built the texts of 500 issues in 4,642 page reads (3.3 to 5.5 s) and of 50 in 638 (0.73 s). One
+// issue row's HNSW inserts read 2,170 to 2,920 pages (1.5 to 2.0 s, the most on a connection's
+// first statement, which also reads the catalogs), and no timer ends them, so a row holding a vector
+// goes alone, and its change's time is its own inserts and its one text.
 const coverChangeKeys = 32
 
 // apply changes the owed keys of window in [start, end). A change that keeps vectors runs under the

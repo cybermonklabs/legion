@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -114,9 +113,7 @@ type BM25Bounds struct {
 
 // BM25StepBounds bound each bm25_compact_step of the compaction loop (api.RunBM25Compaction):
 // 4.5 s, so the step's transaction, its settings, the step and its commit, stays under the 5 s
-// every transaction of the server keeps, and 100 ms of lock wait. No step runs on a session younger
-// than the quiet period (api.bm25CompactionQuiet), so a failover's new sessions, whose cold cache
-// holds every transaction to 2.5 s, merge nothing.
+// every transaction of the server keeps, and 100 ms of lock wait.
 var BM25StepBounds = BM25Bounds{Statement: 4500 * time.Millisecond, Lock: 100 * time.Millisecond}
 
 // setting is the `set local` statements that bound the rest of a transaction to b, each in whole
@@ -140,42 +137,16 @@ func (s *Store) ReadBM25Index(ctx context.Context, index string, bounds BM25Boun
 	return read, nil
 }
 
-// ErrBM25Quiet is what CompactBM25Step and RebuildSearchIndex answer, merging and rebuilding
-// nothing, where the session that would do the work started less than the quiet period ago.
-var ErrBM25Quiet = errors.New("the session that would compact a bm25 index started within the quiet period")
-
-// bm25Quiet answers ErrBM25Quiet where the backend tx runs on started less than quiet ago, read
-// on that backend itself. A failover reaches Dispatch on new sessions, whether the new primary is
-// a postmaster that has just started or a standby promoted while it ran, so the age of the session
-// that does the work is the one that tells a primary's cold caches; a session is never older than
-// its server, so a server younger than quiet makes every session young too. A pool connection
-// replaced for any other reason waits the period out as well.
-func bm25Quiet(ctx context.Context, tx pgx.Tx, quiet time.Duration) error {
-	var young bool
-	if err := tx.QueryRow(ctx, `select now() - backend_start < make_interval(secs => $1::double precision)
-		from pg_stat_activity where pid = pg_backend_pid()`, quiet.Seconds()).Scan(&young); err != nil {
-		return fmt.Errorf("read how long this session has run: %w", err)
-	}
-	if young {
-		return ErrBM25Quiet
-	}
-	return nil
-}
-
 // CompactBM25Step runs one bm25_compact_step of index in a transaction of its own under bounds
 // (inBM25Pass), and answers whether it ran a pass: false where pg_textsearch found nothing to
-// merge. The transaction first reads its own session's age, and answers ErrBM25Quiet, stepping
-// nothing, where the session started less than quiet ago (bm25Quiet). The step takes ROW EXCLUSIVE
-// on the index and then its maintenance lock, and lock_timeout refuses either wait (55P03). A merge
-// checks for interrupts as it reads its sources (src/segment/merge.c), so statement_timeout ends a
-// pass that runs past it (57014), and a pass ended before it publishes leaves the index as it was:
-// pg_textsearch discards the unpublished output.
-func (s *Store) CompactBM25Step(ctx context.Context, index string, bounds BM25Bounds, quiet time.Duration) (bool, error) {
+// merge. The step takes ROW EXCLUSIVE on the index and then its maintenance lock, and lock_timeout
+// refuses either wait (55P03). A merge checks for interrupts as it reads its sources
+// (src/segment/merge.c), so statement_timeout ends a pass that runs past it (57014), and a pass
+// ended before it publishes leaves the index as it was: pg_textsearch discards the unpublished
+// output.
+func (s *Store) CompactBM25Step(ctx context.Context, index string, bounds BM25Bounds) (bool, error) {
 	var ran bool
 	err := s.inBM25Pass(ctx, bounds, func(tx pgx.Tx) error {
-		if err := bm25Quiet(ctx, tx, quiet); err != nil {
-			return err
-		}
 		return tx.QueryRow(ctx, `select bm25_compact_step($1::regclass)`, index).Scan(&ran)
 	})
 	return ran, err
@@ -239,10 +210,9 @@ func (s *Store) SearchIndexesRebuiltWithin(ctx context.Context, interval time.Du
 // RebuildSearchIndex rebuilds the valid index name on search_items concurrently, with REINDEX INDEX
 // CONCURRENTLY (rebuildSearchIndex), and then records the rebuild's end in search_index_rebuilds,
 // in a transaction of its own under bounds (inBM25Pass), once the rebuild's session has ended. A
-// rebuild that failed, one left to finish past ctx's end, or one whose session started less than
-// quiet ago (ErrBM25Quiet) records nothing.
-func (s *Store) RebuildSearchIndex(ctx context.Context, name string, bounds BM25Bounds, quiet time.Duration) error {
-	if err := s.rebuildSearchIndex(ctx, name, bounds, quiet); err != nil {
+// rebuild that failed, or one left to finish past ctx's end, records nothing.
+func (s *Store) RebuildSearchIndex(ctx context.Context, name string, bounds BM25Bounds) error {
+	if err := s.rebuildSearchIndex(ctx, name); err != nil {
 		return err
 	}
 	err := s.inBM25Pass(ctx, bounds, func(tx pgx.Tx) error {
@@ -269,10 +239,8 @@ func (s *Store) RebuildSearchIndex(ctx context.Context, name string, bounds BM25
 // of its work, and it keeps its name, definition and storage parameters, compaction = 'manual'
 // among them. A search that names it finds it valid throughout, so a server that read every search
 // index built reads the catalog no more (api's searchIndexesMissing). An index missing or not valid
-// is BuildSearchIndexes' to build, and this refuses it. Before the REINDEX, a transaction of its
-// own on the rebuild's session, under bounds, reads that session's age, and a session younger than
-// quiet rebuilds nothing (ErrBM25Quiet), as a step on one merges nothing.
-func (s *Store) rebuildSearchIndex(ctx context.Context, name string, bounds BM25Bounds, quiet time.Duration) (err error) {
+// is BuildSearchIndexes' to build, and this refuses it.
+func (s *Store) rebuildSearchIndex(ctx context.Context, name string) (err error) {
 	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
 		return err
@@ -284,9 +252,6 @@ func (s *Store) rebuildSearchIndex(ctx context.Context, name string, bounds BM25
 			err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err)
 		}
 	}()
-	if err := bm25QuietOn(ctx, conn, bounds, quiet); err != nil {
-		return err
-	}
 	state, err := searchIndexStateOn(ctx, conn, "search_items", name)
 	if err != nil {
 		return err
@@ -304,18 +269,4 @@ func (s *Store) rebuildSearchIndex(ctx context.Context, name string, bounds BM25
 		return fmt.Errorf("rebuild the search index %s: %w", name, err)
 	}
 	return nil
-}
-
-// bm25QuietOn reads conn's session's age in a transaction of its own on conn under bounds, and
-// answers ErrBM25Quiet where the session started less than quiet ago (bm25Quiet).
-func bm25QuietOn(ctx context.Context, conn *pgx.Conn, bounds BM25Bounds, quiet time.Duration) error {
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, bounds.setting()); err != nil {
-		return err
-	}
-	return bm25Quiet(ctx, tx, quiet)
 }

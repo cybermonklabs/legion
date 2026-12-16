@@ -43,15 +43,15 @@ func withSessionTransactionTimeout(t *testing.T, db *Store) *Store {
 	return timed
 }
 
-// A repair batch's transaction ends at its own 2.5 s transaction_timeout under a session default of
-// 5 s (withSessionTransactionTimeout), since its bounds set transaction_timeout to 0 before 2.5 s.
+// A repair batch's transaction ends at its own 4.5 s transaction_timeout under a session default of
+// 5 s (withSessionTransactionTimeout), since its bounds set transaction_timeout to 0 before 4.5 s.
 // LABL-1's queued repair, with no copy yet, writes the copy in its insert phase's batch, whose
-// insert into LABL's partition a trigger makes take 2 s and whose record of the next batch in the
-// queue entry another makes take 1 s: each is inside the batch's 2.5 s statement bound, and the
-// two pass its 2.5 s transaction bound. The batch ends at 2.5 s with SQLSTATE 25P04, logs
+// insert into LABL's partition a trigger makes take 3 s and whose record of the next batch in the
+// queue entry another makes take 1.6 s: each is inside the batch's 3.5 s statement bound, and the
+// two pass its 4.5 s transaction bound. The batch ends at 4.5 s with SQLSTATE 25P04, logs
 // meaningVectorOwnerRepairPassedBound in its insert phase, writes no copy and leaves the entry
 // queued at that phase. Its control is the bounds without the 0 (control cZ), whose batch the
-// session default's timer, still running from the begin, leaves to commit after 3 s.
+// session default's timer, still running from the begin, leaves to commit after 4.6 s.
 func TestAnOwnerRepairBatchEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
 	// Not parallel: it reads the repair's lines through the default logger (logtest.SetDefault).
 	db := openLabelTestStore(t)
@@ -62,9 +62,9 @@ func TestAnOwnerRepairBatchEndsAtItsOwnTransactionBoundUnderASessionDefault(t *t
 		truncate meaning_vectors;
 		delete from meaning_vectors_owner_repairs;
 		insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at) values ('issue', 'LABL-1', clock_timestamp());
-		create function slow_copy() returns trigger language plpgsql as $$ begin perform pg_sleep(2); return new; end $$;
+		create function slow_copy() returns trigger language plpgsql as $$ begin perform pg_sleep(3); return new; end $$;
 		create trigger slow_copy before insert on meaning_vectors_p_labl for each row execute function slow_copy();
-		create function slow_entry() returns trigger language plpgsql as $$ begin perform pg_sleep(1); return coalesce(new, old); end $$;
+		create function slow_entry() returns trigger language plpgsql as $$ begin perform pg_sleep(1.6); return coalesce(new, old); end $$;
 		create trigger slow_entry before update or delete on meaning_vectors_owner_repairs for each row execute function slow_entry()`)
 	timed := withSessionTransactionTimeout(t, db)
 	records := &logtest.Recorder{}
@@ -84,8 +84,8 @@ func TestAnOwnerRepairBatchEndsAtItsOwnTransactionBoundUnderASessionDefault(t *t
 	if phase != "insert" || code != "25P04" {
 		t.Errorf("the batch past its bound logged phase %s and code %q (%s); want insert and the transaction timeout's 25P04", phase, code, ended)
 	}
-	if oldest >= 2500*time.Millisecond+200*time.Millisecond {
-		t.Errorf("the batch's transaction stayed open %s, want it ended at its own 2.5 s bound, not the session default's %s", oldest, sessionTransactionTimeout)
+	if oldest >= 4500*time.Millisecond+200*time.Millisecond {
+		t.Errorf("the batch's transaction stayed open %s, want it ended at its own 4.5 s bound, not the session default's %s", oldest, sessionTransactionTimeout)
 	}
 	copies := repairCount(t, db, `select count(*) from meaning_vectors where kind = 'issue' and id = 'LABL-1'`)
 	queued := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs where kind = 'issue' and owner_id = 'LABL-1' and repair_phase = 'insert'`)

@@ -2,12 +2,12 @@ kind: Fixed
 body: |-
   Dispatch's embedding queue and block index now end their transactions on the server before the
   client gives up. The embedding queue's claim statement, its owed issue write and its coverage
-  repair run with transaction_timeout 2.25 s (set to 0 first), statement_timeout 2 s and
-  lock_timeout 1 ms, before the client's 2.5 s deadline. Before, only the client's 5 s deadline
+  repair run with transaction_timeout 4.5 s (set to 0 first), statement_timeout 3.5 s and
+  lock_timeout 1 ms, before the client's 5 s deadline. Before, only the client's 5 s deadline
   ended them, and PostgreSQL ran each one on for up to 1.5 s after the client gave up. A coverage
   repair statement that changes an issue holding a vector changes that issue alone, and one that
   changes issues holding none builds the texts of at most 32: 500 took 4,642 page reads cold (3.3
-  to 5.5 s), 50 took 638 (0.73 s). The read of the batch to claim ends at 2 s on the server, and
+  to 5.5 s), 50 took 638 (0.73 s). The read of the batch to claim ends at 3.5 s on the server, and
   that pass claims nothing. Each claim statement starts its scan of the due rows at the batch's
   first pending row, not at the head of the index: entries of rows already claimed or committed
   stay there until a vacuum, and while an older transaction is open, every statement read them
@@ -18,7 +18,7 @@ body: |-
   asks in a document's scope in three parts, each through the index of the column that names the
   document. Before, one select
   joined its conditions with `or` and scanned the whole asks table: a document with one source read
-  2,118 pages cold (1.5 s), and now it reads 35 (27 ms). That read ends at 2 s on the server. A
+  2,118 pages cold (1.5 s), and now it reads 35 (27 ms). That read ends at 3.5 s on the server. A
   document with thousands of sources that takes longer cold stays owed, and a later pass indexes
   it, helped by the pages the ended read left in the cache.
 time: 2026-12-16T13:29:48Z

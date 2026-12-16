@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Three of Dispatch's transactions keep within 2.5 s on a cold cache after a database failover.
+  Three of Dispatch's transactions keep within 5 s on a cold cache as their tables grow.
   Each figure was measured on the recipe's fixture with the shared buffers emptied first and each
   page read charged at production's 0.687 ms.
   - The Inbox and an issue's ask list read their asks' threads (replies, rewordings, followers,
@@ -10,17 +10,17 @@ body: |-
     100, the reach read's longest statement takes 0.12 to 0.16 s, the reply chain's 0.69 s, and
     the two statements that read the replies' blocks 1.06 to 1.55 s in all.
   - The block index's window write puts its own bounds on each transaction from its begin:
-    statement_timeout 2 s and transaction_timeout 2.25 s, set to 0 first, with the client's
-    deadline at 2.5 s. Before, the statements had 3.5 s from the start of the call, the
+    statement_timeout 3.5 s and transaction_timeout 4.5 s, set to 0 first, with the client's
+    deadline at 5 s. Before, the statements had 3.5 s from the start of the call, the
     transaction had no bound of its own, and the client waited 5 s. The bound cannot stop the
     HNSW insert of the one row holding a vector that a prewrite rewrites. Over 64 cold one-row
     prewrites that statement took 1.18 to 2.30 s, median 1.44 s, and its transaction 1.20 to
     2.65 s; a second run of 64 reached 2.59 s and 2.61 s.
-  - The decisions step's count reads in one read-only transaction under statement_timeout 2 s
-    and transaction_timeout 2.25 s, set to 0 first, with the client's deadline at 2.5 s. Before,
-    it was two unbounded reads. Cold, those reads cost 3.93 s and 2.99 s, 6.4 s for the count,
-    and 40 ms warm. After a failover, the first ticks' counts end at the bound and later ticks
-    count once the tables they read are warm.
+  - The decisions step's count reads in one read-only transaction under statement_timeout 3.5 s
+    and transaction_timeout 4.5 s, set to 0 first, with the client's deadline at 5 s. Before, it
+    was two unbounded reads. Cold, those reads cost 3.93 s and 2.99 s, 6.4 s for the count, and
+    40 ms warm. On a cold cache, the first ticks' counts end at the bound and later ticks count
+    once the tables they read are warm.
 time: 2026-12-16T15:00:03Z
 custom:
   Issue: LINUX-2878

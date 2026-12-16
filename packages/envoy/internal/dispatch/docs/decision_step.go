@@ -200,12 +200,12 @@ func countDecisionStepOwed(ctx context.Context, pool *store.Pool) (DecisionStepO
 	return owed, nil
 }
 
-// The bounds of the count's transaction (countDecisionStepOwed), which keep it within the 2.5 s a
-// transaction of Dispatch keeps after a failover, on the work the server does in it:
+// The bounds of the count's transaction (countDecisionStepOwed), which end it within the 5 s every
+// transaction of the server keeps, on the work the server does in it:
 //   - decisionCountTransactionTimeout is its transaction_timeout, which ends the whole transaction;
 //   - decisionCountStatementTimeout is the statement_timeout of each of its two reads;
-//   - decisionCountClientMargin puts the client's deadline that far past the transaction bound, so
-//     PostgreSQL's own timer ends the count first and the client reads its error;
+//   - decisionCountClientMargin puts the client's deadline that far past the transaction bound, at
+//     5 s, so PostgreSQL's own timer ends the count first and the client reads its error;
 //   - decisionCountRollbackTimeout bounds the rollback of a count that failed, on a context the
 //     count's own deadline does not end.
 //
@@ -213,15 +213,15 @@ func countDecisionStepOwed(ctx context.Context, pool *store.Pool) (DecisionStepO
 // with those tables: decisions_documents() reads every document, and the restore's finder every
 // question ask that names a block with its answer state. On the recipe's fixture, cold (shared
 // buffers emptied, each page read charged at production's 0.687 ms), the first read took 5,691
-// pages, 3.93 s, and the finder 4,285 pages, 2.99 s, 6.4 s for the count; warm, 40 ms. So after a
-// failover a count its bounds end has read part of them into memory, and the next ticks' counts
+// pages, 3.93 s, and the finder 4,285 pages, 2.99 s, 6.4 s for the count; warm, 40 ms. So on a
+// cold cache a count its bounds end has read part of them into memory, and the next ticks' counts
 // read that part warm and go on until one completes.
 //
 // kept for one release: decisions-step
 const (
-	decisionCountTransactionTimeout = 2250 * time.Millisecond
-	decisionCountStatementTimeout   = 2 * time.Second
-	decisionCountClientMargin       = 250 * time.Millisecond
+	decisionCountTransactionTimeout = 4500 * time.Millisecond
+	decisionCountStatementTimeout   = 3500 * time.Millisecond
+	decisionCountClientMargin       = 500 * time.Millisecond
 	decisionCountRollbackTimeout    = 500 * time.Millisecond
 )
 

@@ -200,13 +200,13 @@ var countsGroups = func() []countsGroup {
 // artifacts, a leaf of artifact_versions_artifact_id_number_key (the artifact's random uuid leads
 // that key) and the latest version's row, its row of embeddings and its state row; the other
 // indexes it reads in key order, a few leaves a window. So a window of 200 reads at most about
-// 1,250 blocks on a cold cache, about 0.86 s at production's 0.687 ms a block read, well under the
-// 2.5 s a transaction may stay open after a failover, where a window of 500 could read about 3,000,
-// over 2 s. The gone find reads at most two blocks of its own a row: its state row and its issue's
-// row. At scale 1 of the coverage-scale corpus (11,151 issues), with shared buffers emptied before
-// each statement, a stale find of 200 keys read 290 to 313 blocks and a gone find 26 to 38, where a
-// find that reads on until it has 500 stale keys read 4,796 blocks in one statement over three
-// stale issues.
+// 1,250 blocks on a cold cache, about 0.86 s at production's 0.687 ms a block read, well within the
+// 5 s a transaction keeps however large its table grows, where a window of 500 could read about
+// 3,000, over 2 s. The gone find reads at most two blocks of its own a row: its state row and its
+// issue's row. At scale 1 of the coverage-scale corpus (11,151 issues), with shared buffers emptied
+// before each statement, a stale find of 200 keys read 290 to 313 blocks and a gone find 26 to 38,
+// where a find that reads on until it has 500 stale keys read 4,796 blocks in one statement over
+// three stale issues.
 const refreshFindKeys = 200
 
 // staleIssueKeys reads one window of at most $1 issues, in key order, after the key $2, or from it

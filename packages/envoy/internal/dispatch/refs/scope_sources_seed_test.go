@@ -439,13 +439,12 @@ func TestScopeSourcesReadsAsksThroughItsIndexes(t *testing.T) {
 	}
 }
 
-// The scope read ends at its own bound (scopeSourcesBound), within the 2.5 s a transaction keeps
-// after a failover: while another transaction holds asks ACCESS EXCLUSIVE, the read's statement
-// waits for the table as it binds, and PostgreSQL ends it at its statement_timeout with SQLSTATE
-// 57014 before the client's deadline (scopeSourcesDeadline). The read runs on one connection that
-// has read a scope before, so its statements are prepared there and the wait is the bound
-// statement's own. The caller's context gives up at 4 s, past both, so a read with no bound of its
-// own answers that instead.
+// The scope read ends at its own bound (scopeSourcesBound): while another transaction holds asks
+// ACCESS EXCLUSIVE, the read's statement waits for the table as it binds, and PostgreSQL ends it at
+// its statement_timeout with SQLSTATE 57014 before the client's deadline (scopeSourcesDeadline).
+// The read runs on one connection that has read a scope before, so its statements are prepared
+// there and the wait is the bound statement's own. The caller's context gives up at 6 s, past both,
+// so a read with no bound of its own answers its client's end instead.
 func TestScopeSourcesEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -463,7 +462,7 @@ func TestScopeSourcesEndsAtItsBound(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table asks in access exclusive mode`); err != nil {
 		t.Fatalf("hold asks: %v", err)
 	}
-	caller, cancel := context.WithTimeout(ctx, 4*time.Second)
+	caller, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	started := time.Now()
 	_, err = ScopeSources(caller, reader.Pool, doc)

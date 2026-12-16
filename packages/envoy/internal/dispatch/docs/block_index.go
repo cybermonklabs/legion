@@ -810,15 +810,16 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 // windowWorkTimeout bounds the wait for a window transaction's owner lock, which runs before the
 // transaction begins, in tries that are each an implicit transaction of their own (windowTransaction).
 //
-// The bounds of the transaction itself, from its begin, which keep it within the 2.5 s a
-// transaction of Dispatch keeps after a failover, on the work the server does in it:
+// The bounds of the transaction itself, from its begin, which end it within the 5 s every
+// transaction of the server keeps, on the work the server does in it:
 //   - windowStatementTimeout is the statement_timeout its statements run under;
-//   - windowTransactionTimeout is its transaction_timeout, which ends the whole transaction where no
-//     statement's timer reaches: its commit, a stall of the client between two statements, and a
-//     timer a role's, a database's or a connection's default arms at the begin, which a positive
-//     value leaves running and only 0 stops;
-//   - windowClientDeadline is the client's deadline, past both, so PostgreSQL's answer comes first
-//     and the outcome is known, and windowRollbackBudget the time left past it for the rollback.
+//   - windowTransactionTimeout is its transaction_timeout, past windowStatementTimeout, which ends
+//     the whole transaction where no statement's timer reaches: its commit, a stall of the client
+//     between two statements, and a timer a role's, a database's or a connection's default arms at
+//     the begin, which a positive value leaves running and only 0 stops;
+//   - windowClientDeadline is the client's deadline, 5 s, past both, so PostgreSQL's answer comes
+//     first and the outcome is known, and windowRollbackBudget the time left past it for the
+//     rollback.
 //
 // A statement past a bound that rewrites a row holding a vector ends only once that row's HNSW
 // inserts end, since pgvector checks for no interrupt and PostgreSQL reads each index page
@@ -833,9 +834,9 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 const (
 	windowPrewriteChunksPerTick = 32
 	windowWorkTimeout           = 3500 * time.Millisecond
-	windowStatementTimeout      = 2 * time.Second
-	windowTransactionTimeout    = 2250 * time.Millisecond
-	windowClientDeadline        = 2500 * time.Millisecond
+	windowStatementTimeout      = 3500 * time.Millisecond
+	windowTransactionTimeout    = 4500 * time.Millisecond
+	windowClientDeadline        = 5 * time.Second
 	windowRollbackBudget        = 500 * time.Millisecond
 )
 

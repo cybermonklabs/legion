@@ -131,8 +131,9 @@ func TestTheSlicedMarkOfOpenHeadsMarksWhatTheOneStatementMarked(t *testing.T) {
 }
 
 // openHeadsSliceBound is the most one statement of markOpenHeadsOwed may cost, charged as its
-// execution and planning time plus every page it touches as a cold read at coldPageCharge: half of
-// the 2.5 s past which the transaction recipe slices a whole-table read.
+// execution and planning time plus every page it touches as a cold read at coldPageCharge: a
+// quarter of the 5 s a transaction keeps, which a slice stays well within however many heads are
+// open.
 const (
 	openHeadsSliceBound = 1250 * time.Millisecond
 	coldPageCharge      = 687 * time.Microsecond

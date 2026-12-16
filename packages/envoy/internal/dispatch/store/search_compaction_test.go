@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -198,7 +196,7 @@ func TestABM25StepRefusedByAHeldMaintenanceLockWaitsNoLongerThanItsLockTimeout(t
 		}
 	}()
 	started := time.Now()
-	_, err := db.CompactBM25Step(ctx, index, BM25Bounds{Statement: 2 * time.Second, Lock: 100 * time.Millisecond}, 0)
+	_, err := db.CompactBM25Step(ctx, index, BM25Bounds{Statement: 2 * time.Second, Lock: 100 * time.Millisecond})
 	took := time.Since(started)
 	close(stop)
 	<-sampled
@@ -326,7 +324,7 @@ func TestARebuildDropsTheCopiesACutOffRebuildLeftAndRebuildsTheIndex(t *testing.
 	}
 
 	bounds := BM25Bounds{Statement: 2 * time.Second, Lock: 100 * time.Millisecond}
-	if err := db.RebuildSearchIndex(ctx, index, bounds, 0); err != nil {
+	if err := db.RebuildSearchIndex(ctx, index, bounds); err != nil {
 		t.Fatalf("rebuild %s: %v", index, err)
 	}
 	if recent, err := db.SearchIndexesRebuiltWithin(ctx, time.Hour, bounds); err != nil || len(recent) != 1 || recent[0] != index {
@@ -407,73 +405,5 @@ func TestABM25StepTransactionRunsToFourAndAHalfSeconds(t *testing.T) {
 	took := time.Since(started)
 	if !TryEndedAtBound(err) || took < 4500*time.Millisecond || took >= 5*time.Second {
 		t.Errorf("a 10 s statement under BM25StepBounds ended after %s with %v; want its statement_timeout at 4.5 s, the transaction under 5 s", took, err)
-	}
-}
-
-// A step reads the quiet period on the session it steps on: on a pool of one connection to a
-// server that has run longer than the period, a step on the session the pool has just opened
-// merges nothing (ErrBM25Quiet), as a standby promoted while it ran is reached on new sessions
-// with an old postmaster, and a step on the same session once it has run longer than the period
-// runs.
-func TestABM25StepWaitsOutTheQuietPeriodOnItsOwnSession(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openMigratedTestStore(t, latestVersion)
-	config := db.Pool.Config()
-	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	one := &Store{Pool: NewPool(pool)}
-	const quiet = 2 * time.Second
-	ages := func() (server, session time.Duration) {
-		t.Helper()
-		var serverSeconds, sessionSeconds float64
-		if err := pool.QueryRow(ctx, `select extract(epoch from now() - pg_postmaster_start_time()), extract(epoch from now() - backend_start)
-			from pg_stat_activity where pid = pg_backend_pid()`).Scan(&serverSeconds, &sessionSeconds); err != nil {
-			t.Fatal(err)
-		}
-		return time.Duration(serverSeconds * float64(time.Second)), time.Duration(sessionSeconds * float64(time.Second))
-	}
-	if server, session := ages(); server <= quiet || session >= quiet {
-		t.Fatalf("fixture: the server has run %s and the pool's new session %s; want the server past the %s quiet period and the session inside it", server, session, quiet)
-	}
-	const index = "search_items_bm25_document"
-	bounds := BM25Bounds{Statement: 2 * time.Second, Lock: 100 * time.Millisecond}
-	if _, err := one.CompactBM25Step(ctx, index, bounds, quiet); !errors.Is(err, ErrBM25Quiet) {
-		t.Fatalf("the step on a session inside the %s quiet period, on a server past it, answered %v; want ErrBM25Quiet", quiet, err)
-	}
-	testwait.Until(t, "the pool's one session to run past the quiet period", func() (time.Duration, bool) {
-		_, session := ages()
-		return session, session > quiet
-	})
-	if _, err := one.CompactBM25Step(ctx, index, bounds, quiet); err != nil {
-		t.Errorf("the step on the same session past the %s quiet period answered %v; want a step", quiet, err)
-	}
-}
-
-// A rebuild reads the quiet period on its own session before its REINDEX: on a session younger than
-// the period it rebuilds nothing, records nothing and answers ErrBM25Quiet.
-func TestARebuildOnASessionYoungerThanTheQuietPeriodRebuildsNothing(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openMigratedTestStore(t, latestVersion)
-	const index = "search_items_bm25_document"
-	var built uint32
-	if err := db.Pool.QueryRow(ctx, `select $1::regclass::oid`, index).Scan(&built); err != nil {
-		t.Fatal(err)
-	}
-	bounds := BM25Bounds{Statement: 2 * time.Second, Lock: 100 * time.Millisecond}
-	if err := db.RebuildSearchIndex(ctx, index, bounds, 1000*time.Hour); !errors.Is(err, ErrBM25Quiet) {
-		t.Fatalf("the rebuild of %s under a quiet period no session reaches answered %v; want ErrBM25Quiet", index, err)
-	}
-	var after uint32
-	if err := db.Pool.QueryRow(ctx, `select $1::regclass::oid`, index).Scan(&after); err != nil || after != built {
-		t.Errorf("%s is the index of oid %d (%v), was %d: the quiet rebuild replaced it", index, after, err, built)
-	}
-	if recent, err := db.SearchIndexesRebuiltWithin(ctx, time.Hour, bounds); err != nil || len(recent) != 0 {
-		t.Errorf("SearchIndexesRebuiltWithin answered %v, %v after the quiet rebuild; want none", recent, err)
 	}
 }

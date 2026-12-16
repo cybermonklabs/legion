@@ -4714,7 +4714,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start; it counts the source kinds that hold stored texts, walks each by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads, running only a retention that finds nothing, so on this row's few stored texts whether two passes meet is luck"},
 		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
-		{"bm25-compaction", "a timer loop of 10 s whose passes, on this row's few search items, read each bm25 index's levels and step none on a session younger than the quiet period (api.bm25CompactionQuiet), or find nothing to merge, so whether the two processes' passes meet is luck"},
+		{"bm25-compaction", "a timer loop of 10 s whose passes, on this row's few search items, read each bm25 index's levels and find nothing to merge, so whether the two processes' passes meet is luck"},
 		{"cache-replay", "its first pass is at each process's start; on this row's database, which records no replay, it loads the few blocks of its indexes in milliseconds and records the start, which the other process's pass then reads, so whether the two passes meet is luck"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {

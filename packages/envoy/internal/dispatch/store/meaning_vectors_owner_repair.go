@@ -28,13 +28,14 @@ const DefaultMeaningVectorOwnerRepairCopies = 1
 // each lock is a try, and the owner stays queued for the next pass instead.
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '1ms'; set local statement_timeout = '5s'`
 
-// meaningVectorOwnerRepairBatchBounds bounds each batch of a repair, a transaction of its own:
-// transaction_timeout ends the whole transaction's work on the server at 2.5 s, set to 0 first
-// because PostgreSQL leaves running the timer a session default armed at the begin when a
-// positive value replaces it, and arms one anew only from 0; statement_timeout ends each statement
-// at the same mark; and each lock is a try, so a relation an attach or a migration holds, or a row
-// a writer outside Dispatch wrote, leaves the owner queued at the batch the repair reached.
-const meaningVectorOwnerRepairBatchBounds = `set local transaction_timeout = 0; set local transaction_timeout = '2500ms'; set local statement_timeout = '2500ms'; set local lock_timeout = '1ms'`
+// meaningVectorOwnerRepairBatchBounds bounds each batch of a repair, a transaction of its own, under
+// the 5 s every transaction of the server keeps: transaction_timeout ends the whole transaction's
+// work on the server at 4.5 s, set to 0 first because PostgreSQL leaves running the timer a session
+// default armed at the begin when a positive value replaces it, and arms one anew only from 0;
+// statement_timeout ends each statement at 3.5 s, before it; and each lock is a try, so a relation
+// an attach or a migration holds, or a row a writer outside Dispatch wrote, leaves the owner queued
+// at the batch the repair reached.
+const meaningVectorOwnerRepairBatchBounds = `set local transaction_timeout = 0; set local transaction_timeout = '4500ms'; set local statement_timeout = '3500ms'; set local lock_timeout = '1ms'`
 
 // meaningVectorOwnerPartitionBounds bounds the read of a repair's owner's project and the record
 // of an entry that awaits its partition (meaningVectorOwnerPartition): each lock is a try.
