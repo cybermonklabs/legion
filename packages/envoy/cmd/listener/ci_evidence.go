@@ -57,14 +57,18 @@ var ciEvidenceRecheckBuild string
 // otherwise.
 var listenerCIEvidenceRecheck = listenerBuildDuration("ciEvidenceRecheckBuild", ciEvidenceRecheckBuild, ciEvidenceRecheck)
 
-// githubEventRecordsChecks says the GitHub route records a delivery of event in the CI store
-// (webhook.GitHubHandler): a workflow_run, whose suite event it records, and a check_run or a
-// check_suite, which contracts.GithubCIObservations maps. It records nothing of any other event,
-// and drops a commit status.
-func githubEventRecordsChecks(event string) bool {
-	switch event {
+// githubDeliveryRecordsChecks says the GitHub route records a delivery in the CI store
+// (webhook.GitHubHandler), app being the App whose webhook the route serves
+// (webhook.GitHubWebhook.MergeWindowAppID): a workflow_run, whose suite event it records, a
+// check_run or a check_suite, which contracts.GithubCIObservations maps, and a commit status that
+// App's webhook delivered (webhook.GitHubAppWebhook). It records nothing of any other delivery. It
+// reads the delivery's headers alone, as the route decides by them.
+func githubDeliveryRecordsChecks(header http.Header, app string) bool {
+	switch header.Get("X-GitHub-Event") {
 	case "check_run", "check_suite", "workflow_run":
 		return true
+	case "status":
+		return webhook.GitHubAppWebhook(header.Get("X-GitHub-Hook-Installation-Target-Type"), header.Get("X-GitHub-Hook-Installation-Target-ID"), app)
 	}
 	return false
 }
@@ -81,6 +85,9 @@ type ciWebhookStore struct {
 	// options open the CI store without the evidence bucket; send is ENVOY_CI_REVISIONS.
 	options []cistore.Option
 	send    bool
+	// app is the App whose webhook the GitHub route serves (openCIWebhookStore's mergeWindowApp),
+	// whose commit statuses the route records.
+	app string
 	// loops is where a started revision loop is published for the legacy guard gauges
 	// (registerCILegacyGuardGauges).
 	loops *atomic.Pointer[cistore.RevisionLoop]
@@ -197,6 +204,7 @@ func openCIWebhookStore(ctx context.Context, client *bus.Client, logger *logging
 		logger:   logger,
 		options:  []cistore.Option{cistore.WithReplicas(replicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp)},
 		send:     send,
+		app:      mergeWindowApp,
 		loops:    loops,
 		ready:    make(chan struct{}),
 	}
@@ -408,15 +416,19 @@ func (ci *ciWebhookStore) revisionLoop() *cistore.RevisionLoop {
 	return ci.loop
 }
 
-// Record and RecordSuite record in ci's CI store (webhook.CIRecorder). The GitHub route records
-// through ci rather than through a store, so the store a look opens over the evidence bucket takes
-// its records from then on.
+// Record, RecordSuite and RecordStatus record in ci's CI store (webhook.CIRecorder). The GitHub
+// route records through ci rather than through a store, so the store a look opens over the evidence
+// bucket takes its records from then on.
 func (ci *ciWebhookStore) Record(ctx context.Context, observation contracts.CIObservation) error {
 	return ci.ciStore().Record(ctx, observation)
 }
 
 func (ci *ciWebhookStore) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
 	return ci.ciStore().RecordSuite(ctx, observation)
+}
+
+func (ci *ciWebhookStore) RecordStatus(ctx context.Context, observation contracts.StatusObservation) error {
+	return ci.ciStore().RecordStatus(ctx, observation)
 }
 
 // recorder is what the GitHub route records checks through: ci, and none on a listener without
@@ -468,13 +480,14 @@ func (c ciStoreCache) EndWatch(ctx context.Context) { c.ci.ciStore().EndWatch(ct
 
 // routes is hooks with each route that records checks in the CI store (webhookRoute.recordsChecks,
 // the GitHub route) behind a gate of its own, which, while ci's evidence bucket is not ready,
-// answers each delivery of an event the route records checks of (githubEventRecordsChecks) 503
+// answers each delivery the route records in the CI store (githubDeliveryRecordsChecks) 503
 // "service starting", as the webhook gate answers one before the start opens it, and logs each one
-// it refuses under the gate "github webhook". It reads the event from the delivery's
-// X-GitHub-Event header, which is what the route decides by, so it answers before the body is read.
+// it refuses under the gate "github webhook". It reads the event and the hook target from the
+// delivery's headers, which is what the route decides by, so it answers before the body is read.
 // GitHub records such a delivery failed, and Dispatch's redelivery sweep asks GitHub for it again
-// within its 72 hours. A delivery of any other event the route records nothing of, so it is served
-// as it is with the bucket ready, and every other route, the Slack route, is left as it is.
+// within its 72 hours. A delivery the route records nothing of, a commit status another webhook
+// delivered among them, is served as it is with the bucket ready, and every other route, the Slack
+// route, is left as it is.
 func (ci *ciWebhookStore) routes(hooks []webhookRoute, logger *logging.Logger) []webhookRoute {
 	if ci == nil {
 		return hooks
@@ -489,7 +502,7 @@ func (ci *ciWebhookStore) routes(hooks []webhookRoute, logger *logging.Logger) [
 		routes[i].handler = func(publisher webhook.Publisher, recorder webhook.CIRecorder) http.Handler {
 			served := hook.handler(publisher, recorder)
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if githubEventRecordsChecks(r.Header.Get("X-GitHub-Event")) && ci.refusal() != nil {
+				if githubDeliveryRecordsChecks(r.Header, ci.app) && ci.refusal() != nil {
 					closed.ServeHTTP(w, r)
 					return
 				}

@@ -11,9 +11,10 @@ body: |-
   created the status; a sender that is GitHub's `ghost` placeholder names none, and the status
   waits for a read to name it. GitHub's read of the same status replaces a creator the sender gave
   where the two differ, and a webhook never replaces a creator a read gave. It answers the delivery
-  `200` once the head's records hold the status, and `503` where a write fails; every status it
-  records comes from that App's webhook, whose failed deliveries Dispatch's redelivery sweep asks
-  GitHub for again, so the redelivery writes what the failed delivery left unwritten. The
+  `200` once the head's records hold the status, and `503` where a write fails or, as for a check
+  run, while the CI evidence bucket is not ready; every status it records comes from that App's
+  webhook, whose failed deliveries Dispatch's redelivery sweep asks GitHub for again, so the
+  redelivery writes what the failed delivery left unwritten. The
   event names no pull request, so it publishes nothing on a GitHub topic: the revision loop
   publishes the evidence record's next revision with the status (`ENVOY_CI_REVISIONS=on`), and the
   CI record of each pull request the listener holds at that commit takes the context's newest

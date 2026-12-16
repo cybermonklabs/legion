@@ -133,7 +133,8 @@ const refusedPullRequest = `{"action":"opened","number":7,` +
 
 // githubRecordingEvents are the GitHub events whose deliveries the GitHub route records in the CI
 // store (webhook.GitHubHandler), and githubPublishingEvents some it records nothing of, a commit
-// status among them, which the route drops.
+// status among them, which the route records only where the webhook of the App it serves delivered
+// it, and these deliveries name no webhook.
 var (
 	githubRecordingEvents  = []string{"check_run", "check_suite", "workflow_run"}
 	githubPublishingEvents = []string{"pull_request", "issue_comment", "push", "status", "ping"}
@@ -457,6 +458,11 @@ func (r *recordedEvents) RecordSuite(context.Context, contracts.CIObservation) e
 	return nil
 }
 
+func (r *recordedEvents) RecordStatus(context.Context, contracts.StatusObservation) error {
+	r.records.Add(1)
+	return nil
+}
+
 // acceptedPublishes is a webhook.Publisher that takes every envelope and stores none.
 type acceptedPublishes struct{}
 
@@ -464,22 +470,26 @@ func (acceptedPublishes) PublishEachWithin(context.Context, contracts.Envelope, 
 	return nil
 }
 
-// The events the closed GitHub route refuses while the CI evidence bucket is not ready
-// (githubEventRecordsChecks) are exactly the events the route records checks of. Each event below,
-// every one the route's handler names (webhook.GitHubHandler, contracts.GithubEnvelopes) and some it
-// does not, is delivered signed to the GitHub route as webhookRoutes builds it, with one body that
-// carries, under the event's own key and at its top level, every field any of them records from: a
-// completed run of GitHub Actions of acme/widgets#7, its suite, its workflow run and a commit
-// status. The route asks its recorder for a record for an event exactly where the gate refuses
-// that event: a gate that missed one would let its delivery record without the evidence bucket, and
-// one that refused another would hold back a delivery that records nothing, a commit status among
-// them, which the route drops.
+// The deliveries the closed GitHub route refuses while the CI evidence bucket is not ready
+// (githubDeliveryRecordsChecks) are exactly the deliveries the route records checks of. Each event
+// below, every one the route's handler names (webhook.GitHubHandler, contracts.GithubEnvelopes) and
+// some it does not, is delivered signed to the GitHub route as webhookRoutes builds it, serving the
+// App routeApp, through that App's webhook, through a repository's webhook whose id is the App's,
+// and through another App's webhook, with one body that carries, under the event's own key and at
+// its top level, every field any of them records from: a completed run of GitHub Actions of
+// acme/widgets#7, its suite, its workflow run and a commit status. The open route asks its recorder
+// for a record of a delivery exactly where the closed route answers it 503 "service starting" and
+// asks none: a gate that missed one, such as a status of the App's webhook, would let it record
+// without the evidence bucket, and one that refused another would hold back a delivery that records
+// nothing, such as a status another webhook delivered.
 func TestTheClosedGitHubRouteRefusesTheEventsItRecordsChecksOf(t *testing.T) {
 	t.Parallel()
-	hooks := webhookRoutes(&webhook.WebhookConfig{GitHub: &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"}, BodyBudget: webhook.DefaultBodyBudget}, nil)
+	const routeApp = "901"
+	hooks := webhookRoutes(&webhook.WebhookConfig{GitHub: &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion", MergeWindowAppID: routeApp}, BodyBudget: webhook.DefaultBodyBudget}, nil)
 	if len(hooks) != 1 || !hooks[0].recordsChecks {
 		t.Fatalf("the GitHub configuration built the routes %+v, want the one GitHub route, recording checks", hooks)
 	}
+	closed := (&ciWebhookStore{refused: cistore.ErrEvidenceBucketAbsent, app: routeApp}).routes(hooks, logging.New("test"))
 	events := append(slices.Clone(githubRecordingEvents), githubPublishingEvents...)
 	events = append(events, "workflow_job", "merge_group", "pull_request_review", "pull_request_review_comment", "issues", "sub_issues", "repository", "release", "create", "delete")
 	for _, event := range events {
@@ -499,13 +509,27 @@ func TestTheClosedGitHubRouteRefusesTheEventsItRecordsChecksOf(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		recorder := &recordedEvents{}
-		answer := httptest.NewRecorder()
-		request := githubDelivery(event, "every-event-"+event, string(body)).WithContext(testwait.Context(t))
-		testwait.Returns(t, "the "+event+" delivery to answer", func() { hooks[0].handler(acceptedPublishes{}, recorder).ServeHTTP(answer, request) })
-		if recorded := recorder.records.Load() > 0; recorded != githubEventRecordsChecks(event) {
-			t.Errorf("a %s delivery asked for %d records (answered %d %q), and the closed route refuses a %s: %t, want it refused exactly when the route records checks of it",
-				event, recorder.records.Load(), answer.Code, answer.Body.String(), event, githubEventRecordsChecks(event))
+		for _, through := range []struct{ name, targetType, targetID string }{
+			{"the App's webhook", "integration", routeApp},
+			{"a repository's webhook", "repository", routeApp},
+			{"another App's webhook", "integration", "902"},
+		} {
+			deliver := func(route webhookRoute) (*recordedEvents, *httptest.ResponseRecorder) {
+				recorder := &recordedEvents{}
+				answer := httptest.NewRecorder()
+				request := githubDelivery(event, "every-event-"+event, string(body)).WithContext(testwait.Context(t))
+				request.Header.Set("X-GitHub-Hook-Installation-Target-Type", through.targetType)
+				request.Header.Set("X-GitHub-Hook-Installation-Target-ID", through.targetID)
+				testwait.Returns(t, "the "+event+" delivery to answer", func() { route.handler(acceptedPublishes{}, recorder).ServeHTTP(answer, request) })
+				return recorder, answer
+			}
+			open, answer := deliver(hooks[0])
+			refused, refusal := deliver(closed[0])
+			refusedHere := refusal.Code == http.StatusServiceUnavailable && strings.Contains(refusal.Body.String(), "service starting") && refused.records.Load() == 0
+			if recorded := open.records.Load() > 0; recorded != refusedHere {
+				t.Errorf("a %s delivery through %s asked the open route for %d records (answered %d %q), and the closed route answered it %d %q asking %d: want it refused exactly when the open route records checks of it",
+					event, through.name, open.records.Load(), answer.Code, answer.Body.String(), refusal.Code, refusal.Body.String(), refused.records.Load())
+			}
 		}
 	}
 }
