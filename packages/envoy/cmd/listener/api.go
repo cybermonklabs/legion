@@ -3713,6 +3713,9 @@ type registeredSession struct {
 	// topics of the stored row the session may not follow there, which the row and the filter
 	// no longer hold and the answer's warnings name. It is empty on every other listener.
 	dropped []string
+	// controllerRuns is the workflow run topics that plan withheld from a session holding a Legion
+	// controller role (withholdControllerRuns), which the answer's warnings name.
+	controllerRuns controllerRunsHeld
 	// epochChanged says the entry this registration replaced recorded no consumer delivery at
 	// the same epoch: the plugin connected anew, so the relay restarts the session's consumer
 	// before it relays again (sessionRelay.registered). It is read under the session's lock,
@@ -3881,6 +3884,7 @@ func (d *listenerDeps) registerSession(
 	for attempt := 1; attempt <= registrationPlanAttempts; {
 		plan := store.InterestPlan{}
 		var dropped []string
+		var runs controllerRunsHeld
 		var err error
 		if attempt == 1 && !replanned {
 			plan, err = d.registry.PlanInterest(ctx, body.SessionID, planned)
@@ -3889,6 +3893,9 @@ func (d *listenerDeps) registerSession(
 		}
 		if err == nil {
 			plan, dropped, err = hold.holdPlan(ctx, plan)
+		}
+		if err == nil {
+			plan, runs, err = withholdControllerRuns(d.registry, body.SessionID, plan)
 		}
 		if err != nil {
 			if registersAgain(ctx, body.SessionID, err, logger) {
@@ -3903,6 +3910,7 @@ func (d *listenerDeps) registerSession(
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
 		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects)
 		registered.dropped = dropped
+		registered.controllerRuns = runs
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
 			if refusal.unanswered != nil {
@@ -4387,7 +4395,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		//
 		// The roles are the last plan's, which decided the row that was stored. A topic of the
 		// stored row that the edge's hold dropped from that plan (edgeTopicHold.holdPlan) is named
-		// last: it is gone from the row and from the consumer's filter.
+		// last: it is gone from the row and from the consumer's filter. So is a workflow run topic
+		// that plan withheld from a session holding a Legion controller role
+		// (withholdControllerRuns), whether the body or the stored row named it.
 		uncaptured := d.consumers.uncapturedTopics(ctx, requested)
 		warnings := make([]string, 0)
 		for _, topic := range requested {
@@ -4396,7 +4406,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					topic, contracts.LegacyAgentSubject(body.SessionID)))
 				continue
 			}
-			if slices.Contains(plan.LeftOut, topic) {
+			if slices.Contains(plan.LeftOut, topic) || slices.Contains(registered.controllerRuns.topics, topic) {
 				continue
 			}
 			if _, named := uncaptured[topic]; named {
@@ -4406,8 +4416,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		for _, topic := range registered.dropped {
 			warnings = append(warnings, edgeDroppedWarning(topic, hold.projects))
 		}
+		for _, topic := range registered.controllerRuns.topics {
+			warnings = append(warnings, controllerRunWarning(topic, body.SessionID, registered.controllerRuns.role))
+		}
 		if len(warnings) > 0 {
-			logger.Warn("listener subscribe warned about private, uncaptured or edge-dropped topics of the registration",
+			logger.Warn("listener subscribe warned about private, uncaptured, edge-dropped or controller-withheld topics of the registration",
 				slog.String("session_id", body.SessionID), slog.Any("warnings", warnings))
 		}
 		for _, left := range registered.leftOut {
