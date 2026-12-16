@@ -299,7 +299,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			request.Header.Set("Authorization", signed.Header.Get("Authorization"))
 			request.Header.Set("DPoP", signed.Header.Get("DPoP"))
 			if refused := rig.serve(request); refused.Code != http.StatusForbidden || refusalCode(refused) != limited.code {
-				t.Fatalf("whoami under %s answered %d %s, want 403 %s", limited.name, refused.Code, refused.Body.String(), limited.code)
+				t.Errorf("whoami under %s answered %d %s, want 403 %s", limited.name, refused.Code, refused.Body.String(), limited.code)
 			}
 		}
 		// A document no room holds, so a socket the credential admits is answered 404 rather than
