@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "tmux",
@@ -99,18 +99,25 @@ go_test(
         "workspace_dir_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/daemon:legion_go_srcs",  # keep
+        ":legion",  # keep
+        ":omp",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
     ],
     deadline = 900,  # keep
     embed = [":tmux"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # The real-tmux tests' `legion` and stand-in Oh My Pi, which Bazel builds (standins).
+    env = {
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath :legion)",
+        "LEGION_TEST_BUILD_OMP_STANDIN": "$(rlocationpath :omp)",
+    },  # keep
+    # Its tests run the `legion` and the stand-in Oh My Pi Bazel builds (env), and the declared Oh
+    # My Pi (LEGION_TEST_OMP, the pinned x86_64 build) the model, resume and role-session tests run;
+    # no test of this package opens a database or runs a go command. So it runs in the sandbox
+    # under block-network, reads no server a job runs, and its passes are cached on those binaries'
+    # bytes. Its real-tmux tests run the tmux of the machine, which CI's leg installs and
+    # LEGION_RUNNER_TOOLS hashes.
+    tags = ["x86_64"],  # keep
+    tools = ["omp"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -141,6 +148,28 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+    ],
+)
+
+# The real-tmux tests' `legion`: cmd/legion linked with leakguardtest.NoCurl as its guards' curl,
+# the value leakguardtest.NoCurlLinked links, which standins finds in its bytes.
+# keep
+go_binary(
+    name = "legion",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
+)
+
+# The real-tmux tests' stand-in for `omp --mode rpc` (testdata/omp-standin.go), named omp.
+# keep
+go_binary(
+    name = "omp",
+    testonly = True,
+    srcs = ["testdata/omp-standin.go"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/shimwire",
     ],
 )
 
