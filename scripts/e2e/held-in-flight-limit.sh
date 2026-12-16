@@ -433,11 +433,23 @@ pane_history() {
   TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" capture-pane -p -J -S - -t "$pane" >"$evidence/pane-$1-history.txt" 2>>"$evidence/legion-cli.log"
 }
 journal_refused() { pane_history "$1" && grep -q 'the journal cannot be opened' "$evidence/pane-$1-history.txt" "$evidence/pane-$1.log"; }
-# newest_start PROGRAM: the monitor's newest record of the pane's PROGRAM, a Claude Code only where
-# it runs a session (the bridge's `claude --version` probe runs none).
+# newest_start PROGRAM: the monitor's newest record of the pane's PROGRAM that it has not seen exit.
+# A Claude Code is the one a `legion claude-bridge` started: Claude Code starts short-lived
+# children of its own binary with the same arguments, the session among them, and the bridge's
+# `claude --version` probe is its child too but names no session.
 newest_start() {
-  process_events | jq -c --arg i "$issue" --arg p "$1" \
-    '[.[] | select(.kind == "start" and .program == $p and .issue == $i and (.program != "claude" or .session != null))] | last'
+  process_events | jq -c --arg i "$issue" --arg p "$1" '
+    (map(select(.kind == "exit") | "\(.pid):\(.start)")) as $gone
+    | (map(select(.kind == "start" and .program == "legion" and .subcommand == "claude-bridge --") | .pid)) as $bridges
+    | [.[] | select(.kind == "start" and .program == $p and .issue == $i
+        and ("\(.pid):\(.start)" as $key | $gone | index($key) | not)
+        and (.program != "claude" or (.session != null and (.ppid as $parent | $bridges | index($parent)))))] | last'
+}
+# recorded_live PROGRAM: the monitor's newest record of the pane's PROGRAM is a process that runs now.
+recorded_live() {
+  local process
+  process=$(newest_start "$1")
+  [ "$process" != null ] && [ "$(proc_start "$(jq -r .pid <<<"$process")")" = "$(jq -r .start <<<"$process")" ]
 }
 started_since() { process_events | jq -e --arg i "$issue" --arg p "$1" --argjson since "$2" 'any(.[]; .kind == "start" and .program == $p and .issue == $i and .at > $since)' >/dev/null; }
 consumer_read() { helper consumer read --nats "$nats_url" --session "$session" --label "$1" --out "$evidence/consumer.jsonl"; }
@@ -458,9 +470,9 @@ collect() {
 bridge_restart() {
   local before claude pid at
   before=$(generation)
+  until_true 30 "the monitor to record the pane's running Claude Code" recorded_live claude
   claude=$(newest_start claude)
-  pid=$(jq -r '.pid // empty' <<<"$claude")
-  [ -n "$pid" ] || fail "the monitor recorded no Claude Code of the pane"
+  pid=$(jq -r .pid <<<"$claude")
   [ "$(proc_start "$pid")" = "$(jq -r .start <<<"$claude")" ] || fail "the pane's Claude Code $pid is not the process the monitor recorded"
   at=$(date +%s%3N)
   mark "bridge-restart-$1" "Claude Code $pid of generation $before"
@@ -575,9 +587,9 @@ sleep 15
 consumer_read after-listener-restart
 
 begin plugin-restart
+until_true 30 "the monitor to record the pane's running plugin" recorded_live plugin
 plugin_process=$(newest_start plugin)
-plugin_pid=$(jq -r '.pid // empty' <<<"$plugin_process")
-[ -n "$plugin_pid" ] || fail "the monitor recorded no plugin of the pane"
+plugin_pid=$(jq -r .pid <<<"$plugin_process")
 [ "$(proc_start "$plugin_pid")" = "$(jq -r .start <<<"$plugin_process")" ] || fail "the pane's plugin $plugin_pid is not the process the monitor recorded"
 killed_at=$(date +%s%3N)
 mark plugin-kill "plugin $plugin_pid"
