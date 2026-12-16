@@ -36,10 +36,11 @@ import (
 //     naming HIDDEN's session The private follower";
 //   - in listAskFollowers, drop it: an ask's row holds no title, so it fails at the count,
 //     "/api/v1/asks/<SEEN's ask>/followers lists 1 rows to the control and 1 to the outsider";
-//   - in getAsk (api/asks.go), drop it: the same count line for /api/v1/asks/<SEEN's ask> and for
-//     its v2 twin with include=thread;
+//   - in getAsk (api/asks.go), drop it: the same count line for /api/v1/asks/<SEEN's ask>; the v2
+//     ask read does not pass getAsk (getAskV2 reads its thread through loadAskThreads);
 //   - in loadInboxAskFollowers, drop the followerListsSeenBy call: the same count line for
-//     /api/v1/issues/<SEEN's issue>/asks?thread=1;
+//     /api/v1/issues/<SEEN's issue>/asks?thread=1 and for /api/v2/asks/<SEEN's ask>?include=thread,
+//     whose thread loadAskThreads reads through it too;
 //   - in followersSeenBy, return rows before the viewer is read, and in followerListsSeenBy
 //     return nil first: every count line fails, and the thread's title line with them;
 //   - in followersSeenBy, drop every row instead (`return !seen[session(row)]` to `return true`):

@@ -41,8 +41,9 @@ import (
 //     session_owners_answer_names_delete or session_reached_projects_answer_names_insert): the
 //     write it follows announces nothing, and its line fails with the next notification read in
 //     its place;
-//   - drop route_roster_answer_names_update: the server's store of a session's listed projects
-//     announces nothing, and its line fails;
+//   - drop route_roster_answer_names_update: no update of the roster announces anything, so the
+//     first one that moves a session's projects fails, at "a session's listed projects", once
+//     next's 30-second wait for a notification runs out;
 //   - raise announce_answer_names' bound past 101 (`> 1000`): "a statement that moves 101
 //     sessions" fails with one session's payload read in place of the empty one.
 func TestEveryWriteThatMovesAnAnswerNameAnnouncesIt(t *testing.T) {

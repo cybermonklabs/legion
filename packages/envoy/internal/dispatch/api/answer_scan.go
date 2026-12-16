@@ -108,7 +108,9 @@ func (found answerNames) scanned(value string, known map[string]bool) {
 // block's address. A value holding none of them is one segment, itself. A session id may hold a
 // colon itself (text.IsSessionID refuses none), which the cut on ":" splits apart, so each part
 // between slashes and hashes that holds one is a segment whole as well, and so is what follows
-// its first colon: the id of a "session:<id>" route target, whatever the id holds.
+// its first colon. A session id may hold a slash too (exchange.ValidSession accepts one), so the
+// id of a value that is a "session:<id>" route target whole is a segment as it stands, whatever
+// the id holds.
 func answerSegments(value string) []string {
 	segments := []string{value}
 	if !strings.ContainsAny(value, "/:#") {
@@ -119,6 +121,9 @@ func answerSegments(value string) []string {
 	})...)
 	if !strings.Contains(value, ":") {
 		return segments
+	}
+	if id, target := strings.CutPrefix(value, "session:"); target && id != "" {
+		segments = append(segments, id)
 	}
 	for _, part := range strings.FieldsFunc(value, func(r rune) bool { return r == '/' || r == '#' }) {
 		if _, id, kinded := strings.Cut(part, ":"); kinded {
