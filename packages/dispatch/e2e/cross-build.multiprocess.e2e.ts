@@ -2985,11 +2985,7 @@ test(`a page of ${builds.a} against the server of ${builds.b} reads its referenc
 // own content: the Activity tab, the margin's Pinned and the new issue page's History. The settle
 // is what a rollback after a release that appends `check.state_changed` would meet: a B before the
 // check states work, as `legion-envoy-v37.0.0`, knows no such type, and its Activity tab fails on
-// one stored in the log. B is stopped from before the issue exists until A has stopped and the
-// issue's events of that type are counted: a B with that work settles check states in its own
-// settler and appends the event itself, and no column of a stored event names the process that
-// appended it (its actor is the one system actor both builds append as), so only a window in
-// which A alone ran tells the events A appended.
+// one stored in the log.
 test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed, whose restores it was asked for and whose check state it settled, with no failed region`, async ({
   browser,
 }) => {
@@ -3000,7 +2996,8 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     `${builds.b} is stopped from before the issue exists until ${builds.a} has stopped and the ` +
     "issue's check.state_changed events are counted: a build that settles check states appends " +
     "that event in its own settler, and no column of a stored event names the process that " +
-    `appended it, so only a window in which ${builds.a} alone ran counts the events it appended`;
+    "appended it (its actor is the one system actor both builds append as), so only a window in " +
+    `which ${builds.a} alone ran counts the events it appended`;
   console.log(stoppedB);
   test.info().annotations.push({ description: stoppedB, type: "B stopped" });
   await stopProcess("b");
@@ -3037,8 +3034,7 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
     // an open pull request head attributed to the issue, staged with psql as the acceptance runs
     // stage one (`e2e/acceptance/ci-check.sh`). The head's row marks the issue owed, and A's
     // settler, which runs in every process of this tree, computes k1's state there - no, for
-    // no_result - and stores it. B is stopped, so its settler, where its build has one, takes no
-    // part.
+    // no_result - and stores it.
     const head = "c0ffee5e2d9c1b8a7f6e5d4c3b2a1f0e9d8c7b6a";
     await createIssueArtifact(
       issue.key,
@@ -3107,8 +3103,7 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
 
     await stopProcess("a");
     // What the pages meet: no check.state_changed in the log, the settle's state stored without
-    // one (`api/check_states.go`, publish). No process but A has run since the issue was created,
-    // and A has stopped, so each such event is one A appended.
+    // one (`api/check_states.go`, publish).
     expect(
       await sql(
         `select count(*) from events where issue_key = ${sqlLiteral(issue.key)} and type = 'check.state_changed'`
