@@ -29,10 +29,11 @@
  *   format counts as formatting only where neither nearest character beside it is deleted too,
  *   and a deleted attribute only where its element stays.
  * - y-prosemirror writes a split, a join and a change of a block's type as a delete of the block's
- *   text and an insert of the same text elsewhere. A run of deleted characters that the updates
- *   insert again in the same order, into a new text or out of a block they delete, moved: it is
- *   neither inserted nor deleted, and the move changes formatting where the block that takes it
- *   differs from the block it left by its type or by an attribute a person sets.
+ *   text and an insert of the same text beside that block. A run of deleted characters that the
+ *   updates insert again in the same order moved, in those three shapes alone (`movesInto`): it
+ *   is neither inserted nor deleted, and the move changes formatting where the block that takes
+ *   it differs from the block it left by its type or by an attribute a person sets. Text deleted
+ *   in one block and typed anywhere else is a delete and an insert.
  * - An item the document already holds, as a stored row whose receipt never came back, changes
  *   nothing; where every change is so, the summary says so (`alreadyHeld`).
  */
@@ -88,19 +89,29 @@ interface Block {
 }
 
 /** A run of text the updates insert: its text, whether its text node is one they insert, and the
- *  block that holds it, where the document given says. */
+ *  block that holds it, where the document given says; its element's item, whether the updates
+ *  insert that element and, where they do, its origins; and whether the run goes at the end of a
+ *  text the document holds. */
 interface InsertedRun {
   text: string;
   newText: boolean;
   block: Block | undefined;
+  element: string | undefined;
+  elementNew: boolean;
+  elementOrigin: string | undefined;
+  elementRightOrigin: string | undefined;
+  atEnd: boolean;
 }
 
 /** A run of characters the updates delete that the document holds, one text's in its order: its
- *  text, that text node's item, and the block that holds it. */
+ *  text, that text node's item, the block that holds it and that block's item, and whether the
+ *  run is the tail of its text. */
 interface DeletedRun {
   text: string;
   textItem: Y.Item | null;
   block: Block | undefined;
+  element: Y.Item | null;
+  tail: boolean;
 }
 
 const idOf = (client: number, clock: number): string => `${client}:${clock}`;
@@ -164,10 +175,17 @@ function deletedRuns(current: Y.Doc, chars: ReadonlySet<string>): DeletedRun[] {
   // A shared type, read through the two members Yjs keeps on every one: its first item, and the
   // item that holds it.
   const visit = (type: { _start: Y.Item | null; _item: Y.Item | null }): void => {
+    const element = (type._item?.parent as { _item: Y.Item | null } | null | undefined)?._item;
     let text = "";
-    const close = (): void => {
+    const close = (tail: boolean): void => {
       if (text.length > 0) {
-        runs.push({ block: blockOf(type._item?.parent), text, textItem: type._item });
+        runs.push({
+          block: blockOf(type._item?.parent),
+          element: element ?? null,
+          tail,
+          text,
+          textItem: type._item,
+        });
         text = "";
       }
     };
@@ -177,17 +195,51 @@ function deletedRuns(current: Y.Doc, chars: ReadonlySet<string>): DeletedRun[] {
         const { str } = item.content;
         for (let offset = 0; offset < item.length; offset += 1) {
           if (chars.has(idOf(item.id.client, item.id.clock + offset))) text += str[offset] ?? "";
-          else close();
+          else close(false);
         }
         continue;
       }
-      close();
+      close(false);
       if (item.content instanceof Y.ContentType) visit(item.content.type);
     }
-    close();
+    close(true);
   };
   for (const type of current.share.values()) visit(type);
   return runs;
+}
+
+/** The id of the nearest sibling of `item` on `side` that the document still holds. */
+function liveSibling(item: Y.Item, side: "left" | "right"): string | undefined {
+  let next = item[side];
+  while (next?.deleted) next = next[side];
+  return next === null ? undefined : idOf(next.id.client, next.id.clock);
+}
+
+/**
+ * Whether deleted run `run` moved into inserted run `into` in one of the three shapes y-prosemirror
+ * writes, each beside the run's own block: a split, where the run is its text's tail and goes into
+ * a new block right after its block; a join, where its block goes and its text goes to the end of
+ * the block just before it; and a change of type, where its block goes and its text goes into a
+ * new block in its place.
+ */
+function movesInto(run: DeletedRun, into: InsertedRun, deleted: ReadonlySet<string>): boolean {
+  if (run.element === null || run.textItem === null || !into.text.includes(run.text)) {
+    return false;
+  }
+  const element = idOf(run.element.id.client, run.element.id.clock);
+  const blockGone = deleted.has(idOf(run.textItem.id.client, run.textItem.id.clock));
+  if (!into.elementNew) {
+    return blockGone && into.atEnd && into.element === liveSibling(run.element, "left");
+  }
+  if (!blockGone) {
+    return run.tail && into.elementOrigin === element;
+  }
+  return (
+    into.elementOrigin === element ||
+    into.elementOrigin === liveSibling(run.element, "left") ||
+    into.elementRightOrigin === element ||
+    into.elementRightOrigin === liveSibling(run.element, "right")
+  );
 }
 
 /** The runs `units` make, each the ids of its units in order, in the order of the module's
@@ -330,10 +382,11 @@ export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc
   const carried = new Set<string>();
   const deleted = new Set<string>();
   const attributes: AttributeSet[] = [];
-  // The element names of the elements the updates insert, and the item that holds each element or
-  // text they insert, where the encoding names it.
+  // The element names of the elements the updates insert, the item that holds each element or text
+  // they insert, where the encoding names it, and each such item's origins.
   const elementNames = new Map<string, string>();
   const parentOf = new Map<string, string>();
+  const originsOf = new Map<string, { left: string | undefined; right: string | undefined }>();
   updates.forEach((update, index) => {
     const { structs, ds } = Y.decodeUpdate(update);
     for (const [client, ranges] of ds.clients) {
@@ -384,6 +437,14 @@ export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc
         if (parentId !== undefined) {
           parentOf.set(id, parentId);
         }
+        originsOf.set(id, {
+          left:
+            struct.origin === null ? undefined : idOf(struct.origin.client, struct.origin.clock),
+          right:
+            struct.rightOrigin === null
+              ? undefined
+              : idOf(struct.rightOrigin.client, struct.rightOrigin.clock),
+        });
       }
       const text = struct.content instanceof Y.ContentString ? struct.content.str : undefined;
       const format = struct.content instanceof Y.ContentFormat ? struct.content.key : undefined;
@@ -441,27 +502,68 @@ export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc
       : undefined;
   };
   /** Run `ids` as text the updates insert: its text node, by the unit whose item names it, else
-   *  by the document's item its first unit is placed against. */
+   *  by the document's item its first unit is placed against, and the element that holds it. */
   const insertedRun = (ids: readonly string[]): InsertedRun => {
     const kept = ids.filter((id) => !deleted.has(id) && !holds(id));
     const text = kept.map((id) => units.get(id)?.character ?? "").join("");
+    const none = {
+      atEnd: false,
+      block: undefined,
+      element: undefined,
+      elementNew: false,
+      elementOrigin: undefined,
+      elementRightOrigin: undefined,
+      newText: false,
+      text,
+    };
     const textNode = ids.map((id) => units.get(id)?.parent).find((id) => id !== undefined);
     if (textNode !== undefined && carried.has(textNode)) {
-      return { block: blockAt(parentOf.get(textNode)), newText: true, text };
+      const element = parentOf.get(textNode);
+      const origins = element === undefined ? undefined : originsOf.get(element);
+      return {
+        ...none,
+        block: blockAt(element),
+        element,
+        elementNew: element !== undefined && elementNames.has(element),
+        elementOrigin: origins?.left,
+        elementRightOrigin: origins?.right,
+        newText: true,
+      };
     }
     if (current === undefined) {
-      return { block: undefined, newText: false, text };
+      return none;
     }
     const first = ids[0] === undefined ? undefined : units.get(ids[0]);
     const against = textNode ?? first?.left ?? first?.right ?? undefined;
     const held = against === undefined ? undefined : heldAt(current, against);
-    const block =
-      held instanceof Y.Item
-        ? textNode !== undefined
-          ? blockOf(held.parent)
-          : blockOf((held.parent as { _item: Y.Item | null } | null)?._item?.parent)
-        : undefined;
-    return { block, newText: false, text };
+    if (!(held instanceof Y.Item)) {
+      return none;
+    }
+    // The element type: the held text item's parent, or the parent of the held character's text.
+    const elementType =
+      textNode !== undefined
+        ? held.parent
+        : (held.parent as { _item: Y.Item | null } | null)?._item?.parent;
+    const elementItem = (elementType as { _item: Y.Item | null } | null | undefined)?._item;
+    // At the end of its text: placed right after the held character, the last character of its
+    // text the document holds, formats aside.
+    let atEnd = false;
+    if (textNode === undefined && against !== undefined && first?.left === against) {
+      let after = held.right;
+      while (after !== null && (after.deleted || after.content instanceof Y.ContentFormat)) {
+        after = after.right;
+      }
+      atEnd = Number(against.split(":")[1]) === held.id.clock + held.length - 1 && after === null;
+    }
+    return {
+      ...none,
+      atEnd,
+      block: blockOf(elementType),
+      element:
+        elementItem === null || elementItem === undefined
+          ? undefined
+          : idOf(elementItem.id.client, elementItem.id.clock),
+    };
   };
 
   let changesFormatting = false;
@@ -547,11 +649,7 @@ export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc
   }
   if (current !== undefined && deletedCharacters.size > 0) {
     for (const run of deletedRuns(current, deletedCharacters)) {
-      const blockGone =
-        run.textItem !== null && deleted.has(idOf(run.textItem.id.client, run.textItem.id.clock));
-      const into = inserted.find(
-        (candidate) => (blockGone || candidate.newText) && candidate.text.includes(run.text)
-      );
+      const into = inserted.find((candidate) => movesInto(run, candidate, deleted));
       if (into === undefined) {
         deletesText = true;
         continue;
@@ -569,8 +667,10 @@ export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc
     .flatMap((run) => run.text.split(MOVED))
     .filter((text) => text.length > 0)
     .join("\n");
+  // A delete of an item the document never held is no change it holds: that summary is not exact.
   const alreadyHeld =
     current !== undefined &&
+    exact &&
     (carried.size > 0 || deleted.size > 0) &&
     !deletesHeld &&
     [...carried].every(holds);

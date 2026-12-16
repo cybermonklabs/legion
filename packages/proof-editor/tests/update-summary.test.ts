@@ -118,7 +118,7 @@ test.each([
 );
 
 // y-prosemirror writes a join, a split and a change of a block's type as a delete of the block's
-// text and an insert of the same text in a new block: read against the document, that text moved.
+// text and an insert of the same text beside it: read against the document, that text moved.
 test("joining two paragraphs in the editor changes no text and no formatting", async () => {
   const { before, updates } = await editorUpdates("One\n\nTwo\n", ({ press, view }) => {
     select(view, inBlock(view, 1, 0));
@@ -151,6 +151,41 @@ test("making a paragraph a heading in the editor changes formatting alone", asyn
 
   expect(summarizeUpdates(updates, before)).toEqual({ ...nothing, changesFormatting: true });
 });
+
+// A delete in one block and new text typed in another are two edits, however much text they
+// share: only the three shapes above, each beside the deleted text's own block, are moves.
+test.each([
+  [
+    "a character in the first paragraph, then typing a new paragraph after the last",
+    "First paragraph\n\nSecond paragraph\n",
+    ["Firs".length, "First".length],
+    "that is it",
+  ],
+  [
+    "a word in the first paragraph, then typing it in a new paragraph after the last",
+    "Keep the word here\n\nSecond paragraph\n",
+    ["Keep ".length, "Keep the ".length],
+    "the end",
+  ],
+] as const)(
+  "deleting %s deletes text and inserts the whole typed text",
+  async (_name, seed, [from, to], typed) => {
+    const { before, updates } = await editorUpdates(seed, ({ press, view }) => {
+      select(view, inBlock(view, 0, from), inBlock(view, 0, to));
+      press("Backspace");
+      select(view, inBlock(view, 1, "Second paragraph".length));
+      press("Enter");
+      for (const character of typed) typeText(view, character);
+    });
+
+    expect(summarizeUpdates(updates, before)).toEqual({
+      ...nothing,
+      deletesText: true,
+      insertedText: typed,
+      insertsText: true,
+    });
+  }
+);
 
 test("bolding existing text in the editor changes formatting alone", async () => {
   const { before, updates } = await editorUpdates("One two\n", ({ view }) => {
@@ -189,6 +224,22 @@ test("an edit the document already holds changes nothing, and says so", async ()
   for (const update of updates) Y.applyUpdate(before, update);
 
   expect(summarizeUpdates(updates, before)).toEqual({ ...nothing, alreadyHeld: true });
+});
+
+// A row that parks: it deletes text of a history the document was rebuilt from, which the document
+// never held. That is no edit the document holds.
+test("a delete of text the document never held is not one the document already holds", async () => {
+  const { updates } = await editorUpdates("shared text\n", ({ press, view }) => {
+    select(view, inBlock(view, 0, "shared".length), inBlock(view, 0, "shared text".length));
+    press("Backspace");
+  });
+  const rebuilt = serverWith("shared text", 200);
+
+  expect(summarizeUpdates(updates, rebuilt)).toEqual({
+    ...nothing,
+    deletesText: true,
+    exact: false,
+  });
 });
 
 /** The first block of `doc`, an element. */
