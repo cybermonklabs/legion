@@ -13590,7 +13590,6 @@ func (c *identifierEffectContext) storedETag(lHeaders, rHeaders map[string]any, 
 func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if log == "nats" {
 		c.bindEnvelopeDraws(l, r)
-		c.bindKeyedWake(l, r)
 		c.bindAnnouncement(at, l, r)
 	}
 	c.bind(at, "", "", l, r, nil, nil, identifierEffectSent, ids, times)
