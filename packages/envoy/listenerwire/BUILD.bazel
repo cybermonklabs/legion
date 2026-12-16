@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "listenerwire_test",
     srcs = [
+        "bus_trust_test.go",
         "clients_test.go",
         "deps_test.go",
         "expects_reply_test.go",
@@ -26,6 +27,7 @@ go_test(
     ],
     data = [
         ":commands_go_srcs",  # keep
+        "//packages/contracts:fixtures/bus-signatures/trust-answer.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
     ],

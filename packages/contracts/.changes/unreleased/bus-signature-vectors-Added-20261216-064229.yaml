@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add `fixtures/bus-signatures`: the vectors both twins of the bus signature contract run.
+  `vectors.json` holds signed messages under each purpose with the exact text each signature
+  covers, `refusals.json` one change per refusal code, `judgments.json` a reader's verdict on each
+  case of the cutover and replay rule, and `trust-answer.json` the trust a listener answers.
+time: 2026-12-16T06:42:29Z
+custom:
+    Issue: INFRA-3663

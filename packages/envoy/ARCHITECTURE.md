@@ -75,6 +75,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
 
+- From a lane's cutover, a reader acts on a message of GitHub's or Dispatch's lane, or on an agent subject's message whose envelope names either as its source, only when that producer's key signed it (`bussig`): a NATS grant does not stop another client from having the server store a message there.
+  Before the cutover the reader counts what it would refuse, so the operator sets the cutover once the producer signs everything.
+  Keys and cutover instants reach the cluster's readers in a mounted ConfigMap they reload live, and a session's plugin from its listener's registration answer, so a rotation or a cutover is one ConfigMap change.
+  The signature covers the message id, so a reader that hands a lane message on, as the listener's relay does into a frame, copies `Nats-Msg-Id` and every `Legion-` header with it.
+
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
 

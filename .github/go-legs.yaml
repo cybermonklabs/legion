@@ -362,6 +362,7 @@ packages/envoy:
       - mergegroupcancel
       - mergegroupcancel/mergegroupcanceltest
       - httpoutage
+      - bussig
       - natsconn
       - natsurl
       - pgdsn

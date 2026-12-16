@@ -776,6 +776,24 @@ type DeliveryAnswer struct {
 	// rather than from the stream's end, where every message stored while it was away would be
 	// lost to it.
 	ConsumerStart uint64 `json:"consumer_start,omitempty"`
+	// BusTrust is the keys and cutover instants of the signed bus lanes the listener holds
+	// (packages/envoy/bussig), absent when it holds none: the plugin verifies every relay frame
+	// of a lane with the trust its last answer carried, so no session carries keys of its own.
+	BusTrust *BusTrust `json:"bus_trust,omitempty"`
+}
+
+// BusTrust is a reader's trust on every signed bus lane, by lane name (bussig.Lane.Name).
+type BusTrust struct {
+	// Revision names the values, so a plugin can tell a new trust from the one it holds.
+	Revision string                  `json:"revision"`
+	Lanes    map[string]BusTrustLane `json:"lanes"`
+}
+
+// BusTrustLane is one lane's trusted key ids and its cutover instant, RFC 3339 in UTC, absent
+// while the lane only counts.
+type BusTrustLane struct {
+	Keys       []string `json:"keys"`
+	SignedFrom string   `json:"signed_from,omitempty"`
 }
 
 // UnsubscribeRequest is the body of POST /v1/interests/unsubscribe: topics a session hands back.

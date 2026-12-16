@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bussig",
+    srcs = [
+        "doc.go",
+        "gate.go",
+        "lanes.go",
+        "sign.go",
+        "trust.go",
+        "verify.go",
+        "watch.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/bussig",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_fsnotify_fsnotify//:fsnotify",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "bussig_test",
+    srcs = [
+        "gate_test.go",
+        "lanes_test.go",
+        "parallel_rule_test.go",
+        "sign_test.go",
+        "trust_test.go",
+        "vectors_gen_test.go",
+        "vectors_test.go",
+        "wire_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/bus-signatures/judgments.json",  # keep
+        "//packages/contracts:fixtures/bus-signatures/refusals.json",  # keep
+        "//packages/contracts:fixtures/bus-signatures/trust-answer.json",  # keep
+        "//packages/contracts:fixtures/bus-signatures/vectors.json",  # keep
+    ],
+    embed = [":bussig"],
+    tags = ["native-envoy-go"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/testparallel",
+        "@com_github_fsnotify_fsnotify//:fsnotify",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Add `bussig`, one Ed25519 signature contract for the bus lanes one producer alone writes:
+  GitHub's (`github-envelope-v1`, `github-delivery-v1`, `github-change-v1`) and Dispatch's
+  (`dispatch-event-v1`). A signature covers its purpose, the subject, the message id, any listed
+  field headers and the payload, in `Legion-Signature`, `Legion-Key-Id`, `Legion-Signed-At` and
+  `Legion-Signed-Fields`. A reader's gate judges each message of a lane, and each message on an
+  agent subject whose envelope names `github` or `dispatch` as its source, under keys and cutover
+  instants it reloads live from a mounted trust directory: before a lane's cutover it counts a
+  message with no or a bad signature and passes it; from the cutover on it refuses it, a signed
+  message stored more than 5 minutes from its signing, and one signed longer ago than the
+  stream's 72 hours plus 5 minutes. A reader that hands a message on copies `Nats-Msg-Id` with
+  the `Legion-*` headers, since the signature covers it. A registration answer can carry the
+  listener's trust as `delivery.bus_trust`. Nothing signs or verifies yet.
+time: 2026-12-16T06:42:29Z
+custom:
+    Issue: INFRA-3663
