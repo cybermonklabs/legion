@@ -812,15 +812,16 @@ waits for the compaction's end instead, as everything the claim is owed does. An
 waits for none of this: the daemon publishes the round's message to the role's own topic, and the
 round ends at its bound whether or not a turn of that role succeeds.
 
-**One provider error holds the issue**, for its architect: an error whose HTTP status is a client
-error, 400 to 499, that is none of 401, 403, 408 and 429, and that is no `cyber_policy` refusal
-(below). A malformed request is the case it exists for. The claim fails with `why` reading
-`a provider error that cannot clear ended this claim's turn: <cause>`, where the cause names that
-status, and the hold is the architect's to retry or escalate as any held phase is. The claim's own
+**One provider error fails the claim**: an error whose HTTP status is a client error, 400 to 499,
+that is none of 401, 403, 408 and 429, and that does not carry the code `cyber_policy` (below). A
+malformed request is the case it exists for. The claim fails with `why` reading `a provider error
+that cannot clear ended this claim's turn: <cause>`, where the cause names the status or, for a
+cost cap or no route, the class Oh My Pi gave the error, and the
+workflow decides how to handle that failure, as for any failed claim. The claim's own
 record carries that failure under the cause word `provider_error`, with the same sentence as its
 `detail`.
 
-**OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
+**OpenAI's refusal coded `cyber_policy` clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400).
 Within the refused turn, Oh My Pi sends the refused content to no other OpenAI model and to no chat
 model whose family its catalog cannot tell (a web search engine and an on-device model still
@@ -870,16 +871,21 @@ so the roll-forward runs the migration again and takes the key off, and clears `
 message, a background job's result — has no prompt result, so the daemon judges it from the
 plugin's turn-outcome report, which carries the HTTP status the provider answered, the code
 `cyber_policy` where Oh My Pi's own classifier marks the refusal as one, and marks the turn
-`unprompted`. The same rule holds: a status that cannot clear fails the claim at once, with `why`
-reading `a provider error that cannot clear ended a turn this claim's agent ran with no prompt of
-the daemon's: <cause>`, holds the issue under the cause word `provider_error`, and so ends the
-plugin's reminders. Any other refusal fails nothing, the code `cyber_policy` whatever its status
-among them, and one whose report carries no status and no code, and logs `supervise: a turn that
+`unprompted`. The same rule holds: a status that cannot clear, on a report with no code
+`cyber_policy`, fails the claim at once, with `why` reading `a provider error that cannot clear
+ended a turn this claim's agent ran with no prompt of the daemon's: <cause>`, under the cause word
+`provider_error`, and so ends the plugin's reminders; the workflow decides how to handle it.
+Any other refusal fails nothing, a report with the code `cyber_policy` whatever its status among
+them, and one whose report carries no status and no code, and logs `supervise: a turn that
 ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
 every 5 minutes, and the turn counts in the claim's run of provider-error turns below, unless its
 report reaches the daemon after the report of a later turn that ended with no provider error: the
-run that refusal was part of ended at that later turn, so it counts in none. Nothing is sent again
-for such a turn: it carried no task.
+run that refusal was part of ended at that later turn, so it counts in none. A report too old for
+the window of reports the daemon keeps for the claim, or of an earlier launch, is judged not at
+all: it fails nothing and counts in no run. Nothing is sent again
+for such a turn: it carried no task. The code comes from Oh My Pi's own classifier alone: on a
+build without it, pi-legion warns and reports the refusal with no code, and the daemon judges that
+refusal by its status alone, so an uncoded 400 fails the claim as above.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
