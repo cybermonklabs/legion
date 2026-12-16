@@ -59,13 +59,14 @@ _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 # The tag of a test that starts containers (the module docstring), the tags it cannot take beside
 # it, and the variables it inherits: DOCKER_HOST where a developer's Docker is not the default, and
-# LEGION_TEST_DOCKER_HOST, the address of the Docker CI's runner gives such tests, which
-# with-tools.sh makes DOCKER_HOST. IMAGE_TAG + <label> names each image such a test loads, as
-# job-service= names a service owner's job services, so a part of it starts the same images
-# (bazel/go/defs.bzl).
+# the two CI's runner sets (.github/actions/setup-bazel/test-docker.sh), LEGION_TEST_DOCKER_HOST,
+# the address of the Docker it gives such tests, which with-tools.sh makes DOCKER_HOST, and
+# LEGION_TEST_NET_CGROUP, the cgroup whose only route out is loopback, which with-tools.sh joins.
+# IMAGE_TAG + <label> names each image such a test loads, as job-service= names a service
+# owner's job services, so a part of it starts the same images (bazel/go/defs.bzl).
 REQUIRES_DOCKER = "requires-docker"
 _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
-DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST"]
+DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
 IMAGE_TAG = "image="
 
 def docker_images_check(target, tags, images):

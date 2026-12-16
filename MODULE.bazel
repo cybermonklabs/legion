@@ -51,25 +51,27 @@ oci.pull(
     ],
 )
 
-# .github/ci-images.yaml's busybox row: the container the requires-docker canary runs.
+# .github/ci-images.yaml's busybox row: the container the requires-docker canary runs. Its index
+# names its arm64 image linux/arm64/v8, and rules_oci matches the platform string whole.
 oci.pull(
     name = "ci_busybox",
     digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
-        "linux/arm64",
+        "linux/arm64/v8",
     ],
 )
 
-# .github/ci-images.yaml's nats-2.15.1 row: testnats.Image, which the bus refusal tests start.
+# .github/ci-images.yaml's nats-2.15.1 row: testnats.Image, which the bus refusal tests start. Its
+# index names its arm64 image linux/arm64/v8, as the busybox row's does.
 oci.pull(
     name = "ci_nats_2_15_1",
     digest = "sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
-        "linux/arm64",
+        "linux/arm64/v8",
     ],
 )
 
@@ -88,9 +90,9 @@ use_repo(
     "ci_actionlint_linux_amd64",
     "ci_actionlint_linux_arm64",
     "ci_busybox_linux_amd64",
-    "ci_busybox_linux_arm64",
+    "ci_busybox_linux_arm64_v8",
     "ci_nats_2_15_1_linux_amd64",
-    "ci_nats_2_15_1_linux_arm64",
+    "ci_nats_2_15_1_linux_arm64_v8",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
 )
