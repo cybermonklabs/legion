@@ -108,7 +108,10 @@ func callSitesBar(version string, calls int) string {
 // bridge passes wins over each of them, and the capture forwards to the URL Claude Code would
 // call without it. Settings files changed while Claude Code runs, to name the decoy and turn a
 // provider switch on, send no call past the capture either, though Claude Code applies the
-// change: a request after it carries the header only the changed files name.
+// change: a request after it carries the header only the changed files name. A gateway login
+// stored before Claude Code starts sends its calls to that gateway, and no capture starts; one
+// stored while Claude Code runs sends none there, since Claude Code restores a stored login only
+// as it starts.
 func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed(t *testing.T) {
 	binary := os.Getenv(coverageClaudeEnv)
 	if binary == "" {
@@ -966,12 +969,13 @@ func (run *coverageRun) startGateway() {
 
 // storeGatewayLogin stores a gateway login for the stand-in gateway where Claude Code 2.1.310 and
 // 2.1.311 keep it on Linux: enterpriseGateway in the configuration directory's credential store,
-// with the gateway's host trusted (x_n restores such a login as Claude Code starts).
+// with the gateway's host trusted at the fingerprint they read for a plain-HTTP loopback gateway,
+// "http-loopback". They restore such a login only as they start (x_n).
 func (run *coverageRun) storeGatewayLogin() {
 	run.t.Helper()
 	run.writeJSON(filepath.Join(run.config, ".credentials.json"), map[string]any{
 		"enterpriseGateway": map[string]any{"url": run.gateway, "jwt": "fig_coverage", "expiresAt": time.Now().Add(24 * time.Hour).UnixMilli()},
-		"gatewayTrust":      map[string]any{"127.0.0.1": "coverage"}})
+		"gatewayTrust":      map[string]any{"127.0.0.1": "http-loopback"}})
 }
 
 func (run *coverageRun) waitFor(what string, holds func() bool) {
