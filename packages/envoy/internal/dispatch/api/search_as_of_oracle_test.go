@@ -933,10 +933,8 @@ func cutReadsSchedule(t *testing.T, database *store.Store, cut asof.Cut, visit f
 // that comes before this case. The removals count: each leaves graph_nodes and its indexes as large
 // as they grew, and main's arms probe graph_nodes for each window they test (refs.VisibleKind), so
 // the blocks main's statement reads in a case, which rule 6 holds the head's to, are those it reads
-// after the earlier cases' writes. In one_message_crosses_cap with one in two changed for every
-// reader, on a copy where no earlier case had written and removed its nodes, main's comment arm
-// read 28,556 blocks and the head's 29,503, so rule 6 failed there, against 38,106 and 29,502
-// after them in cutReadsEachCase's one database.
+// after the earlier cases' writes, and a copy without them holds the head to fewer blocks than the
+// case's own database does.
 func cutReadsCaseChanges(t *testing.T, database *store.Store, cut asof.Cut, every int, reader string) {
 	t.Helper()
 	reached := false

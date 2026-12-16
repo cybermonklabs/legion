@@ -770,7 +770,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
-	setCutReadsMirrorTriggers(t, database, "disable")
+	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
 	if ties {
 		for _, kind := range searchIndexedKinds {
@@ -792,7 +792,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			t.Fatalf("make one retained comment without a creating event: rows=%d err=%v", tag.RowsAffected(), err)
 		}
 	}
-	setCutReadsMirrorTriggers(t, database, "enable")
+	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	fillTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	recordEmbeddingProjectKeyFill(t, database, true)
@@ -832,28 +832,15 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 // (migration 20261212052521) and that buildCutReadsCorpus's writes of its windows fire: the row
 // triggers of an insert and of an update of a vector, which run meaning_vectors_sync for each
 // window, and the update's statement trigger. meaning_vectors_sync plans its statements again for
-// each row it is called for: on CI's PostgreSQL 18 image the copy of cutReadsCounts' 11,200
-// windows ran it for 24 s of one backend, most of the corpus's 40 s build. The build turns them off
-// for its writes of the windows and on again after, so the corpus's windows have no copy in
-// meaning_vectors, and every write after the build, a test's own, is copied as production copies
-// it. No statement these tests measure reads meaning_vectors: a search at a cut walks embeddings
-// (searchAsOfWindows), and the copy serves the search of the present alone. The triggers write no
-// row of embeddings, so the windows and every table a search at a cut reads are the same with them
-// off.
+// each row it is called for, so with them on the copy of the corpus's windows is most of its build.
+// The build turns them off for its writes of the windows and on again after
+// (setEmbeddingsTriggers), so the corpus's windows
+// have no copy in meaning_vectors, and every write after the build, a test's own, is copied as
+// production copies it. No statement these tests measure reads meaning_vectors: a search at a cut
+// walks embeddings (searchAsOfWindows), and the copy serves the search of the present alone. The
+// triggers write no row of embeddings, so the windows and every table a search at a cut reads are
+// the same with them off.
 var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}
-
-// setCutReadsMirrorTriggers runs action, disable or enable, on each of cutReadsMirrorTriggers in
-// one ALTER TABLE of embeddings, failing the test where a trigger is gone.
-func setCutReadsMirrorTriggers(t *testing.T, database *store.Store, action string) {
-	t.Helper()
-	actions := make([]string, len(cutReadsMirrorTriggers))
-	for at, trigger := range cutReadsMirrorTriggers {
-		actions[at] = action + " trigger " + trigger
-	}
-	if _, err := database.Pool.Exec(t.Context(), "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
-		t.Fatalf("%s the triggers that copy embeddings into meaning_vectors: %v", action, err)
-	}
-}
 
 // cutReadsTableStates is, for the test's log, each table whose size and statistics decide the
 // cut's plan (a hash join over one sequential read of issues, or a probe of issues_pkey for each

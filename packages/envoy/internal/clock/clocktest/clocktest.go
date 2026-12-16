@@ -61,6 +61,12 @@
 // begins, though the reading that decided the move never saw it. SetWhen leaves no such gap: a
 // timer the code arms while it runs is armed after the question, at the moment the move reached.
 //
+// MoveAtEachArm moves the fake, on a goroutine of its own until the test's cleanup, to each
+// deadline as it is armed, so every wait on it ends at its arm with the fake standing at the
+// deadline the wait named. It is for a fake that holds only waits whose spans another test holds,
+// such as the waits between a read's tries, where a test that drives the read wants each try at
+// once rather than after its wait, and has no moment of its own to move to.
+//
 // # Deadline contexts
 //
 // WithTimeout, WithTimeoutCause and WithDeadline give a context that ends once the fake reaches its
@@ -219,6 +225,36 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 	}
 	c.moveLocked(target, true, sharedWait)
 	return armed, true
+}
+
+// MoveAtEachArm moves the fake to each deadline as it is armed, earliest first, on a goroutine of
+// its own, until t's cleanup: it reads what is armed again at each change of it (armedReading), as
+// the waits on what is armed do, and moves the fake by Set to the earliest deadline pending. Each
+// wait on the fake therefore ends at its arm, with the fake at the moment the wait named. A move
+// waits for each timer's function as Set's does, so the fake must hold no timer whose function
+// waits for the test. The cleanup stops the goroutine and returns once it has.
+func (c *Fake) MoveAtEachArm(t testing.TB) {
+	t.Helper()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			armed, _, changed := c.armedReading()
+			if len(armed) > 0 {
+				c.Set(armed[0])
+				continue
+			}
+			select {
+			case <-changed:
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
 }
 
 func (c *Fake) moveTo(target time.Time) {

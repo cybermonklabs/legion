@@ -341,14 +341,23 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 // change.
 func withMeaningVectorsFilledAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
 	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `alter table embeddings disable trigger meaning_vectors_insert`); err != nil {
-		t.Fatalf("pause the copy of each inserted vector into meaning_vectors: %v", err)
-	}
+	setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert")
 	write()
-	if _, err := database.Pool.Exec(ctx, `alter table embeddings enable trigger meaning_vectors_insert`); err != nil {
-		t.Fatalf("resume the copy of each inserted vector into meaning_vectors: %v", err)
+	setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert")
+	fillMeaningVectors(t, ctx, database)
+}
+
+// setEmbeddingsTriggers runs action, disable or enable, on each of triggers in one ALTER TABLE of
+// embeddings, failing the test where a trigger is gone.
+func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
+	t.Helper()
+	actions := make([]string, len(triggers))
+	for at, trigger := range triggers {
+		actions[at] = action + " trigger " + trigger
 	}
-	fillMeaningVectors(t, database)
+	if _, err := database.Pool.Exec(ctx, "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
+		t.Fatalf("%s the triggers %s of embeddings: %v", action, strings.Join(triggers, ", "), err)
+	}
 }
 
 // fillMeaningVectors runs the fill of meaning_vectors (store.FillMeaningVectorsBatch, migration
@@ -356,9 +365,8 @@ func withMeaningVectorsFilledAfter(t testing.TB, ctx context.Context, database *
 // boot runs it, from the first row and unpaused, and stops the test unless it then reads done.
 // A database the migrations made with no vector records that fill done at once, so it is started
 // again here; no other writer is on the database while it runs, so no batch yields to one.
-func fillMeaningVectors(t testing.TB, database *store.Store) {
+func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
-	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
 		set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`); err != nil {
 		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)

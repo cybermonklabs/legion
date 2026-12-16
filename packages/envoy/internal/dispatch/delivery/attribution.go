@@ -714,7 +714,7 @@ type Attributor struct {
 	waits              pageClock
 }
 
-// NewAttributor is an Attributor with its statements built.
+// NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
 		candidatesQuery: attributionCandidatesQuery(),
@@ -725,6 +725,7 @@ func NewAttributor() *Attributor {
 		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
 		headsRead:       headsAttributedRead(),
 		mergeInRead:     mergeInRead(),
+		waits:           clock.Real(),
 	}
 }
 
@@ -740,21 +741,13 @@ func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 
 // WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
 // clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
-// on waits rather than on the real clock. Only a test gives it one, a clock that does not wait, so
-// a results read whose GitHub answers 502 spends its tries rather than their seconds; the waits
-// themselves are held by delivery's own tests (askGitHubPage). It answers a.
+// wait on waits rather than on the real clock NewAttributor gives a. Only a test gives it one, a
+// fake (clocktest.Fake) it moves past each wait, so a results read whose GitHub answers 502 spends
+// its tries rather than their seconds; the waits themselves are held by delivery's own tests
+// (askGitHubPage). It answers a.
 func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	a.waits = waits
 	return a
-}
-
-// pageWaits is the clock a's own reads wait on between a page's tries: WithPageWaits', or the real
-// clock.
-func (a *Attributor) pageWaits() pageClock {
-	if a.waits != nil {
-		return a.waits
-	}
-	return clock.Real()
 }
 
 // WithApprovalCheck gives a the merge window's approval check: the boot's
