@@ -316,14 +316,6 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 		if err := r.records.PutPlan(r.ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := r.records.AssignTaskBranch(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "a")); err != nil {
-			return err
-		}
-		if branch, err := r.records.AssignTaskBranch(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "b")); err != nil {
-			return err
-		} else if branch != taskBBranch {
-			return fmt.Errorf("task b branch = %q, want %q", branch, taskBBranch)
-		}
 		for _, holder := range []struct {
 			role  claim.Role
 			token claim.Token
@@ -342,6 +334,16 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	})
 	r.runStep("a", 1, claim.RoleImplementer, implToken, 1)
 	r.runStep("b", 1, claim.RoleReviewer, revToken, 1)
+	r.inTx(func(tx pgx.Tx) error {
+		stored, err := r.records.Plan(r.ctx, tx, reconcileRoot, 1)
+		if err != nil {
+			return err
+		}
+		if b, _ := stored.TaskOf("b"); b.Branch != taskBBranch {
+			return fmt.Errorf("task b branch = %q, want %q", b.Branch, taskBBranch)
+		}
+		return nil
+	})
 	if issue := readIssue(t, r.pool, reconcileRoot); issue.Phase != phase.Implementing {
 		t.Fatalf("the issue stands in %s, want %s: the test's own premise", issue.Phase, phase.Implementing)
 	}

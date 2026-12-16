@@ -883,30 +883,25 @@ func seedStartFenceTasks(t *testing.T, rig oneStartRig, bPosition int, bRole cla
 		}
 		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "start-fence-plan",
 			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue, claim.RoleArchitect), GivenAt: time.Now()}
-		var tasks []record.PlanTask
-		var steps []record.PlanStep
-		for _, task := range []string{"a", "b"} {
-			tasks = append(tasks, record.PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1,
-				BlockText: "Work on " + task, State: record.TaskWaiting})
-			steps = append(steps,
-				record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
-				record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
-		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		for _, found := range []struct {
+		starts := []struct {
 			task     string
 			role     claim.Role
 			position int
 			entry    int64
-		}{{"a", claim.RoleImplementer, 1, 4}, {"b", bRole, bPosition, 3}} {
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue, 1, found.task)); err != nil {
-				return err
-			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, issue, 1, found.task), record.TaskPlace{Kind: record.PlaceStep, Position: found.position}, record.TaskRunning); err != nil {
-				return err
-			}
+		}{{"a", claim.RoleImplementer, 1, 4}, {"b", bRole, bPosition, 3}}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, f := range starts {
+			tasks = append(tasks, record.PlanTask{Issue: issue, Generation: 1, Task: f.task, PlanVersion: 1,
+				BlockText: "Work on " + f.task, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: f.position}})
+			steps = append(steps,
+				record.PlanStep{Issue: issue, Generation: 1, Task: f.task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + f.task)},
+				record.PlanStep{Issue: issue, Generation: 1, Task: f.task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + f.task)})
+		}
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, found := range starts {
 			agent := claim.Agent("impl-" + found.task)
 			if found.role == claim.RoleTester {
 				agent = claim.Agent("test-" + found.task)

@@ -144,9 +144,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 					}
 				}
 				if tc.prepared {
-					if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "default")); err != nil {
-						return err
-					}
 					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head))
 				}
 				return nil
@@ -244,7 +241,20 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 					Role: "critic", Type: tc.next, Prompt: "# Critic"}}); err != nil {
 					return err
 				}
-				return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning)
+				task := storedTaskID(t, tx, records, key, 1, "default")
+				attempt, err := records.StartTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, version.GivenAt)
+				if err != nil {
+					return err
+				}
+				if attempt > 0 {
+					if err := records.EndJoin(ctx, tx, key, 1, "default", nil, false); err != nil {
+						return err
+					}
+				}
+				if position == 1 {
+					return nil
+				}
+				return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning)
 			}); err != nil {
 				t.Fatal(fmt.Errorf("replace the plan's role while no task runs: %w", err))
 			}

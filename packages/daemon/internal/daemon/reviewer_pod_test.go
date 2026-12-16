@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -377,9 +378,6 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		taskID := storedTaskID(t, tx, runner.records, key, 1, "a")
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 		if err := runner.records.MoveTask(ctx, tx, taskID, place, record.TaskRunning); err != nil {
-			return err
-		}
-		if _, err := runner.records.AssignTaskBranch(ctx, tx, taskID); err != nil {
 			return err
 		}
 		if err := runner.records.PutPullRequest(ctx, tx, pr); err != nil {

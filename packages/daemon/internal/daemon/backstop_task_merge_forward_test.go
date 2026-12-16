@@ -67,12 +67,10 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 		}); err != nil {
 			return err
 		}
-		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, 1, "b"))
-		if err != nil {
-			return err
-		}
+		// recordtest.PutPlan, under seedRunningPlan, wrote each task back as its start left it, b's
+		// branch with it.
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
-			Number: 45, Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
+			Number: 45, Branch: tasks[1].Branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
 			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer,
 				Why: record.ConflictCheckNotGreen}})
 	}); err != nil {

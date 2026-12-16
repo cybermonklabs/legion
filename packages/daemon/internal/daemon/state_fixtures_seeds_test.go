@@ -263,16 +263,22 @@ func seedTaskState(s *seeding) composition {
 	s.in("the tasks and pull requests of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: generation, Version: 1,
 			ArtifactID: "plan-tasks", Source: record.PlanSourceOwner,
-			GivenBy: s.token(cfg.Project, key, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
+			GivenBy: s.token(cfg.Project, key, claim.RoleArchitect), GivenAt: now.Add(-time.Hour), Added: []string{"a"}}
+		split := version
+		split.Version, split.Added = 2, []string{"b", "c", "d", "e"}
+		stepOne := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		tasks := []record.PlanTask{
-			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
-			{Task: "b"}, {Task: "c"}, {Task: "d"}, {Task: "e"},
+			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Place: stepOne, State: record.TaskStopped},
+			{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, State: record.TaskRunning},
+			{Task: "c", Place: stepOne, State: record.TaskRunning},
+			{Task: "d", Place: stepOne, State: record.TaskRunning},
+			{Task: "e", Place: stepOne, State: record.TaskRunning},
 		}
 		steps := make([]record.PlanStep, 0, len(tasks)+1)
 		for i, agent := range []claim.Agent{"implementer", "implementer-b", "k", "k", "implementer-2"} {
 			task := &tasks[i]
-			task.Issue, task.Generation, task.PlanVersion = key, generation, version.Version
-			task.State, task.BlockText = record.TaskWaiting, "Work on task "+task.Task+"."
+			task.Issue, task.Generation, task.PlanVersion = key, generation, split.Version
+			task.BlockText = "Work on task " + task.Task + "."
 			step := record.PlanStep{Issue: key, Generation: generation, Task: task.Task,
 				Position: 1, Role: "implementer", Type: "implementation", Agent: agent}
 			if agent == "k" {
@@ -282,73 +288,68 @@ func seedTaskState(s *seeding) composition {
 		}
 		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "b",
 			Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"})
-		if err := recordtest.PutPlan(ctx, tx, s.records, version, tasks, steps); err != nil {
-			return err
-		}
-		var issueBranch, reviewBranch string
-		var stopped record.StepRef
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			return err
 		}
-		for i, task := range tasks {
-			branch, err := s.records.AssignTaskBranch(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task))
+		run := func(task record.PlanTask, step record.PlanStep) (record.Run, error) {
+			token, err := claim.AgentToken(project, key, step.Agent)
 			if err != nil {
-				return err
+				return record.Run{}, err
 			}
-			at := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			switch task.Task {
-			case "a":
-				issueBranch = branch
-			case "b":
-				reviewBranch, at.Position = branch, 2
-			}
-			if err := s.records.MoveTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at, record.TaskRunning); err != nil {
-				return err
-			}
-			wait, since := record.StepWaitNone, (*time.Time)(nil)
-			if task.Task == "c" {
-				wait, since = record.StepWaitAgent, &now
-			}
-			if err := s.records.SetStepWait(ctx, tx, key, generation, task.Task, wait, since); err != nil {
-				return err
-			}
-			if task.Task != "c" {
-				step := steps[i]
-				if task.Task == "b" {
-					step = steps[len(steps)-1]
-				}
-				token, err := claim.AgentToken(project, key, step.Agent)
-				if err != nil {
-					return err
-				}
-				run, err := s.records.StartRun(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at,
-					record.RunStart{Claim: token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: 1},
-						Record: func(ref record.StepRef) record.StepRecord {
-							return record.StepRecord{ID: workflow.StepID(key, generation, ref.Place(), ref.Starts()), Task: task.Task,
-								Step: at.Position, Kind: at.Kind, Role: step.Role, Agent: string(token), Generation: generation, StartedAt: &version.GivenAt}
-						}})
-				if err != nil {
-					return err
-				}
-				if task.Task == "a" {
-					stopped = run.Ref
-				}
-			}
+			at := task.Place
+			return s.records.StartRun(ctx, tx, task.ID, at,
+				record.RunStart{Claim: token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: 1},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(key, generation, ref.Place(), ref.Starts()), Task: task.Task,
+							Step: at.Position, Kind: at.Kind, Role: step.Role, Agent: string(token), Generation: generation, StartedAt: &version.GivenAt}
+					}})
+		}
+		// Task a holds the issue's branch while the tasks it needs run, which one version cannot
+		// leave: a task starts only once its needs finished, and the first task to start takes the
+		// issue's branch. So a ran alone at version 1 and its owner stopped it, and version 2 split
+		// its work into b, c, d and e, which a needs, each started on a branch of its own.
+		alone := []record.PlanTask{{Issue: key, Generation: generation, Task: "a", PlanVersion: version.Version,
+			BlockText: tasks[0].BlockText, Merges: true, Place: stepOne, State: record.TaskRunning,
+			Counts: record.ReturnCounts{Pass: 3, Rounds: 2}}}
+		if err := recordtest.PutPlan(ctx, tx, s.records, version, alone, steps[:1]); err != nil {
+			return err
+		}
+		stopped, err := run(alone[0], steps[0])
+		if err != nil {
+			return err
 		}
 		// Task a's pull request is recorded while its run is open, so the run names it and keeps it
 		// once the stop ends it, as the pull request a's agent opened is.
 		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1250,
-			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
+			Branch: alone[0].Branch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
 			return err
 		}
-		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
+		if err := s.records.StopTask(ctx, tx, alone[0].ID, "its owner stopped it"); err != nil {
 			return err
 		}
-		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
+		if _, _, err := s.records.EndRun(ctx, tx, stopped.Ref, ""); err != nil {
 			return err
 		}
-		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, s.records, split, tasks, steps); err != nil {
+			return err
+		}
+		for i, task := range tasks[1:] {
+			step := steps[i+1]
+			switch task.Task {
+			case "b":
+				step = steps[len(steps)-1]
+			case "c":
+				if err := s.records.SetStepWait(ctx, tx, key, generation, task.Task, record.StepWaitAgent, &now); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := run(task, step); err != nil {
+				return err
+			}
+		}
+		if err := s.records.HoldTask(ctx, tx, tasks[4].ID, record.HoldEscalated); err != nil {
 			return err
 		}
 		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {
@@ -356,7 +357,7 @@ func seedTaskState(s *seeding) composition {
 		}
 		const reviewHead = "head-b"
 		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1251,
-			Branch: reviewBranch, Base: "main", HeadSHA: reviewHead, State: record.PullRequestOpen,
+			Branch: tasks[1].Branch, Base: "main", HeadSHA: reviewHead, State: record.PullRequestOpen,
 			MergeState: record.MergeStateBehind, StateReadAt: now, HeadUpdatedAt: now.Add(-time.Minute),
 			CheckRuns: []record.AttemptRun{{Name: "test", ID: 101, Head: reviewHead}, {Name: "lint", ID: 102, Head: reviewHead}},
 		}); err != nil {

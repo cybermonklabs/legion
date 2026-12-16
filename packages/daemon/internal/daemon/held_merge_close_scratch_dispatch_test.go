@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -140,23 +139,15 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 		}
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, child, claim.RoleArchitect), GivenAt: time.Now()}
-		tasks := []record.PlanTask{{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting}}
+		// Only a start gives the task the child's own branch; the seed at held then takes the task
+		// back to no act and stops it there, before its first step went out.
+		tasks := []record.PlanTask{{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.",
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, State: record.TaskRunning}}
 		var steps []record.PlanStep
 		for i, role := range []string{"implementer", "reviewer"} {
 			steps = append(steps, record.PlanStep{Issue: child, Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type, Agent: claim.Agent(role)})
 		}
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, child, 1)
-		if err != nil {
-			return err
-		}
-		task, ok := stored.TaskOf("a")
-		if !ok {
-			return fmt.Errorf("the plan of %s holds no task a", child)
-		}
-		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, records, heldChild, phase.Held); err != nil {
