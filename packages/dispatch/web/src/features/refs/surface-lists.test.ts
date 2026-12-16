@@ -2241,7 +2241,7 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "link",
   },
   {
-    file: `${FEATURES}/conversation/textarea-list-newline-intent.ts`,
+    file: `${FEATURES}/conversation/textarea-list-edits.ts`,
     holds:
       "the characters a list key's edit puts into the box's draft, which the newline key reads back before it writes them",
     written: "edit.text",

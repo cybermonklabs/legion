@@ -35,10 +35,10 @@ Each concern goes through one module (paths under `web/src/`):
   A writing box's list keys (Tab, Shift+Tab and the newline key) go through `features/conversation/textarea-list-keys.ts` instead.
 
 - Textarea list editing: `features/conversation/`.
-  `textarea-list-source.ts` owns both parsed readings and their source boundaries, the container walks, quote counts and thematic-break rule the keys read them with; field components do not parse prefixes themselves.
-  `textarea-list-newline.ts` derives an intent and a plain edit before `textarea-list-newline-intent.ts` judges its forms, so a candidate's interpretation cannot choose what the key meant.
-  Every handled newline plan passes that one check, while Tab and Shift+Tab pass the read-back in `textarea-list-readback.ts`, whose block identity and moved-block holders the check reads too.
-  The newline key lifts an empty item with Shift+Tab's own plan (`itemLiftPlan` in `textarea-list-move.ts`).
+  One module parses a box's Markdown, `textarea-list-reading.ts`: every list key and its check read the source through it and the box's reading built on it, and field components do not parse prefixes themselves.
+  A newline plan names what the key means before the one check judges its forms, so a form's reading cannot choose what the key meant, and every handled newline plan passes that check.
+  Tab and Shift+Tab pass a read-back that finds each block by the same identity and holder as that check.
+  The newline key lifts an empty item with Shift+Tab's own lift.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 

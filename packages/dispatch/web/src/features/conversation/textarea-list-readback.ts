@@ -28,11 +28,13 @@ export type Destination =
   | { readonly kind: "gone" };
 
 /** A block a key's plan moves: the one that starts at `at` in the text before the key, an item at
- *  its marker, and where it then stands (`to`). A list is no block of its own here: its items
- *  are, and it holds no words. */
+ *  its marker, and where it then stands (`to`). For an item, `marker` is the marker the plan
+ *  writes for it, which can be another kind than its own, as it takes the kind of the list it goes
+ *  in. A list is no block of its own here: its items are, and it holds no words. */
 export interface MovedBlock {
   readonly at: number;
   readonly to: Destination;
+  readonly marker?: string;
 }
 
 /** A block as a reading reads it (`outline`). `at` is where it starts in its text: an item at its
@@ -276,7 +278,8 @@ export function* placements(
 
 /** The readings of `text` and of `text` once `edits` are made to it, and where each block of the
  *  first stands in the second (`blockImages`): `match` finds a block's image in `holder` only
- *  where it reads as the block did and stands right in `holder`. */
+ *  where it reads as `reading`, as the block did where none is given, and stands right in
+ *  `holder`. */
 function readPlan(text: string, edits: readonly SourceEdit[]) {
   const before = outline(text);
   if (before === undefined) return undefined;
@@ -285,9 +288,9 @@ function readPlan(text: string, edits: readonly SourceEdit[]) {
   if (after === undefined) return undefined;
   const place = placeAfter(edits);
   const { image, startsAt } = blockImages(written, after, place);
-  const match = (block: ReadBlock, holder: ReadBlock | undefined) => {
+  const match = (block: ReadBlock, holder: ReadBlock | undefined, reading = block.reading) => {
     const found = image(block, holder);
-    if (found === undefined || found.reading !== block.reading || found.holder !== holder) {
+    if (found === undefined || found.reading !== reading || found.holder !== holder) {
       return undefined;
     }
     return found;
@@ -305,17 +308,19 @@ function readPlan(text: string, edits: readonly SourceEdit[]) {
  *  CommonMark starts no two such blocks on one line. Each block must read as it did, with its kind
  *  and words, an HTML block's opening indent by its width (`leafReading`), and stand right in the
  *  item or quote that its holder became, or at the top level where it stood there: a list, or an
- *  item or a quote, that moved blocks enter or leave does not count as changed for that. Each
- *  block of `moved`, which the plan names by where it starts before the key, as an item does and
- *  each of its blocks, stands where the plan puts it instead (`Destination`), one level from where
- *  it stood: out of the item that held it, or into an item that stood beside it; where it goes, it
- *  is no block, nor is any block it holds, as a task's box that goes with its marker. No two blocks
- *  may stand as one, and no block may stand where none stood: each block of the new text is one
- *  block of the text before. False where any block reads otherwise, where the key changes nothing:
- *  this is the key's whole guard of what it writes, so a plan moves no line of a block outside the
- *  items and blocks it moves to keep it in place. The writing of a moved item's own marker line
- *  that a key makes after its plan, as the space after a bare marker or a task's box
- *  (`spaceAfterMarker` in `textarea-list-tab.ts`), is no move and is not read here. */
+ *  item or a quote, that moved blocks enter or leave does not count as changed for that. An item of
+ *  `moved` that the plan writes a marker for reads instead as an item of that marker's kind,
+ *  numbered or not, as it takes the kind of the list it goes in. Each block of `moved`, which the
+ *  plan names by where it starts before the key, as an item does and each of its blocks, stands
+ *  where the plan puts it instead (`Destination`), one level from where it stood: out of the item
+ *  that held it, or into an item that stood beside it; where it goes, it is no block, nor is any
+ *  block it holds, as a task's box that goes with its marker. No two blocks may stand as one, and
+ *  no block may stand where none stood: each block of the new text is one block of the text
+ *  before. False where any block reads otherwise, where the key changes nothing: this is the key's
+ *  whole guard of what it writes, so a plan moves no line of a block outside the items and blocks
+ *  it moves to keep it in place. The writing of a moved item's own marker line that a key makes
+ *  after its plan, as the space after a bare marker or a task's box (`spaceAfterMarker` in
+ *  `textarea-list-tab.ts`), is no move and is not read here. */
 export function readsBack(
   text: string,
   edits: readonly SourceEdit[],
@@ -326,6 +331,7 @@ export function readsBack(
   const { after, before, match, startsAt } = plan;
   const destinations = destinationsOf(before, moved);
   if (destinations === undefined) return false;
+  const markers = new Map(moved.map((block) => [block.at, block.marker]));
   // The block of `after` that each block of `before` stands as, and those blocks.
   const images = new Map<ReadBlock, ReadBlock>();
   const taken = new Set<ReadBlock>();
@@ -339,7 +345,9 @@ export function readsBack(
     const { holder } = placed;
     const expected = holder === undefined ? undefined : images.get(holder);
     if (holder !== undefined && expected === undefined) return false;
-    const found = match(block, expected);
+    const marker = block.kind === "listItem" ? markers.get(block.at) : undefined;
+    const reading = marker === undefined ? block.reading : `listItem ${/^\d/.test(marker)}`;
+    const found = match(block, expected, reading);
     if (found === undefined || taken.has(found)) return false;
     images.set(block, found);
     taken.add(found);

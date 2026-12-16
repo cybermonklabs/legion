@@ -1,12 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import * as markdown from "mdast-util-from-markdown";
 
-import { listNewlineEdit } from "./textarea-list-newline";
 import {
   boxBlocks,
   isEmptyItemChain,
   micromarkBlocks as readerBlocks,
 } from "./textarea-list-box-reading";
+import { listNewlineEdit } from "./textarea-list-newline";
+import type { Block } from "./textarea-list-reading";
 import { listTabEdit } from "./textarea-list-tab";
 
 type Key = "Enter" | "Tab";

@@ -13,6 +13,7 @@ import {
   type MarkdownNode,
   paragraphWords,
 } from "../../__tests__/markdown-list-items";
+import { changesNothing, joinEdits } from "./textarea-list-edits";
 import {
   applyEdit,
   applyListKey,
@@ -23,7 +24,6 @@ import {
   standInExecCommand,
 } from "./textarea-list-fixture";
 import { textareaListKey, textareaListNewline } from "./textarea-list-keys";
-import { changesNothing, joinEdits } from "./textarea-list-edits";
 import { TABLES } from "./textarea-list-reading";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 

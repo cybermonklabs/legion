@@ -1,5 +1,5 @@
 import { sourceLine } from "./textarea-list-box-reading";
-import { type SourceEdit, placeAfter } from "./textarea-list-edits";
+import { placeAfter, type SourceEdit } from "./textarea-list-edits";
 import {
   contentIndent,
   endsBreakRun,

@@ -5,6 +5,7 @@ import {
   followsParagraph,
   type ListMarker,
   marker,
+  nextMarker,
   selectionMarker,
 } from "./textarea-list-marker";
 import { holdsBoxOrNothing, openingWords } from "./textarea-list-place";
@@ -371,18 +372,22 @@ export function blanksAfterEmptyItem(
     : undefined;
 }
 
-/** Whether a numbered item marked `token` that Tab puts in `other`'s sublist joins the numbered
- *  list `other` ends with. Where it does not, it opens a list, which can interrupt `other`'s
- *  paragraph only when it starts at 1. */
-export function joinsList(text: string, other: Item, token: string, quotes: number): boolean {
+/** The marker of the last item of the list `other` ends with, inside `quotes` quotes; undefined
+ *  where `other` ends with no list, or where that marker cannot be read. */
+export function sublistEnd(text: string, other: Item, quotes: number): string | undefined {
   const nested = other.children.at(-1);
-  const first = nested?.type === "list" ? nested.children[0] : undefined;
-  return (
-    nested?.type === "list" &&
-    nested.ordered === true &&
-    first !== undefined &&
-    selectionMarker(text, first, quotes)?.token.at(-1) === token.at(-1)
-  );
+  const last = nested?.type === "list" ? nested.children.at(-1) : undefined;
+  return last === undefined ? undefined : selectionMarker(text, last, quotes)?.token;
+}
+
+/** The marker an item marked `token` takes where Tab puts it in a sublist, as the Proof editor
+ *  writes it there. Right after an item marked `last`, it joins that item's list: it keeps `token`
+ *  where that is a bullet of the same character or a number with the same delimiter, and takes the
+ *  marker after `last`'s otherwise (`nextMarker`). With no item before it, it opens the list, a
+ *  numbered one at 1, the one number whose list can interrupt a paragraph. */
+export function sinkToken(token: string, last: string | undefined): string {
+  if (last === undefined) return /^\d/.test(token) ? `1${token.at(-1)}` : token;
+  return last.at(-1) === token.at(-1) ? token : (nextMarker(last) ?? last);
 }
 
 /** Shift+Tab on the items of `list` at the indexes `lifted`, in order: each moves out to the
@@ -404,10 +409,13 @@ export function joinsList(text: string, other: Item, token: string, quotes: numb
  *  it ends the list, the blocks. The blank lines between its marker line and those go
  *  (`blanksAfterEmptyItem`). A task's box alone on that line is words to CommonMark, so no blank
  *  line ends that item: the blank lines stay, and keep its empty first paragraph apart from what
- *  follows, as the Proof editor holds it. Adds the changes to `edits` and each block it moves to
- *  `moved`, with where it then stands (`readsBack`): each lifted item beside `parent`, each item
- *  after it in the last lifted item before that item, and each block of `after`, each item of a
- *  list among them, in the last lifted item. Returns where the last line it changes ends. */
+ *  follows, as the Proof editor holds it. Each lifted item joins `parent`'s list, as the editor
+ *  lifts it: it takes that list's bullet, or its delimiter and the number after the item it comes
+ *  right after (`nextMarker`), while the items after `parent` keep theirs. Adds the changes to
+ *  `edits` and each block it moves to `moved`, with where it then stands (`readsBack`): each
+ *  lifted item beside `parent`, each item after it in the last lifted item before that item, and
+ *  each block of `after`, each item of a list among them, in the last lifted item. Returns where
+ *  the last line it changes ends. */
 export function liftItems(
   text: string,
   list: List,
@@ -426,14 +434,20 @@ export function liftItems(
   let end: number | undefined;
   // The marker of the last lifted item.
   let liftedHead: ListMarker | undefined;
+  // The marker of the item in `parent`'s list that the next lifted item comes right after.
+  let beside = parent.token;
   for (let index = lifted[0]; index < list.children.length; index++) {
     const item = list.children[index];
     const head = selectionMarker(text, item, quotes);
     if (head === undefined) return undefined;
     const lifts = index === lifted[next];
-    // Proof's lift wraps the remaining siblings in a new sublist under the lifted item.
-    // Count that list from 1 so CommonMark does not read it as a lazy continuation.
-    const token = last === -1 || !list.ordered ? head.token : `${index - last}${head.token.at(-1)}`;
+    // Proof's lift wraps the remaining siblings in a new sublist under the lifted item. Count
+    // that list from 1 so CommonMark does not read it as a lazy continuation.
+    const token = lifts
+      ? (nextMarker(beside) ?? beside)
+      : last === -1 || !list.ordered
+        ? head.token
+        : `${index - last}${head.token.at(-1)}`;
     const indent = lifts
       ? parent.indent
       : column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
@@ -453,14 +467,15 @@ export function liftItems(
     const placed = moveItem(text, item, head, by, token, edits, opening);
     if (placed === undefined) return undefined;
     if (lifts) {
-      moved.push({ at: head.at, to: { item: parent.at, kind: "beside" } });
+      moved.push({ at: head.at, marker: token, to: { item: parent.at, kind: "beside" } });
       column = placed.column;
       content = placed.content;
       last = index;
       next++;
       liftedHead = head;
+      beside = token;
     } else if (liftedHead !== undefined) {
-      moved.push({ at: head.at, to: { item: liftedHead.at, kind: "into" } });
+      moved.push({ at: head.at, marker: token, to: { item: liftedHead.at, kind: "into" } });
     }
     end = placed.end;
   }
@@ -525,11 +540,11 @@ export function itemLiftPlan(text: string, found: Located): ItemMovePlan | "unch
 }
 
 /** Tab's plan for the item `found`, whose own line starts at `start`: it moves into the item
- *  before it in its list, at that item's content column (`itemTabEdit`). `unchanged` where no
- *  item comes before it, where that item's marker cannot be read, where the item already stands
- *  there with no blank line to take out, or where the move would nest blocks deeper than the
- *  Proof editor holds them (`fits`); undefined where its own marker or a line it moves has no
- *  place in the source. */
+ *  before it in its list, at that item's content column (`itemTabEdit`), and joins the list that
+ *  item ends with, or opens one there (`sinkToken`). `unchanged` where no item comes before it,
+ *  where that item's marker cannot be read, where the item already stands there with no blank line
+ *  to take out, or where the move would nest blocks deeper than the Proof editor holds them
+ *  (`fits`); undefined where its own marker or a line it moves has no place in the source. */
 function itemSinkPlan(
   text: string,
   start: number,
@@ -549,14 +564,13 @@ function itemSinkPlan(
   if (by === 0 && blanks === undefined) return "unchanged";
   if (!fits(found.item, found.depth + 2)) return "unchanged";
   const edits: SourceEdit[] = blanks === undefined ? [] : [blanks];
-  const token =
-    found.list.ordered && !joinsList(text, previous, current.token, quotes)
-      ? `1${current.token.at(-1)}`
-      : current.token;
+  const token = sinkToken(current.token, sublistEnd(text, previous, quotes));
   const opening = itemOpening(text, found.item, current, endingParagraph(previous), quotes);
   const placed = moveItem(text, found.item, current, by, token, edits, opening);
   if (placed === undefined) return undefined;
-  const moved: MovedBlock[] = [{ at: current.at, to: { item: other.at, kind: "into" } }];
+  const moved: MovedBlock[] = [
+    { at: current.at, marker: token, to: { item: other.at, kind: "into" } },
+  ];
   return { edits, end: placed.end, moved };
 }
 

@@ -7,8 +7,8 @@
 import { expect, test } from "bun:test";
 
 import { firstItem, gfmItems, gfmTree, itemWords } from "../../__tests__/markdown-list-items";
-import { itemRuns, pressedNewline, pressNewline, typeZed } from "./textarea-list-fixture";
 import { boxBlocks, micromarkBlocks as readerBlocks } from "./textarea-list-box-reading";
+import { itemRuns, pressedNewline, pressNewline, typeZed } from "./textarea-list-fixture";
 import type { Inline } from "./textarea-list-reading";
 
 // The editor has no place inside a picture, an inline HTML tag, an escape or a character

@@ -12,10 +12,10 @@ import {
   gfmItems,
   gfmTree,
 } from "../../__tests__/markdown-list-items";
-import { applyNewlineEdit, pressedNewline, typeMore, typeZed } from "./textarea-list-fixture";
-import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
 import { boxBlocks } from "./textarea-list-box-reading";
 import type { SourceEdit } from "./textarea-list-edits";
+import { applyNewlineEdit, pressedNewline, typeMore, typeZed } from "./textarea-list-fixture";
+import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
 
 /** The text `marked` holds without its `‸`, and the caret where the `‸` stands. */
 function marked(text: string) {
@@ -703,7 +703,7 @@ for (const [boundary, text, plan, caret, written] of [
         { end: 13, start: 8, text: "  " },
         { end: 14, start: 14, text: "\n" },
       ],
-      intent: { item: 10, kind: "remove" },
+      intent: { blankLines: [8, 14], item: 10, kind: "remove" },
     },
     8,
     { caret: 12, text: "+ A\n\n  +\n\n  \n\n  3. C" },
@@ -717,7 +717,7 @@ for (const [boundary, text, plan, caret, written] of [
         { end: 15, start: 10, text: "  " },
         { end: 16, start: 16, text: "\n" },
       ],
-      intent: { item: 12, kind: "remove" },
+      intent: { blankLines: [16], item: 12, kind: "remove" },
     },
     15,
     { caret: 13, text: "- A\n\n  1.\n\n  \n\n  3. C" },
@@ -753,18 +753,19 @@ test("the newline contract reports a plan that rewrites a line outside the affec
 
 /** A plan that splits the item whose marker starts at `item` at the start of its words, which
  *  start at `words`, with `edits` that write the marker leading them `lead` columns into its line,
- *  and leaves the caret at `caret`. */
+ *  and leaves the caret at `caret`; `bullet` is the bullet the item's list takes, if any. */
 function startSplit(
   item: number,
   words: number,
   lead: number,
   edits: readonly SourceEdit[],
-  caret: number
+  caret: number,
+  bullet?: string
 ): NewlinePlan {
   return {
     caret,
     edits,
-    intent: { bare: false, box: false, item, kind: "split", lead, start: true, words },
+    intent: { bare: false, box: false, bullet, item, kind: "split", lead, start: true, words },
   };
 }
 
@@ -818,7 +819,8 @@ for (const [name, text, plan, written] of [
         { end: 6, start: 6, text: "\n    * " },
         { end: 17, start: 16, text: "*" },
       ],
-      13
+      13,
+      "*"
     ),
     { caret: 13, text: "- - * \n    * Bravo\n    * Charlie" },
   ],
@@ -833,7 +835,8 @@ for (const [name, text, plan, written] of [
         { end: 5, start: 4, text: "*" },
         { end: 6, start: 6, text: "\n    * " },
       ],
-      13
+      13,
+      "*"
     ),
     undefined,
   ],
@@ -849,7 +852,8 @@ for (const [name, text, plan, written] of [
         { end: 6, start: 6, text: "\n    * " },
         { end: 17, start: 16, text: "*" },
       ],
-      13
+      13,
+      "*"
     ),
     undefined,
   ],

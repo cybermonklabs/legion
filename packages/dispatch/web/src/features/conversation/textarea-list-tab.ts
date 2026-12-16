@@ -19,9 +19,10 @@ import {
   blanksAfterEmptyItem,
   itemOpening,
   itemTabEdit,
-  joinsList,
   liftItems,
   moveItem,
+  sinkToken,
+  sublistEnd,
 } from "./textarea-list-move";
 import {
   afterTaskBox,
@@ -29,6 +30,7 @@ import {
   caretLineItem,
   continuedLine,
   itemWordsPlace,
+  laterParagraph,
   needsSpaceAt,
   ownLineItem,
   wordsPlace,
@@ -59,9 +61,11 @@ import { endingParagraph, fits, itemLines } from "./textarea-list-tree";
  *  the first item of a list, the text and the caret stay as they were. A caret on a line of an
  *  item's words after their first, lazy or indented, on the first line of its words where they open
  *  after a marker line that holds none of them, and one that only looks like a marker alike,
- *  stands in those words (`continuedLine`), as the editor's caret stands in the item whose words it
- *  holds: the key moves that item as a caret in its words on its marker line does (`ownLineItem`),
- *  an inner item where markers share that line, and keeps the caret where the person put it, its
+ *  stands in those words (`continuedLine`), and so does one on the first line of a later paragraph
+ *  the item holds right among its own blocks (`laterParagraph`), whose lines are list item lines
+ *  as its first paragraph's are, as the editor's caret stands in the item whose words it holds:
+ *  the key moves that item as a caret in its words on its marker line does (`ownLineItem`), an
+ *  inner item where markers share that line, and keeps the caret where the person put it, its
  *  line's quotes and indent included, which the move only shifts. A line of markers alone that the
  *  box reads as empty items under an item's words is those items' own, and the key moves them. A
  *  list item line is a line of the item's own paragraph only: on a line of a heading, a quote, a
@@ -84,7 +88,7 @@ export function listTabEdit(
   const candidate = markerLine(text, start);
   const blocks = tree ?? boxBlocks(text);
   if (blockLines(text, blocks, true).has(start)) return undefined;
-  const continued = continuedLine(text, start, blocks, true);
+  const continued = continuedLine(text, start, blocks, true) ?? laterParagraph(text, start, blocks);
   if (continued !== undefined) {
     const own = ownLineItem(text, continued.item, blocks);
     return own === undefined ? undefined : itemTabEdit(text, own.start, own.found, outdent);
@@ -147,8 +151,10 @@ function itemLineHead(
 }
 
 /** Maps a selection end before an item's words on its marker line to their start, on the next line
- *  where the marker line holds none of them (`itemWordsPlace`, of the item in `tree`). An end on a
- *  line no item starts on (`itemLineHead`) stays where it is. */
+ *  where the marker line holds none of them (`itemWordsPlace`, of the item in `tree`), and an end
+ *  in the quotes and indent before the first line of an item's later paragraph (`laterParagraph`)
+ *  to that paragraph's start, as the Proof editor, which has no place in them, reads it. An end on
+ *  any other line stays where it is. */
 function toItemWords(
   text: string,
   offset: number,
@@ -156,7 +162,9 @@ function toItemWords(
   tree: readonly Block[]
 ): number {
   const head = itemLineHead(text, offset, items);
-  return head === undefined ? offset : itemWordsPlace(text, head, offset, tree);
+  if (head !== undefined) return itemWordsPlace(text, head, offset, tree);
+  const words = laterParagraph(text, lineStart(text, offset), tree)?.words.position?.start.offset;
+  return words !== undefined && offset < words ? words : offset;
 }
 
 /** Whether the selection, after its ends map to item words, holds part of the words of one of
@@ -236,10 +244,14 @@ interface SinkTarget {
   otherHead: ListMarker | undefined;
   /** Whether an item has been put in `other` since it became the target. */
   filled: boolean;
-  /** In a numbered list, whether the next item put in `other` joins the numbered list `other`
-   *  ends with: read as the first item goes in `other` (`filled`), and true once an item has
-   *  opened that list. Undefined in a bullet list, and before any item is put. */
+  /** In a numbered list, whether the next item put in `other` joins a list there: the list `other`
+   *  ends with, read as the first item goes in `other` (`filled`), and true once an item has
+   *  opened a list there. Undefined in a bullet list, and before any item is put. */
   joins: boolean | undefined;
+  /** The marker of the item the next item put in `other` comes right after in its sublist
+   *  (`sinkToken`): the last item of the list `other` ends with, for the first, then the last
+   *  item put there; undefined where none stands there. */
+  last: string | undefined;
   /** Where the paragraph ends that the next item put in `other` comes right after, if any: the
    *  one `other` ends with, for the first, and in a numbered list one the items before it became
    *  more of. */
@@ -248,16 +260,17 @@ interface SinkTarget {
 
 /** Tab on `item`, a selected item of `list` that stands `depth` blocks deep and whose marker
  *  `head` reads: it moves into the sublist of `target.other` at that item's content column
- *  (`contentIndent`), one past the marker of an empty item that only blanks follow. In a
- *  numbered list it opens that sublist at 1 where it does not join the numbered list `other` ends
- *  with. An item that comes right after a paragraph is written as the Proof editor writes it there
+ *  (`contentIndent`), one past the marker of an empty item that only blanks follow, and joins the
+ *  list `other` ends with, or the one an item put before it opened, as the Proof editor joins it
+ *  there (`sinkToken`). Where no list stands there, a numbered item opens one at 1. An item that
+ *  comes right after a paragraph is written as the Proof editor writes it there
  *  (`itemOpening`). An item that already stands at that column goes in with no change of its
  *  indent: only the items before it that the key put in `other`, or the blank lines it takes out,
  *  kept it out of `other`. The first item put in an empty `other` that holds nothing, after blank
  *  lines that end `other` in CommonMark, takes those blank lines out, as the editor stores the
  *  item there (`blanksAfterEmptyItem`). Adds the changes to `edits` and the item to `moved`, in
- *  `other` (`readsBack`), keeps `target`'s `joins` and `paragraphEnd` for the next item put in
- *  `other`, and returns whether `item` went in `other`. */
+ *  `other` (`readsBack`), keeps `target`'s `joins`, `last` and `paragraphEnd` for the next item
+ *  put in `other`, and returns whether `item` went in `other`. */
 function sinkItem(
   text: string,
   list: List,
@@ -280,14 +293,15 @@ function sinkItem(
   if (!target.filled) {
     target.filled = true;
     target.paragraphEnd = endingParagraph(other);
-    if (list.ordered) target.joins = joinsList(text, other, head.token, quotes);
+    target.last = sublistEnd(text, other, quotes);
+    if (list.ordered) target.joins = target.last !== undefined;
   }
-  const token = target.joins === false ? `1${head.token.at(-1)}` : head.token;
+  const token = sinkToken(head.token, target.last);
   const opening = itemOpening(text, item, head, target.paragraphEnd, quotes);
   const placed = moveItem(text, item, head, by, token, edits, opening);
   if (placed === undefined) return false;
   if (blanks !== undefined) edits.push(blanks);
-  moved.push({ at: head.at, to: { item: otherHead.at, kind: "into" } });
+  moved.push({ at: head.at, marker: token, to: { item: otherHead.at, kind: "into" } });
   // In a numbered list, an item that cannot interrupt the paragraph becomes more of it, which then
   // runs to the item's end. Any other opens the list the next item joins, after no paragraph.
   const continues =
@@ -295,6 +309,7 @@ function sinkItem(
     opening === undefined &&
     continuesParagraph(text, head, target.paragraphEnd);
   if (target.joins === false && !continues) target.joins = true;
+  if (!continues) target.last = token;
   target.paragraphEnd = continues ? placed.end : undefined;
   return true;
 }
@@ -327,24 +342,25 @@ export function listSelectionTabEdit(
   );
 }
 
-/** Maps selection ends in marker lines to item words, then plans selected sibling runs from one
- *  tree and re-indents each moved subtree once. A marker-only selection becomes a caret at the
- *  words and moves that item. Descendants of moved items are never revisited. Lifts adopt
- *  following siblings, and the blocks after their list in its parent item, under the last lifted
- *  item. No other line changes: where the text the key writes would read a block outside the
- *  items and blocks it moves otherwise, or would not read those at their new place with their
- *  words (`readsBack`), the key changes nothing, and the text and the selection stay as they were.
- *  The disjoint source edits share one replacement and position map, so the browser owns a single
- *  insertText and Undo. Where the key moves an item, `map` puts an end that stood before its
- *  item's words on their line where the Proof editor's caret stands, which has no place there: at
- *  their start, past the opening delimiters of the marks they open with (`afterOpeners`), so
- *  typing over the selection keeps the marker; any other end it keeps. An end at the one place of
- *  an empty item whose marker or task's box ends its line with nothing after it gets a space there
- *  and goes past it, as a caret there does (`needsSpaceAt`, `spaceAfterMarker`). A line that is no
- *  list item line, of a heading, a quote, a table or code inside an item, makes no item touched
- *  (`touchesItem`, `blockLines`), so a selection that holds only such lines is the browser's own.
- *  `tree` is the whole of `text` as the box reads it (`boxBlocks`), as for a caret
- *  (`listTabEdit`). */
+/** Maps selection ends in marker lines, and in the quotes and indent before an item's later
+ *  paragraph, to item words (`toItemWords`), then plans selected sibling runs from one tree and
+ *  re-indents each moved subtree once. A selection of a marker alone, or of such quotes and indent
+ *  alone, becomes a caret at the words and moves that item. Descendants of moved items are never
+ *  revisited. Lifts adopt following siblings, and the blocks after their list in its parent item,
+ *  under the last lifted item. No other line changes: where the text the key writes would read a
+ *  block outside the items and blocks it moves otherwise, or would not read those at their new
+ *  place with their words (`readsBack`), the key changes nothing, and the text and the selection
+ *  stay as they were. The disjoint source edits share one replacement and position map, so the
+ *  browser owns a single insertText and Undo. Where the key moves an item, `map` puts an end that
+ *  stood before its item's words on their line where the Proof editor's caret stands, which has no
+ *  place there: at their start, past the opening delimiters of the marks they open with
+ *  (`afterOpeners`), so typing over the selection keeps the marker; any other end it keeps. An end
+ *  at the one place of an empty item whose marker or task's box ends its line with nothing after
+ *  it gets a space there and goes past it, as a caret there does (`needsSpaceAt`,
+ *  `spaceAfterMarker`). A line that is no list item line, of a heading, a quote, a table or code
+ *  inside an item, makes no item touched (`touchesItem`, `blockLines`), so a selection that holds
+ *  only such lines is the browser's own. `tree` is the whole of `text` as the box reads it
+ *  (`boxBlocks`), as for a caret (`listTabEdit`). */
 function selectionTabEdit(
   text: string,
   givenFrom: number,
@@ -421,6 +437,7 @@ function selectionTabEdit(
       const target: SinkTarget = {
         filled: false,
         joins: undefined,
+        last: undefined,
         other: undefined,
         otherHead: undefined,
         paragraphEnd: undefined,
