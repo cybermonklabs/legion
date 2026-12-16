@@ -264,6 +264,16 @@ interface Written {
  *  view. */
 async function writeEverywhere(text: string, project = "SNIP"): Promise<Written> {
   await setLiveSessions([referenceSession]);
+  // While VAULT is private, the live view relays a session's turns only to the viewers its people
+  // allow, and only once the session pairs are marked filled (access.SessionContentClause). Bob is
+  // on no private project's list, so a session tied to him reaches every full member, alice and bob.
+  await sql(
+    "insert into session_projects_filled (filled_at) select now() where not exists (select 1 from session_projects_filled)"
+  );
+  await sql(
+    `insert into session_owners (session_id, login) select '${SESSION_ID}', '${verifiedPeople.bob.email}' ` +
+      `where not exists (select 1 from session_owners where session_id = '${SESSION_ID}')`
+  );
   const issue = await createIssue({ project, spec: text, title: "Snippets" });
   const written = {
     ask: (await createAsk(issue.key, { question: text })).id,
