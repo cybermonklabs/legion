@@ -2472,8 +2472,8 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 }
 
 // capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents):
-// the agent of the planning step revises the task's plan, and the agents of the other three finish
-// it (capPrompt).
+// the agents of the planning, testing and review steps write the task's new plan, and the agents of
+// the implementation, testing and review steps work through it (capPrompt).
 var capPromptTypes = []plan.Type{plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
 // capNamed names each of agents that works a step of one of types, a role of the deployment or of
@@ -2489,35 +2489,34 @@ func capNamed(agents []capAgent, types ...plan.Type) []string {
 	return named
 }
 
-// capRemedy is who the review round cap's prompt has revise the task's plan (capPrompt): given,
-// whom the architect gives its choice of remedy to, the agents of the task's planning and testing
-// steps, each named once in the order of agents (capNamed), so an agent of both steps is one name,
-// with a planning step whose agent was not prompted named by its type; and revisers, who revise
-// the plan with it, the same, or, on a task with no planning step (planned false), whose plan the
-// architect writes, the architect and the agents of its testing steps.
-func capRemedy(w Walk, agents []capAgent) (given, revisers []string, planned bool) {
+// capReplanners is who the review round cap's prompt has write the task's new plan (capPrompt):
+// the agents of the task's planning, testing and review steps, each named once in the order of
+// agents (capNamed), so an agent of two of those steps is one name, with a planning step whose
+// agent was not prompted named by its type; on a task with no planning step (planned false), whose
+// plan the architect writes, the architect first.
+func capReplanners(w Walk, agents []capAgent) (replanners []string, planned bool) {
 	planned = slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return step.Type == plan.TypePlanning })
-	given = capNamed(agents, plan.TypePlanning, plan.TypeTesting)
+	replanners = capNamed(agents, plan.TypePlanning, plan.TypeTesting, plan.TypeReview)
 	if planned && len(capNamed(agents, plan.TypePlanning)) == 0 {
-		given = append([]string{"the agent of the task's planning step"}, given...)
+		replanners = append([]string{"the agent of the task's planning step"}, replanners...)
 	}
 	if !planned {
-		return given, append([]string{"the architect"}, given...), false
+		replanners = append([]string{"the architect"}, replanners...)
 	}
-	return given, given, true
+	return replanners, planned
 }
 
 // capPrompt is the prompt the review round cap sends each of agents (capAgents), the agents of the
 // task of w: the issue, the task, the cap and the counted rounds, each agent's name (capNamed) and
-// role topic, and the work that takes the place of another review round. The architect, which the
-// round's pr-blocked notice tells, gives its choice of remedy to the agents of the task's planning
-// and testing steps, who agree on Envoy a revised plan that answers every finding; the agents of
-// its implementation, testing and review steps then finish that plan together on Envoy. The
-// architect writes the plan of a task with no planning step, so there it revises the plan with the
-// agents of the testing steps. A planning step whose agent was not prompted, the owner's or one
-// whose claim could not be named, is named by its type, and so are the finishing agents where none
-// could be named. The prompt says that it moves no phase and holds no step: the move that reached
-// the cap starts the next role as every request for changes does.
+// role topic, and the work that takes the place of another round. The rounds stop: the agents of
+// the task's planning, testing and review steps agree on Envoy one new plan that fixes the root
+// cause of all the findings, with the diagnosis of the architect, which the round's pr-blocked
+// notice tells; the agents of its implementation, testing and review steps then work through that
+// plan together on Envoy in one pass. The architect writes the plan of a task with no planning
+// step, so there it writes the new plan with them. A planning step whose agent was not prompted,
+// the owner's or one whose claim could not be named, is named by its type, and so are the agents of
+// the pass where none could be named. The prompt says that it moves no phase and holds no step:
+// the move that reached the cap starts the next role as every request for changes does.
 func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) string {
 	topics := make([]string, len(agents))
 	for i, to := range agents {
@@ -2527,28 +2526,31 @@ func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) stri
 	fmt.Fprintf(&b, "Task %s of %s reached review_round_cap=%d with %d counted review rounds. "+
 		"Legion prompts each agent of the task's planning, implementation, testing and review steps: %s.",
 		w.Task, issue, value, counted, listed(topics, "and"))
-	given, revisers, planned := capRemedy(w, agents)
+	b.WriteString(" The rounds stop here: no further send-back round starts, and no finding is patched on its own.")
+	replanners, planned := capReplanners(w, agents)
 	if !planned {
 		b.WriteString(" The task has no planner step, so the architect, who writes its plan, takes the planner's part.")
 	}
-	switch {
-	case len(given) == 0:
-		b.WriteString(" The architect writes a revised plan that applies its choice of remedy and answers every finding.")
-	case len(revisers) == 1:
-		fmt.Fprintf(&b, " The architect gives its choice of remedy to %s. With it, %s writes a revised plan that answers every finding.",
-			revisers[0], revisers[0])
-	default:
-		fmt.Fprintf(&b, " The architect gives its choice of remedy to %s. With it, %s agree on Envoy a revised plan that answers every finding.",
-			listed(given, "and"), listed(revisers, "and"))
+	if len(replanners) == 1 {
+		fmt.Fprintf(&b, " Now %s writes one new plan that fixes the root cause of all the findings, the architectural problem that they come from.",
+			replanners[0])
+	} else {
+		fmt.Fprintf(&b, " Now %s step back, talk on Envoy and agree one new plan that fixes the root cause of all the findings, the architectural problem that they come from.",
+			listed(replanners, "and"))
 	}
-	switch finishers := capNamed(agents, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview); len(finishers) {
+	if planned {
+		b.WriteString(" The architect gives them its diagnosis.")
+	}
+	switch pass := capNamed(agents, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview); len(pass) {
 	case 0:
-		b.WriteString(" Then the agents of the task's implementation, testing and review steps finish it together on Envoy, in place of another review round.")
+		b.WriteString(" When that plan is written, the agents of the task's implementation, testing and review steps work through it together on Envoy, in one pass, until the head is right.")
 	case 1:
-		fmt.Fprintf(&b, " Then %s finishes it on Envoy, in place of another review round.", finishers[0])
+		fmt.Fprintf(&b, " When that plan is written, %s works through it on Envoy, in one pass, until the head is right.", pass[0])
 	default:
-		fmt.Fprintf(&b, " Then %s finish it together on Envoy, in place of another review round.", listed(finishers, "and"))
+		fmt.Fprintf(&b, " When that plan is written, %s work through it together on Envoy, in one pass, until the head is right.", listed(pass, "and"))
 	}
+	b.WriteString(" A defect found in the pass is fixed inside it, with no fail and no request for changes; the pass ends with a pass and an approval on a head whose CI passed." +
+		" For a defect found after the implementer's handoff, the tester and the reviewer hold their verdicts and the architect decides; it is never another round.")
 	b.WriteString(" This prompt moves no phase and holds no step.")
 	return b.String()
 }
@@ -2567,6 +2569,6 @@ func capPrompted(w Walk, agents []capAgent) string {
 	if taskSentence(w) != "" {
 		of = " of task " + w.Task
 	}
-	return fmt.Sprintf(" Legion prompted %s%s to revise the plan and finish it together on Envoy, in place of another review round.",
+	return fmt.Sprintf(" Legion prompted %s%s to stop the rounds, agree one new plan at the root cause and work through it together in one pass.",
 		listed(capNamed(agents, capPromptTypes...), "and"), of)
 }
