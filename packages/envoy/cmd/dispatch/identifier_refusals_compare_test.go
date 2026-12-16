@@ -785,6 +785,7 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	}
 	cfg = identifierWitnessedClockConfig(left, right, cfg, &res)
 	cfg = identifierOwnDeliveryConfig(left, right, cfg)
+	cfg = identifierStoredErrorConfig(left, right, cfg)
 	compareStatus(left, right, cfg, &res)
 	var framing identifierDerivedFraming
 	pairedGETEqual := false
@@ -17045,6 +17046,65 @@ func identifierOwnAttemptBinding(why error) func(path string, left, right any, p
 	}
 }
 
+// identifierStoredErrorConfig is cfg with each side's stored copy of its answer judged under cfg's
+// R4 permission at $.error, where cfg holds one: a refusal whose text the case lets the two sides
+// word differently (api/results.go:1461,1469 at B b8d58194, :1464,1472 at H) is stored by its
+// keyed write as the handler wrote it (api/request_keys.go:1758 at B, :1775 at H). So in the
+// request_keys row the left side's request stored, after.response.json.error must be each side's
+// own answer's error and after.response.raw each side's own answer's bytes, and the two errors
+// must pass that permission. A permission the comparison already holds at either path
+// (r4PermitStoredErrors) stays, and any other value there stays a difference.
+func identifierStoredErrorConfig(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonConfig {
+	var perm identifierR4Permission
+	for _, p := range cfg.R4Permissions {
+		if p.Path == "$.error" && p.Member == "" {
+			perm = p
+		}
+	}
+	key, ok := identifierStoredRequestKey(left.RequestEffects)
+	if perm.Check == nil || !ok || !identifierStoredResponseKept(left.RequestEffects, key) {
+		return cfg
+	}
+	roles := identifierModeRoles[cfg.Mode]
+	if roles[0] == "" {
+		roles = [2]string{"left", "right"}
+	}
+	lErr, _ := identifierJSONAt(identifierDecodedBody(left), "$.error")
+	rErr, _ := identifierJSONAt(identifierDecodedBody(right), "$.error")
+	judge := func(what string, lOwn, rOwn bool) error {
+		for i, own := range [2]bool{lOwn, rOwn} {
+			if !own {
+				return fmt.Errorf("%s's stored copy differs from its own answer's %s", roles[i], what)
+			}
+		}
+		return perm.Check(lErr, rErr)
+	}
+	ownBytes := func(stored any, obs identifierObservedAnswer) bool {
+		raw, ok := identifierEffectBytes(stored)
+		return ok && bytes.Equal(raw, obs.Body)
+	}
+	byPath := maps.Clone(cfg.r4TablePerms["request_keys"])
+	if byPath == nil {
+		byPath = map[string]identifierR4Permission{}
+	}
+	for column, check := range map[string]func(l, r any) error{
+		"after.response.json.error": func(l, r any) error { return judge("error", jsonEqualExact(l, lErr), jsonEqualExact(r, rErr)) },
+		"after.response.raw":        func(l, r any) error { return judge("bytes", ownBytes(l, left), ownBytes(r, right)) },
+	} {
+		path := r4TableLocation("request_keys", key, column).canonicalPath()
+		if _, held := byPath[path]; !held {
+			byPath[path] = identifierR4Permission{RuleID: perm.RuleID, Path: path, Check: check}
+		}
+	}
+	tables := maps.Clone(cfg.r4TablePerms)
+	if tables == nil {
+		tables = map[string]map[string]identifierR4Permission{}
+	}
+	tables["request_keys"] = byPath
+	cfg.r4TablePerms = tables
+	return cfg
+}
+
 // identifierSoftT is the testing.TB a W-to-B binder runs under: the difference inventory records
 // the W-to-B comparison and never asserts it, so a binder check that fails there fails no test.
 // It logs and counts each failure, and a fatal one stops the binder alone (identifierRunSoftly).
@@ -17406,6 +17466,57 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 		}
 		if equal(answer(bErr, lWin, nil), answer(bErr, rWin, nil), identifierComparisonConfig{Mode: compareBToH, R4Permissions: []identifierR4Permission{words}}) {
 			t.Fatal("an H refusal that still names the raw screenshot must fail")
+		}
+	})
+
+	t.Run("a-stored-refusal-copy-is-judged-as-its-own-side's-answer", func(t *testing.T) {
+		// Each side's refusal of a recording's screenshot (api/results.go), text, with the copy the
+		// request_keys row of its keyed write stored, stored.
+		const key = "login=ada,idempotency_key=k"
+		sent := "\rdispatch://K-1/artifact/shot-png"
+		refusal := func(screenshot string) string {
+			return fmt.Sprintf(`{"code":"RESULT_INPUT","error":%q}`, fmt.Sprintf("screenshot %q names no image document of K-1 or K-1", screenshot)) + "\n"
+		}
+		side := func(text, stored string, win identifierTimeWindow) identifierObservedAnswer {
+			a := answer(text, win, nil)
+			a.Status = http.StatusBadRequest
+			a.RequestEffects = &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{"request_keys": {{Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"login": "ada", "idempotency_key": "k", "response": identifierEffectPayload([]byte(stored)),
+				}}}}},
+				Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
+			}
+			return a
+		}
+		words := identifierR4TransformPermission("$.error", r4PermittedTransform{RuleID: "R4/whole-identifier", Kind: r4TransformWholeIdentifier, Slot: sent, Quoted: true})
+		compare := func(mode identifierComparisonMode, l, r identifierObservedAnswer, perms ...identifierR4Permission) identifierComparisonResult {
+			return compareIdentifierAnswersUnrecorded(l, r, identifierComparisonConfig{Mode: mode, R4Permissions: perms})
+		}
+		failsAt := func(res identifierComparisonResult, column string) bool {
+			prefix := r4TableLocation("request_keys", key, column).canonicalPath() + " failed R4 rule R4/whole-identifier: "
+			return slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, prefix) })
+		}
+		bText, hText := refusal(sent), refusal(r4LoneCRWords)
+		b, h := side(bText, bText, lWin), side(hText, hText, rWin)
+		for _, mode := range []identifierComparisonMode{compareBToH, compareWToH} {
+			if res := compare(mode, b, h, words); !res.Equal {
+				t.Fatalf("%s: stored refusals that each hold their own side's answer must take the case's $.error permission at the stored error and bytes: %v", mode, res.Differences)
+			}
+		}
+		if compare(compareBToH, b, h).Equal {
+			t.Fatal("refusals that differ where the comparison holds no $.error permission must fail")
+		}
+		for _, tc := range []struct {
+			name, column string
+			l, r         identifierObservedAnswer
+		}{
+			{"H's-stored-error-one-byte-off-its-answer's", "after.response.json.error", b, side(hText, strings.Replace(hText, "image", "imago", 1), rWin)},
+			{"B's-stored-bytes-one-byte-off-its-answer's", "after.response.raw", side(bText, strings.Replace(bText, `"code":`, `"code": `, 1), lWin), h},
+			{"H's-stored-copy-of-B's-refusal", "after.response.json.error", b, side(hText, bText, rWin)},
+		} {
+			if res := compare(compareBToH, tc.l, tc.r, words); !failsAt(res, tc.column) {
+				t.Errorf("%s: must fail at the stored %s: %v", tc.name, tc.column, res.Differences)
+			}
 		}
 	})
 
