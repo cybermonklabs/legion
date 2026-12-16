@@ -342,7 +342,7 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 			seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: tc.rounds - 1})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 
-			if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact review: %v", err)
 			}
 			if rounds := implementerRounds(t, pool); rounds != tc.rounds {
@@ -641,7 +641,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, pool)
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "fact", tc.name, tc.fact(t, pool), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "fact", tc.name, tc.fact(t, pool), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
 			var gotPhase, gotStatus string
@@ -1038,7 +1038,7 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "claim"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
 	reason := "the head GitHub shows is not the head this merger read"
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "merging-reviewing", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing, Reason: reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "merging-reviewing", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing, Reason: reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact backward: %v", err)
 	}
 	task := startTask(t, pool, claim.RoleReviewer)

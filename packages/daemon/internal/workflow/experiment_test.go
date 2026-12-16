@@ -144,7 +144,7 @@ func TestAnIssueAlreadyRecordedIsNotDrawnForAnExperimentDeclaredAfterIt(t *testi
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "a child", Parent: new("LEGION-208"), Phase: phase.Planning,
 		Generation: 4, Status: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Planning)
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "child-reopened", intake.DispatchIssue{
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "child-reopened", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: "a child", Parent: "LEGION-208", Rank: "V"}, declared, admissionStub{}); err != nil {
 		t.Fatalf("reopen the recorded child: %v", err)

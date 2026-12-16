@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -153,10 +154,12 @@ func (r *mnwRig) at(at time.Time) {
 	r.now = at
 }
 
-// transact runs write in a transaction of its own and fails the test on its error.
+// transact runs write in a transaction of its own and fails the test on its error. The transaction
+// counts in facts, as the daemon's record writes do, so a write in it may take the fact lock
+// (a tree's lifecycle among them).
 func (r *mnwRig) transact(write func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
-	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{}, write); err != nil {
+	if err := store.TransactWith(pg.InClass(r.ctx, pg.ClassFacts), r.pool, pgx.TxOptions{}, write); err != nil {
 		r.t.Fatalf("write the record: %v", err)
 	}
 }

@@ -379,7 +379,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	todays := migratedPool(t)
 	today := stepRoot(t, todays, phase.Testing)
 	seedAt(t, todays, today, phase.Testing)
-	result, err = intake.ApplyFact(t.Context(), todays, "api", "tester-back-to-reviewing",
+	result, err = intake.ApplyFact(t.Context(), countedFixturePool(todays), "api", "tester-back-to-reviewing",
 		intake.BackwardMove{Issue: today.Key, Requester: claim.RoleTester, To: phase.Reviewing, Reason: "the review missed a case"}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the tester's move back to reviewing on today's plan: %v", err)

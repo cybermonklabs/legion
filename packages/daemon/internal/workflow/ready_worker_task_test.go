@@ -405,7 +405,7 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 			}
 			engine, logged := loggingEngine()
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:ready", ready, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready", ready, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
