@@ -1560,7 +1560,7 @@ const (
 		"Work that these roles did not push is on that volume. " +
 		"The next pod of this issue mounts the volume."
 	podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
-	podUpdateAtOrigin = "Each role must read its issue branch at origin " +
+	podUpdateAtOrigin = "Each role must read its task's branch at origin " +
 		"to see the work that it pushed."
 )
 
@@ -1599,16 +1599,16 @@ func keptWorkMovedTo(unpushed, to string) string {
 		"Every role works in that new workspace. " +
 		"No role works in the workspace of `" + podUpdateRepo + "` again. " +
 		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod. " +
-		"Put that work on the issue branch in the new workspace. Then push the issue branch."
+		"Put that work on the branch of the working copy that held it in the new workspace. Then push that branch."
 }
 
 // pushedMovedTo is the last sentence of that message on such a round, whatever the disk: the
 // pushed work is on the issue branch of podUpdateRepo, and the new pod's origin is to.
 func pushedMovedTo(to string) string {
 	return "Work that each role pushed before the pod went " +
-		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
+		"is on its task's branch in the repository `" + podUpdateRepo + "`. " +
 		"In the new pod, origin is the repository `" + to + "`. " +
-		"To see that work, each role must read the issue branch of the repository `" +
+		"To see that work, each role must read its task's branch in the repository `" +
 		podUpdateRepo + "`."
 }
 
