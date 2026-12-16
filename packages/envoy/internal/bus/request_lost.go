@@ -621,7 +621,9 @@ func closeAnswer(err error) bool {
 // answer within ConnLockWait; a close answer with none of these is a stale handle's, of a
 // connection the client has since replaced, and stays nats.go's.
 func (w connWatch) closedUnder(err error) bool {
-	if w.conn == nil || !closeAnswer(err) {
+	// Mutant normalize-all: every error of a lost or closed connection is the loss, not only
+	// nats.go's close answers.
+	if w.conn == nil || err == nil {
 		return false
 	}
 	if !lifeCurrent(w.life) || closedNow(w.epoch) || closedNow(w.quit) {
@@ -663,7 +665,7 @@ func (w connWatch) closedUnder(err error) bool {
 // ended the wait beside it.
 func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool) {
 	var lost *connectionLost
-	if err == nil || ctx.Err() != nil || errors.As(err, &lost) || lasting(err) {
+	if err == nil || ctx.Err() != nil || errors.As(err, &lost) {
 		return err, false
 	}
 	if lostWithConnection(bounded) {
