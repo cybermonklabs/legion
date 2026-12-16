@@ -789,6 +789,25 @@ func sequences() []sequence {
 			},
 		},
 		{
+			name: "a stale entry of a task that waits for its agent is refused and owes nothing: the wait's release owes a fresh entry",
+			control: "rule 8c re-owes the run's entry whatever the task waits for, so it owes the entry to a claim while " +
+				"the task's wait for its agent stands, and the wait's release owes the task again (the copy's Faults/StaleEntryReowes)",
+			start: with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAgent }),
+			steps: []step{
+				{NewReport(200, stale), refused(with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAgent }), 1),
+					[]Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+			},
+		},
+		{
+			name:    "a stale entry of a task that waits for an attestation is refused and owes nothing",
+			control: "rule 8c re-owes the run's entry whatever the task waits for, so it owes the entry while the task waits for an attestation",
+			start:   with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAttestation }),
+			steps: []step{
+				{NewReport(200, stale), refused(with(staleTester(), func(s *State) { s.Tasks[0].Wait = WaitAttestation }), 1),
+					[]Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+			},
+		},
+		{
 			name:    "a behind entry at the head the record holds is taken",
 			control: "rule 8c refuses every behind entry, the one at the record's head too",
 			start:   staleTester(),
