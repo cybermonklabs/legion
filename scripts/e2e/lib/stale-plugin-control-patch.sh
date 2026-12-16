@@ -4,7 +4,8 @@
 # none. A control arm changes the daemon alone, and the fixed side's plugins are packed from the
 # checkout, not from the patched tree, so a hunk anywhere else would never reach the run.
 # stale-plugin-background.sh reads it of its --control-patch in its argument check, and
-# scripts/e2e/stale-plugin-background-controls.sh of each arm's patch in its inputs check.
+# scripts/e2e/stale-plugin-background-controls.sh and
+# scripts/e2e/stale-plugin-background-limit-controls.sh of each arm's patch in their inputs check.
 # Sourced, never run: it defines control_patch_paths, sets no variable, and needs nothing of its
 # caller's.
 

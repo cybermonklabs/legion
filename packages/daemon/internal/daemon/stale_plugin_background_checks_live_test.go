@@ -84,10 +84,11 @@ func (r *staleBackgroundLive) bootHold() {
 	r.pass("W, R, D and H held background and M unreported at the boot, at their generations, no wake waiting; B and L kept their generations; children B0, L0, W, R0, D0 and H1 running")
 }
 
-// relaunchedAtBoot fails boot-hold for w, which the boot relaunched from generation from to to; a
-// claim with a child fails only after the observation of that child, pinned before the boot.
+// relaunchedAtBoot fails boot-hold for w, relaunched from generation from to to while boot-hold
+// waited for the boot's hold lines, by the boot or by a sweep; a claim with a child fails only
+// after the observation of that child, pinned before the boot.
 func (r *staleBackgroundLive) relaunchedAtBoot(w *staleWorker, from, to uint64, unheld []string) {
-	relaunched := fmt.Sprintf("no hold line with trigger=boot for %v; %s was relaunched at the boot: generation %d, was %d", unheld, w.token, to, from)
+	relaunched := fmt.Sprintf("no hold line with trigger=boot for %v; %s was relaunched while boot-hold waited for the boot's hold lines: generation %d, was %d", unheld, w.token, to, from)
 	if w.child == nil {
 		r.fail("%s", relaunched)
 	}
@@ -531,7 +532,7 @@ func (r *staleBackgroundLive) faultBootHold() {
 	f := r.byName["F"]
 	line := r.awaitLogFrom("F's boot hold line", 0, staleSweepWithin, holdLine(f.token, string(supervise.HoldBackground), "boot"))
 	if now := r.row(f.token); now.Generation != r.before[f.token].Generation {
-		r.fail("F was relaunched at the boot: generation %d, was %d", now.Generation, r.before[f.token].Generation)
+		r.fail("F was relaunched after its boot hold line: generation %d, was %d", now.Generation, r.before[f.token].Generation)
 	}
 	if !r.childRunning(f.child) {
 		r.fail("child F1 ended at the boot")

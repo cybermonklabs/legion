@@ -78,7 +78,8 @@
 # then built with no stamp, numbering its entries by id. A published release takes no fault
 # overlay, so they make the main run alone and print `read-fault: not run on a published build`.
 # --control-patch <file.patch>, --fixed-tree <dir>, --old-tree <dir> and
-# STALE_PLUGIN_BACKGROUND_DRIVER are scripts/e2e/stale-plugin-background-controls.sh's.
+# STALE_PLUGIN_BACKGROUND_DRIVER are scripts/e2e/stale-plugin-background-controls.sh's, and all
+# but --fixed-tree also scripts/e2e/stale-plugin-background-limit-controls.sh's.
 # --control-patch and --fixed-tree each need --part main. The control patch is a unified diff of
 # the repository, in `git diff`'s form, of files under packages/daemon/ alone, renaming and copying
 # none: the fixed side's plugins are packed from the checkout, not from the patched tree, so a

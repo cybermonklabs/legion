@@ -238,7 +238,7 @@ describe("the final-wake interruption control", () => {
 
 describe("the unfixed arm's boot-hold interruption control", () => {
   const relaunched =
-    "no hold line with trigger=boot for [W R D H M]; legion-p-p-1-implementer was relaunched at the boot: generation 3, was 2; " +
+    "no hold line with trigger=boot for [W R D H M]; legion-p-p-1-implementer was relaunched while boot-hold waited for the boot's hold lines: generation 3, was 2; " +
     'original child B0 4211/924000 ended=true markerAbsent=true observed=true readError=""';
   const lines = [`check boot-hold: fail ${relaunched}`];
   // TestInterruptionWitnessMatchesShellFixture holds the Go writer's boot-hold witness to this record.

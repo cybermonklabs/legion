@@ -78,10 +78,10 @@ func TestReplacementHoldOfEachReading(t *testing.T) {
 		want    RefreshHold
 	}{
 		// No report: the store answers a report of another launch as this too, the zero report,
-		// whatever the row holds (store.Store.ClaimActivity):
-		// TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader and
-		// TestAnOldGenerationSettledReportLeavesTheCurrentRunningReport in internal/store hold that
-		// answer, so the rule reads such a report as it reads none.
+		// whatever the row holds (store.Store.ClaimActivity), which internal/store's
+		// TestARelaunchRecordsItsEndedWorkOnTheClaimRow holds in its subtest "the read answers the
+		// report of the launch it names and of no other"; so the rule reads such a report as it
+		// reads none.
 		{name: "none", claim: worker, want: HoldUnreported},
 		// A report with no time is no report, whatever else it names.
 		{name: "null-at", claim: worker, report: ActivityReport{Background: true, Kinds: []string{"async-job"}}, want: HoldUnreported},

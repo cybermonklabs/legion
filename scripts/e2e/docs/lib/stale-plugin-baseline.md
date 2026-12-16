@@ -1,7 +1,7 @@
 # lib/stale-plugin-baseline.sh
 
-`stale-plugin-background.sh` and `stale-plugin-background-controls.sh` source this helper to select the same old commit before building either side.
-The controls use that commit for their shared old tree and for the unfixed tree onto which they copy `HEAD`'s added contract entries.
+`stale-plugin-background.sh`, `stale-plugin-background-controls.sh` and `stale-plugin-background-limit-controls.sh` source this helper to select the same old commit before building either side.
+Both control scripts use that commit for their shared old tree, and `stale-plugin-background-controls.sh` also for the unfixed tree onto which it copies `HEAD`'s added contract entries.
 The helper fetches nothing and changes no tree, index, ref or process lifecycle.
 Its callers first fetch the complete history of `HEAD` and main with `fetch_head_and_main` from [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
 

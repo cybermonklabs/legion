@@ -137,7 +137,7 @@ Its roles:
   Right after that boot the driver gives L a task of the operator's, which waits, since a stale claim's task is held for its replacement, so L's first telling names it.
   L0 runs until `limit-marker`.
 
-- B, held with no task for the whole run, is told once with no task named.
+- B, held for the whole run and with no task until its first telling, is first told with no task named.
   At the first read that finds that telling, the driver gives B a task of the operator's.
   That task is queued after the telling's told mark, so it is a wait of its own: once it has waited past L, B is told once more, naming it.
   The later task runs on B rather than on L because a claim with an unconfirmed pending task refuses a newer one.

@@ -18,8 +18,8 @@
 # goes on to read the run's proof.log.
 # stale-plugin-background.sh calls it in a subshell of its own for each of its two runs, over its
 # checkout, hands each run the driver it built with HEAD's stamp, or the one its caller
-# (stale-plugin-background-controls.sh) built so and handed it (DRIVER), and reads the run's
-# checks.txt afterwards.
+# (stale-plugin-background-controls.sh or stale-plugin-background-limit-controls.sh) built so and
+# handed it (DRIVER), and reads the run's checks.txt afterwards.
 #
 # live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]] runs four checks, each
 # printing `== <check>`, what it observed and `ok <check> (<s>s)`; the first that fails prints
@@ -194,8 +194,8 @@ build_daemon_driver() {
 # fetch_head_and_main fetches the history of HEAD and of main into root with no blobs, unshallowing
 # a shallow clone (CI's checkout): a merge order (scripts/daemon-contract-order.sh --stamp) and a
 # merge base with main read both. It answers the fetch's status, and its caller says what the
-# failure stops. owner-steps-client.sh, stale-plugin-background.sh and
-# stale-plugin-background-controls.sh call it.
+# failure stops. owner-steps-client.sh, stale-plugin-background.sh,
+# stale-plugin-background-controls.sh and stale-plugin-background-limit-controls.sh call it.
 fetch_head_and_main() {
   local fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
   if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
