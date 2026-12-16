@@ -192,6 +192,11 @@ func TestTwoBootsAtOnceFillOnce(t *testing.T) {
 		t.Fatalf("seed the issue: %v", err)
 	}
 	storeSessionAct(t, database, "PUB-1", "", "", 1, map[string]any{"kind": "session", "id": "ses_pub", "proven": true}, time.Now().UTC())
+	// The events trigger placed ses_pub's pair; take it away, as an event stored before the trigger
+	// has none, so the first fill has its one pair to write.
+	if _, err := database.Pool.Exec(ctx, `delete from session_projects`); err != nil {
+		t.Fatalf("empty the pair the trigger placed: %v", err)
+	}
 
 	first, err := database.Pool.Begin(ctx)
 	if err != nil {
