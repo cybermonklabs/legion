@@ -3395,6 +3395,81 @@ test("a scroll that began where the page moved the reading column after its last
   });
 });
 
+// A frame callback of the page's, such as the keeper of the reader's turn, can move the column
+// just before the watch's own: the watch's frame then finds the column where the page's write left
+// it, with that write's scroll still to come, and samples it there. The browser's anchoring that
+// follows before the next frame is read against that sample.
+test("the browser's anchoring after the page moved the reading column ahead of the watch's frame names neither the reader's scroll nor an ambiguous one", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    const thread = forcedThread(pane);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    moveTheBox(pane, 10);
+    pane.dispatchEvent(new Event("scroll"));
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    await mutationsDelivered();
+    to(216);
+    moveTheBox(pane, 1_250);
+    frame(216);
+    to(220);
+    thread.grow(100);
+    pane.scrollTop = 1_360;
+    await mutationsDelivered();
+    to(222);
+    pane.dispatchEvent(new Event("scroll"));
+    to(230);
+    screen.emit([paintedOutOfView(content, 225)]);
+    to(300);
+    top = 0;
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// A move that began where the watch never sampled the column is read against nothing the column
+// showed, as a column's first scroll is: behind the reader's own wheel, it is the reader's.
+test("the reader's wheel after the page moved the reading column with no sample since names the reader's scroll and no ambiguous one", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    forcedThread(pane);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    moveTheBox(pane, 10);
+    pane.dispatchEvent(new Event("scroll"));
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    await mutationsDelivered();
+    to(202);
+    moveTheBox(pane, 1_250);
+    to(203);
+    screen.emit([paintedOutOfView(content, 203)]);
+    to(204);
+    pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+    pane.scrollTop = 1_340;
+    top = 0;
+    to(205);
+    pane.dispatchEvent(new Event("scroll"));
+    frame(216);
+    frame(232);
+    to(1_232);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { reader_scroll: { at_ms: 105 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll.before_paint");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
 // CSS Scroll Anchoring passes over an absolutely positioned box only where its containing block
 // stands outside the scroller: one placed against a box inside the column, first in view, is the
 // browser's anchor like any other. Placed at the foot of that box, it moves down as the box grows
