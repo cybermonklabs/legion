@@ -20,14 +20,13 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Owned-server tests skip without Docker outside CI and fail without it on GitHub Actions.
 const noDockerForLeftSettings = "no docker on PATH, so the test cannot start its owned PostgreSQL servers and the PgBouncer in front of each. " +
 	"It reads no LEGION_TEST_* variable: CI's daemon-go job runs each as a Bazel test target of this package " +
-	"(the left-setting matrix as ompsessions_left_settings_test, the other four tests as ompsessions_docker_test), " +
+	"(the left-setting matrix as ompsessions_left_settings_test, the other owned-server tests as ompsessions_docker_test), " +
 	"and elsewhere it runs where docker is on PATH, starting the servers itself."
 
 // The test's waits, which give a left timeout of 50 ms time to act inside a transaction of the
@@ -103,8 +102,9 @@ var leftServerNames = leftNames{client: "legion_client", lockedOut: "left_locked
 // leftServer holds the URLs of the test's superuser on names.database (admin), on names.readOnly
 // (adminRO) and on a database no case writes (maintenance); of the client's login on names.database
 // and names.readOnly, and of names.lockedOut on names.database, directly; and of the PgBouncer
-// entries and admin console. log is the mounted jsonlog's host path, container the owned PostgreSQL
-// container's name, docker the executable's path, and socketDir the host directory mounted at /server.
+// entries and admin console. log is the mounted jsonlog's path as the test reads it, container the
+// owned PostgreSQL container's name, docker the executable's path, and socketDir the directory
+// mounted at /server as the test reaches it (mountedDir).
 type leftServer struct {
 	names                              leftNames
 	admin, adminRO, maintenance        string
@@ -114,31 +114,61 @@ type leftServer struct {
 	container, docker, socketDir       string
 }
 
-// postgresFixture pairs the expected server version with its pinned container image.
+// postgresFixture is one pinned PostgreSQL image: the version the server must report, its digest
+// reference, and the variable that names the copy a requires-docker target loaded (loadedImage).
 type postgresFixture struct {
-	version, image string
+	version, image, env string
 }
 
 var (
-	postgres16 = postgresFixture{"16.16", Postgres16Image}
-	postgres18 = postgresFixture{"18.6", Postgres18Image}
+	postgres16 = postgresFixture{"16.16", Postgres16Image, postgres16ImageEnv}
+	postgres18 = postgresFixture{"18.6", Postgres18Image, postgres18ImageEnv}
 )
 
-// startLeftServers starts the selected PostgreSQL image with docker, as startPool starts the
-// pool: the test's own uid, 1 CPU and 256 MiB, removal registered before docker runs, and a unix
-// socket alone, in a directory of the test's own (testtmp.Dir) that docker mounts, with no network
-// at all. It makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
-// (PoolImage) in front of it through the same socket: pool_mode = transaction,
-// max_prepared_statements = 1000, server_round_robin = 0, its three entries, and postgres both its
-// one login, which it trusts (its socket's directory is the test's alone too), and its admin, so
-// that the test reads SHOW VERSION and sends RECONNECT on its admin console.
-func startLeftServers(t *testing.T, docker string, fixture postgresFixture) leftServer {
+// ownedPostgres is a PostgreSQL server of the test's own (startOwnedPostgres): the directory of its
+// unix socket, which docker mounts at /server, as docker's daemon is given it (mount) and as the
+// test reaches it (socketDir, mountedDir); the container that runs it; and the URL of its postgres
+// database as its superuser, postgres, which no case writes.
+type ownedPostgres struct {
+	mount, socketDir, container, maintenance string
+}
+
+// startOwnedPostgres starts the fixture's PostgreSQL image (loadedImage) with docker, as startPool
+// starts the pool: the test's own uid, 1 CPU and 256 MiB, removal registered before docker runs, and
+// a unix socket alone, in a directory of the test's own (mountedDir) that docker mounts, with no
+// network at all (postgresStart). It answers once the server answers a connection, and fails the
+// test where the server reports a version other than the fixture's.
+func startOwnedPostgres(t *testing.T, docker string, fixture postgresFixture) ownedPostgres {
 	t.Helper()
-	dir := testtmp.Dir(t, ".s.PGSQL."+strconv.Itoa(leftServerPort))
+	mount, dir := mountedDir(t, ".s.PGSQL."+strconv.Itoa(leftServerPort))
 	user, err := poolUser(os.Getuid(), os.Getgid())
 	if err != nil {
 		t.Fatal(err)
 	}
+	maintenance, err := socketURL("postgres", "", "postgres", dir, strconv.Itoa(leftServerPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := runContainer(t, docker, "legion-ompsessions-pg", "PostgreSQL "+fixture.version, nil, "--network", "none", "--cpus", "1",
+		"--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+mount+",dst=/server",
+		"--entrypoint", "sh", loadedImage(fixture.env, fixture.image), "-c", postgresStart)
+	awaitConnection(t, docker, name, "PostgreSQL "+fixture.version, maintenance)
+	if version := postgresVersion(t, connectFor(t, maintenance)); version != fixture.version {
+		t.Fatalf("owned image reported PostgreSQL %s, want %s", version, fixture.version)
+	}
+	return ownedPostgres{mount: mount, socketDir: dir, container: name, maintenance: maintenance}
+}
+
+// startLeftServers starts the selected PostgreSQL image (startOwnedPostgres) and makes the logins
+// and databases (prepareLeftServer), and then starts PgBouncer 1.25.2 (PoolImage) in front of it
+// through the same socket: pool_mode = transaction, max_prepared_statements = 1000,
+// server_round_robin = 0, its three entries, and postgres both its one login, which it trusts (its
+// socket's directory is the test's alone too), and its admin, so that the test reads SHOW VERSION
+// and sends RECONNECT on its admin console.
+func startLeftServers(t *testing.T, docker string, fixture postgresFixture) leftServer {
+	t.Helper()
+	owned := startOwnedPostgres(t, docker, fixture)
+	dir := owned.socketDir
 	direct := func(login, database string) string {
 		address, err := socketURL(login, "", database, dir, strconv.Itoa(leftServerPort))
 		if err != nil {
@@ -149,23 +179,15 @@ func startLeftServers(t *testing.T, docker string, fixture postgresFixture) left
 	names := leftServerNames
 	server := leftServer{
 		names: names, admin: direct("postgres", names.database), adminRO: direct("postgres", names.readOnly),
-		maintenance: direct("postgres", "postgres"), client: direct(names.client, names.database),
+		maintenance: owned.maintenance, client: direct(names.client, names.database),
 		clientRO: direct(names.client, names.readOnly), lockedOut: direct(names.lockedOut, names.database),
-		docker: docker, socketDir: dir,
+		container: owned.container, docker: docker, socketDir: dir,
 		log: filepath.Join(dir, "log", "server.json"),
 	}
-	name := runContainer(t, docker, "legion-ompsessions-pg", "PostgreSQL "+fixture.version, nil, "--network", "none", "--cpus", "1",
-		"--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
-		"--entrypoint", "sh", fixture.image, "-c", postgresStart)
-	server.container = name
-	awaitConnection(t, docker, name, "PostgreSQL "+fixture.version, server.maintenance)
 	prepareLeftServer(t, server)
-	if version := postgresVersion(t, connectFor(t, server.maintenance)); version != fixture.version {
-		t.Fatalf("owned image reported PostgreSQL %s, want %s", version, fixture.version)
-	}
 
 	poolDir := startPool(t, docker, poolTarget{
-		host: dir, port: leftServerPort, auth: "trust", users: [][2]string{{"postgres", ""}}, admins: "postgres", lifo: true, ready: poolSet,
+		mount: owned.mount, port: leftServerPort, auth: "trust", users: [][2]string{{"postgres", ""}}, admins: "postgres", lifo: true, ready: poolSet,
 		entries: []poolEntry{
 			{name: poolSet, database: names.database, user: "postgres", size: 1},
 			{name: poolSet4, database: names.database, user: "postgres", size: 4},
