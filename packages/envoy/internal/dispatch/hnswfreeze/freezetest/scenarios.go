@@ -361,6 +361,28 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 			return failed("checkpoint", "%d checkpoints ran between the tables' creation and the pass", checkpointsAfter-checkpointsBefore)
 		}
 	}
+	if which == "b" {
+		// Each pass rereads the catalog, where freeze_proof.first, just frozen, is far below the
+		// threshold, so no later pass vacuums it before the database is aged again. A build that
+		// keeps its first inventory vacuums it again at its next pass, a second after the first,
+		// often before the process is listening. Wait for that pass to end, then count the runs, so
+		// such a build is refused on rediscovery whatever the boot's timing, and the catalog read
+		// below never meets its second VACUUM.
+		if err = h.wait(ctx, "a second hnsw-freeze pass", func() (bool, error) {
+			passes := 0
+			for _, line := range lines(p.Logs(), "dispatch duty: leased pass ran", "") {
+				if field(line, "lease") == hnswfreeze.Lease {
+					passes++
+				}
+			}
+			return passes >= 2, nil
+		}); err != nil {
+			return err
+		}
+		if runs := lines(p.Logs(), runMessage, "freeze_proof.first"); len(runs) != 1 {
+			return failed("rediscovery", "%d runs for freeze_proof.first before the database aged again: a later pass vacuumed it from an earlier inventory; logs: %s", len(runs), p.Logs())
+		}
+	}
 	for _, name := range []string{"freeze_proof.first", "freeze_proof.second"} {
 		if which != "a" && name == "freeze_proof.second" {
 			continue

@@ -34,6 +34,8 @@ The cases check:
   The case takes a checkpoint before it creates its tables and refuses a run in which another checkpoint is performed before the pass (predicate `checkpoint`): PostgreSQL also freezes a page without `FREEZE` when the vacuum writes its first full-page image after a checkpoint, so only then does the no-`FREEZE` wrong build fail.
 
 - b: a heap created after the first completed pass is discovered by a later pass.
+  Before that heap is created, the case waits for the second pass to end and requires exactly one run for the first heap: each pass rereads the catalog, where that heap is now far below the threshold.
+  A build that reuses its first inventory vacuums it again at its next pass, so it is refused on `rediscovery` however fast the process boots.
 
 - c: PostgreSQL cancels a slowed ordinary autovacuum when the freeze requests its lock; the worker exits without an autovacuum completion and the freeze completes.
 

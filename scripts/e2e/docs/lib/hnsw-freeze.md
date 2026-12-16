@@ -149,7 +149,7 @@ Each overlay has absolute source and replacement paths in its `Replace` map.
 
 - `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
 
-- `cached-catalog` keeps the first catalog query, scan and error handling together inside a first-read branch, then reuses that inventory; case b must reject the missing newly created heap.
+- `cached-catalog` keeps the first catalog query, scan and error handling together inside a first-read branch, then reuses that inventory; case b must reject it on `rediscovery`, either for a second run of the first heap from the stale inventory or for the missing newly created heap.
 
 - `server-limit` removes the 50000000 margin from the production threshold expression; case a must reject the absence of an owed vacuum.
 
