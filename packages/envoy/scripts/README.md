@@ -2108,8 +2108,8 @@ the cache. `//packages/envoy/scripts:dispatch_previous_release`,
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
 `.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
-tags, on the branch `release-pin` (`release-push.sh push-pin`), which also opens or updates that
-branch's one standing pull request.
+tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
+pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which names each held build by its runfiles path and prepares each other

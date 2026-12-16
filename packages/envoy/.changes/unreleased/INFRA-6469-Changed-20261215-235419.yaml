@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
     Each legion-envoy release now pushes the branch `release-pin` once the GitHub release is
-    published: one commit on the release's commit that sets `PREVIOUS_RELEASE_COMMIT` in
-    `packages/envoy/scripts/dispatch-build-pins.txt` to that commit. INFRA's controller opens its
-    pull request. The release job pushes it with its own GitHub token, not the deploy key, and a
-    refused push only warns; a re-run of the job pushes the same commit. Until that pull request
+    tagged: one commit on the release's commit that sets `PREVIOUS_RELEASE_COMMIT` in
+    `packages/envoy/scripts/dispatch-build-pins.txt` to that commit. INFRA's controller opens or
+    updates the one pull request from that branch. The release job pushes it with the deploy key, in the step that
+    pushes the tag, and reads the branch back; a re-run writes the same commit. Until that pull request
     merges, `dispatch_twobuild_previous_test` runs beside the release before; the scheduled run's
     `dispatch_twobuild_newest_release_test` compares main with the newest release. The two-build
     tests `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` now hold every build
