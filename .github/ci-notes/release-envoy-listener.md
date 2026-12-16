@@ -469,30 +469,25 @@ The cacheable two-build test //packages/envoy/cmd/dispatch:dispatch_twobuild_pre
 beside the release that packages/envoy/scripts/dispatch-build-pins.txt pins as
 PREVIOUS_RELEASE_COMMIT, built by Bazel from that commit, so Bazel reuses its result while nothing
 it reads changes. A release must move that pin, or the test keeps pairing each change with an older
-release. So once the release is published, `release-push.sh push-pin <tag>` writes the one commit
-that moves the line to this release's commit, on that commit, force-pushes it over HTTPS to the
-branch release-pin with the job's GITHUB_TOKEN, which contents: write lets push a branch, reads the
-branch back, and opens or updates the one standing pull request from it.
+release. So the Tag release step, after it pushes the tag, runs `release-push.sh push-pin <tag>`:
+it writes the one commit that moves the line to this release's commit, on that commit, force-pushes
+it to the branch release-pin with the same deploy key, and reads the branch back.
 
-One branch for every release, moved to each, and one pull request: a branch for each tag would
-leave a branch and a pull request behind for every release nobody merged in time. The commit is
-written with the release commit's own dates and a fixed author, so the commit for a release is one
-value: the pull request step runs only after the branch reads back as this job's commit, and a
-refused push is an ::error:: naming the head the branch holds instead. The title's type is `ci`,
-which release-bump.sh does not count, so merging the pull request cuts no release of its own.
+One branch for every release, moved to each: a branch for each tag would leave a branch behind for
+every release nobody merged in time, and the pull requests from them would conflict with each
+other. INFRA's controller opens or updates the one pull request from release-pin (INFRA-7803's
+spec, "Who moves the pins"); no workflow opens it, because GitHub starts no workflow run for a pull
+request opened with GITHUB_TOKEN, so such a pull request could never pass its own checks. The
+commit is written with the release commit's own dates and a fixed author, so the commit for a
+release is one value a reader can check the branch against, and a refused push is an ::error::
+naming the head the branch holds instead. The title's type is `ci`, which release-bump.sh does not
+count, so merging that pull request cuts no release of its own.
 
-The deploy key stays in the tag step alone (check-release-credentials.sh rule 1), so the pin push
-adds nothing to what that key pushes. The token reaches git through its environment, as the extra
-header for https://github.com/, in no argument and no file (release-push.test.sh reads where it
-went). GitHub starts no workflow for a push or a pull request made with GITHUB_TOKEN, so the pull
-request's own checks start when a person pushes to the branch or reruns them; its merge group runs
-the full required set, which is what gates the merge. GitHub also refuses `gh pr create` from
-GITHUB_TOKEN unless the repository allows GitHub Actions to create pull requests; where it is
-refused the step prints an ::error:: naming the branch and the release, and the release stays
-whole. Its merge reruns the tests that read the pin once; the merge group keeps no guard that
-refuses a stale pin. Until it merges, the scheduled run's dispatch_twobuild_newest_release_test
-still compares main with the newest release in its history, uncached, and the release dispatch
-below compares the release with the one before it.
+The pin push shares the one step that holds the deploy key (check-release-credentials.sh rule 1),
+so it adds no step with a credential. Its merge reruns the tests that read the pin once; the merge
+group keeps no guard that refuses a stale pin. Until it merges, the scheduled run's
+dispatch_twobuild_newest_release_test still compares main with the newest release in its history,
+uncached, and the release dispatch below compares the release with the one before it.
 
 ## Why release_publish dispatches the release comparison at the tag it pushed
 
