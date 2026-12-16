@@ -186,7 +186,7 @@ func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
 		{name: "its architect working", state: supervise.StateWorking, rootReason: root, childReason: awaiting(child, "LEGION-2")},
 		{name: "its architect failed", state: supervise.StateFailed, rootReason: awaiting(root, "LEGION-2"), childReason: child},
 		{name: "its architect retired", state: supervise.StateRetired, rootReason: awaiting(root, "LEGION-2"), childReason: child},
-		{name: "its architect queued with its session kept", state: supervise.StateQueued, rootReason: awaiting(root, "LEGION-2"), childReason: child},
+		{name: "its architect queued with its session kept", state: supervise.StateQueued, rootReason: root, childReason: awaiting(child, "LEGION-2")},
 		{name: "its architect never started", rootReason: awaiting(root, "LEGION-2"), childReason: child},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

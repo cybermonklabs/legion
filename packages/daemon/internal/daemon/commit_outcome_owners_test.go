@@ -514,7 +514,7 @@ func leftPodCloseUnknown(t *testing.T) {
 		t.Errorf("holds = %+v, want no %s", held, workflow.IdleHoldWorkspaceUnread)
 	}
 	for _, left := range rig.rows(t) {
-		if left == "issue_bundle" || left == "supervise:suspend" || left == "issue_suspend" {
+		if left == "issue_bundle" || left == "supervise:end_session" || left == "issue_suspend" {
 			t.Errorf("rows after the drain = %v, want the check finished with the close and its stops run", rig.rows(t))
 			break
 		}

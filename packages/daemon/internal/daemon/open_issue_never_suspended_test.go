@@ -166,7 +166,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		}
 		var stopping int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = any($1)
-			and (kind in ('issue_suspend', 'issue_release') or (kind = 'supervise' and payload->>'op' in ('suspend', 'step_stop')))`,
+			and (kind in ('issue_suspend', 'issue_release') or (kind = 'supervise' and payload->>'op' in ('end_session', 'step_stop')))`,
 			[]string{root, forward, backward, running, checking}).Scan(&stopping); err != nil {
 			t.Fatalf("%s: count stopping rows: %v", stage, err)
 		}

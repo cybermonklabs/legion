@@ -2706,7 +2706,7 @@ func (f *lookIDFixture) movedRows(moved, key string) []string {
 	f.t.Helper()
 	rows, err := f.st.Pool().Query(context.Background(), `select w.kind, w.payload::text from outbox_written w
 		join processed_events p on w.xmin = p.xmin
-		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'suspend')) or w.kind = $3)`,
+		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'end_session')) or w.kind = $3)`,
 		moved, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend))
 	if err != nil {
 		f.t.Fatalf("read the rows the move %s queued: %v", moved, err)

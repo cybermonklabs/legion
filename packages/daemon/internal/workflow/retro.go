@@ -1005,10 +1005,10 @@ func (e *Engine) suspendArchitectAfterRetros(ctx context.Context, tx pgx.Tx, roo
 // takes a retro's wake: the wake's start is queued (the outbox drops it once the hour has passed:
 // RetroWakeStands), or a claim that runs holds the wake's task, which the send drops after the
 // hour unless a turn took it, and the claim then holds it until that turn ends. An architect whose
-// claim runs nothing (suspended, retired or failed, or with no claim at all) has nothing to stop,
-// and its pod went with the act that stopped it. A turn that runs another task is not cut either:
-// the machine holds the daemon's suspension until the turn ends (supervise's holdSuspension), and
-// the IssueSuspend waits for the process (store.IssueSuspension).
+// claim runs nothing (queued, its session ended, retired or failed, or with no claim at all) has
+// nothing to stop, and its pod went with the act that stopped it. A turn that runs another task is
+// not cut either: the daemon's end of a claim in a turn changes nothing and is asked again
+// (supervise.ErrInTurn), and the IssueSuspend waits for the process (store.IssueSuspension).
 func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
 	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
@@ -1032,7 +1032,7 @@ func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.
 	switch {
 	case retroWakeQueued(run):
 		return intake.Result{}, wait.Errorf("the stop of the root architect of tree %s waits for the start of a retro's wake of it, still queued", root.Key)
-	case run.Claim == nil || supervise.IsGone(run.Claim.State):
+	case run.Claim == nil || supervise.RunsNothingState(run.Claim.State):
 		return intake.Result{}, nil
 	case retroWakeHeld(run):
 		return intake.Result{}, wait.Errorf("the stop of the root architect of tree %s waits for the task of a retro's wake its claim holds", root.Key)

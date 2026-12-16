@@ -454,7 +454,7 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 		t.Fatalf("teardowns asked = %v, want the park's %v alone", asked, parkTeardowns)
 	}
 	for _, left := range rig.rows(t) {
-		if left == "issue_suspend" || left == "supervise:suspend" {
+		if left == "issue_suspend" || left == "supervise:end_session" {
 			t.Fatalf("rows left after the check = %v, want no stop and no Sandbox suspension queued", rig.rows(t))
 		}
 	}
@@ -527,7 +527,7 @@ func TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction(t *testi
 	if rig.declined(t) {
 		t.Error("the decline stands after a read that found nothing origin does not hold")
 	}
-	if !slices.Equal(queued, []string{"supervise:suspend", "issue_suspend"}) {
+	if !slices.Equal(queued, []string{"supervise:end_session", "issue_suspend"}) {
 		t.Errorf("the check queued %v, want the close's stop of the planner and its Sandbox suspension", queued)
 	}
 	if slices.ContainsFunc(rig.outboxRows(t), func(left idleRigRow) bool { return left.id == row.ID }) {
@@ -775,7 +775,7 @@ func TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead(t *testing.T) {
 				got.State)
 		}
 		for _, left := range rig.rows(t) {
-			if left == "issue_suspend" || left == "supervise:suspend" {
+			if left == "issue_suspend" || left == "supervise:end_session" {
 				t.Fatalf("rows after the check = %v, want no stop and no Sandbox suspension queued", rig.rows(t))
 			}
 		}
@@ -783,7 +783,7 @@ func TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead(t *testing.T) {
 
 	t.Run("control:_no_turn_since_the_pass", func(t *testing.T) {
 		rig, _ := checkedLeftPodClose(t, nil)
-		if rows := rig.rows(t); !slices.Contains(rows, "supervise:suspend") || !slices.Contains(rows, "issue_suspend") {
+		if rows := rig.rows(t); !slices.Contains(rows, "supervise:end_session") || !slices.Contains(rows, "issue_suspend") {
 			t.Fatalf("rows after the check = %v, want the close's stop and its Sandbox suspension queued after a clean read with no turn since the pass", rows)
 		}
 	})
@@ -819,7 +819,7 @@ func TestALeftPodCloseRecordsNoDeclineFromAReadATurnRanBeside(t *testing.T) {
 				t.Fatalf("a decline stands = %t, want %t: a read a turn ran beside is no word of the disk", declined, !tc.turned)
 			}
 			for _, left := range rig.rows(t) {
-				if left == "issue_suspend" || left == "supervise:suspend" {
+				if left == "issue_suspend" || left == "supervise:end_session" {
 					t.Fatalf("rows after the check = %v, want no stop and no Sandbox suspension: the read found work", rig.rows(t))
 				}
 			}
@@ -847,10 +847,10 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 	stopQueued := func(t *testing.T) (*idleRig, time.Time) {
 		t.Helper()
 		rig, turnAt := checkedLeftPodClose(t, nil)
-		if rows := rig.rows(t); !slices.Contains(rows, "supervise:suspend") || !slices.Contains(rows, "issue_suspend") {
+		if rows := rig.rows(t); !slices.Contains(rows, "supervise:end_session") || !slices.Contains(rows, "issue_suspend") {
 			t.Fatalf("rows after the check = %v, want the close's stop and its Sandbox suspension queued", rows)
 		}
-		if fence, ok := rowTurnStart(t, rig, "supervise", "suspend"); !ok || !fence.Equal(turnAt) {
+		if fence, ok := rowTurnStart(t, rig, "supervise", "end_session"); !ok || !fence.Equal(turnAt) {
 			t.Fatalf("the close's stop carries the turn start %v (named %t), want the check's, the planner's turn at %v", fence, ok, turnAt)
 		}
 		// From here every row the check queued is due.
@@ -891,7 +891,7 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 		if refused := rig.rt.refusals(); refused != 1 {
 			t.Fatalf("Sandbox teardowns the store refused = %d, want the close's one: its suspension finishes with its held stop", refused)
 		}
-		if rows := rig.rows(t); slices.Contains(rows, "supervise:suspend") || slices.Contains(rows, "issue_suspend") {
+		if rows := rig.rows(t); slices.Contains(rows, "supervise:end_session") || slices.Contains(rows, "issue_suspend") {
 			t.Fatalf("rows after the drain = %v, want the close's stop and its Sandbox suspension finished without acting", rows)
 		}
 

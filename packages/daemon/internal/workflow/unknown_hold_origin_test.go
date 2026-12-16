@@ -174,12 +174,13 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	stoppedStands(true)
 
-	// A rollback runs the ways back newest first: the release with no idle pod release's, which
-	// makes again the tables it dropped that an older way back rewrites (pod_resumes), the legacy
-	// reviewer runs', which deletes its version row alone, then those of the owner of a wait on open
-	// children and of the waits on step runs, which go back before the step runs do, then the step
-	// runs'.
-	wayBacks := []int{idleReleaseRemovedMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	// A rollback runs the ways back newest first: the claim suspension removal's, which puts back
+	// the columns the idle pod release's way back constrains, the release with no idle pod
+	// release's, which makes again the tables it dropped that an older way back rewrites
+	// (pod_resumes), the legacy reviewer runs', which deletes its version row alone, then those of
+	// the owner of a wait on open children and of the waits on step runs, which go back before the
+	// step runs do, then the step runs'.
+	wayBacks := []int{claimSuspensionRemovedMigration, idleReleaseRemovedMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -319,11 +320,14 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 // stepRunWaitsMigration and childrenWaitOwnerMigration are the versions of the migrations above the
 // step runs that a declared wait and an issue's wait on its open children stand on
 // (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
-// their ways back, newest first, before the step runs'. idleReleaseRemovedMigration is the newest
-// migration (20261214120300_idle_release_removed.up.sql), whose way back makes again the table the
-// step run waits' way back rewrites.
+// their ways back, newest first, before the step runs'. idleReleaseRemovedMigration
+// (20261214120300_idle_release_removed.up.sql) has a way back that makes again the table the step
+// run waits' way back rewrites, and constrains claims.suspended_by, which
+// claimSuspensionRemovedMigration (20261215171155_claim_suspension_removed.up.sql) drops and its way
+// back puts back, so that one runs first.
 const (
-	stepRunWaitsMigration       = 20261208231848
-	childrenWaitOwnerMigration  = 20261209072212
-	idleReleaseRemovedMigration = 20261214120300
+	stepRunWaitsMigration           = 20261208231848
+	childrenWaitOwnerMigration      = 20261209072212
+	idleReleaseRemovedMigration     = 20261214120300
+	claimSuspensionRemovedMigration = 20261215171155
 )
