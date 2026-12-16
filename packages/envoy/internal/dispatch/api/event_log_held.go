@@ -12,17 +12,31 @@ import (
 
 // heldEventColumns are eventSelect's columns over heldEventJoins: the project they answer is
 // eventSelect's, which only the event's own document gives.
-const heldEventColumns = `e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, case when e.artifact_id is not null then ar.project_key end, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+const heldEventColumns = `e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, case when e.artifact_id is not null then (select ar.project_key from artifacts ar where ar.id = e.artifact_id) end, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
 
-// heldEventJoins are the rows the event log's cheap pass reads an event e through: its issue i and
-// its document ar, which is the event's own or, for a published reference, the document the
-// reference publishes. A payload names a document or a message by its id as text, which reads the
-// table's primary key only as a uuid (store.CanonicalUUID: a value of any other spelling, which no
-// id's text equals, names no row).
-var heldEventJoins = `
-		left join issues i on i.key = e.issue_key
-		left join artifacts ar on ar.id = coalesce(e.artifact_id, case when e.type = 'references.published' then ` +
+// heldEventJoins are the rows the event log's cheap pass reads every event e through: its issue i.
+// The pass reads an event's document only for an event of no issue and no project
+// (heldEventDocumentHas), since a join would probe artifacts for every event the pass reads. The
+// issue comes through a lateral subquery that ends in offset 0, which Postgres cannot prove
+// unique: on a unique join it plans no Memoize while the pass's clause is evaluated at that join,
+// and probes issues_pkey for every event rather than once for each issue.
+const heldEventJoins = `
+		left join lateral (select i.project_key from issues i where i.key = e.issue_key offset 0) i on true`
+
+// heldEventDocument is the document an event e is read by: the event's own or, for a published
+// reference, the document the reference publishes. A payload names a document by its id as text,
+// which reads the table's primary key only as a uuid (store.CanonicalUUID: a value of any other
+// spelling, which no id's text equals, names no row).
+var heldEventDocument = `coalesce(e.artifact_id, case when e.type = 'references.published' then ` +
 	store.CanonicalUUID("(e.payload->>'artifact_id')") + ` end)`
+
+// heldEventDocumentHas passes an event whose document (heldEventDocument), aliased ar, passes
+// condition. The offset 0 keeps the test a probe of artifacts_pkey for each event that reaches it:
+// without it Postgres may hash every document for the statement instead.
+func heldEventDocumentHas(condition string) string {
+	return `exists (select from artifacts ar where ar.id = ` + heldEventDocument + ` and ` + condition + `
+		offset 0)`
+}
 
 // eventLogPassClause and eventLogPassJudged are the event log's cheap pass, for the viewer bound
 // at $3 (eventLogPage.pass). The log reads an event by what owns it:
@@ -45,15 +59,15 @@ var (
 	eventLogPassClause = `(case
 		when e.issue_key is not null or e.project_key is not null then ` +
 		access.ProjectClause("coalesce(e.project_key, i.project_key)", "$3") + `
-		when e.artifact_id is not null or e.type = 'references.published' then ar.id is not null and ` +
-		access.DocumentClauseOver("ar", "true", "$3") + `
+		when e.artifact_id is not null or e.type = 'references.published' then ` +
+		heldEventDocumentHas(access.DocumentClauseOver("ar", "true", "$3")) + `
 		when e.type like 'message.%' then true
 		else ` + access.OpenClause("$3") + `
 	end)`
 	eventLogPassJudged = `(case
 		when e.issue_key is not null or e.project_key is not null then true
-		when e.artifact_id is not null or e.type = 'references.published' then ar.id is null or ` +
-		access.DocumentClauseOver("ar", "true", "$3") + ` = ` + access.DocumentClauseOver("ar", "false", "$3") + `
+		when e.artifact_id is not null or e.type = 'references.published' then not ` +
+		heldEventDocumentHas("ar.project_key is null") + `
 		when e.type like 'message.%' then false
 		when e.type = 'user_agent_state.updated' then not ` + access.OpenClause("$3") + `
 		else true
