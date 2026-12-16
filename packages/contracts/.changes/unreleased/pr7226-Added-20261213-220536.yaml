@@ -7,10 +7,10 @@ body: |-
   deriving the bridge's session count. Receipt expiry, a gone session, recovery and completed
   transport sends or queued copies preserve unresolved attempt holds. Older clients that
   never report a hold keep their existing delivery behavior.
-  A gone or expired attempt held undecided_input or awaiting_take reads as it did while its
-  session lived, since the session was handed it; one held record_unsaved or behind_undecided
-  keeps its held explanation beside the late-resume warning. Neither offers Retry or changes
-  receipt precedence.
+  A gone or expired attempt held undecided_input or awaiting_take reads the undecided input's
+  held line in place of the waiting line, since the session was handed it; one held
+  record_unsaved or behind_undecided keeps its held explanation beside the late-resume warning.
+  Neither offers Retry or changes receipt precedence.
   An attempt's reason is record_unsaved, behind_undecided or undecided_input, the last for the
   input its session has not confirmed itself. Session reports also accept output_unsaved for
   output that cannot yet be durably recorded, and output_and_messages for that output while
