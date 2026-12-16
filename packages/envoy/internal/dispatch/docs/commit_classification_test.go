@@ -86,6 +86,13 @@ type recordedLoad struct {
 	// stream is the test's own update log, opened on the document once the wrapped load returned,
 	// which the test drains itself (commitStream).
 	stream *crdt.UpdateLog
+	// classified reports whether the room instance has classified every commit it took: no drain
+	// holds its deliver and its log holds no commit (roomRendering.allClassified). A drain hands
+	// each entry to the delivery hook before the room's classifier queues the entry's class
+	// (roomRendering.takeEntries), so a delivery read while its drain still runs can lack the class
+	// the drain is about to queue. nil where the tree's recorder records each delivery from inside
+	// the classifier, as the base's does.
+	classified func() bool
 }
 
 // deliveryRecord is what recordDeliveries saw, guarded by mu: each delivery in delivery order, and
@@ -310,16 +317,24 @@ func (s *commitStream) deliveriesIn(record *deliveryRecord) []deliveredClass {
 }
 
 // delivered waits until record holds a delivery to this room instance for every entry the stream
-// has logged by then, and answers those deliveries. Every entry is delivered in both trees, a
-// replay too: the base's drain classifies every entry it takes, and the head hands each one,
-// replays included, to its delivery hook.
+// has logged by then, and until the room says it has classified every commit it took where the
+// recorder asks it (recordedLoad.classified), and answers those deliveries. Every entry is
+// delivered in both trees, a replay too: the base's drain classifies every entry it takes, and the
+// head hands each one, replays included, to its delivery hook. A head drain records a delivery
+// before its classifier queues the delivery's class, so a count of deliveries alone is met while
+// the last drain is between the two, and a read then finds that delivery with no queued class. It
+// takes the stream's entries, then asks the room, then reads the deliveries: a room that answered
+// yes had ended the drain of every entry taken before, so each read delivery of those entries holds
+// whatever class its drain queued.
 func (s *commitStream) delivered(t *testing.T, record *deliveryRecord) []deliveredClass {
 	t.Helper()
 	var mine []deliveredClass
-	testwait.Until(t, "a delivery of every commit the room logged", func() (string, bool) {
+	testwait.Until(t, "a delivery of every commit the room logged, with the room's classification of each", func() (string, bool) {
 		s.take(t)
+		classified := s.load.classified == nil || s.load.classified()
 		mine = s.deliveriesIn(record)
-		return fmt.Sprintf("%d deliveries of %d logged commits", len(mine), len(s.entries)), len(mine) >= len(s.entries)
+		return fmt.Sprintf("%d deliveries of %d logged commits, every commit classified %t", len(mine), len(s.entries), classified),
+			classified && len(mine) >= len(s.entries)
 	})
 	return mine
 }
@@ -578,7 +593,7 @@ func (h *noteHook) seenNotes() []seenNote {
 // own: each fails at the base naming what it did not find.
 func (s *commitStream) checkNotes(t *testing.T, service *Service, artifactID string, record *deliveryRecord, hook *noteHook) {
 	t.Helper()
-	delivered := s.deliveriesIn(record)
+	delivered := s.delivered(t, record)
 	t.Run("each commit carries its note on the stream", func(t *testing.T) {
 		for index, entry := range s.entries {
 			if entry.replay {
