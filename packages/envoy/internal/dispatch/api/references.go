@@ -135,7 +135,7 @@ func (s *server) readReferences(
 	}
 	who := caller.Recorded()
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
 			return graphReferencesRead{}, false
 		}
@@ -509,8 +509,9 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 // wholeReference is ref with its item id, or its block id, written whole where the request
 // wrote it short: the one item of the owner the reference names that carries the prefix, among
 // the items who may see, of the projects of the caller r carries, read once the reference writes a
-// short id (requestViewer, refs.Viewer.Projects). ok is false once it has written the answer
-// itself, the 409 of a prefix two items or more carry.
+// short id (requestViewer, refs.Viewer.Projects), and of the direct messages a person at a browser
+// (human) reads (refs.Viewer.Human). ok is false once it has written the answer itself, the 409 of
+// a prefix two items or more carry.
 //
 // Which owner, and so which set the prefix names one of, is read from the reference by the one
 // rule the index-time resolver reads it by (refs.PrefixScope): an ask's, a comment's or a
@@ -520,7 +521,7 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 // a comment or a message, whose blocks are numbered (`b2`) and are no id a prefix shortens. A
 // prefix nothing carries is left as written too, and the read answers the 404 it always did for
 // a node it has no edge of.
-func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, viewer refs.Viewer) (text.Ref, bool) {
+func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
@@ -531,7 +532,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.writeHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer.Projects = projects
+	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
 	// A prefix nothing carries is "" and no error, which this route leaves as written; so is one
 	// only an item of a project the caller does not read carries, which is then answered alike.
 	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
