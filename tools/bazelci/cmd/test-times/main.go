@@ -3,11 +3,13 @@
 // the train's workflow_dispatch runs and the scheduled runs of main; fresh runs are full named-job
 // dispatches, whose legs ran every test. A run's sample of a target is the sum of its executed
 // attempts across shards, the largest such sum among the run's streams; cached attempts do not
-// contribute. A target's samples are its group-run samples where there are 3 or more; otherwise
-// its fresh-run samples join them, since the cache answers many tests in every merge group. A row
-// is the median of the target's samples, not the largest: a sample more than 1.5 times above or
-// below the median of all of them is named on stderr and left out, so one slow runner does not set
-// the row; where no sample is within 1.5 times of the median, all are kept and the row is named.
+// contribute, and in a run that did not conclude success only a target whose own summary in the
+// stream passed (PASSED or FLAKY) gives a sample. A target's samples are its group-run samples
+// where there are 3 or more; otherwise its fresh-run samples join them, since the cache answers
+// many tests in every merge group. A row is the median of the target's samples, not the largest: a
+// sample more than 1.5 times above or below the median of all of them is named on stderr and left
+// out, so one slow runner does not set the row; where no sample is within 1.5 times of the median,
+// all are kept and the row is named.
 // A row's lead is the median, over the kept group runs, of the seconds from the stream's
 // BuildStarted to the target's earliest executed attempt, which Bazel stamps when the test's inputs
 // are built and it is queued; a test cannot start in a leg before then. A fresh run gives no lead:
