@@ -2,8 +2,9 @@ package claudebridge
 
 // The bridge reports held Sends through heldreport.go. It clears an attempt only after durable
 // positive take evidence; other final answers retire the local count and leave Dispatch to clear
-// the attempt in its settlement transaction. An undecided answer keeps both holds.
-// Config.Held nil reports nothing.
+// the attempt in its settlement transaction. An undecided answer keeps both holds, and so does a
+// non-take of a frame the bridge hands over once more (answerNotTaken), whose later take clears
+// the hold reported before it. Config.Held nil reports nothing.
 
 // heldLine keeps a held frame's reason and optional Dispatch report target.
 type heldLine struct {

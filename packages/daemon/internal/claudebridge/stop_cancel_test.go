@@ -35,7 +35,7 @@ const (
 	cancelN = "4b4b4b4b-4b4b-4b4b-8b4b-4b4b4b4b4b4b"
 )
 
-// playCancelScript plays a turn as playScript does, with six steps more about msg, the frame it
+// playCancelScript plays a turn as playScript does, with seven steps more about msg, the frame it
 // read: cancel:<true|false|hold> reads the next input, which must be a cancel_async_message naming
 // msg's UUID, and answers it as Claude Code 2.1.310 and 2.1.311 do, true with that frame's
 // cancelled state written first, false alone, or holds it unanswered; answercancel answers the
@@ -44,10 +44,11 @@ const (
 // one assistant line of n tool calls, for which the bridge queues n frames for the shim at once;
 // splitresult:<gate> writes the result result:self:1 writes in two writes, as Claude Code's line
 // reaches a pipe the bridge has stopped reading: its first half, recording "half a result", and the
-// rest with its newline once the test releases gate; and once[:<steps>] plays the rest of the
-// script the first time Claude Code reads msg's message, steps, ";" between them, the second time
-// where it names any, and a plain turn of msg each later time, as a frame the bridge hands over
-// again under a row id of its own runs.
+// rest with its newline once the test releases gate; once[:<steps>] plays the rest of the script
+// the first time Claude Code reads msg's message, steps, ";" between them, the second time where it
+// names any, and a plain turn of msg each later time, as a frame the bridge hands over again under
+// a row id of its own runs; and again:<steps> plays the rest of the script the first time and steps
+// each later time.
 func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	held := ""
 	answer := func(id string, cancelled bool) {
@@ -78,6 +79,15 @@ func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released
 				return playCancelScript(strings.ReplaceAll(arg, ";", ","), msg, emit, released, read)
 			default:
 				return playScript("queued,started,init:self,echo,assistant,result:self:1,completed", msg, emit, released, read)
+			}
+		case "again":
+			played := fmt.Sprintf("played %x", sha256.Sum256(msg.Message))
+			raw, err := os.ReadFile(os.Getenv("FAKE_CLAUDE_RECORD"))
+			if err != nil || fakeRecord(played) != nil {
+				return false
+			}
+			if strings.Contains(string(raw), played) {
+				return playCancelScript(strings.ReplaceAll(arg, ";", ","), msg, emit, released, read)
 			}
 		case "cancel":
 			input, err := read()

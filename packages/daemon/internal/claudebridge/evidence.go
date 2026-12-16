@@ -565,28 +565,47 @@ func (b *bridge) holdUndecided(d delivery) {
 // answerNotTaken answers d not taken: a pending request with errNotTaken, and a marked delivery
 // whose answer was given already with a refused line, the attempt's next refusal, once it is
 // durable (Journal.Receipts); each names drop, the lasting drop Claude Code showed of its line,
-// where it showed one. A line the bridge owns (delivery.owned), whose client sends no other line of
-// it, is handed over once more (offerAgain), until its Send is given up (givenUp). This retires
-// d's local held count; Dispatch clears the attempt only when it records the outcome. Output after
-// its frame is not its own.
+// where it showed one. The bridge hands d over once more itself instead where it goes again
+// (goesAgain). Such a frame keeps its hold, which Dispatch was told of before the drop, so the
+// take of the new offer clears it (unhold). Every other answer retires d's local held count, and
+// Dispatch clears the attempt only when it records the outcome. Output after its frame is not its
+// own.
 func (b *bridge) answerNotTaken(d delivery, drop string) {
-	b.retireHeld(d)
 	b.notTaken(d)
+	if b.goesAgain(d, drop) {
+		b.offerAgain(d)
+		return
+	}
+	b.retireHeld(d)
 	if d.answer != nil || d.uuid == "" {
 		b.refusedLine(d, false)
 		d.respondNotTaken(drop)
 		return
 	}
 	if !d.receipts {
-		if d.owned && !b.givenUp(d) {
-			b.offerAgain(d)
-		}
 		return
 	}
 	s := b.attemptOf(d)
 	s.refused++
 	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Drop: drop}},
 		durable: func() {}, unwritable: keepTrying})
+}
+
+// goesAgain is whether the bridge hands d, a line of a person's Send of claude-envoy 7.3.0 or
+// 9.0.x that Claude Code did not take, over once more itself (offerAgain), until that Send is
+// given up (givenUp). That holds where the bridge owns the line (delivery.owned), whose client
+// sends no other line of it, and where its client still waits for its answer and Claude Code
+// dropped it for good (drop): that answer then waits for the new offer's evidence. Answered not
+// taken, that client sends the Send again only as a card, which runs as an Envoy card and not as
+// the person's own turn, and which that client links to no row of the Send.
+func (b *bridge) goesAgain(d delivery, drop string) bool {
+	switch {
+	case d.receipts || b.givenUp(d):
+		return false
+	case d.answer == nil:
+		return d.owned
+	}
+	return drop != "" && d.derived && d.message != ""
 }
 
 // attemptOf is what the bridge holds of d's attempt, made where it holds nothing yet.
@@ -603,15 +622,23 @@ func (b *bridge) attemptOf(d delivery) *attemptState {
 	return s
 }
 
-// offerAgain queues d, the own line of a person's Send that evidence decided Claude Code did not
-// take, to be handed over once more: its client settled the line at its refusal and sends no
-// other, so only the bridge can still deliver it. The non-take counted toward the Send's give-up
-// (countDrop).
+// offerAgain queues d, the line of a person's Send that evidence decided Claude Code did not take,
+// to be handed over once more (goesAgain): only the bridge can still deliver it as that line. The
+// non-take counted toward the Send's give-up (countDrop). Where the queue holds that frame already,
+// as for a copy of the line its client sent while the first waited, a line still owed its answer
+// waits for that frame's decision (pending).
 func (b *bridge) offerAgain(d delivery) {
 	if slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == d.uuid }) {
+		if d.answer != nil {
+			b.pending = append(b.pending, d)
+		}
 		return
 	}
-	b.log.Printf("Envoy delivery %s, whose line the bridge answered already, is not taken: the bridge hands it over once more", d.id)
+	if d.answer != nil {
+		b.log.Printf("Envoy delivery %s is not taken: the bridge hands it over once more, and its line waits for that offer's evidence", d.id)
+	} else {
+		b.log.Printf("Envoy delivery %s, whose line the bridge answered already, is not taken: the bridge hands it over once more", d.id)
+	}
 	d.seq, d.readBound = b.arrivals, nil
 	b.arrivals++
 	b.queue = append(b.queue, d)

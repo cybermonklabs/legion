@@ -867,7 +867,8 @@ func TestAHookDroppedFoldIsNotTakenOnlyForItsCommandUUID(t *testing.T) {
 // a restart handed over once more, is the bridge's own to deliver: that client sends no other
 // line of it. Where evidence decides Claude Code did not take it, the bridge queues it to hand over
 // once more, each such non-take counting toward its give-up, and gives it up at the third. A line
-// its client still waits on is answered not taken as before, and nothing else is queued.
+// its client still waits on, which Claude Code showed no lasting drop of, is answered not taken as
+// before, and nothing else is queued.
 func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
 	withTestJournal(t, b)
@@ -893,6 +894,53 @@ func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	b.answerNotTaken(delivery{id: "card", uuid: exactUUID, message: "dispatch-card", card: releasedCardEvent}, "")
 	if len(b.queue) != 0 {
 		t.Fatalf("the bridge queued %+v, want nothing but an owned Send", b.queue)
+	}
+}
+
+// claude-envoy 7.3.0's or 9.0.x's line of a person's Send that Claude Code dropped for good while
+// the line waits for its answer is queued to go to Claude Code once more with that answer still
+// owed, and a copy of the line its client sent meanwhile waits for the same offer: the drop answers
+// neither, and the take of the new offer answers both taken. A head that answers the line not taken
+// at the drop has its client send the Send again as a card, which runs as an Envoy card rather
+// than as the person's own turn.
+func TestAnOlderSendsLineDroppedWhileItWaitsIsAnsweredByItsNextOffer(t *testing.T) {
+	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
+	withTestJournal(t, b)
+	answer, copied := make(chan InboxAnswer, 1), make(chan InboxAnswer, 1)
+	line := delivery{id: releasedCardMessage, uuid: heldTag(releasedCardMessage), message: releasedCardMessage, content: "say it", derived: true, answer: answer}
+	duplicate := line
+	duplicate.answer = copied
+	b.taking, b.pending = []delivery{line}, []delivery{duplicate}
+	b.decideNotTaken(line.uuid, droppedAtPromptCheck, "a prompt_check result names it")
+	settleJournal(t, b)
+	if len(b.queue) != 1 || b.queue[0].uuid != line.uuid || b.queue[0].answer != answer || b.queue[0].owned {
+		t.Fatalf("the queue holds %+v, want the line once, its answer still owed", b.queue)
+	}
+	if len(b.pending) != 1 || b.pending[0].answer != copied {
+		t.Fatalf("pending holds %+v, want the copy of the line waiting for the line's next offer", b.pending)
+	}
+	select {
+	case got := <-answer:
+		t.Fatalf("the line was answered %+v at the drop, want no answer until its next offer is decided", got)
+	case got := <-copied:
+		t.Fatalf("the copy of the line was answered %+v at the drop, want no answer until the line's next offer is decided", got)
+	default:
+	}
+	// The next offer is handed over, and Claude Code takes it.
+	b.taking, b.queue = b.queue, nil
+	b.decideTaken(line.uuid, JournalEvidenceEcho)
+	for b.journalFlight != nil {
+		settleJournal(t, b)
+	}
+	for name, c := range map[string]chan InboxAnswer{"the line": answer, "its copy": copied} {
+		select {
+		case got := <-c:
+			if !got.OK {
+				t.Fatalf("%s got %+v at its next offer's take, want taken", name, got)
+			}
+		default:
+			t.Fatalf("%s got no answer at its next offer's take", name)
+		}
 	}
 }
 
