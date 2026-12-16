@@ -410,17 +410,18 @@ func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testin
 
 // The capture is a witness only where every model call of Claude Code's goes through it. Claude
 // Code sends them elsewhere when a provider switch is on, in its environment or in the env of any
-// settings source it applies to itself, or when managed settings or the global config set
-// ANTHROPIC_BASE_URL. Then no capture starts: Claude Code's environment and command line stay the
-// bridge's own, and the hand-over names no capture, so no restart replays it. A source that cannot
-// be read counts as one that sets them; a switch Claude Code reads as off does not.
+// settings source it applies to itself, or when managed settings set ANTHROPIC_BASE_URL. Then no
+// capture starts: Claude Code's environment and command line stay the bridge's own, and the
+// hand-over names no capture, so no restart replays it. A source that cannot be read counts as one
+// that sets them; a switch Claude Code reads as off does not.
 //
-// User, project, local and flag settings that set ANTHROPIC_BASE_URL chain the capture in front of
-// it: the capture forwards to the URL of the last of them in Claude Code's order, user, project,
-// local, flag, and Claude Code gets one --settings, the bridge's own merged into it, whose env
-// names the capture and turns every provider switch off, so the model call reaches that URL
-// through the capture. No capture starts where the working directory's and its repository root's
-// files of one tier name different URLs, or where the URL carries a credential.
+// The global config and user, project, local and flag settings that set ANTHROPIC_BASE_URL chain
+// the capture in front of it: the capture forwards to the URL of the last of them in Claude Code's
+// order, global config, user, project, local, flag, and Claude Code gets one --settings, the
+// bridge's own merged into it, whose env names the capture and turns every provider switch off, so
+// the model call reaches that URL through the capture. No capture starts where the working
+// directory's and its repository root's files of one tier name different URLs, or where the URL
+// carries a credential.
 func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 	write := func(t *testing.T, path, text string) {
 		t.Helper()
@@ -520,9 +521,15 @@ func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 				setURL(t, filepath.Join(managedSettingsDir, "managed-settings.d", "10-base.json"), lower("managed"))
 				return nil
 			}},
-		{name: "the global config sets the base URL", why: ".claude.json sets ANTHROPIC_BASE_URL",
+		{name: "the global config sets the base URL", via: named,
+			prepare: func(t *testing.T, at layout) []string {
+				setURL(t, filepath.Join(at.config, ".claude.json"), named)
+				return nil
+			}},
+		{name: "user settings win over the global config", via: named,
 			prepare: func(t *testing.T, at layout) []string {
 				setURL(t, filepath.Join(at.config, ".claude.json"), lower("global"))
+				setURL(t, user(at), named)
 				return nil
 			}},
 		{name: "user settings turn a switch on", why: "sets CLAUDE_CODE_USE_VERTEX",
