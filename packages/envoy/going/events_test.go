@@ -1,9 +1,10 @@
 package going_test
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"encoding/json"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
 

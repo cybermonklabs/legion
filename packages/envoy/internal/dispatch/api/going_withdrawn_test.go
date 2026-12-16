@@ -9,7 +9,6 @@ package api
 // answers the frames the stream answers, before the delete and after it (refs' interactionFrames).
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
 

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"cmp"
 	"context"
 	cryptorand "crypto/rand"
@@ -14,6 +13,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	livewire "github.com/sjawhar/envoy/dispatchwire/live"
 

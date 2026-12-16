@@ -6,8 +6,9 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"reflect"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
 

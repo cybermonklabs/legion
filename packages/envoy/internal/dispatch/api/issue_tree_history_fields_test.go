@@ -32,7 +32,7 @@ import (
 var historicalTreeFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "historical-tree")
 
 // historicalTreeMember is one member of an object of the issue tree answered at a stored version
-// (displaymodel.HistoricalIssueTreeRead): its class (contracts.HistoricalTreeMember*), the shape of the
+// (displaymodel.HistoricalIssueTreeRead): its class (issueswire.HistoricalTreeMember*), the shape of the
 // object it holds, or of each element where it holds a list of them, and the reason the version's
 // records may not give it, or the contract never carries it.
 type historicalTreeMember struct {

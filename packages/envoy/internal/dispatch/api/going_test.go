@@ -1,7 +1,6 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
 

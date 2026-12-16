@@ -1,12 +1,13 @@
 package going
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"errors"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
 )

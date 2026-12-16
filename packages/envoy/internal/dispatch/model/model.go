@@ -4865,7 +4865,7 @@ type GraphNode struct {
 }
 
 // GraphFrame is one frame of a run's stream as the run's interaction node holds it, one `frame`
-// value tuple (graphstore.FrameTuple): its sequence in the run, its name (contracts.GoingEvent*)
+// value tuple (graphstore.FrameTuple): its sequence in the run, its name (dispatchwire/going.GoingEvent*)
 // and its payload, the data the stream writes under that name.
 type GraphFrame struct {
 	Sequence int            `json:"sequence"`

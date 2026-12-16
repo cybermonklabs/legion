@@ -1,7 +1,6 @@
 package going_test
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	goingwire "github.com/sjawhar/envoy/dispatchwire/going"
 

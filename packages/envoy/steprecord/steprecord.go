@@ -6,22 +6,23 @@
 // letters, digits and hyphens, the first a letter or a digit, at most TaskIDMax bytes), and the
 // scale and the rule of the rating a retro gives the plan, which Dispatch stores on the retro's
 // record. It also holds the most models a record's answers names, and the rule its answers keep.
-// Each is the one generated from packages/contracts (internal/contracts), which Dispatch's store
-// and routes use, so a word the Legion daemon writes or reads is the word Dispatch holds, and the
-// daemon never sends a record Dispatch would refuse whole for a word or a text.
+// Each is the one generated from packages/contracts into dispatchwire and dispatchwire/graph, or
+// the rule dispatchwire/graph states, which Dispatch's store and routes use, so a word the Legion
+// daemon writes or reads is the word Dispatch holds, and the daemon never sends a record Dispatch
+// would refuse whole for a word or a text.
 //
-// It exists because the Legion daemon (packages/daemon, module github.com/sjawhar/legion/daemon)
-// is a Go module of its own, and Go's internal rule bars it from
-// github.com/sjawhar/envoy/internal/contracts, where these are generated. This package is the one
-// public door onto them, so the daemon reads the generated values rather than copies of its own.
+// It names them for the Legion daemon (packages/daemon, module github.com/sjawhar/legion/daemon),
+// a Go module of its own, under the step record's words (KindStep, CheckAnswers), so the daemon
+// reads the generated values rather than copies of its own.
 //
 // No package of the envoy module imports this one: an envoy package that needs one of these reads
-// internal/contracts directly, as Dispatch's store does.
+// dispatchwire or dispatchwire/graph directly, as Dispatch's store does.
 package steprecord
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"regexp"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	graphwire "github.com/sjawhar/envoy/dispatchwire/graph"
 )

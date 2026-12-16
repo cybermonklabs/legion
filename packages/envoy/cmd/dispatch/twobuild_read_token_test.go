@@ -8,14 +8,13 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
 
-	identitywire "github.com/sjawhar/envoy/dispatchwire/identity"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )

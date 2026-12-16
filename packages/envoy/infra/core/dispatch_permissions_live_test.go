@@ -3,7 +3,6 @@
 package core_test
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -22,8 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	agentswire "github.com/sjawhar/envoy/dispatchwire/agents"
-	livewire "github.com/sjawhar/envoy/dispatchwire/live"
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"

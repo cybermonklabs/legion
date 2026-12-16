@@ -1,7 +1,6 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"bytes"
 	"cmp"
 	"context"
@@ -22,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	askswire "github.com/sjawhar/envoy/dispatchwire/asks"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"

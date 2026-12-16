@@ -6738,7 +6738,7 @@ A query is not normalised and is limited to 1,000 characters.
 A query Postgres's query parser cannot hold, more than about 30 dashes before one word, is refused `400 INVALID_QUERY` (`searchQueryTooComplex`), since that parser holds at most 32 pending operators.
 A search of the present ranks its keyword half by BM25 over `search_items` (Keyword search of the present, below): a question of plain words matches an item that holds any of them, and BM25 weighs a rare word above a common one.
 The keyword half of a search at a past time (`as_of`) matches what the question's `websearch_to_tsquery` matches, which ANDs adjacent words within each side of an `OR` and takes either side, and ranks each kind by `ts_rank_cd` (A search at a past time reads the keyword table, below); its meaning half is not held to the question's words.
-The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — are `websearch_to_tsquery`'s own reading at either time, and the answer names the ones it read (`query.operators`, `contracts.SearchOperator*`).
+The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — are `websearch_to_tsquery`'s own reading at either time, and the answer names the ones it read (`query.operators`, `dispatchwire/search.SearchOperator*`).
 No search runs a second search over fewer of a question's words, so `query.broadened` is false in every answer.
 
 Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):

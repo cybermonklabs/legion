@@ -1,7 +1,6 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	postswire "github.com/sjawhar/envoy/dispatchwire/posts"
 

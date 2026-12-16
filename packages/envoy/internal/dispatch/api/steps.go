@@ -1,7 +1,6 @@
 package api
 
 import (
-	graphwire "github.com/sjawhar/envoy/dispatchwire/graph"
 	"cmp"
 	"errors"
 	"fmt"
@@ -9,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	graphwire "github.com/sjawhar/envoy/dispatchwire/graph"
 
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 

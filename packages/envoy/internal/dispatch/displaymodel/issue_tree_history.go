@@ -16,7 +16,7 @@ import (
 // the encoded answer (asof.OmitAbsent) and named, by its concrete RFC 6901 pointer, in
 // Dispatch-As-Of-Absent (dispatchwire.DispatchAsOfAbsentHeader): `/nodes/2/rank`, never a pointer
 // with `*`. Each member of every object below has one of the classes HISTORICAL_TREE_MEMBER_CLASSES
-// in packages/contracts defines (contracts.HistoricalTreeMember*).
+// in packages/contracts defines (dispatchwire/issues.HistoricalTreeMember*).
 //
 // HISTORICAL_TREE_SHAPES in packages/contracts is the one inventory of the answer's members, and
 // TestHistoricalTreeFieldInventory in internal/dispatch/api holds the types that write the answer
@@ -54,8 +54,8 @@ type HistoricalIssueTreeRead struct {
 }
 
 // HistoricalTreeHistory is what an answer at a version says the version records, each member one
-// of the closed values packages/contracts names (contracts.HistoricalTreeContent*,
-// contracts.HistoricalTreeBoundary* and contracts.HistoricalTreeMembership*).
+// of the closed values packages/contracts names (dispatchwire/issues' HistoricalTreeContent*,
+// HistoricalTreeBoundary* and HistoricalTreeMembership*).
 //
 // Content is the type of content the version row records, read from that row alone: markdown,
 // parsed into blocks, "" an empty document; file, a byte version, whose bytes are never fetched or
@@ -74,7 +74,7 @@ type HistoricalTreeHistory struct {
 }
 
 // HistoricalTreeIncomplete is one part of an answer whose membership is incomplete, and why
-// (contracts.HistoricalTreePart* and contracts.HistoricalTreeReason*).
+// (dispatchwire/issues' HistoricalTreePart* and HistoricalTreeReason*).
 type HistoricalTreeIncomplete struct {
 	Part   string `json:"part"`
 	Reason string `json:"reason"`

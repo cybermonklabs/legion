@@ -1,7 +1,6 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
 	"context"
 	"log/slog"
 	"net/http"
@@ -9,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	livewire "github.com/sjawhar/envoy/dispatchwire/live"
 

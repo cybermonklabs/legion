@@ -1,8 +1,10 @@
 /**
  * Going is the answer Dispatch's own server writes: a question is answered from what Dispatch
  * holds, and the answer is streamed to the browser as server-sent events. Every name, code and
- * bound of that stream is declared here once, and generated into Go (`contracts.Going*`), so the
- * server that writes a frame and the page that reads it cannot drift apart.
+ * bound of that stream is declared here once, and generated into Go (`dispatchwire/going`, and
+ * `dispatchwire` for the end and error frames' names and `GoingErrorAnswerWithdrawn`, which the
+ * graph store reads too), so the server that writes a frame and the page that reads it cannot drift
+ * apart.
  */
 
 /** The frame carrying the next piece of the answer's text, in the order the model wrote it.
