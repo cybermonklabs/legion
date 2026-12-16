@@ -100,6 +100,8 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "this staging did not finish within its time limit"
 	case mergebot.LeftStaleStack:
 		reason = "this stacked pull request does not include its current lower layer"
+	case mergebot.LeftNotReady:
+		reason = "it was not ready when the merge bot read it again"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -126,6 +128,8 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	case mergebot.LeftCancelledThrice:
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
+	case mergebot.LeftNotReady:
+		body += mergeBotTellRunLine(left) + "Not ready:\n"
 	default:
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}

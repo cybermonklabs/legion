@@ -139,6 +139,15 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 	return tx.Commit(ctx)
 }
 
+// RecordLandingDeparture records the departure of the member whose own change ends a landing still
+// in flight, once: the staging passed, so it holds no departure of that member already.
+func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
+	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test)
+		select $1,$2,$3,$4,$5,$6,$7,$8 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
+		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test)
+	return err
+}
+
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp()
 		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''

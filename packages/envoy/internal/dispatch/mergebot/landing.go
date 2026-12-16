@@ -79,19 +79,19 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 				return err
 			}
 			if head != member.Head {
-				return b.failLanding(ctx, store, reads, writes, s, "a queued head changed")
+				return b.failLandingFor(ctx, store, reads, writes, s, member, "a queued head changed")
 			}
 			if merged {
 				continue
 			}
 			allMerged = false
 			if closed {
-				return b.failLanding(ctx, store, reads, writes, s, "a queued pull request closed")
+				return b.failLandingFor(ctx, store, reads, writes, s, member, "a queued pull request closed")
 			}
 			index := slices.IndexFunc(queue, func(entry QueueEntry) bool { return entry.Number == member.Number })
 			if index >= 0 {
 				if queue[index].Head != member.Head {
-					return b.failLanding(ctx, store, reads, writes, s, "a queued head changed")
+					return b.failLandingFor(ctx, store, reads, writes, s, member, "a queued head changed")
 				}
 				continue
 			}
@@ -136,7 +136,7 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			return err
 		}
 		if closed || merged || head != member.Head {
-			return b.failLanding(ctx, store, reads, writes, s, "member head or state changed")
+			return b.failLandingFor(ctx, store, reads, writes, s, member, "member head or state changed")
 		}
 	}
 	ready, retired, err := store.HeadChecksState(ctx, s.Repo, s.ID)
@@ -164,13 +164,13 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			return err
 		}
 		if closed || merged || head != member.Head || base != seen.snapshot.DefaultBranch {
-			return b.failLanding(ctx, store, reads, writes, s, "member head, state or base changed")
+			return b.failLandingFor(ctx, store, reads, writes, s, member, "member head, state or base changed")
 		}
 		if err := b.landingMemberReady(ctx, s, seen, member, i < len(queue)); err != nil {
 			if errors.Is(err, errLandingWaits) {
 				return err
 			}
-			return b.failLanding(ctx, store, reads, writes, s, err.Error())
+			return b.failLandingFor(ctx, store, reads, writes, s, member, err.Error())
 		}
 	}
 	for i, member := range s.Members {
@@ -231,14 +231,14 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			if errors.Is(err, errLandingWaits) {
 				return err
 			}
-			return b.failLanding(ctx, store, reads, writes, s, err.Error())
+			return b.failLandingFor(ctx, store, reads, writes, s, member, err.Error())
 		}
 		node, head, base, closed, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
 		if err != nil {
 			return err
 		}
 		if head != member.Head || base != seen.snapshot.DefaultBranch || closed || merged {
-			return b.failLanding(ctx, store, reads, writes, s, "member changed before queue entry")
+			return b.failLandingFor(ctx, store, reads, writes, s, member, "member changed before queue entry")
 		}
 		position, err := writes.Enqueue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(action.ID, 10))
 		if err != nil {
@@ -320,6 +320,23 @@ func (b *Bot) failLanding(ctx context.Context, store QueueStore, reads QueueRead
 	}
 	b.log().Warn("dispatch: merge bot: landing failed; removing its queue entries", "repo", s.Repo, "staging", s.ID, "reason", reason)
 	return b.rollbackLanding(ctx, store, reads, writes, s, reason)
+}
+
+// failLandingFor fails s's landing for member's own change, and records member's departure as
+// not ready, with reason, so its issue is told (R8); the other members return to the next group
+// untold.
+func (b *Bot) failLandingFor(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, member Member, reason string) error {
+	_, run := stagingPushPosition(s.Pushes)
+	left := stagingLeft(s, member, LeftNotReady, run, reason)
+	if seen, found := b.latest[s.Repo]; found && left.IssueKey == "" {
+		if i := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number }); i >= 0 {
+			left.IssueKey = seen.snapshot.PullRequests[i].Rank.IssueKey
+		}
+	}
+	if err := store.RecordLandingDeparture(ctx, left); err != nil {
+		return err
+	}
+	return b.failLanding(ctx, store, reads, writes, s, reason)
 }
 
 func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, reason string) error {

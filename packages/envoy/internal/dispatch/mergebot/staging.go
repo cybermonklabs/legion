@@ -267,12 +267,24 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if err != nil {
 		return false, err
 	}
-	if found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
-		return (left.Reason == LeftOutHeld || left.Reason == LeftOutDraft) && slices.ContainsFunc(s.Members, func(m Member) bool { return m.Number == left.Number })
-	}) {
-		n, run := stagingPushPosition(s.Pushes)
-		// No staging-cancel writer exists. Ignore this run's eventual result.
-		return b.endStaging(ctx, s, n, run, StagingNotReady, nil, nil)
+	if found {
+		var held []StagingLeft
+		for _, left := range group.LeftOut {
+			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft {
+				continue
+			}
+			if m, member := memberNumber(s.Members, left.Number); member {
+				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason)))
+			}
+		}
+		if len(held) > 0 {
+			n, run := stagingPushPosition(s.Pushes)
+			for i := range held {
+				held[i].Run = run
+			}
+			// No staging-cancel writer exists. Ignore this run's eventual result.
+			return b.endStaging(ctx, s, n, run, StagingNotReady, held, nil)
+		}
 	}
 	if s.SHA == "" {
 		req, ok := b.stagingRequest(ctx, s)
@@ -405,12 +417,12 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		ready, judged := b.stagingReadyAtConclusion(ctx, s)
+		notReady, ready, judged := b.notReadyAtConclusion(ctx, s, push.Run)
 		if !judged {
 			return false, nil
 		}
 		if !ready {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, nil, nil)
+			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
 		}
 	}
 	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {

@@ -41,6 +41,9 @@ type QueueStore interface {
 	FailLanding(context.Context, string, uuid.UUID, string) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
+	// RecordLandingDeparture records the departure of the member whose own change ends a landing,
+	// once, for its issue's comment.
+	RecordLandingDeparture(context.Context, StagingLeft) error
 }
 
 type QueueReads interface {

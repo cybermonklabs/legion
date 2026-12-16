@@ -14,29 +14,47 @@ import (
 // In stage mode GitHub's queue still takes and lands members independently;
 // those movements do not discard this staging's historical verdict.
 func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
+	_, ready, judged = b.notReadyAtConclusion(ctx, s, 0)
+	return ready, judged
+}
+
+// notReadyAtConclusion is whether every member of s is ready when its run, run, ends, and whether
+// the latest judgement could be read at all, with the departure of each member that is not ready
+// and the fact that holds it as its Test (R8). A failed read of the staging's window input is not
+// ready and names no member.
+func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
-		return false, false
+		return nil, false, false
 	}
 	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
 	if err != nil {
-		return false, true
+		return nil, false, true
 	}
 	if input != seen.evaluation.InputFingerprint {
-		return false, false
+		return nil, false, false
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, member := range s.Members {
+		leaves := func(issue, fact string) {
+			left := stagingLeft(s, member, LeftNotReady, run, fact)
+			if issue != "" {
+				left.IssueKey = issue
+			}
+			notReady = append(notReady, left)
+		}
 		index := slices.IndexFunc(seen.snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == member.Number })
 		if index < 0 {
 			if b.Modes.Of(s.Repo) == ModeStage {
 				continue
 			}
-			return false, true
+			leaves("", "absent from the merge window's read")
+			continue
 		}
 		pr := seen.snapshot.PullRequests[index]
 		if pr.Head == "" {
-			return false, true
+			leaves(pr.Rank.IssueKey, "head not read")
+			continue
 		}
 		if pr.Head != member.Head {
 			continue
@@ -46,29 +64,45 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		}
 		admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 		if !found {
-			return false, true
+			leaves(pr.Rank.IssueKey, "no merge window admission at this head")
+			continue
 		}
 		// An order lifts only the window's hold, so a member the window does not hold reads none. An
 		// unread order is no fact against the member: the staging waits for the next step.
 		if admission.Kind == mergewindow.Held {
 			if admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission); err != nil {
 				b.log().Warn("dispatch: merge bot: read person orders at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
-				return false, false
+				// A member already read not ready ends the staging whatever the order says.
+				return notReady, false, len(notReady) > 0
 			}
 		}
-		if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
-			return false, true
+		if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+			leaves(pr.Rank.IssueKey, readinessFact(r))
+			continue
 		}
 		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
-			return false, true
+			leaves(pr.Rank.IssueKey, "issue facts unreadable")
+			continue
 		}
-		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
-			return false, true
+		if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+			leaves(pr.Rank.IssueKey, readinessFact(r))
 		}
 	}
-	return true, true
+	return notReady, len(notReady) == 0, true
+}
+
+// readinessFact is the fact that keeps a head out, as a departure names it: Ready's code, with the
+// check or the fact it names.
+func readinessFact(r Readiness) string {
+	switch {
+	case r.Check != "":
+		return string(r.Reason) + ": " + r.Check
+	case r.Fact != "":
+		return string(r.Reason) + ": " + r.Fact
+	}
+	return string(r.Reason)
 }
 
 // readIssue reads what Ready needs of pr's Dispatch issue at head, against base, the judged head
