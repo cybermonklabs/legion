@@ -66,6 +66,7 @@ import {
   WRAPPING_NAME_CLASS,
 } from "../refs/byline-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
@@ -515,32 +516,45 @@ test("a long root attached in slices keeps the first unread reply below it where
 const LAZY_PICTURE = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
 /**
- * A thread whose root is `root`, its first unread reply under the root reading `reply`, opened at
- * that reply in a column with `room` px of room under the reply, a column's height by default.
- * The root's paragraphs are each 20 px tall, one holding a picture 200 px taller once its picture
- * has loaded (`load`); the reply is 100 px tall under them, a picture in it under its head. `edit`
- * is a live edit that adds a paragraph at the root's end.
+ * A thread whose root is `root`, its first unread reply under the root reading `reply`, and, where
+ * `later` is given, a second unread reply reading it under the first, opened at the first unread
+ * reply in a column with `room` px of room under it, a column's height by default. The root's
+ * paragraphs are each 20 px tall, one holding a picture 200 px taller once its picture has loaded
+ * (`load`); the reply is 100 px tall under them, a picture in it under its head. `edit` is a live
+ * edit that adds a paragraph at the root's end.
  */
 async function openWithPicture({
+  later,
   loadedAtOpen = false,
   reply = "Agreed.",
   room = COLUMN_HEIGHT,
   root = "![chart](https://example.com/a.png)\n\nThe chart.",
 }: {
+  later?: string;
   loadedAtOpen?: boolean;
   reply?: string;
   room?: number;
   root?: string;
 } = {}) {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const bob = { id: "bob", kind: "user" } as const;
   const read = {
     comment: comment("comment-1", root),
     replies: [
       comment("comment-2", reply, {
-        author: { id: "bob", kind: "user" },
+        author: bob,
         created_at: "2026-10-12T01:00:00Z",
         reply_to: "comment-1",
       }),
+      ...(later === undefined
+        ? []
+        : [
+            comment("comment-3", later, {
+              author: bob,
+              created_at: "2026-10-12T02:00:00Z",
+              reply_to: "comment-1",
+            }),
+          ]),
     ],
   };
   spy("getComment", read);
@@ -770,6 +784,36 @@ test("a lazy picture above the first unread reply and in the column's view holds
     expect(replyAt()).toBe(placedAt);
   } finally {
     dispose();
+  }
+});
+
+// A later reply whose body is still parsing stands after the turn the thread opened at, so its
+// drawing cannot move that turn: with every body before the turn drawn, the column is the reader's.
+test("a later reply still parsing under the first unread reply holds no column, so a live edit above the reply moves no column", async () => {
+  const worker = installFakeParseWorker();
+  try {
+    // Longer than `markdownWorkerThreshold`, so the parse worker holds it, here for the whole row.
+    const { column, dispose, edit, paragraphs, replyAt } = await openWithPicture({
+      later: "A long answer. ".repeat(200),
+      root: "The plan.\n\nIt is settled.",
+    });
+    try {
+      await worker.waitForRequests(1);
+      expect(
+        column.querySelector('[data-inbox-thread-turn="comment-3"] [data-markdown-pending]'),
+        "cannot decide: the later reply is not still parsing"
+      ).not.toBeNull();
+      expect(replyAt()).toBe(0);
+      const placed = column.scrollTop;
+      await edit();
+      expect(paragraphs().length, "the edit drew its new paragraph").toBe(3);
+      expect(column.scrollTop).toBe(placed);
+      expect(replyAt()).toBe(20);
+    } finally {
+      dispose();
+    }
+  } finally {
+    restoreParseWorker();
   }
 });
 
