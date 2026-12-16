@@ -339,15 +339,17 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.changed = append(given.changed, id)
 			continue
 		}
+		// A task that runs or is held stands at the step it works; a passed task has run every step
+		// (at 0), so a version keeps each of them.
 		at := 0
-		if task.Place.Kind == record.PlaceStep {
+		if task.Place.Kind == record.PlaceStep && state != record.TaskPassed {
 			at = task.Place.Position
 		}
 		if refusal := plan.RunningChange(held, fact.Plan, id, at); refusal != nil {
 			running = append(running, *refusal)
 			continue
 		}
-		if stepsChange(held, fact.Plan, id) {
+		if plan.StepsChange(held, fact.Plan, id) {
 			given.reassigned = append(given.reassigned, id)
 			continue
 		}
@@ -366,19 +368,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
-}
-
-// stepsChange says whether next names other steps for task than held does: a running task whose
-// block RunningChange takes beside its text changes its steps after its place or who runs its step
-// at its place (givenVersion.reassigned).
-func stepsChange(held, next plan.Plan, task string) bool {
-	steps := func(p plan.Plan) []plan.Step {
-		if i := slices.IndexFunc(p.Tasks, func(t plan.Task) bool { return t.ID == task }); i >= 0 {
-			return p.Tasks[i].Steps
-		}
-		return nil
-	}
-	return !slices.Equal(steps(held), steps(next))
 }
 
 // mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
