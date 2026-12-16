@@ -2862,6 +2862,19 @@ type Machine struct {
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
 	// other decision's launch can close it.
 	launchWritten chan struct{}
+	// answering is the early answer of the decision HandleAnswering runs (answerEarly), nil for
+	// every other decision. Like launchWritten, it is set and read under mu by that one decision
+	// alone.
+	answering *answering
+}
+
+// answering is how a decision HandleAnswering runs hands its request's answer out before it ends:
+// answer takes the answer, and written closes once the caller has written that answer out, which
+// the decision waits for, bounded, before it acts on the process the answer is about
+// (answerEarly).
+type answering struct {
+	answer  chan error
+	written chan struct{}
 }
 
 // sending is the send in flight (startSend): its delivery id and generation, whether an answer
@@ -3113,7 +3126,7 @@ func (m *Machine) build(c Claim, event string) {
 //
 // Handle gives ev through the store's rule first; the comment that opens handle's body says why.
 func (m *Machine) Handle(ctx context.Context, ev Event) error {
-	return m.handle(ctx, ev, nil, nil)
+	return m.handle(ctx, ev, nil, nil, nil)
 }
 
 // TurnOutcomeAnswer is what one turn-outcome report's decision left, read under that decision's
@@ -3143,7 +3156,7 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 		}
 		answer = TurnOutcomeAnswer{RefusedRun: c.RefusedRun(), Failed: m.turnOutcomeFailed}
 		m.turnOutcomeFailed = false
-	}, nil)
+	}, nil, nil)
 	if m.turnOutcomeDecided != nil {
 		m.turnOutcomeDecided()
 	}
@@ -3167,13 +3180,63 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 // every start (stopStart).
 func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan struct{}, done <-chan error) {
 	written, answer := make(chan struct{}), make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, written) }()
+	go func() { answer <- m.handle(ctx, ev, nil, written, nil) }()
 	return written, answer
+}
+
+// HandleAnswering is Handle on a goroutine of its own for a request whose decision can settle its
+// answer before it ends: a stale registration is refused before its relaunch stops the process
+// that registered (staleRegistration). answered receives that answer, once, where the decision
+// settles one early, and nothing where it settles none. The caller calls written once it has
+// written that answer out, and the decision waits for that call, for earlyAnswerWait or for ctx's
+// end, whichever comes first, before it stops the process, so the agent in it is sent the refusal
+// before it is stopped rather than stopped while its request waits. done receives what Handle
+// answers once the decision ends. Both channels are buffered, so a caller that answered at
+// answered and never reads done holds nothing up; written may be called more than once, and need
+// not be called for a decision that settled no answer early. The decision runs on ctx, the
+// caller's, as HandleStart's does.
+func (m *Machine) HandleAnswering(ctx context.Context, ev Event) (answered <-chan error, written func(), done <-chan error) {
+	a := &answering{answer: make(chan error, 1), written: make(chan struct{})}
+	answer := make(chan error, 1)
+	go func() { answer <- m.handle(ctx, ev, nil, nil, a) }()
+	return a.answer, sync.OnceFunc(func() { close(a.written) }), answer
+}
+
+// earlyAnswerWait bounds how long a decision that answered early waits for its caller to write
+// that answer out (awaitWritten): the write is one small HTTP answer, and the wait holds the
+// claim's lock, so a caller that never reports its write costs the claim this much and no more.
+const earlyAnswerWait = 5 * time.Second
+
+// answerEarly hands err, the answer the request this decision handles is settled to, to the
+// HandleAnswering caller waiting for it, once, and waits for that caller to have written it out.
+// For every other decision it does nothing: the caller reads the answer where Handle returns.
+func (m *Machine) answerEarly(ctx context.Context, err error) {
+	a := m.answering
+	if a == nil {
+		return
+	}
+	m.answering = nil
+	a.answer <- err
+	m.awaitWritten(ctx, a)
+}
+
+// awaitWritten waits until the HandleAnswering caller has written out the answer a carries, until
+// earlyAnswerWait passes on the machine's clock, or until ctx ends.
+func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
+	bound := make(chan struct{})
+	timer := m.deps.Clock.AfterFunc(earlyAnswerWait, func() { close(bound) })
+	defer timer.Stop()
+	select {
+	case <-a.written:
+	case <-bound:
+	case <-ctx.Done():
+	}
 }
 
 // handle is Handle, and calls read, when it is given, at the end of the decision with the lock
 // still held, whatever the decision returned. launched is the channel a HandleStart caller waits
-// on for the launch written, nil for every other caller.
+// on for the launch written, nil for every other caller; answered is the early answer of a
+// HandleAnswering caller, nil for every other caller.
 //
 // A decision in which the store refused a claim write (Machine.refusal) ends by reading the claim's
 // row and building the machine again over it (settleRefusal), before anything else of its end
@@ -3182,7 +3245,7 @@ func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan st
 // settle, and no wake parked again, whose place it gives up instead — and it returns the refusal,
 // joined to whatever else the decision returned. While that read is owed, having failed, no event
 // is decided at all (awaitRead).
-func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}) (err error) {
+func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering) (err error) {
 	// An event is a far side's or an agent's words — a session id, a task, an update round's id
 	// and reasons, a worker's head — and the claim keeps each text as the store keeps it, so the
 	// claim in memory, the store and a restart agree. So the event is given through the store's
@@ -3208,6 +3271,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	m.launchWritten = launched
 	defer func() { m.launchWritten = nil }()
+	m.answering = answered
+	defer func() { m.answering = nil }()
 	// A refresh post carries a credit of the gate, and this decision is the last place that credit
 	// can come back if the machine does not take it: a state whose row ignores the post, a settle
 	// or fence that returns first, or a post for another claim (RefreshGate, the rule of return).
@@ -4996,7 +5061,8 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	if !m.replaceEndedSession(ctx) {
 		m.replaceAgedSession(ctx, exempt)
 	}
-	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting}, nil)
+	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
+		stopFirst: stopsFirst(cause)}, nil)
 }
 
 // launchTry is what every try of one launch reads, and what a try parked at its issue pod's gate
@@ -5004,11 +5070,13 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 // retries it may arm (relaunchAtProbe); whether its next try waits the backoff (charged); whether
 // the request that raised it is one the wake pacing lets through, which also keeps the controller's
 // aged session (exempt, replaceAgedSession); whether a request raised it at all, which the pod's
-// gate reads (requested); and whether the launch retries a wait for its pod's update round that is
-// logged already, which a charged failure ends (startWaitsForPodRound, waiting).
+// gate reads (requested); whether the launch retries a wait for its pod's update round that is
+// logged already, which a charged failure ends (startWaitsForPodRound, waiting); and whether the
+// process the launch let go still runs, nothing else having asked it to stop, so the first try
+// that reaches its start stops it there (stopsFirst, stopFirst).
 type launchTry struct {
-	intent                              *pluginIntent
-	charged, exempt, requested, waiting bool
+	intent                                         *pluginIntent
+	charged, exempt, requested, waiting, stopFirst bool
 }
 
 // ErrLaunchWaits is a launch whose spec builder (Deps.Specs) read an input that has not caught up
@@ -5055,12 +5123,21 @@ type podGrant struct {
 // gate holds it (pauseHeldTry). A pause that begins after this check finds the claim published
 // launching, and its catch-up asks the claim's stop.
 //
+// A launch whose let-go left its process running (stopFirst) stops it right before the first
+// start: the start waits out the process it replaces (runtime.Runtime's Resume), and a process
+// nothing asked to stop would hold that start for the runtime's whole stop grace and then fail
+// it, a launch failure charged to a relaunch that charges nothing. The stop comes after the
+// try's write, so a write the store refuses stops nothing (tryUnwritten), and after the gates,
+// whose holds stop the process themselves (stopLetGo). A stop the runtime refuses is logged at
+// Warn and the start goes on, waiting the process out as a start of any other launch does.
+//
 // Every try runs on a context of the machine's own (startable), which a suspension cancels; the
 // decision a grant starts makes its own, so a suspension cuts short the start a grant began as it
 // cuts short any other.
 func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) error {
 	starting, started := m.startable(ctx)
 	defer started()
+	stopAsked := false
 	for {
 		var token string
 		var hold *podHold
@@ -5086,6 +5163,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			var parked bool
 			if hold, parked = m.askPod(starting, l, token); parked {
 				return nil
+			}
+			if l.stopFirst {
+				l.stopFirst, stopAsked = false, true
+				if err := m.stopPrevious(starting); err != nil {
+					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
+						"generation", m.claim.Generation, "error", err)
+				}
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token)
@@ -5142,9 +5226,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// recorded, which that suspension's own row then suspends (holdSuspendUntilReady), and
 			// which the next boot launches again once its orphan reconciliation has reaped every
 			// process no claim records, the one let go included. Until that boot the process this
-			// launch let go was never stopped, which is what the owner of a stalled worker is told
-			// (stopUnconfirmed).
-			m.stopUnconfirmed = true
+			// launch let go was never stopped, unless the launch stopped it before its start
+			// (stopFirst), whose answer the record already holds: that is what the owner of a
+			// stalled worker is told (stopUnconfirmed).
+			if !stopAsked {
+				m.stopUnconfirmed = true
+			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
 		}
@@ -6096,23 +6183,26 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	return m.deps.Runtime.Spawn(ctx, spec)
 }
 
-// stopPrevious stops the process letGo moved into previous when a launch fails, or when a try of it
+// stopPrevious stops the process letGo moved into previous when a launch fails, when a try of it
 // is held rather than started — parked at its issue pod's gate, or held by the project's pause
-// (stopLetGo): the claim no longer records it, so nothing else ends it.
+// (stopLetGo) — and before the start of a launch whose let-go left that process running
+// (launchTry.stopFirst): the claim no longer records it, so nothing else ends it.
 // Machine owns it whichever step failed (persisting the launch, building its spec, Spawn, Resume);
 // a runtime stops only a process it started itself (runtime.Runtime's Spawn and Resume). Suspend
 // stops that one process alone, and does nothing for one already gone or replaced; previous is
 // kept, for the next launch to wait out.
 //
 // A refusal is recorded as well as returned, and a stop the runtime makes clears that record
-// (stopUnconfirmed): every caller goes on — to the retry, to the next try, to the hold, or to the
-// failed claim — joining a refusal to an error of its own or returning it, but for the hold, which
-// logs it at Warn and answers no error, for the reason askPod gives (stopLetGo). So the process is
-// left possibly running, and the owner of a stalled worker is told that rather than that it was
-// stopped. The tries of one launch stop one process, the one letGo moved into previous (launchTries
-// holds it until a start succeeds), so what the record answers is whether that process was seen
-// to stop, and the latest answer about it is the answer: a stop refused and then made is a process
-// somebody saw stop, and an owner told otherwise is sent after a pod that is not there.
+// (stopUnconfirmed): every caller goes on — to the retry, to the next try, to the hold, to the
+// start, or to the failed claim — joining a refusal to an error of its own or returning it, but
+// for the hold, which logs it at Warn and answers no error, for the reason askPod gives
+// (stopLetGo), and the start, which logs it at Warn and goes on to wait the process out
+// (launchTries). So the process is left possibly running, and the owner of a stalled worker is
+// told that rather than that it was stopped. The tries of one launch stop one process, the one
+// letGo moved into previous (launchTries holds it until a start succeeds), so what the record
+// answers is whether that process was seen to stop, and the latest answer about it is the answer:
+// a stop refused and then made is a process somebody saw stop, and an owner told otherwise is sent
+// after a pod that is not there.
 func (m *Machine) stopPrevious(ctx context.Context) error {
 	if m.previous == nil {
 		return nil
