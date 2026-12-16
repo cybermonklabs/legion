@@ -77,21 +77,9 @@ def MergeOutcome.hold (o : MergeOutcome) : String :=
   else if o == .mergeWaitsToldReviewRequested then "review-requested"
   else ""
 
-/-- Go's `capAgent`. -/
-structure CapAgent where
-  claim : String
-  role : String
-  types : List String
-  deriving DecidableEq, Repr, Inhabited
-
-def capPromptTypes : List String := [TypePlanning, TypeImplementation, TypeTesting, TypeReview]
-
 /-! ## The words -/
 
 def byCompletion : String := "the reviewer's completion"
-
-def stalledWorkWords : String :=
-  "The work is not converging: load skill://legion-stalled-work and diagnose why before you act."
 
 def prName (repo : String) (number : Int64) : String :=
   s!"{repo}#{number}"
@@ -122,74 +110,6 @@ def setAsideWords (approved : String) (pr : PullRequest) : String :=
 
 def stuckRoleMessageWords (reason : String) : String :=
   "The round you approved is stuck: " ++ reason ++ "."
-
-def capReachedWords (value counted conflicts : Int64) : String :=
-  s!"Issue reached review_round_cap={value}: {counted} rounds counted, {conflicts} conflict rounds not counted."
-
-def taskLabel (t : Task) : String :=
-  if t.id == "" then "" else "task " ++ t.id ++ ": "
-
-def taskSentence (t : Task) : String :=
-  if t.id == "" then "" else s!" Task: {t.id}."
-
-def agentOf (role claim : String) : String :=
-  let parts := splitN claim '-' 5
-  if parts.length == 5 && parts.headD "" == "legion" && parts.getD 4 "" != "" then parts.getD 4 "" else role
-
-def listed (words : List String) (conjunction : String) : String :=
-  if words.length < 2 then "".intercalate words
-  else ", ".intercalate (words.take (words.length - 1)) ++ " " ++ conjunction ++ " " ++ words.getLastD ""
-
-def capNamed (agents : List CapAgent) (types : List String) : List String := Id.run do
-  let mut named : List String := []
-  for a in agents do
-    if a.types.any (fun typ => types.contains typ) then
-      named := named ++ ["the " ++ agentOf a.role a.claim]
-  return named
-
-def capRemedy (t : Task) (agents : List CapAgent) : List String × List String × Bool := Id.run do
-  let mut planned := false
-  let mut place : Int64 := 1
-  for step in t.line do
-    if isStepPlace t place && step.type == TypePlanning then
-      planned := true
-    place := place + 1
-  let mut given := capNamed agents [TypePlanning, TypeTesting]
-  if planned && (capNamed agents [TypePlanning]).length == 0 then
-    given := "the agent of the task's planning step" :: given
-  if !planned then
-    return (given, "the architect" :: given, false)
-  return (given, given, true)
-
-def capPromptWords (issue : String) (t : Task) (value counted : Int64) (agents : List CapAgent) : String := Id.run do
-  let topics := agents.map fun a => s!"the {agentOf a.role a.claim} at `{roleTopicPrefix}{a.claim}`"
-  let mut b :=
-    s!"Task {t.id} of {issue} reached review_round_cap={value} with {counted} counted review rounds. " ++
-      s!"Legion prompts each agent of the task's planning, implementation, testing and review steps: {listed topics "and"}."
-  let (given, revisers, planned) := capRemedy t agents
-  if !planned then
-    b := b ++ " The task has no planner step, so the architect, who writes its plan, takes the planner's part."
-  if given.length == 0 then
-    b := b ++ " The architect writes a revised plan that applies its choice of remedy and answers every finding."
-  else if revisers.length == 1 then
-    b := b ++ s!" The architect gives its choice of remedy to {revisers.headD ""}. With it, {revisers.headD ""} writes a revised plan that answers every finding."
-  else
-    b := b ++ s!" The architect gives its choice of remedy to {listed given "and"}. With it, {listed revisers "and"} agree on Envoy a revised plan that answers every finding."
-  let finishers := capNamed agents [TypeImplementation, TypeTesting, TypeReview]
-  if finishers.length == 0 then
-    b := b ++ " Then the agents of the task's implementation, testing and review steps finish it together on Envoy, in place of another review round."
-  else if finishers.length == 1 then
-    b := b ++ s!" Then {finishers.headD ""} finishes it on Envoy, in place of another review round."
-  else
-    b := b ++ s!" Then {listed finishers "and"} finish it together on Envoy, in place of another review round."
-  b := b ++ " This prompt moves no phase and holds no step."
-  return b
-
-def capPromptedWords (t : Task) (agents : List CapAgent) : String :=
-  if agents.length == 0 then ""
-  else
-    let «of» := if t.id != "" then " of task " ++ t.id else ""
-    s!" Legion prompted {listed (capNamed agents capPromptTypes) "and"}{«of»} to revise the plan and finish it together on Envoy, in place of another review round."
 
 /-! ## The round -/
 
@@ -339,10 +259,6 @@ def isIssueKey (key : String) : Bool := Id.run do
     if c < '0' || c > '9' then
       return false
   return true
-
-def reviewFails (t : Task) : Bool :=
-  let (step, ok) := stepAt t t.«at»
-  ok && t.id != "" && step.type == TypeReview && step.role != Architect
 
 def reviewHistory (s : State) (t : Task) (row : Row) (role : String) : List ReviewRead := Id.run do
   if row.reviews.length != 0 || row.reviewedHead == "" || keepsOneCommit s role || isLegionRole row.role ||
@@ -499,75 +415,5 @@ def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Steppin
                                   attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
-
-/-! ## The round cap -/
-
-def capAgents (s : State) (t : Task) : List CapAgent := Id.run do
-  let mut agents : List CapAgent := []
-  let mut place : Int64 := 1
-  for step in t.line do
-    if !isStepPlace t place || !capPromptTypes.contains step.type || step.owner then
-      place := place + 1
-      continue
-    let mut claim := step.claim
-    let mut latest : Run := default
-    let mut ran := false
-    for run in s.runs do
-      if run.task == t.id && run.place == place && (!ran || run.entry > latest.entry) then
-        latest := run
-        ran := true
-    if ran then
-      claim := latest.claim
-    if claim == "" then
-      place := place + 1
-      continue
-    let mut index : Option Nat := none
-    let mut i := 0
-    for a in agents do
-      if index.isNone && a.claim == claim then
-        index := some i
-      i := i + 1
-    if let some at_ := index then
-      let a := agents.getD at_ default
-      if !a.types.contains step.type then
-        agents := agents.set at_ { a with types := a.types ++ [step.type] }
-      place := place + 1
-      continue
-    agents := agents ++ [{ claim, role := step.role, types := [step.type] }]
-    place := place + 1
-  return agents
-
-def countRound (s : State) (t : Task) (pr : PullRequest) (place : Int64) : Task × List Effect := Id.run do
-  let mut t := { t with rounds := t.rounds + 1 }
-  if openMergeForHead pr then
-    return ({ t with conflictRounds := t.conflictRounds + 1 }, [])
-  let counted := t.rounds - t.conflictRounds
-  let capped := s.roundCap > 0 && counted >= s.roundCap
-  let tell := capped && t.capTold != s.roundCap
-  if tell then
-    t := { t with capTold := s.roundCap }
-  if !capped then
-    return (t, [])
-  let mut message := capReachedWords s.roundCap counted t.conflictRounds
-  let mut tells : List Effect := []
-  let mut agents : List CapAgent := []
-  if tell then
-    agents := capAgents s t
-    message := message ++ capPromptedWords t agents
-    tells := tells ++ [{ (default : Effect) with
-      kind := EffectPost
-      message := { (default : Message) with body := message ++ taskSentence t } }]
-  tells := tells ++ [{ (default : Effect) with
-    kind := EffectNotice
-    notice := { (default : Notice) with
-      to := s.owner, kind := NoticePullRequestBlocked, task := t.id, place,
-      why := taskLabel t ++ message ++ " " ++ stalledWorkWords } }]
-  if tell then
-    let prompt := capPromptWords s.issue t s.roundCap counted agents
-    for «to» in agents do
-      tells := tells ++ [{ (default : Effect) with
-        kind := EffectTell
-        tell := { claim := «to».claim, role := «to».role, task := t.id, why := prompt } }]
-  return (t, tells)
 
 end Workflow

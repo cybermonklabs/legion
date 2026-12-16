@@ -96,46 +96,4 @@ def ratingUnexpectedWords (what : String) : String :=
 def invalidReturnToWords (returnTo : Int64) : String :=
   s!"returnTo is {returnTo}, and it names a step of the task by its place, 1 for its first; nothing was recorded"
 
-/-- Go's `noInputDefectWords`: the defect a failure of step `place` (`role`) of `task` records where the
-step attests no task (`defectOf`); `summary` is the failure's. -/
-def noInputDefectWords (issue task : String) (place : Int64) (role summary : String) : String :=
-  s!"step {place} ({role}) of task {task} of {issue} failed: {summary}. The step attests no task, so no return takes its work back."
-
-/-- Go's `doneInputsDefectWords`: the defect where each task the failure failed is on main; Go's
-`strings.Join(failed, ", ")` is `String.intercalate ", "`. -/
-def doneInputsDefectWords (issue task : String) (place : Int64) (role summary : String) (failed : List String) : String :=
-  s!"step {place} ({role}) of task {task} of {issue} failed {", ".intercalate failed}: {summary}. Each of them is done and merged on its own, so no return takes its work back."
-
-/-- Go's `headFailedChecksWords`: the failing and cancelled checks a `head_failed` names, each list only
-where it holds a check. -/
-def headFailedChecksWords (failing cancelled : List String) : String :=
-  (if failing.isEmpty then "" else s!"; failing: {", ".intercalate failing}") ++
-  (if cancelled.isEmpty then "" else s!"; cancelled: {", ".intercalate cancelled}")
-
-/-- Go's `headFailedWords`: why a `head_failed` event moves work back, which the returned start
-carries as its reason, naming the failing and cancelled checks (R7a; LEGION, 22:53Z). -/
-def headFailedWords (issue task : String) (hf : HeadFailed) : String :=
-  (if hf.kind == HeadFailedMerge then s!"the merge of task {task} of {issue} failed at head {hf.head}"
-   else s!"a CI check failed at head {hf.head} of task {task} of {issue}") ++
-  headFailedChecksWords hf.failing hf.cancelled
-
-/-- Go's `headFailedDefectWords`: the defect a `head_failed` event records where every task the failed
-task reads is on main. -/
-def headFailedDefectWords (issue task : String) (hf : HeadFailed) : String :=
-  headFailedWords issue task hf ++
-    ", and the work of each task it reads is on main, so no return takes it back."
-
-/-- Go's `headFailedMoreWords` (LEGION, 00:01Z): what the worker of a fix already under way is told where
-a later settlement of the same head names checks that newly fail. -/
-def headFailedMoreWords (issue task head : String) (newly : List String) : String :=
-  s!"more checks fail at head {head} of task {task} of {issue}: {", ".intercalate newly}"
-
-/-- Go's `rerunFreshWords`: why a step that ran again `count` times in a row starts a fresh agent. -/
-def rerunFreshWords (issue task : String) (place : Int64) (role : String) (count : Int64) : String :=
-  s!"step {place} ({role}) of task {task} of {issue} ran again {count} times in a row, so it starts a fresh agent."
-
-/-- Go's `rerunControllerWords`: what the controller is told of a step that keeps running again. -/
-def rerunControllerWords (issue task : String) (place : Int64) (role : String) (count : Int64) : String :=
-  s!"step {place} ({role}) of task {task} of {issue} ran again {count} times in a row and still fails."
-
 end Workflow

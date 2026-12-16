@@ -715,8 +715,7 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
     return st
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-  let reruns := if place == t.«at» then t.reruns else 0
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1, reruns }
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := (emit st { (default : Effect) with
     kind := EffectJoin

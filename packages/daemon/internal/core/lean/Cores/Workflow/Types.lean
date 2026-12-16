@@ -43,9 +43,6 @@ def TaskPassed : TaskState := "passed"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
 def TaskHeld : TaskState := "held"
-/-- `workflow.TaskCancelled` (design row 1 of INFRA-3570, R16's cancellation): the task ended with no
-merge and no pass; the runner keeps its pushed head under an archival tag with the reason. -/
-def TaskCancelled : TaskState := "cancelled"
 
 def PullRequestOpen : String := "open"
 def PullRequestMerged : String := "merged"
@@ -169,9 +166,6 @@ structure ChildrenWait where
   reason : String
   since : Core.Time
   children : List String
-  /-- The start it holds begins a new session (design row 4): the runner starts it fresh once the children
-  close. -/
-  fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.OpenChild` (`tree.go`). -/
@@ -206,15 +200,6 @@ structure LineStep where
   claimAgent : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.HeadReturn` (design row 1 of INFRA-3570; LEGION, 00:01Z): the head of the task's last
-`head_failed` return and the failing checks that return has carried so far. The runner clears it when the
-task's pull request's head moves; the core reads it only at a `head_failed` whose head is the task's own
-(its stale guard), so a moved head never matches it either way. -/
-structure HeadReturn where
-  head : String := ""
-  failing : List String := []
-  deriving DecidableEq, Repr, Inhabited
-
 structure Task where
   id : String
   line : List LineStep
@@ -234,16 +219,7 @@ structure Task where
   pullState : String
   pullHead : String
   pullMergeForward : MergeForward
-  rounds : Int64
-  conflictRounds : Int64
-  capTold : Int64
   agentHeldByChildren : Bool := false
-  /-- The runs again of the step at `«at»` in a row (design row 4 of INFRA-3570); 0 once the task leaves
-  that place. -/
-  reruns : Int64 := 0
-  /-- The task's last `head_failed` return (LEGION, 00:01Z): a later `head_failed` at that head makes no
-  second return and counts no round. -/
-  lastReturn : HeadReturn := {}
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -336,9 +312,6 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
-  /-- The start begins a new session of its claim (design row 4: a step that ran again `rerunFreshAfter`
-  times in a row). -/
-  fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure AgentOccupant where
@@ -367,14 +340,6 @@ structure AgentWaitIdentity where
   since : Core.Time
   agent : String
   claimAgent : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.Defect` (`types.go`): the `task` and `place` of the failed step, and `why`, the defect's
-text. -/
-structure Defect where
-  task : String
-  place : Int64
-  why : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.OpenRun` (`settle.go`). -/
@@ -421,7 +386,6 @@ structure State where
   openChildren : List OpenChild
   beneath : List String
   resting : List RestingRoot
-  roundCap : Int64
   linked : List PullRequest
   closeHeld : Bool
   entries : List RoleEntry
@@ -431,12 +395,6 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
-  /-- The deployment's `rerun_fresh_after` (design row 4): a step that runs again this many times in a row
-  starts a fresh agent; twice this many tells the controller. 0 never. -/
-  rerunFreshAfter : Int64 := 0
-  /-- The defects recorded whose next change has not started (LEGION, 22:33Z): a failure that would record
-  one of them again records nothing new. -/
-  openDefects : List Defect := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -517,17 +475,6 @@ structure PullRequestEvent where
   own : Bool
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
-/-- `workflow.HeadFailed` (design row 1 of INFRA-3570): a check of CI (`kind` "ci") or the merge
-(`kind` "merge") failed at `head`, the head of `task`'s own pull request. `failing` and `cancelled` are
-the check names the record reads once the settlement applies (LEGION, 22:53Z; the lists `wake.go` takes
-from `settled.Failing` and `settled.Cancelled`), so the one start the core owes carries them (R7a). -/
-structure HeadFailed where
-  task : String
-  head : String
-  kind : String
-  failing : List String := []
-  cancelled : List String := []
-  deriving DecidableEq, Repr, Inhabited
 
 structure Event where
   kind : EventKind
@@ -540,7 +487,6 @@ structure Event where
   agentWithdrawal : Core.Withdrawal := ""
   agentStart : Owe := default
   starting : StartPlace := default
-  headFailed : HeadFailed := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -593,15 +539,6 @@ def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place } }
 
-def EventHeadFailed : EventKind := "head_failed"
-def HeadFailedCI : String := "ci"
-def HeadFailedMerge : String := "merge"
-
-/-- `workflow.NewHeadFailed`. -/
-def NewHeadFailed (at_ : Core.Time) (failed : HeadFailed) : Event :=
-  { kind := EventHeadFailed, «at» := at_, report := default, effect := 0, point := default,
-    pullRequest := default, headFailed := failed }
-
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
 
@@ -620,12 +557,6 @@ def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
-/-- Go's `EffectRecordDefect` (`types.go`): the runner records `Defect` as a defect of the issue (R22),
-for the failure of a step of a task that implements nothing, where no return can take the work back. -/
-def EffectRecordDefect : EffectKind := "record_defect"
-/-- Go's `EffectCancelTask` (design row 1 of INFRA-3570): the runner cancels `Defect.Task` as R16's
-cancellation does, its pushed head kept under an archival tag, with `Defect.Why` as the reason. -/
-def EffectCancelTask : EffectKind := "cancel_task"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 
@@ -638,12 +569,6 @@ structure PullRequestKey where
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
-def NoticePullRequestBlocked : String := "pr-blocked"
-/-- Design row 4: a step ran again `rerunFreshAfter` times in a row and starts a fresh agent. -/
-def NoticeRerunFresh : String := "rerun-fresh"
-/-- Design row 4: the controller is told of a step that keeps running again; the runner routes a notice
-of this kind, addressed to no one, to the project's controller. -/
-def NoticeRerunController : String := "rerun-controller"
 
 structure Notice where
   to : String
@@ -747,7 +672,6 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
-  defect : Defect := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

@@ -164,7 +164,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" (stands == StepPhase && reviewFails t) ended worked
+      st := returnWork st ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
@@ -262,7 +262,7 @@ def moveOnMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Noti
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool) : Bool × Stepping :=
+def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping :=
     Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -286,13 +286,7 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (roun
       continue
     let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                                reviewHead := row.decision.head, reviewBody := row.decision.body }
-    let «from» := input.«at»
     input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
-    let mut tells : List Effect := []
-    if round then
-      let (counted, told) := countRound st.s input (ownPull input) «from»
-      input := counted
-      tells := told
     st := { st with s.tasks := putTask st.s.tasks ii input }
     let owed := st.effects.length
     st := enterMovedBack st input true carried "" default
@@ -300,42 +294,26 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) (roun
     for e in st.effects.drop owed do
       if e.kind == EffectAwaitAgent && e.owe.task == id then
         st := setAgentWaitFailure st e.id why
-    for e in tells do
-      st := (emit st e).2
   return (true, st)
 
 def returnWorkMovedBack (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
-    (round : Bool) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let (why, isDefect) := defectOf st.s (st.s.tasks.getD ti default) returnTo
-  if isDefect then
-    let t := st.s.tasks.getD ti default
-    let st := (emit st { (default : Effect) with
-      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why } }).2
-    return moveOnMovedBack st ti carried ended { worked with result := ResultFailed }
+    (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
-  let (returned, st) := returnAttestedMovedBack st ti carried round
+  let (returned, st) := returnAttestedMovedBack st ti carried
   if returned then
     if !waited then
       return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let (target, again) := returnPlace t returnTo
+  let target := returnPlace t returnTo
   if target == 0 then
     return st
   t := { t with wait := "" }
   let worked := { worked with result := ResultFailed, returnedTo := target }
-  let «from» := t.«at»
   t := { t with «at» := target, pass := t.pass + 1 }
-  let mut tells : List Effect := []
-  if round || again then
-    let (counted, told) := countRound st.s t st.s.pullRequest «from»
-    t := counted
-    tells := told
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := enterMovedBack st t true carried reason ended
-  for e in tells do
-    st := (emit st e).2
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
@@ -349,7 +327,7 @@ def settleRoundMovedBack (st : Stepping) (ti : Nat) (row : Row) (before : Round)
     st := st'
     if !returns then
       return st
-    return returnWorkMovedBack st ti 0 carried r.body true ended worked
+    return returnWorkMovedBack st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
     let (approves, st') := approveAttestation st t row
     st := st'
@@ -593,7 +571,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
     if r.verdict == VerdictPass then
       st := moveOnMovedBack st ti carried ended worked
     else if r.verdict == VerdictFail then
-      st := returnWorkMovedBack st ti r.returnTo carried "" (stands == StepPhase && reviewFails t) ended worked
+      st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     st := settleRoundMovedBack st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
