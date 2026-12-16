@@ -189,5 +189,5 @@ func (index termIndex) lineBreaks(line Text) []broken {
 	if !ok {
 		return nil
 	}
-	return []broken{{rule: ruleTermSecondDefinition, detail: fmt.Sprintf(lineDetail, definition.Where), issue: definition.Issue}}
+	return []broken{{rule: ruleTermSecondDefinition, detail: fmt.Sprintf(lineDetail, definition.Where)}}
 }
