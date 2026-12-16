@@ -135,7 +135,7 @@ func roleBlock(id, role, text string, needs ...string) plan.Task {
 // (its control: Engine.moveTask without its write of the wait for a join, so d's step starts at once
 // and the assertion that it waits fails), and a step that waits for a join where it joins nothing:
 // a move back (its control: Engine.moveTask writing the wait on every move into running), or the
-// start of the task that holds the issue's branch and needs none (its control: joinsNeeds answering
+// start of the task that holds the issue's branch and needs none (its control: record.PlanTask.JoinsNeeds answering
 // true). Under either control that step queues a task_branch row, starts nothing and waits, and
 // each of the three assertions of its case fails: the two cases end no join after their act
 // (taskMovesRaw, firstStepRaw), and assert the rows and the starts before the wait.
@@ -327,7 +327,7 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 // ends no join after the start (firstStepRaw), so a step that waited is read waiting.
 //
 // The fault it catches is the one task of a plan of one waiting for a join (its control:
-// joinsNeeds answering true, under which a's start queues a task_branch row, starts nothing and
+// record.PlanTask.JoinsNeeds answering true, under which a's start queues a task_branch row, starts nothing and
 // waits, and the assertions of the rows, the starts and the wait each fail).
 func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,16 +12,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// givenFields are the fields of a record.PlanTask a plan's version gives, with its identity; every
+// other field is where the task stands or what its walk keeps, which the task's writes leave.
+var givenFields = []string{"ID", "Issue", "Generation", "Task", "PlanVersion", "BlockText", "Needs", "Merges", "StepsByDefault"}
+
 // PutPlan writes version v of a plan in tx, through records, with each of tasks standing where it
-// says, by the writes that take a task there: the version gives every task waiting at no act with
-// its text alone (record.Store.PutPlan, which refuses any other standing), then each task, in
-// tasks' order, takes the move of its start (MoveTask, to running for a held task and a task
-// stopped at a place, whose hold or stop is written last), the branch that start gives it
-// (AssignTaskBranch), its counts of returns (PutReturnCounts), and its hold (HoldTask) or its stop
-// (StopTask, which needs its StoppedReason). A task that already stands where tasks has it, as a
-// task an earlier version gave can, is not moved. It refuses, naming the task, a standing those
-// writes do not leave, so no test seeds a task where the daemon's own writes cannot put it. Each of
-// tasks takes its stored identity. The test then writes the issue where its rows put it.
+// says, by the daemon's own writes. The version gives every task waiting at no act with its text
+// alone (record.Store.PutPlan). Then each task, in tasks' order, that stands anywhere else is taken
+// there as the daemon takes it:
+//   - a task at a place starts at its first step through the store's one write of a start
+//     (record.Store.StartTask: its branch, its move and, where it joins its needs, its step's wait
+//     for the join), and that join ends (record.Store.EndJoin, with the conflicts and the unmerged
+//     branch the task names), unless the task's step waits for its join (record.StepWaitJoin);
+//     it then moves to its place, its counts are written (PutReturnCounts), and it is held, stopped
+//     or moved to passed, done or left where it stands;
+//   - a task at no act that is stopped, done or left is stopped or moved there.
+//
+// The start refuses a task whose need has not finished its own steps, as the daemon's start does, so
+// tasks puts each need before the task that needs it. Each field of where a task stands that tasks
+// leaves unset takes what those writes leave, and each it sets must be what they leave: PutPlan
+// refuses, naming the task and the field, a standing the daemon's writes do not leave. Each of tasks
+// then holds the task as stored, its identity and its branch with it. A task that already stands
+// where tasks has it, as a task an earlier version gave can, is written nothing.
 func PutPlan(ctx context.Context, tx pgx.Tx, records record.Store, v record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) error {
 	given := make([]record.PlanTask, len(tasks))
 	for i, task := range tasks {
@@ -31,102 +44,139 @@ func PutPlan(ctx context.Context, tx pgx.Tx, records record.Store, v record.Plan
 		return err
 	}
 	for i := range tasks {
-		id, err := TaskOf(ctx, tx, records, tasks[i].Issue, tasks[i].Generation, tasks[i].Task)
+		got, err := putTask(ctx, tx, records, v.GivenAt, tasks[i])
 		if err != nil {
-			return err
-		}
-		tasks[i].ID = id
-		if err := moveTaskTo(ctx, tx, records, tasks[i]); err != nil {
 			return fmt.Errorf("put task %s of %s at generation %d where it stands: %w", tasks[i].Task, tasks[i].Issue, tasks[i].Generation, err)
 		}
+		tasks[i] = got
 	}
 	return nil
 }
 
-// moveTaskTo takes the stored task want names where want has it (PutPlan).
-func moveTaskTo(ctx context.Context, tx pgx.Tx, records record.Store, want record.PlanTask) error {
-	stands := func() (record.PlanTask, error) {
-		stored, err := records.Plan(ctx, tx, want.Issue, want.Generation)
-		if err != nil {
-			return record.PlanTask{}, err
-		}
-		got, ok := stored.TaskOf(want.Task)
-		if !ok {
-			return record.PlanTask{}, fmt.Errorf("the plan holds no such task")
-		}
-		return got, nil
+// putTask takes the stored task want names where want has it (PutPlan), a start's wait beginning at
+// at, and answers it as stored.
+func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time, want record.PlanTask) (record.PlanTask, error) {
+	got, err := storedTask(ctx, tx, records, want)
+	if err != nil || unlike(got, want) == "" {
+		return got, err
 	}
-	got, err := stands()
-	if err != nil {
-		return err
-	}
-	if sameStanding(got, want) {
-		return nil
-	}
-	moved := want.State
+	id := got.ID
 	switch {
-	case want.State == record.TaskHeld, want.State == record.TaskStopped && want.Place.Started():
-		moved = record.TaskRunning
+	case want.Place.Started():
+		if !got.Place.Started() {
+			attempt, err := records.StartTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, at)
+			if err != nil {
+				return got, err
+			}
+			if attempt > 0 && want.StepWait != record.StepWaitJoin {
+				if err := records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, want.JoinConflicts, want.JoinUnmerged); err != nil {
+					return got, err
+				}
+			}
+		}
+		moved := want.State
+		if moved == record.TaskHeld || moved == record.TaskStopped {
+			moved = record.TaskRunning
+		}
+		if got, err = storedTask(ctx, tx, records, want); err != nil {
+			return got, err
+		}
+		if got.Place != want.Place || got.State != moved {
+			if err := records.MoveTask(ctx, tx, id, want.Place, moved); err != nil {
+				return got, err
+			}
+		}
+		if c := want.Counts; c.Pass != 0 || c.Rounds != 0 || c.ConflictRounds != 0 || len(c.BackwardMoves) != 0 || c.CapTold != 0 {
+			if err := records.PutReturnCounts(ctx, tx, want.Issue, want.Generation, want.Task, c); err != nil {
+				return got, err
+			}
+		}
+		switch want.State {
+		case record.TaskHeld:
+			err = records.HoldTask(ctx, tx, id, want.HoldReason)
+		case record.TaskStopped:
+			err = records.StopTask(ctx, tx, id, want.StoppedReason)
+		}
 	case want.State == record.TaskStopped:
-		moved = record.TaskWaiting
+		err = records.StopTask(ctx, tx, id, want.StoppedReason)
+	case want.State != record.TaskWaiting && want.State != "":
+		err = records.MoveTask(ctx, tx, id, want.Place, want.State)
 	}
-	if err := records.MoveTask(ctx, tx, want.ID, want.Place, moved); err != nil {
-		return err
+	if err != nil {
+		return got, err
 	}
-	if want.Branch != "" {
-		if _, err := records.AssignTaskBranch(ctx, tx, want.ID); err != nil {
-			return err
-		}
+	if got, err = storedTask(ctx, tx, records, want); err != nil {
+		return got, err
 	}
-	if c := want.Counts; c.Pass != 0 || c.Rounds != 0 || c.ConflictRounds != 0 || len(c.BackwardMoves) != 0 || c.CapTold != 0 {
-		if err := records.PutReturnCounts(ctx, tx, want.Issue, want.Generation, want.Task, c); err != nil {
-			return err
-		}
+	if field := unlike(got, want); field != "" {
+		return got, fmt.Errorf("the daemon's writes leave its %s as %v, not %v (%s)", field, fieldOf(got, field), fieldOf(want, field), field)
 	}
-	switch want.State {
-	case record.TaskHeld:
-		if err := records.HoldTask(ctx, tx, want.ID, want.HoldReason); err != nil {
-			return err
-		}
-	case record.TaskStopped:
-		if err := records.StopTask(ctx, tx, want.ID, want.StoppedReason); err != nil {
-			return err
-		}
-	}
-	if got, err = stands(); err != nil {
-		return err
-	}
-	if !sameStanding(got, want) {
-		return fmt.Errorf("its moves leave it standing as %+v, not %+v: no write of the daemon puts it there", got, want)
-	}
-	return nil
+	return got, nil
 }
 
-// sameStanding says whether got stands where want has it: every field of where a task stands and
-// of what its walk keeps, an empty list or map read as none, as the store reads it back.
-func sameStanding(got, want record.PlanTask) bool {
-	standing := func(task record.PlanTask) (record.PlanTask, *time.Time) {
-		since := task.StepWaitSince
-		task.ID, task.Issue, task.Generation, task.Task, task.PlanVersion = record.TaskID{}, "", 0, "", 0
-		task.BlockText, task.Needs, task.Merges, task.StepsByDefault, task.StepWaitSince = "", nil, false, false, nil
-		if len(task.Counts.BackwardMoves) == 0 {
-			task.Counts.BackwardMoves = nil
-		}
-		if len(task.JoinConflicts) == 0 {
-			task.JoinConflicts = nil
-		}
-		if len(task.JoinedInputs) == 0 {
-			task.JoinedInputs = nil
-		}
-		if len(task.JoinReported) == 0 {
-			task.JoinReported = nil
-		}
-		return task, since
+// storedTask is the task want names as records reads it in tx.
+func storedTask(ctx context.Context, tx pgx.Tx, records record.Store, want record.PlanTask) (record.PlanTask, error) {
+	stored, err := records.Plan(ctx, tx, want.Issue, want.Generation)
+	if err != nil {
+		return record.PlanTask{}, err
 	}
-	g, gotSince := standing(got)
-	w, wantSince := standing(want)
-	if (gotSince == nil) != (wantSince == nil) || gotSince != nil && !gotSince.Equal(*wantSince) {
-		return false
+	got, ok := stored.TaskOf(want.Task)
+	if !ok {
+		return record.PlanTask{}, fmt.Errorf("the plan holds no such task")
 	}
-	return reflect.DeepEqual(g, w)
+	return got, nil
+}
+
+// unlike names the first field of where a task stands in which got is not where want has it, and
+// "" where none is: its state and its place always, waiting at no act where want names none, and
+// each other field want sets, an empty list or map read as unset.
+func unlike(got, want record.PlanTask) string {
+	if want.State == "" {
+		want.State = record.TaskWaiting
+	}
+	g, w := reflect.ValueOf(got), reflect.ValueOf(want)
+	for i := range w.NumField() {
+		name := w.Type().Field(i).Name
+		if slices.Contains(givenFields, name) {
+			continue
+		}
+		wf, gf := w.Field(i), g.Field(i)
+		if name != "State" && name != "Place" && unset(wf) {
+			continue
+		}
+		if unset(wf) && unset(gf) {
+			continue
+		}
+		if wt, ok := wf.Interface().(*time.Time); ok {
+			if gt, _ := gf.Interface().(*time.Time); gt == nil || wt == nil || !gt.Equal(*wt) {
+				return name
+			}
+			continue
+		}
+		if !reflect.DeepEqual(gf.Interface(), wf.Interface()) {
+			return name
+		}
+	}
+	return ""
+}
+
+// unset says whether v is its zero value, an empty list or map counted as one.
+func unset(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Slice, reflect.Map:
+		return v.Len() == 0
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if !unset(v.Field(i)) {
+				return false
+			}
+		}
+		return true
+	}
+	return v.IsZero()
+}
+
+// fieldOf is the field of task named name.
+func fieldOf(task record.PlanTask, name string) any {
+	return reflect.ValueOf(task).FieldByName(name).Interface()
 }

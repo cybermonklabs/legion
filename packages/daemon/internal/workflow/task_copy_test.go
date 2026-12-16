@@ -78,7 +78,7 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 		{
 			// A state no start writes: once plans with needs run, a task starts after the tasks it
 			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds joinsNeeds's rule alone: a task that needs others
+			// given already. The case holds record.PlanTask.JoinsNeeds's rule alone: a task that needs others
 			// queues its row whatever branch it holds, so its branch joins the work of its needs.
 			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},

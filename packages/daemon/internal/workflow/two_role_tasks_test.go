@@ -201,8 +201,8 @@ func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.
 // implementing. e passes: its merge, with its retro beside it, since e merges and the run, of this
 // release, walks the retro beside the merge.
 //
-// The fault it catches is a task that starts before its needs are done (its control: needsDone
-// answering true for every task, so c starts at the first step beside a and b, and the assertion
+// The fault it catches is a task that starts before its needs are done (its control: record.StoredPlan.UnfinishedNeed
+// answering "" for every task, so c starts at the first step beside a and b, and the assertion
 // that c waits fails).
 func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 	t.Parallel()
@@ -274,8 +274,8 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 // with its pass raised and its stop's reason gone, and no reviewer of d starts. The issue stands
 // in implementing throughout: a runs.
 //
-// The fault it catches is a task that starts again before its needs are done (its control: needsDone
-// answering true for every task, under which the start again of d at its first step starts its
+// The fault it catches is a task that starts again before its needs are done (its control:
+// record.StoredPlan.UnfinishedNeed answering "" for every task, under which the start again of d at its first step starts its
 // reviewer).
 func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	t.Parallel()

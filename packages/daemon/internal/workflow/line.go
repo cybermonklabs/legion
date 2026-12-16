@@ -510,8 +510,9 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // except that a task already left stays left. The issue's write keeps verifying over the done its
 // tasks derive (derivedStanding).
 //
-// Starts from waiting or stopped join their inputs before an agent starts.
-// Every other move clears the old wait. The issue's own state is derived from all its tasks.
+// A start, a move to running of a waiting or stopped task, is the store's one write of a start
+// (record.Store.StartTask), which writes the wait for the join of its inputs before an agent
+// starts. Every other move clears the old wait. The issue's own state is derived from all its tasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
@@ -531,17 +532,20 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	}
 	if place != w.Place || state != w.State {
 		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
-		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
+		var attempt int
+		since := e.now()
+		var err error
+		if starts {
+			attempt, err = e.store.StartTask(ctx, tx, s.taskID, place, since)
+		} else {
+			err = e.store.MoveTask(ctx, tx, s.taskID, place, state)
+		}
+		if err != nil {
 			return err
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
-			since := e.now()
-			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
-			if err != nil {
-				return err
-			}
+		if attempt > 0 {
 			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
 		}
 	}
@@ -611,11 +615,6 @@ func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 // the one writer keeps (putStanding) is read or written here.
 func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) ([]record.RunningStep, error) {
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
-}
-
-// joinsNeeds includes a task's new branch and every task with prerequisites.
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

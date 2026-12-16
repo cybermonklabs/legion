@@ -13,6 +13,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
+// StartTask writes the start of task at place, the one write of a start (the workflow's start of a
+// waiting task and its start again of a stopped one, at its first step, through Engine.moveTask):
+// it gives the task its branch (AssignTaskBranch), moves it running to place (MoveTask), and, where
+// the task works on a branch of its own or needs other tasks (PlanTask.JoinsNeeds), writes that its
+// step waits for the join of its needs since at (WaitForJoin), answering that join's attempt, 0
+// where the step waits for none. A task that is not waiting or stopped, and a task one of whose needs
+// has not finished its own steps (StoredPlan.UnfinishedNeed), are refused, naming why.
+func (s *Postgres) StartTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) (int, error) {
+	describe := fmt.Sprintf("start task %s of %s at generation %d at %s %d", task.id, task.issue, task.generation, place.Kind, place.Position)
+	if task.zero() {
+		return 0, fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	branch, err := s.AssignTaskBranch(ctx, tx, task)
+	if err != nil {
+		return 0, err
+	}
+	stored, err := s.Plan(ctx, tx, task.issue, task.generation)
+	if err != nil {
+		return 0, err
+	}
+	row, ok := stored.TaskOf(task.id)
+	switch {
+	case !ok:
+		return 0, fmt.Errorf("%s: the plan holds no such task", describe)
+	case row.State != TaskWaiting && row.State != TaskStopped:
+		return 0, fmt.Errorf("%s: a start moves a waiting or stopped task, and this one is %s (State)", describe, row.State)
+	}
+	if need := stored.UnfinishedNeed(row); need != "" {
+		return 0, fmt.Errorf("%s: its need %s has not finished its own steps (Needs)", describe, need)
+	}
+	if err := s.MoveTask(ctx, tx, task, place, TaskRunning); err != nil {
+		return 0, err
+	}
+	row.Branch = branch
+	if !row.JoinsNeeds(task.issue) {
+		return 0, nil
+	}
+	return s.WaitForJoin(ctx, tx, task.issue, task.generation, task.id, at)
+}
+
+// EndJoin writes the end of the join of task of the plan of issue at generation, the one write of
+// that end (the workflow's taskJoined): the needs whose merge GitHub refused as a conflict and
+// whether the join branch merged into the task's own branch (SetJoinResult), and the end of its
+// step's wait for the join (SetStepWait with StepWaitNone).
+func (s *Postgres) EndJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, conflicts []string, unmerged bool) error {
+	if err := s.SetJoinResult(ctx, tx, issue, generation, task, conflicts, unmerged); err != nil {
+		return err
+	}
+	return s.SetStepWait(ctx, tx, issue, generation, task, StepWaitNone, nil)
+}
+
 // AssignTaskBranch gives task of the plan of issue at generation its GitHub branch and answers it:
 // the branch its row holds already, else the first name the generation has not given, in this
 // order: the issue's own branch (claim.IssueBranch), then each give of the task's slug

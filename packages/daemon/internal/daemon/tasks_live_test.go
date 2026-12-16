@@ -91,8 +91,8 @@ var tasksControls = map[string]string{
 	"cycle-cut": "cycle-refused",
 	// the joined plan gives a and b the one key k, so b's step waits for k while a's runs.
 	"joined-shared-agent": "joined-concurrent",
-	// tasks.sh: a need counts for the task that needs it only once it is done (workflow's
-	// needsDone), which under the rules of task attestations is once it is attested, not at the
+	// tasks.sh: a need counts for the task that needs it only once it is done
+	// (record.StoredPlan.UnfinishedNeed), which under the rules of task attestations is once it is attested, not at the
 	// pass of its own steps; c, the one task that attests a and b, then never starts.
 	"joined-needs-attested": "joined-start-after-own-pass",
 	// the fake GitHub answers the merge of b's branch, or of its head, into c's join branch as one

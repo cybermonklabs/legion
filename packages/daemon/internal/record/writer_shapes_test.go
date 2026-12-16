@@ -213,59 +213,130 @@ func TestMoveTaskRefusesARunningTaskAtNoAct(t *testing.T) {
 	})
 }
 
-// recordtest.PutPlan writes a plan of several tasks with each where the test says, by the writes
-// that take a task there: a task running at a later step with its branch and its counts, a task
-// held at its step for its reason, and a task its owner stopped before its first step, for its
-// reason. It refuses, naming the task, a standing those writes cannot leave: a step the task does
-// not have, and a running task at no act.
-func TestPutPlanPutsEachTaskWhereTheDaemonsWritesLeaveIt(t *testing.T) {
-	st := migratedStore(t)
+// startPlan is version version of the plan of planIssue at generation 1 with tasks a, b and c, each
+// waiting, c needing a, and b and c each with an implementer's step and a reviewer's.
+func startPlan(version int) (PlanVersion, []PlanTask, []PlanStep) {
+	v, tasks, steps := ownersPlan(planIssue, 1, version, planOwner, planGivenAt)
+	for _, task := range []string{"b", "c"} {
+		steps = append(steps,
+			PlanStep{Issue: planIssue, Generation: 1, Task: task, Position: 1, Role: planStepOne, Type: "implementation"},
+			PlanStep{Issue: planIssue, Generation: 1, Task: task, Position: 2, Role: "reviewer", Type: "review"})
+	}
+	tasks = append(tasks,
+		PlanTask{Issue: planIssue, Generation: 1, Task: "b", PlanVersion: version, BlockText: "Build b.", State: TaskWaiting},
+		PlanTask{Issue: planIssue, Generation: 1, Task: "c", PlanVersion: version, BlockText: "Build c.", Needs: []string{"a"}, State: TaskWaiting})
+	return v, tasks, steps
+}
+
+// StartTask is the one write of a start: the first task to start takes the issue's own branch and
+// waits for no join; a later task takes a branch of its own and its step waits for its join; a
+// task waits for its need to finish its steps, and starts on its own branch once it has, waiting
+// for the join of its need. A start of a running task, and of a task whose need has not finished,
+// is refused, naming why.
+func TestStartTaskWritesTheBranchTheMoveAndTheJoinWait(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
-	plan := func(version int) (PlanVersion, []PlanStep) {
-		v, _, steps := ownersPlan(planIssue, 1, version, planOwner, planGivenAt)
-		for _, task := range []string{"b", "c"} {
-			steps = append(steps,
-				PlanStep{Issue: planIssue, Generation: 1, Task: task, Position: 1, Role: planStepOne, Type: "implementation"},
-				PlanStep{Issue: planIssue, Generation: 1, Task: task, Position: 2, Role: "reviewer", Type: "review"})
+	first := TaskPlace{Kind: PlaceStep, Position: 1}
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		v, tasks, steps := startPlan(1)
+		putPlan(t, tx, v, tasks, steps)
+		id := func(task string) TaskID { return taskOf(t, tx, planIssue, 1, task).ID }
+		for _, tc := range []struct {
+			task    string
+			branch  string
+			attempt int
+		}{
+			{"a", "legion/" + planIssue, 0},
+			{"b", "legion/" + planIssue + ".b", 1},
+		} {
+			attempt, err := records.StartTask(ctx, tx, id(tc.task), first, planGivenAt)
+			must(t, err)
+			got := taskOf(t, tx, planIssue, 1, tc.task)
+			if attempt != tc.attempt || got.State != TaskRunning || got.Place != first || got.Branch != tc.branch || got.JoinAttempt != tc.attempt ||
+				(got.StepWait == StepWaitJoin) != (tc.attempt > 0) {
+				t.Fatalf("the start of task %s answered attempt %d and left %+v, want running at its first step on %s with join attempt %d",
+					tc.task, attempt, got, tc.branch, tc.attempt)
+			}
 		}
-		return v, steps
-	}
-	task := func(id string) PlanTask {
-		return PlanTask{Issue: planIssue, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Build " + id + ".", State: TaskWaiting}
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		v, steps := plan(1)
-		a, b, c := task("a"), task("b"), task("c")
-		a.State, a.Place, a.Branch, a.Counts = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}, "legion/LEGION-208", ReturnCounts{Pass: 2, Rounds: 1}
-		b.State, b.Place, b.HoldReason = TaskHeld, TaskPlace{Kind: PlaceStep, Position: 1}, HoldEscalated
-		c.State, c.StoppedReason = TaskStopped, "the owner stopped it"
-		tasks := []PlanTask{a, b, c}
+		if _, err := records.StartTask(ctx, tx, id("c"), first, planGivenAt); err == nil || !strings.Contains(err.Error(), "need a") {
+			t.Fatalf("the start of task c before its need a finished = %v, want it refused naming the need", err)
+		}
+		if _, err := records.StartTask(ctx, tx, id("a"), first, planGivenAt); err == nil || !strings.Contains(err.Error(), "(State)") {
+			t.Fatalf("the start of the running task a = %v, want it refused naming its state", err)
+		}
+		must(t, records.MoveTask(ctx, tx, id("a"), TaskPlace{Kind: PlaceStep, Position: 2}, TaskDone))
+		attempt, err := records.StartTask(ctx, tx, id("c"), first, planGivenAt)
+		must(t, err)
+		if got := taskOf(t, tx, planIssue, 1, "c"); attempt != 1 || got.Branch != "legion/"+planIssue+".c" || got.StepWait != StepWaitJoin {
+			t.Fatalf("the start of task c after its need finished answered attempt %d and left %+v, want its own branch and a wait for its join", attempt, got)
+		}
+	})
+}
+
+// recordtest.PutPlan starts each task through the one write of a start (Store.StartTask) and the
+// end of its join (Store.EndJoin), then takes it where the test says: task a runs at its second
+// step on the issue's branch with its counts, b is held at its first step on its own branch with its
+// join ended, and c, whose need a has not finished, stays stopped where its owner stopped it before
+// its first step. A field the test leaves unset takes what those writes leave, and a field it sets
+// must be what they leave: the helper refuses, naming the task and why, a branch the start does not
+// give, a join attempt it did not write, a start before a need finished, a step the task does not
+// have and a running task at no act. A test that asks for b's join wait keeps it.
+func TestPutPlanStartsEachTaskAsTheDaemonDoes(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		v, tasks, steps := startPlan(1)
+		tasks[0].State, tasks[0].Place, tasks[0].Counts = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}, ReturnCounts{Pass: 2, Rounds: 1}
+		tasks[1].State, tasks[1].Place, tasks[1].HoldReason = TaskHeld, TaskPlace{Kind: PlaceStep, Position: 1}, HoldEscalated
+		tasks[2].State, tasks[2].StoppedReason = TaskStopped, "the owner stopped it"
 		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
-		stored := readPlan(t, tx, planIssue, 1)
-		for _, want := range tasks {
-			got, _ := stored.TaskOf(want.Task)
-			if got.ID != want.ID || got.State != want.State || got.Place != want.Place || got.Branch != want.Branch || got.Counts.Pass != want.Counts.Pass ||
-				got.HoldReason != want.HoldReason || got.StoppedReason != want.StoppedReason {
-				t.Fatalf("task %s stands as %+v, want %+v", want.Task, got, want)
+		for _, want := range []struct {
+			task    string
+			branch  string
+			attempt int
+		}{{"a", "legion/" + planIssue, 0}, {"b", "legion/" + planIssue + ".b", 1}, {"c", "", 0}} {
+			got := taskOf(t, tx, planIssue, 1, want.task)
+			given := tasks[slices.IndexFunc(tasks, func(task PlanTask) bool { return task.Task == want.task })]
+			if got.Branch != want.branch || got.JoinAttempt != want.attempt || got.StepWait != StepWaitNone || !reflect.DeepEqual(got, given) {
+				t.Fatalf("task %s stands as %+v, and the test's task reads %+v; want branch %q, join attempt %d and no wait, the test's task as stored",
+					want.task, got, given, want.branch, want.attempt)
 			}
 		}
 	})
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		v, tasks, steps := startPlan(1)
+		tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
+		tasks[1].State, tasks[1].Place, tasks[1].StepWait = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, StepWaitJoin
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+		if got := taskOf(t, tx, planIssue, 1, "b"); got.StepWait != StepWaitJoin || got.JoinAttempt != 1 {
+			t.Fatalf("task b, whose join wait the test asked for, stands as %+v, want its step waiting for join attempt 1", got)
+		}
+	})
 	for _, tc := range []struct {
-		name  string
-		place TaskPlace
-		why   string
+		name string
+		set  func(tasks []PlanTask)
+		why  string
 	}{
-		{"a step the task does not have", TaskPlace{Kind: PlaceStep, Position: 3}, "no such step"},
-		{"a running task at no act", TaskPlace{}, "(Place)"},
+		{"a branch the start does not give", func(tasks []PlanTask) {
+			tasks[1].State, tasks[1].Place, tasks[1].Branch = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "legion/"+planIssue+".x"
+		}, "(Branch)"},
+		{"a join attempt the start did not write", func(tasks []PlanTask) {
+			tasks[1].State, tasks[1].Place, tasks[1].JoinAttempt = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, 2
+		}, "(JoinAttempt)"},
+		{"a start before its need finished", func(tasks []PlanTask) {
+			tasks[2].State, tasks[2].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
+		}, "need a"},
+		{"a step the task does not have", func(tasks []PlanTask) {
+			tasks[1].State, tasks[1].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 3}
+		}, "no such step"},
+		{"a running task at no act", func(tasks []PlanTask) { tasks[1].State = TaskRunning }, "(Place)"},
 	} {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
-			v, steps := plan(1)
-			b := task("b")
-			b.State, b.Place = TaskRunning, tc.place
-			err := recordtest.PutPlan(ctx, tx, records, v, []PlanTask{task("a"), b, task("c")}, steps)
-			if err == nil || !strings.Contains(err.Error(), "task b") || !strings.Contains(err.Error(), tc.why) {
-				t.Fatalf("PutPlan of %s = %v, want it refused naming task b and %s", tc.name, err, tc.why)
+			v, tasks, steps := startPlan(1)
+			tc.set(tasks)
+			err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
+			if err == nil || !strings.Contains(err.Error(), tc.why) {
+				t.Fatalf("PutPlan of %s = %v, want it refused naming %s", tc.name, err, tc.why)
 			}
 		})
 	}

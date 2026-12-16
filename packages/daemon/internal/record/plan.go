@@ -425,6 +425,12 @@ func (t PlanTask) JoinBranchOf(issueKey string) string {
 	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
 }
 
+// JoinsNeeds says whether the start of task, of the issue keyed issueKey, waits for the join of its
+// needs (Postgres.StartTask): a task on a branch of its own, and every task that needs others.
+func (t PlanTask) JoinsNeeds(issueKey string) bool {
+	return t.BranchOf(issueKey) != claim.IssueBranch(issueKey) || len(t.Needs) > 0
+}
+
 // ReadsRun fences an attestation ancestry read to this stored task's canonical place and run entry.
 func (t PlanTask) ReadsRun(run Run, position int, entry int64) bool {
 	return !t.ID.zero() && !run.Ref.zero() && run.Ref.Task() == t.ID &&
@@ -574,6 +580,19 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 		return PlanTask{}, false
 	}
 	return p.Tasks[at], true
+}
+
+// UnfinishedNeed is the first need of task, in its order, that has not finished its own steps, and
+// "" where each has: a need finished is done, or passed in a run that takes task attestations
+// (TaskAttestations); a run admitted before attestations keeps the earlier rule, which requires
+// done. A task starts only once each need has finished (Postgres.StartTask).
+func (p *StoredPlan) UnfinishedNeed(task PlanTask) string {
+	for _, need := range task.Needs {
+		if row, ok := p.TaskOf(need); !ok || row.State != TaskDone && !(p.TaskAttestations && row.State == TaskPassed) {
+			return need
+		}
+	}
+	return ""
 }
 
 // MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
