@@ -6087,11 +6087,11 @@ A pair decides who sees a session, so only an act a credential proved places one
 
 - The trigger `events_session_projects_inserted` (migration `20261215094052`) records, for each event inserted whose actor, or the act of whose actor, names a session a broker-issued token proved, that session in the project of the event's issue, document or project, whichever build inserts the event: the release before this one while a release rolls out, and after a rollback to it, too.
 
-- Each request under a broker-issued token ties its session to the token's person, records every project of the token's list (`session_listed_projects`), and then records each private project of the list as one the session reached, before the request does anything else (`api`'s `recordSessionToken`).
+- Each request under a broker-issued token ties its session to the token's person, records every project of the token's list that a project holds (`session_listed_projects`), and then records each private project of the list as one the session reached, before the request does anything else (`api`'s `recordSessionToken`).
   A token that names a service and no person ties its session to nobody, and an approve-only token records no project.
   A switch of a project to private records it as reached for every session whose recorded list names it (`record_project_made_private`, migration `20261216085345`), so a project made private after a session's first request is recorded without another request.
-  A list's insert and a switch's trigger take the project's advisory lock, shared and exclusive, so neither misses the other.
-  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the projects of the list it recorded, so a session's later requests send none of these writes.
+  A list's insert takes one advisory lock shared and a switch's trigger takes it exclusive, so neither misses the other, and a transaction that switches several projects cannot deadlock with a list.
+  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the projects of the list it recorded, so a session's later requests with the same person and list send none of these writes; another person, a project new to the list, a key no project holds yet, or a session the memory dropped costs the next request its writes again.
   A write that fails answers the request 500.
 
 - A record of a project that names a session a credential proved places that session in the project, in the record's own transaction, through its own trigger (migration `20261216042556`).

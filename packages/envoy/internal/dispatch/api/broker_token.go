@@ -431,10 +431,12 @@ const brokerResultsWriterPrefix = "ci-results:"
 const sessionRecordsLimit = 4096
 
 // sessionRecord is what this process has recorded of one session: the person of the last tie
-// recordSessionToken wrote ("" before any), and each project key of a list it recorded
-// (access.RecordListedProjects) and whose private projects it recorded as reached after it. Rows of
-// those tables are never removed, and a switch to private records a listed project as reached
-// itself, so neither goes stale.
+// recordSessionToken wrote ("" before any), and each project of a list it recorded
+// (access.RecordListedProjects answered it, as one a project holds) and whose private projects it
+// recorded as reached after it. Rows of those tables are never removed, and a switch to private
+// records a listed project as reached itself, so neither goes stale. A key no project held is not
+// remembered, so a project made under it later, private from the start, is recorded by the next
+// request.
 type sessionRecord struct {
 	session string
 	person  string
@@ -466,10 +468,12 @@ type sessionRecords struct {
 // access.SessionContentClause reads the tie and the reach. Each is written where absent, once a
 // session: it writes the tie where the token names a person other than the one this process last
 // tied the session to, and the list and the reach where the list names a project this process has
-// not recorded for the session (sessionRecord), so a session's later requests send none of these
-// statements. It remembers what it wrote only once every write returned, so a write that failed is
-// made again by the session's next request, and two concurrent first requests of one session may
-// both write. A server with no store has no database to record them in.
+// not recorded for the session (sessionRecord), so a session's later requests, with the same person
+// and list, send none of these statements. Another person, a project new to the list, a key no
+// project holds, a session the memory dropped, and a write that failed each cost the next request
+// its writes again. It remembers what it wrote only once every write returned, and two concurrent
+// first requests of one session may both write. A server with no store has no database to record
+// them in.
 //
 // A write that fails refuses the request, which every layer answers 500 as a caller that did not
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
@@ -511,8 +515,10 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 		}
 	}
+	var held []string
 	if listing {
-		if err := access.RecordListedProjects(ctx, pool, session, caller.Projects); err != nil {
+		var err error
+		if held, err = access.RecordListedProjects(ctx, pool, session, caller.Projects); err != nil {
 			return fmt.Errorf("record the projects the broker-issued token that proved a session lists: %w", err)
 		}
 		if err := access.RecordListedReach(ctx, pool, session, caller.Projects); err != nil {
@@ -525,13 +531,11 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tie {
 		record.person = person
 	}
-	if listing {
-		if record.listed == nil {
-			record.listed = make(map[string]struct{}, len(caller.Projects))
-		}
-		for _, project := range caller.Projects {
-			record.listed[project] = struct{}{}
-		}
+	if len(held) > 0 && record.listed == nil {
+		record.listed = make(map[string]struct{}, len(held))
+	}
+	for _, project := range held {
+		record.listed[project] = struct{}{}
 	}
 	return nil
 }

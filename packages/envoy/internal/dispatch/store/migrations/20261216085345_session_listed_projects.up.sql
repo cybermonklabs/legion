@@ -4,29 +4,30 @@
 -- A request under a broker-issued token records each private project of the token's list as one
 -- the session reached (session_reached_projects, access.RecordListedReach), which the session
 -- content rule reads. A project of the list that is public then and private later is the same
--- fact from the switch on: the session's credential still reads it. So the request records every
+-- fact from the switch on: the session's credential may still read it. So the request records every
 -- project of the list here once, public ones included (access.RecordListedProjects), and the
 -- projects table's switch-to-private trigger (record_project_made_private) records the project as
 -- reached for every session whose list names it, as it already does for every session whose stored
 -- listener list names it. The process then needs to send neither write again for that session,
 -- whatever later turns private.
 --
--- The two are ordered by a transaction advisory lock keyed on the project
--- (hashtext('dispatch-session-listed'), hashtext(key)): the request's insert takes it shared for
--- each listed key, and the switch's trigger takes it exclusive before it reads this table, in a
--- statement of its own, so it reads every list a request committed before it, and a request that
--- comes after waits for the switch to commit and records the project as reached in its next
--- statement, which reads the project as private.
+-- The two are ordered by one transaction advisory lock, (hashtext('dispatch-session-listed'), 0):
+-- the request's insert takes it shared, and the switch's trigger takes it exclusive before it reads
+-- this table, in a statement of its own. So the switch reads every list a request committed before
+-- it, and a request that comes after waits for the switch to commit and records the project as
+-- reached in its next statement, which reads the project as private. One key for every project, so
+-- a transaction that switches several projects cannot deadlock with a list that names them.
 --
 -- Its function body is access.projectMadePrivateFunctionBody as that renders it:
 -- access.TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database
 -- holds differs from that text. It names every table by its schema and sets no search_path.
 --
 -- This creates a new table and its indexes, and replaces the function of an existing trigger,
--- which takes no lock on a table. The release before neither reads nor writes the table and
--- records each request's private projects itself, on each request; its function body read the
--- listener record alone, so rollback is an image rollback alone, which leaves the trigger reading
--- a table that release does not write.
+-- which takes no lock on a table. Every release before this one neither reads nor writes the table,
+-- and the function it replaces read the listener record alone. A rollback is an image rollback
+-- alone: the table and this function stay, the release rolled back to records the private projects
+-- of each token's list as that release does, and a switch made meanwhile still records the lists
+-- this release wrote.
 create table session_listed_projects (
     session_id text not null check (session_id <> ''),
     project_key text not null check (project_key <> ''),
@@ -38,7 +39,7 @@ create index session_listed_projects_project on session_listed_projects (project
 
 create or replace function public.record_project_made_private() returns trigger language plpgsql as $$
 begin
-	perform pg_advisory_xact_lock(hashtext('dispatch-session-listed'), hashtext(new.key));
+	perform pg_advisory_xact_lock(hashtext('dispatch-session-listed'), 0);
 	insert into public.session_reached_projects (session_id, project_key)
 	select distinct held.session, new.key
 	from public.route_roster_session_projects listener

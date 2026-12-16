@@ -2,62 +2,65 @@ package access
 
 import (
 	"context"
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// reachedPair is whether session_reached_projects holds (session, project).
+func reachedPair(t *testing.T, database *store.Store, session, project string) bool {
+	t.Helper()
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from session_reached_projects where session_id = $1 and project_key = $2)
+	`, session, project).Scan(&held); err != nil {
+		t.Fatalf("read whether %s reached %s: %v", session, project, err)
+	}
+	return held
+}
 
 // TestASwitchToPrivateRecordsEachSessionWhoseTokenListedIt: a session whose broker-issued token
 // listed PUB while it was public (RecordListedProjects) is recorded as having reached PUB by the
 // switch of PUB to private itself, an SQL statement alone, with no request of the session after
-// it: its credential still reads PUB. A session whose list does not name PUB is not.
+// it. A session whose list does not name PUB is not. The list records only keys a project holds,
+// and answers them.
 //
 // Control: drop the list arm of record_project_made_private (migration
 // 20261216085345_session_listed_projects), and ses_listed is not recorded.
 func TestASwitchToPrivateRecordsEachSessionWhoseTokenListedIt(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
-	if err := RecordListedProjects(ctx, database.Pool, "ses_listed", []string{"PUB", "OTHER"}); err != nil {
+	held, err := RecordListedProjects(ctx, database.Pool, "ses_listed", []string{"PUB", "OTHER", "NONE"})
+	if err != nil {
 		t.Fatalf("record ses_listed's list: %v", err)
 	}
-	if err := RecordListedProjects(ctx, database.Pool, "ses_other", []string{"OTHER"}); err != nil {
+	if want := []string{"OTHER", "PUB"}; !slices.Equal(held, want) {
+		t.Errorf("recording ses_listed's list answered %v, want the keys a project holds %v", held, want)
+	}
+	if _, err := RecordListedProjects(ctx, database.Pool, "ses_other", []string{"OTHER"}); err != nil {
 		t.Fatalf("record ses_other's list: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PUB'`); err != nil {
 		t.Fatalf("make PUB private: %v", err)
 	}
-	reached := func(session string) bool {
-		t.Helper()
-		var held bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select 1 from session_reached_projects where session_id = $1 and project_key = 'PUB')
-		`, session).Scan(&held); err != nil {
-			t.Fatalf("read whether %s reached PUB: %v", session, err)
-		}
-		return held
-	}
-	if !reached("ses_listed") {
+	if !reachedPair(t, database, "ses_listed", "PUB") {
 		t.Errorf("after PUB turned private, ses_listed, whose token listed PUB, has not reached it")
 	}
-	if reached("ses_other") {
+	if reachedPair(t, database, "ses_other", "PUB") {
 		t.Errorf("after PUB turned private, ses_other, whose token did not list PUB, has reached it")
 	}
 }
 
-// listedLock and listedLockShared take a project's listed-projects lock, as a switch's trigger
-// (record_project_made_private) and a list's insert (RecordListedProjects) take it.
-const (
-	listedLock       = `select pg_advisory_xact_lock(hashtext('dispatch-session-listed'), hashtext($1::text))`
-	listedLockShared = `select pg_advisory_xact_lock_shared(hashtext('dispatch-session-listed'), hashtext($1::text))`
-)
-
-// TestAListWaitsForASwitchOfItsProject: a list's insert (RecordListedProjects) takes the
-// listed-projects lock of each project it names shared, so a list inserted while a switch of PUB
-// holds that lock exclusive waits for the switch to commit; its reach, sent after it, then reads
-// PUB as private.
+// TestAListThatWaitsForASwitchRecordsItsReach: a switch of PUB to private whose trigger has run
+// (set immediate, so it runs before the commit, as at the commit) holds the listed-projects lock;
+// a list naming PUB waits for the switch to commit, and the reach the request sends after it reads
+// PUB as private and records it.
 //
-// Control: drop the lock from RecordListedProjects, and the list answers before it queues.
-func TestAListWaitsForASwitchOfItsProject(t *testing.T) {
+// Controls: drop the lock from RecordListedProjects, and the list answers before it queues; send
+// the reach in the list's own statement, and it reads PUB as public and records nothing.
+func TestAListThatWaitsForASwitchRecordsItsReach(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	switching, err := database.Pool.Begin(ctx)
@@ -65,19 +68,25 @@ func TestAListWaitsForASwitchOfItsProject(t *testing.T) {
 		t.Fatalf("begin the switch: %v", err)
 	}
 	defer func() { _ = switching.Rollback(ctx) }()
-	if _, err := switching.Exec(ctx, listedLock, "PUB"); err != nil {
-		t.Fatalf("take PUB's lock as a switch does: %v", err)
+	if _, err := switching.Exec(ctx, `set constraints all immediate`); err != nil {
+		t.Fatalf("run the switch's trigger at its statement: %v", err)
 	}
-	listing, err := database.Pool.Begin(ctx)
+	if _, err := switching.Exec(ctx, `update projects set visibility = 'private' where key = 'PUB'`); err != nil {
+		t.Fatalf("make PUB private: %v", err)
+	}
+	listing, err := database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("begin the list: %v", err)
+		t.Fatalf("acquire the list's connection: %v", err)
 	}
-	defer func() { _ = listing.Rollback(ctx) }()
+	defer listing.Release()
 	listPID := listing.Conn().PgConn().PID()
 	listed := make(chan error, 1)
-	go func() { listed <- RecordListedProjects(ctx, listing, "ses_late", []string{"PUB"}) }()
+	go func() {
+		_, err := RecordListedProjects(ctx, listing, "ses_late", []string{"PUB"})
+		listed <- err
+	}()
 	if answer, early := storetest.WaitForQueuedBehind(t, switching, listPID, listed); early {
-		t.Fatalf("the list answered %v before it queued behind the switch holding PUB's lock", answer)
+		t.Fatalf("the list answered %v before it queued behind the switch of PUB", answer)
 	}
 	if err := switching.Commit(ctx); err != nil {
 		t.Fatalf("commit the switch: %v", err)
@@ -85,49 +94,58 @@ func TestAListWaitsForASwitchOfItsProject(t *testing.T) {
 	if err := <-listed; err != nil {
 		t.Fatalf("record ses_late's list: %v", err)
 	}
-	if err := listing.Commit(ctx); err != nil {
-		t.Fatalf("commit the list: %v", err)
+	if reachedPair(t, database, "ses_late", "PUB") {
+		t.Fatalf("the switch recorded ses_late, whose list it could not have read")
+	}
+	if err := RecordListedReach(ctx, database.Pool, "ses_late", []string{"PUB"}); err != nil {
+		t.Fatalf("record ses_late's reach: %v", err)
+	}
+	if !reachedPair(t, database, "ses_late", "PUB") {
+		t.Errorf("after its list waited for the switch of PUB, ses_late's reach did not record PUB")
 	}
 }
 
-// TestASwitchWaitsForAListOfItsProject: a switch's trigger (record_project_made_private) takes its
-// project's listed-projects lock exclusive before it reads session_listed_projects, so a switch of
-// ALSO that commits while a list holds ALSO's lock shared waits for the list to commit, and then
-// reads it.
+// TestASwitchThatWaitsForAListRecordsIt: a list naming ALSO, in a transaction still open, holds
+// the listed-projects lock shared; a switch of ALSO to private waits at its commit for the list to
+// commit, and then records ses_open, whose list it reads, as having reached ALSO.
 //
-// Control: drop the lock from the switch's trigger, and the switch commits before it queues.
-func TestASwitchWaitsForAListOfItsProject(t *testing.T) {
+// Controls: drop the lock from the switch's trigger, and the switch commits before it queues;
+// read the lists before the lock, and ses_open is not recorded.
+func TestASwitchThatWaitsForAListRecordsIt(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ALSO', 'Also', 'olga@example.com')`); err != nil {
 		t.Fatalf("seed a public project: %v", err)
 	}
-	holding, err := database.Pool.Begin(ctx)
+	listing, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the list: %v", err)
 	}
-	defer func() { _ = holding.Rollback(ctx) }()
-	if _, err := holding.Exec(ctx, listedLockShared, "ALSO"); err != nil {
-		t.Fatalf("take ALSO's lock shared as a list does: %v", err)
+	defer func() { _ = listing.Rollback(ctx) }()
+	if _, err := RecordListedProjects(ctx, listing, "ses_open", []string{"ALSO"}); err != nil {
+		t.Fatalf("record ses_open's list: %v", err)
 	}
-	switchAlso, err := database.Pool.Begin(ctx)
+	switching, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the switch of ALSO: %v", err)
 	}
-	defer func() { _ = switchAlso.Rollback(ctx) }()
-	switchPID := switchAlso.Conn().PgConn().PID()
-	if _, err := switchAlso.Exec(ctx, `update projects set visibility = 'private' where key = 'ALSO'`); err != nil {
+	defer func() { _ = switching.Rollback(ctx) }()
+	switchPID := switching.Conn().PgConn().PID()
+	if _, err := switching.Exec(ctx, `update projects set visibility = 'private' where key = 'ALSO'`); err != nil {
 		t.Fatalf("make ALSO private: %v", err)
 	}
 	switched := make(chan error, 1)
-	go func() { switched <- switchAlso.Commit(ctx) }()
-	if answer, early := storetest.WaitForQueuedBehind(t, holding, switchPID, switched); early {
-		t.Fatalf("the switch of ALSO committed (%v) before it queued behind a list holding ALSO's lock", answer)
+	go func() { switched <- switching.Commit(ctx) }()
+	if answer, early := storetest.WaitForQueuedBehind(t, listing, switchPID, switched); early {
+		t.Fatalf("the switch of ALSO committed (%v) before it queued behind the open list of ALSO", answer)
 	}
-	if err := holding.Commit(ctx); err != nil {
+	if err := listing.Commit(ctx); err != nil {
 		t.Fatalf("commit the list: %v", err)
 	}
 	if err := <-switched; err != nil {
 		t.Fatalf("commit the switch of ALSO: %v", err)
+	}
+	if !reachedPair(t, database, "ses_open", "ALSO") {
+		t.Errorf("the switch of ALSO, which waited for ses_open's list, did not record ses_open as having reached ALSO")
 	}
 }

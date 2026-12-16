@@ -677,21 +677,24 @@ func RecordListedReach(ctx context.Context, q store.Queryer, session string, pro
 // session acted in (SessionContentClause), for every session whose stored listener list names it
 // (route_roster_session_projects), whoever proved it, and for every session whose broker-issued
 // token listed it (session_listed_projects, RecordListedProjects): such a session's credential
-// still reads the project after the switch, so its transcript carries the project's private
-// content from the switch on, as route_roster's trigger keeps a private project a list names.
+// may still read the project after the switch, so its transcript may carry the project's private
+// content from the switch on, as route_roster's trigger keeps a private project a list names. The
+// list is the session's history, so a token that has since expired or dropped the project is
+// recorded too, which hides no more than the session may have read.
 //
-// It takes the project's listed-projects lock, (hashtext('dispatch-session-listed'),
-// hashtext(key)), exclusive first, in a statement of its own, so its read of
-// session_listed_projects sees every list a request committed before it, and a request whose list
-// insert waits for it reads the project as private when it records its reach (RecordListedReach).
-// It names every table by its schema and sets no
-// search_path, as session_content_visible does. The migration holds this text:
-// TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database holds
-// differs from it.
+// It takes the listed-projects lock, (hashtext('dispatch-session-listed'), 0), exclusive first, in
+// a statement of its own, so its read of session_listed_projects, a later statement, sees every
+// list a request committed before it, and a request whose list insert waits for it reads the
+// project as private when it records its reach (RecordListedReach). One key for every project, so
+// a switch of several projects in one transaction cannot deadlock with a list that names them:
+// lists take the lock shared beside each other, and switches take it one at a time. It names every
+// table by its schema and sets no search_path, as session_content_visible does. The migration
+// holds this text: TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated
+// database holds differs from it.
 func projectMadePrivateFunctionBody() string {
 	return `
 begin
-	perform pg_advisory_xact_lock(hashtext('dispatch-session-listed'), hashtext(new.key));
+	perform pg_advisory_xact_lock(hashtext('dispatch-session-listed'), 0);
 	insert into public.session_reached_projects (session_id, project_key)
 	select distinct held.session, new.key
 	from public.route_roster_session_projects listener
@@ -713,34 +716,39 @@ end
 `
 }
 
-// RecordListedProjects records, in a statement of its own, each project key of projects, the list
-// of a broker-issued token that proved session, in session_listed_projects, public and private
-// alike, where no row holds the pair: a switch of one of them to private records it as reached for
+// RecordListedProjects records, in a statement of its own, each project of projects, the list of a
+// broker-issued token that proved session, in session_listed_projects, public and private alike,
+// where no row holds the pair: a switch of one of them to private records it as reached for
 // session (projectMadePrivateFunctionBody), so a session's list is recorded once, whatever later
-// turns private. It takes the listed-projects lock of each key shared first, in key order, so a
-// switch's trigger, which takes its project's lock exclusive, reads every list committed before it
-// and a list inserted after it waits for the switch to commit. It writes nothing the session
-// content rule reads, so it announces nothing.
-func RecordListedProjects(ctx context.Context, q store.Queryer, session string, projects []string) error {
+// turns private. It records only a key a project holds, and answers those keys, sorted: a key no
+// project holds now is recorded by the request that finds it held. It takes the listed-projects
+// lock, (hashtext('dispatch-session-listed'), 0), shared first, so a switch's trigger reads every
+// list committed before it and a list inserted after it waits for the switch to commit. It writes
+// nothing the session content rule reads, so it announces nothing.
+func RecordListedProjects(ctx context.Context, q store.Queryer, session string, projects []string) ([]string, error) {
 	if session == "" || len(projects) == 0 {
-		return nil
+		return nil, nil
 	}
-	if _, err := q.Exec(ctx, `
-		with keys as (
-			select distinct key from unnest($2::text[]) as listed (key) where key <> ''
-		), locked as (
-			select count(pg_advisory_xact_lock_shared(hashtext('dispatch-session-listed'), hashtext(ordered.key))) as held
-			from (select key from keys order by key) ordered
+	var held []string
+	if err := q.QueryRow(ctx, `
+		with locked as (
+			select pg_advisory_xact_lock_shared(hashtext('dispatch-session-listed'), 0)
+		), held as (
+			select distinct project.key from projects project, locked
+			where project.key = any($2::text[])
+		), written as (
+			insert into session_listed_projects (session_id, project_key)
+			select $1::text, held.key from held
+			where not exists (
+				select 1 from session_listed_projects recorded
+				where recorded.session_id = $1::text and recorded.project_key = held.key)
+			returning 1
 		)
-		insert into session_listed_projects (session_id, project_key)
-		select $1::text, keys.key from keys, locked
-		where locked.held >= 0 and not exists (
-			select 1 from session_listed_projects recorded
-			where recorded.session_id = $1::text and recorded.project_key = keys.key)
-	`, session, projects); err != nil {
-		return fmt.Errorf("record the projects a session's token lists: %w", err)
+		select coalesce((select array_agg(held.key order by held.key) from held), '{}'), (select count(*) from written)
+	`, session, projects).Scan(&held, nil); err != nil {
+		return nil, fmt.Errorf("record the projects a session's token lists: %w", err)
 	}
-	return nil
+	return held, nil
 }
 
 // TieSession records, in a statement of its own, that session acts for the person login, the

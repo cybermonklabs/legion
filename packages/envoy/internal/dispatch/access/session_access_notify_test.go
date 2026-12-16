@@ -97,7 +97,7 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 	announced("the session's first reach of PRIV")
 	reach("PRIV's reach again", []string{"PRIV"}, []string{"PRIV"})
 	silent("a reach a row already holds")
-	if err := RecordListedProjects(ctx, database.Pool, "ses_token", []string{"PRIV", "PUB", "NONE"}); err != nil {
+	if _, err := RecordListedProjects(ctx, database.Pool, "ses_token", []string{"PRIV", "PUB", "NONE"}); err != nil {
 		t.Fatalf("record the session's list: %v", err)
 	}
 	silent("the session's list, which the content rule does not read")
