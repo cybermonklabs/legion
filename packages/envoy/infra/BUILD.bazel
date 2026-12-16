@@ -148,7 +148,10 @@ sh_binary(
 # keep
 with_tools_test(
     name = "plugin_schema",
-    data = [":pulumi-resource-envoy-infra_stamped"],
+    data = [
+        ":pulumi-resource-envoy-infra_stamped",
+        "//:bazel_pins",
+    ],
     env = {
         "ENVOY_INFRA_PROVIDER": "$(rlocationpath :pulumi-resource-envoy-infra_stamped)",
         "ENVOY_INFRA_STAMPED_URL": _STAMPED_URL,
