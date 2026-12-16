@@ -133,7 +133,7 @@ func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 			var other int64
 			err = tx.QueryRow(ctx, `select item from core_outage_items where project = $1 and not ended`, project).Scan(&other)
 			if err == nil {
-				return false, errorf(apicode.KeyInFlight, "project %s already has open outage item %d; retry after it ends", project, other)
+				return false, errorf(apicode.OutageNotReady, "project %s already has open outage item %d; this join lands once it ends", project, other)
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return false, err

@@ -54,8 +54,10 @@ func (s *server) outageEnd(w http.ResponseWriter, r *http.Request, project strin
 	}
 	if !found || issue == "" {
 		// An end that arrives before its item's join opened the issue waits for it: answered
-		// ended, it would leave the issue the join then opens open forever.
-		s.writeHandlerError(w, r, errorf(apicode.KeyInFlight, "outage item %d of %s has not opened yet; retry after its join", input.Item, project))
+		// ended, it would leave the issue the join then opens open forever. The refusal releases
+		// the request key (apicode.OutageNotReady), so the same end under the same key closes the
+		// issue once the join has opened it.
+		s.writeHandlerError(w, r, errorf(apicode.OutageNotReady, "outage item %d of %s has not opened yet; this end lands once its join has", input.Item, project))
 		return
 	}
 	status := "done"
