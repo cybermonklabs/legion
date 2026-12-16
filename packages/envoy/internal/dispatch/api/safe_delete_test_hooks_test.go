@@ -362,22 +362,30 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 	}
 	mark(announced.ID)
 	// The service counts its close (afterClose) just after ygo has dropped the room, so the wait
-	// takes both: the room gone and a close the service made.
-	type secondRoom struct {
+	// takes both: the room gone and a close the service made. The close comes within about two
+	// seconds of the mark, so the wait ends at Eventually's one minute rather than the test
+	// binary's deadline: a mark whose announcement reaches nobody fails here in a minute. The last
+	// reading is logged when the wait fails, since Eventually prints none.
+	var last struct {
 		Rooms      []string
 		RoomCloses int64
 	}
-	closed := testwait.Until(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
-		"(the rooms it holds, and its own closes of the room)", announced.ID), func() (secondRoom, bool) {
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the second process's last reading of %s: rooms %v, its own closes of the room %d", announced.ID, last.Rooms, last.RoomCloses)
+		}
+	})
+	testwait.Eventually(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
+		"(the rooms it holds, and its own closes of the room)", announced.ID), func() bool {
 		counters, err := holding.RoomCounters(announced.ID)
 		if err != nil {
 			t.Fatalf("read the second process's room counters of %s: %v", announced.ID, err)
 		}
-		read := secondRoom{Rooms: holding.ResidentRooms(), RoomCloses: counters.RoomCloses}
-		return read, !slices.Contains(read.Rooms, announced.ID) && read.RoomCloses >= 1
+		last.Rooms, last.RoomCloses = holding.ResidentRooms(), counters.RoomCloses
+		return !slices.Contains(last.Rooms, announced.ID) && last.RoomCloses >= 1
 	})
-	if closed.RoomCloses != 1 {
-		t.Fatalf("the second process closed its room of %s %d times, want the one close the announcement made", announced.ID, closed.RoomCloses)
+	if last.RoomCloses != 1 {
+		t.Fatalf("the second process closed its room of %s %d times, want the one close the announcement made", announced.ID, last.RoomCloses)
 	}
 	settleArmed(t, "the settlements the two processes had armed before the marks to run", markingClock, holdingClock)
 }
