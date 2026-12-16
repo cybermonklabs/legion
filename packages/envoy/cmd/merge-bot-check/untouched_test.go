@@ -22,7 +22,7 @@ func checkRunURL(id string) string {
 // legSteps are a test leg's steps where only its verdict failed and its failed targets uploaded.
 func legSteps(verdict string) []runStep {
 	return []runStep{ranStep("Set up job", "success"), ranStep("Run this leg's ordinary bazel test", "success"),
-		ranStep("Keep this leg's evidence", "success"), ranStep("Judge this leg", verdict), ranStep("Upload the failed targets", "success")}
+		ranStep("Keep this leg's evidence", "success"), ranStep("Judge this leg", verdict), ranStep("Keep the failed targets", "success")}
 }
 
 const aTestFile = `{"version":1,"complete":true,"global_names":["MODULE.bazel","go.mod"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","docs"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go",".github/workflows/ci.yaml"]}]}`

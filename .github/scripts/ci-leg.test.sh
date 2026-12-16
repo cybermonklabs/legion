@@ -93,7 +93,7 @@ head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
-cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
+cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$script_dir/edited-migrations-base.sh" \
   "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
@@ -729,7 +729,7 @@ real_checkout() {
   rgit -C "$dir" fetch -q --depth=1 --no-tags origin "$group_ref"
   rgit -C "$dir" checkout -q --detach FETCH_HEAD
   mkdir -p "$dir/.github/scripts"
-  cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
+  cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$script_dir/edited-migrations-base.sh" \
     "$script_dir/fetch-depth-if-shallow.sh" "$dir/.github/scripts/"
   echo "$dir"
 }
@@ -1619,7 +1619,7 @@ refused "a string for dispatch_build_cache" "malformed entry for test-arm64 leg 
 
 # ------------------------------------------------------------------------- the failed targets
 
-new_case "failed-targets queries each label the verdict did not pass, and the tools, for merge-bot-check"
+new_case "failed-targets runs leg-failed-targets.sh: each label the verdict did not pass, and the tools, queried for merge-bot-check"
 event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-1-abc
 select_leg test-arm64 3 '["//a:a_test", "//b:b_test"]'
 mkdir -p "$temp/leg/ordinary"

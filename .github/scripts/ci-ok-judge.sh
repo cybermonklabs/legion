@@ -5,14 +5,15 @@
 # not succeed and was not skipped by its own if: while targets succeeded. A merge-bot staging
 # dispatch also requires private-names' success, since the bot reads ci-ok alone.
 #
-# One failure does not fail it: on a merge group, or the merge bot's staging run, a failed
-# test-arm64, test-x86_64 or test-browser where the step before it, merge-bot-check untouched,
-# said pass: every failed job of the run is a test leg whose verdict alone failed, its failed-target
-# file is complete, and the group's change reaches none of its failed targets
-# (mergebot.FindCause). The group did not cause that failure, so it does not hold the group (root
-# spec INFRA-6469 R14, INFRA-7800 R11's verdict policy). The legs stay failed, so the run still
-# concludes failure and counts as a failed run; the step before names each failed target in the
-# job summary. A cancelled test job is never admitted.
+# One failure does not fail it: on a merge group, a failed test-arm64, test-x86_64 or test-browser
+# where the step before it, merge-bot-check untouched, said pass: every failed job of the run is a
+# test leg whose verdict alone failed, its failed-target file is complete, and the group's change
+# reaches none of its failed targets (mergebot.FindCause). The group did not cause that failure, so
+# it does not hold the group (root spec INFRA-6469 R14, INFRA-7800 R11's verdict policy). The legs
+# stay failed, so the run still concludes failure and counts as a failed run; the step before
+# names each failed target in the job summary. A cancelled test job is never admitted. The merge
+# bot's staging run gets the same verdict, but only a merge group lands on it: the bot still splits
+# a staging group whose run concluded failure (dispatchFailed in mergebot/staging.go).
 #
 # Its inputs, from the step's env:
 #   NEEDS              toJSON(needs) of the ci-ok job.

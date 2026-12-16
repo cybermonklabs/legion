@@ -38,6 +38,7 @@ go_test(
     name = "merge-bot-check_test",
     srcs = [
         "evidence_test.go",
+        "failed_targets_symlink_test.go",
         "failed_targets_test.go",
         "github_groups_live_test.go",
         "github_groups_standin_test.go",

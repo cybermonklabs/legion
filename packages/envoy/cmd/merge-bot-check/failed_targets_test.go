@@ -62,21 +62,15 @@ ext.pin(file = "//:tool.pin")
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	write("leg/verdict.json", `{"outcome":"FAIL","complete":true,"reasons":[],"targets":[
-{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[]},
-{"label":"//a:a_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"]}]}`)
-	write("leg/bep.json", strings.Join([]string{
-		`{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--config=ci","--deleted_packages=skip,elsewhere"]}}`,
-		`{"id":{"targetCompleted":{"label":"//a:a_test"}},"completed":{"success":true}}`,
-		`{"id":{"testSummary":{"label":"//b:b_test"}},"testSummary":{"overallStatus":"PASSED"}}`,
-		`{"id":{"testSummary":{"label":"//a:a_test"}},"testSummary":{"overallStatus":"FAILED"}}`,
-	}, "\n")+"\n")
+	write("leg/verdict.json", `{"outcome":"FAIL","complete":true,"reasons":[],"deleted_packages":["skip","elsewhere"],"targets":[
+{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"},
+{"label":"//a:a_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}]}`)
 	write("leg/inputs/1.txt", "//a:a_test\n//a:BUILD.bazel\n//a:a_test.sh\n//a:link.txt\n//a:data\n@@rules_shell+//shell:sh_test.bzl\n")
 	write("leg/tools.txt", "//tools:x.go\n//tools:BUILD.bazel\n")
 	write("leg/ci-executed.json", `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":["//tools:x"]}`)
 	leg := filepath.Join(dir, "leg")
 	return legWorkspace{dir: dir, in: failedTargetsInput{
-		verdict: filepath.Join(leg, "verdict.json"), bep: filepath.Join(leg, "bep.json"), inputs: filepath.Join(leg, "inputs"),
+		verdict: filepath.Join(leg, "verdict.json"), inputs: filepath.Join(leg, "inputs"),
 		tools: filepath.Join(leg, "tools.txt"), executed: filepath.Join(leg, "ci-executed.json"), workspace: ws,
 	}}
 }
@@ -134,9 +128,12 @@ func TestFailedTargetsIsIncompleteWhenItCannotShowEveryInput(t *testing.T) {
 		{"the verdict is incomplete", func(t *testing.T, w legWorkspace) {
 			rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":true`, `{"outcome":"FAIL","complete":false`)
 		}, "the verdict is FAIL, complete false"},
-		{"no summary names the target's status", func(t *testing.T, w legWorkspace) {
-			rewrite(t, w.in.bep, `{"id":{"testSummary":{"label":"//a:a_test"}},"testSummary":{"overallStatus":"FAILED"}}`, ``)
+		{"the verdict names no status for the target", func(t *testing.T, w legWorkspace) {
+			rewrite(t, w.in.verdict, `"reasons":["TestSummary reports FAILED"],"status":"FAILED"`, `"reasons":["TestSummary reports FAILED"]`)
 		}, `has the status ""`},
+		{"the verdict names no deleted packages", func(t *testing.T, w legWorkspace) {
+			rewrite(t, w.in.verdict, `"deleted_packages":["skip","elsewhere"],`, ``)
+		}, "the verdict names no deleted packages"},
 		{"no query names the target's inputs", func(t *testing.T, w legWorkspace) {
 			if err := os.Remove(filepath.Join(w.in.inputs, "1.txt")); err != nil {
 				t.Fatal(err)
@@ -171,7 +168,7 @@ func TestFailedTargetsCommandWritesTheFile(t *testing.T) {
 	w := newLegWorkspace(t)
 	out := filepath.Join(w.dir, "failed-targets.json")
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"failed-targets", "--verdict", w.in.verdict, "--bep", w.in.bep, "--inputs", w.in.inputs,
+	code := run(t.Context(), []string{"failed-targets", "--verdict", w.in.verdict, "--inputs", w.in.inputs,
 		"--tools", w.in.tools, "--executed", w.in.executed, "--workspace", w.in.workspace, "--out", out}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "complete true") || !strings.Contains(stdout.String(), "//a:a_test FAILED") {
 		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
