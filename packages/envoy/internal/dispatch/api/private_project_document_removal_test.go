@@ -1,0 +1,260 @@
+// private_project_document_removal_test.go holds the removal of a document, its restore and the
+// read of its text by its id to the rule the document check holds every route whose path names a
+// document to (withinSeenDocument): a caller who does not read a private project is answered for
+// each of its documents exactly as for a document that does not exist. Each state a document of
+// that project could otherwise be told apart by is a case: the removal of an untouched document of
+// an open issue, which takes it (204), of a document written in (409 ARTIFACT_NOT_UNTOUCHED), of a
+// closed issue's document (409 ISSUE_CLOSED), of a project's document (400
+// ARTIFACT_PROJECT_DOCUMENT) and of a document an earlier build marked deleted (204, nothing
+// changed); the restore of each, 409 RESTORE_NOT_AVAILABLE; and the read of each one's text by its
+// id. The rig is private_project_documents_test.go's.
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+// hiddenDocumentCase is one request of a route to one document of the private project: the route
+// as the table names it, what the document is, its id, whether the path writes the id short, and
+// what the project's owner is answered for that request, its status and, for a refusal, its code.
+type hiddenDocumentCase struct {
+	route, state, document string
+	short                  bool
+	status                 int
+	code                   apicode.Code
+}
+
+// spelled is the id as the case writes it in the path: whole, or short (shortDocumentID).
+func (c hiddenDocumentCase) spelled(id string) string {
+	if c.short {
+		return shortDocumentID(id)
+	}
+	return id
+}
+
+// path is the case's route with id, spelled as the case spells it, in its {id}.
+func (c hiddenDocumentCase) path(id string) string {
+	_, pattern, _ := strings.Cut(c.route, " ")
+	return strings.Replace(pattern, "{id}", c.spelled(id), 1)
+}
+
+// name names the case in a failure.
+func (c hiddenDocumentCase) name() string {
+	spelling := "whole"
+	if c.short {
+		spelling = "short"
+	}
+	return c.route + " of " + c.state + ", the id written " + spelling
+}
+
+// shortDocumentID is id written short: all of it but its last four digits, a prefix the prefix
+// layer resolves (resolveIDPrefixes) and that no other id the test's database holds starts with.
+func shortDocumentID(id string) string {
+	return id[:32]
+}
+
+// hiddenDocumentCaller is a credential that does not read the private project, and how it sends
+// a request: method at target, under key as its Idempotency-Key where key is not empty, with the
+// body that credential's write carries. agent marks a credential that holds no person scope, which
+// every removal refuses before anything else.
+type hiddenDocumentCaller struct {
+	name  string
+	agent bool
+	send  func(t *testing.T, method, target, key string) *httptest.ResponseRecorder
+}
+
+// tableRoute is the row of the table that name ("<method> <pattern>") names.
+func tableRoute(t *testing.T, name string) apiRoute {
+	t.Helper()
+	for _, route := range (&server{}).routes() {
+		if route.Method+" "+route.Pattern == name {
+			return route
+		}
+	}
+	t.Fatalf("the table holds no route %s", name)
+	return apiRoute{}
+}
+
+// TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne: the removal of a
+// document at both versions, its restore at both versions and the read of its text by its id answer
+// each credential that does not read the private project - the unlisted person at a browser and by
+// a personal token, an agent's broker token that names another project and the deployment's shared
+// session token - for each of the project's documents exactly as for an id no document has: the
+// status, every byte of the body and every header, Content-Type and Vary among them, once the
+// missing id, its short spelling and the Idempotency-Key are read as the hidden ones
+// (answerDifferences). Each request names the document by its whole id and by a short one. The
+// agent credentials hold no person scope, so every removal of theirs is 403 OAUTH_SCOPE_REQUIRED,
+// for the hidden document and the missing one alike. None of the requests changes a document: its
+// row, its mark, the versions, the stored updates and the events stay as they were. The control is
+// the project's owner, who sends each request as the unlisted person's browser sends it and is
+// answered what the case says - the removal, a refusal of its own or the text - never the answer of
+// a missing document.
+func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	open := rig.issue(t, privateTestProject, "The documents a removal names", nil)
+	closing := rig.issue(t, privateTestProject, "A closed issue's documents", nil)
+	written := uploadDocument(t, rig.handler, "/api/v1/issues/"+open, "Written notes", "# Written\n\nWritten in.\n").Artifact
+	untouched := emptyDocument(t, rig.handler, open, "Untouched notes")
+	closed := emptyDocument(t, rig.handler, closing, "Closed notes")
+	closeIssue(t, rig.handler, closing)
+	marked := emptyDocument(t, rig.handler, open, "Marked notes")
+	markDeleted(t, rig.database, marked.ID, 1)
+	documents := []string{written.ID, untouched.ID, closed.ID, marked.ID, rig.private.document}
+
+	var cases []hiddenDocumentCase
+	for _, route := range []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}"} {
+		for _, short := range []bool{false, true} {
+			// The owner's removal takes an untouched document, so each removal of one has its own.
+			removed := emptyDocument(t, rig.handler, open, "Untouched notes "+strconv.Itoa(len(cases)))
+			documents = append(documents, removed.ID)
+			cases = append(cases,
+				hiddenDocumentCase{route, "an untouched document of an open issue", removed.ID, short, http.StatusNoContent, apicode.Code{}},
+				hiddenDocumentCase{route, "a document written in", written.ID, short, http.StatusConflict, apicode.ArtifactNotUntouched},
+				hiddenDocumentCase{route, "a closed issue's document", closed.ID, short, http.StatusConflict, apicode.IssueClosed},
+				hiddenDocumentCase{route, "a project's document", rig.private.document, short, http.StatusBadRequest, apicode.ArtifactProjectDocument},
+				hiddenDocumentCase{route, "a document an earlier build marked deleted", marked.ID, short, http.StatusNoContent, apicode.Code{}})
+		}
+	}
+	for _, route := range []string{"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores"} {
+		for _, short := range []bool{false, true} {
+			cases = append(cases,
+				hiddenDocumentCase{route, "a document written in", written.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
+				hiddenDocumentCase{route, "an untouched document of an open issue", untouched.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
+				hiddenDocumentCase{route, "a closed issue's document", closed.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
+				hiddenDocumentCase{route, "a project's document", rig.private.document, short, http.StatusConflict, apicode.RestoreNotAvailable},
+				hiddenDocumentCase{route, "a document an earlier build marked deleted", marked.ID, short, http.StatusConflict, apicode.RestoreNotAvailable})
+		}
+	}
+	for _, short := range []bool{false, true} {
+		const route = "GET /api/v1/artifacts/{id}/text"
+		cases = append(cases,
+			hiddenDocumentCase{route, "a document written in", written.ID, short, http.StatusOK, apicode.Code{}},
+			hiddenDocumentCase{route, "an untouched document of an open issue", untouched.ID, short, http.StatusOK, apicode.Code{}},
+			hiddenDocumentCase{route, "a closed issue's document", closed.ID, short, http.StatusOK, apicode.Code{}},
+			hiddenDocumentCase{route, "a project's document", rig.private.document, short, http.StatusOK, apicode.Code{}},
+			hiddenDocumentCase{route, "a document an earlier build marked deleted", marked.ID, short, http.StatusGone, apicode.ArtifactDeleted})
+	}
+
+	sent := func(request *http.Request, key string) *httptest.ResponseRecorder {
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		return response
+	}
+	token := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
+	callers := []hiddenDocumentCaller{
+		{name: "the unlisted person at a browser", send: func(_ *testing.T, method, target, key string) *httptest.ResponseRecorder {
+			return sent(rawDispatchRequest(method, target, "", unlistedPerson), key)
+		}},
+		{name: "the unlisted person's personal token", send: func(_ *testing.T, method, target, key string) *httptest.ResponseRecorder {
+			request := httptest.NewRequest(method, target, nil)
+			request.Header.Set("Authorization", "Bearer "+token)
+			return sent(request, key)
+		}},
+		{name: "an agent's broker token that names another project", agent: true, send: func(t *testing.T, method, target, key string) *httptest.ResponseRecorder {
+			return sent(rig.caller.presenting(t, method, target, scopedToken, nil), key)
+		}},
+		{name: "the deployment's shared session token", agent: true, send: func(_ *testing.T, method, target, key string) *httptest.ResponseRecorder {
+			body := ""
+			if method != http.MethodGet {
+				body = `{"actor":{"kind":"session","id":"abcdef0123456789"}}`
+			}
+			request := httptest.NewRequest(method, target, strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer agent-token")
+			return sent(request, key)
+		}},
+	}
+	for _, caller := range callers {
+		// Each credential reads the public project's document and not the private one's, so
+		// what follows is a caller that does not read the private project.
+		if shown := caller.send(t, http.MethodGet, "/api/v1/artifacts/"+rig.public.document, ""); shown.Code != http.StatusOK {
+			t.Fatalf("%s's read of the public project's document: status=%d body=%s, want 200", caller.name, shown.Code, shown.Body.String())
+		}
+		if hidden := caller.send(t, http.MethodGet, "/api/v1/artifacts/"+rig.private.document, ""); hidden.Code != http.StatusNotFound {
+			t.Fatalf("%s's read of the private project's document: status=%d body=%s, want 404", caller.name, hidden.Code, hidden.Body.String())
+		}
+	}
+
+	// Everything a request could change of the documents, read whole: their rows, their nodes'
+	// state, their marks, and the database's versions, stored updates and events, counted.
+	state := func() string {
+		var read string
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select concat_ws(E'\n',
+				(select string_agg(to_jsonb(a)::text, ',' order by a.id) from artifacts a where a.id = any($1::uuid[])),
+				(select string_agg(n.id || ':' || n.state, ',' order by n.id) from graph_nodes n
+				 where n.kind = 'artifact' and n.id in (select ref_key from artifacts where id = any($1::uuid[]))),
+				(select string_agg(to_jsonb(d)::text, ',' order by d.artifact_id) from artifact_deletions d where d.artifact_id = any($1::uuid[])),
+				(select string_agg(i.key || ' ' || i.status || ' ' || i.last_seq, ',' order by i.key) from issues i where i.key = any($2)),
+				(select count(*)::text from artifact_versions),
+				(select count(*)::text from doc_updates),
+				(select count(*)::text from events))
+		`, documents, []string{open, closing}).Scan(&read); err != nil {
+			t.Fatalf("read what a request could change of the documents: %v", err)
+		}
+		return read
+	}
+	before := state()
+
+	compared := 0
+	for _, c := range cases {
+		route := tableRoute(t, c.route)
+		method := route.Method
+		for index, caller := range callers {
+			hiddenKey, missingKey := "", ""
+			if keyedMethod(route) {
+				hiddenKey = "hidden-" + strconv.Itoa(compared) + "-" + strconv.Itoa(index)
+				missingKey = "absent-" + strconv.Itoa(compared) + "-" + strconv.Itoa(index)
+			}
+			hidden := caller.send(t, method, c.path(c.document), hiddenKey)
+			missing := caller.send(t, method, c.path(missingDocument), missingKey)
+			compared++
+			as := strings.NewReplacer(missingDocument, c.document, shortDocumentID(missingDocument), shortDocumentID(c.document), missingKey, hiddenKey)
+			if missingKey == "" {
+				as = strings.NewReplacer(missingDocument, c.document, shortDocumentID(missingDocument), shortDocumentID(c.document))
+			}
+			if differences := answerDifferences(hidden, missing, as); len(differences) > 0 {
+				t.Errorf("%s, %s: the private project's document %s", c.name(), caller.name, strings.Join(differences, "; "))
+			}
+			if caller.agent && method == http.MethodDelete {
+				if code, _ := refusalOf(t, hidden); hidden.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() {
+					t.Errorf("%s, %s: status=%d body=%s, want 403 %s", c.name(), caller.name, hidden.Code, hidden.Body.String(), apicode.OAuthScopeRequired.V1Name())
+				}
+			}
+		}
+	}
+	if after := state(); after != before {
+		t.Errorf("the requests of the callers who do not read the project changed the documents from\n%s\nto\n%s\nwant nothing changed", before, after)
+	}
+
+	for index, c := range cases {
+		route := tableRoute(t, c.route)
+		key := ""
+		if keyedMethod(route) {
+			key = "owner-" + strconv.Itoa(index)
+		}
+		answer := sent(rawDispatchRequest(route.Method, c.path(c.document), "", brokerTestPerson), key)
+		if c.code.IsZero() {
+			if answer.Code != c.status {
+				t.Errorf("%s, the owner: status=%d body=%s, want %d", c.name(), answer.Code, answer.Body.String(), c.status)
+			}
+			continue
+		}
+		if code, _ := refusalOf(t, answer); answer.Code != c.status || code != c.code.V1Name() {
+			t.Errorf("%s, the owner: status=%d body=%s, want %d %s", c.name(), answer.Code, answer.Body.String(), c.status, c.code.V1Name())
+		}
+	}
+	t.Logf("compared %d requests of %d cases, each with an id no document has", compared, len(cases))
+}
