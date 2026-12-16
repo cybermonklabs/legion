@@ -26,11 +26,18 @@ import (
 // test binary's deadline. Close is called once the write is seen parked. On a runner slow enough
 // that the deadline has ended the write by then, Close finds the lock free and returns at once, and
 // the write's answer still says the deadline ended it, after at least the deadline.
+//
+// The client waits a minute before it reconnects (WithReconnectWait), longer than the row. Once the
+// deadline has ended the write, nats.go closes the socket and redials after its reconnect wait, a
+// second for a bus client, and the frozen proxy accepts that dial and relays nothing, so nats.go
+// holds its lock through the handshake until the client's connect timeout (doReconnect, nats.go
+// v1.55.0 nats.go:3555-3584). A Close that came after that redial would wait behind the handshake
+// and not behind the write the row measures.
 func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T) {
 	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
 	// which FreezeWrite reads to find its parked write, and that read stops the world.
 	const deadline = 2 * time.Second
-	client, hold := heldHandshakeClient(t, WithName(t.Name()), WithWriteDeadline(deadline))
+	client, hold := heldHandshakeClient(t, WithName(t.Name()), WithWriteDeadline(deadline), WithReconnectWait(time.Minute))
 	conn := client.Connection()
 	frozen := hold.FreezeWrite(t, conn)
 	if t.Failed() {

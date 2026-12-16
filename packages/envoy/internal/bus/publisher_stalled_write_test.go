@@ -140,12 +140,12 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 // (nats.go@v1.55.0 context.go:49). Past that check the request waits in one of three places, each
 // inside requestWithContext: the read lock of the request style (useOldRequestStyle, :57), the
 // connection lock its send takes (createNewRequestAndSend, :60), and its reply or its context's
-// end (:67). Only the request's context ends it from any of them, since a frozen write holds the
-// lock and a frozen link carries no reply. The first is where a write that holds the lock from the
-// start keeps the read. A write that lets the lock go once, as a write on a socket whose window
-// came open again does, lets the read on to the second or the third, so a wait for the first alone
-// can miss it for good: that wait polled until the test binary's deadline. A goroutine that runs is
-// at none of them.
+// end (:67). From none of them can the read return while a frozen write holds the lock: at the
+// first two it waits on that lock, which no context ends, and at the third, once its context ends,
+// it takes the same lock to delete its entry in respMap (:75-78). The row's earlier wait matched the
+// first alone. A read that waits at either of the others, as one does once the lock has been let go
+// between the write the row froze and the next, was never matched, and that wait polled until the
+// test binary's deadline. A goroutine that runs is at none of them.
 func requestWaiting(trace, caller string) bool {
 	header, _, _ := strings.Cut(trace, "\n")
 	if strings.Contains(header, "[running") || strings.Contains(header, "[runnable") {

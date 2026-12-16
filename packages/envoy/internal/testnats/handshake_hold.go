@@ -432,9 +432,11 @@ func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (relea
 }
 
 // FrozenWrite is a write of nats.go's own that FreezeWrite left parked on a socket the hold's proxy
-// no longer reads, until the client's write deadline ends it (Ended).
+// no longer reads, until the client's write deadline ends it (Ended) or the row thaws the link
+// (Thaw).
 type FrozenWrite struct {
 	publishes *stalledPublishes
+	thaw      func()
 }
 
 // FreezeWrite holds conn's nats.go connection lock with a write of nats.go's own on a link the
@@ -453,21 +455,29 @@ type FrozenWrite struct {
 // needs only that the frozen write holds the lock until something ends it and that the deadline is
 // what ends it, which Ended reads from the write's own answer.
 //
-// The test's end thaws the proxy (Restore) and stops the publishes. It fails the test by name, and
-// returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte publish
-// fails, or the reader is not at the gate or no write parked before the wait gives up.
+// Thaw, and the test's end, thaw the proxy (Restore) and stop the publishes. It fails the test by
+// name, and returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte
+// publish fails, or the reader is not at the gate or no write parked before the wait gives up.
 func (h *HandshakeHold) FreezeWrite(t *testing.T, conn *natsgo.Conn) *FrozenWrite {
 	t.Helper()
-	publishes, lock, _, ok := h.startStalledPublishes(t, conn, "FreezeWrite")
+	publishes, lock, thaw, ok := h.startStalledPublishes(t, conn, "FreezeWrite")
 	if !ok {
-		return &FrozenWrite{}
+		return &FrozenWrite{thaw: thaw}
 	}
 	if err := testwait.InHelper("testnats", "a write of nats.go's own to park on a socket to the hold's proxy holding its connection lock, or the publishes to end", func() bool {
 		return publishes.ended() || writeParked(publishes.id) && lockTaken(lock)
 	}); err != nil {
 		t.Errorf("%v", err)
 	}
-	return &FrozenWrite{publishes: publishes}
+	return &FrozenWrite{publishes: publishes, thaw: thaw}
+}
+
+// Thaw thaws the proxy (Restore) and stops the publishes, for a row that goes on with the link once
+// the deadline has ended the frozen write. A second call, and the test's end after it, do nothing.
+func (w *FrozenWrite) Thaw() {
+	if w.thaw != nil {
+		w.thaw()
+	}
 }
 
 // Ended waits until the frozen write's publish has answered, as the client's write deadline makes it
