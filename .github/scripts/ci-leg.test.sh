@@ -609,12 +609,6 @@ rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "a named job on the bot's ref checks its head" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
-route_to group
-ref=refs/heads/force-march/train-1
-rm -f "$temp/bazel.log"
-leg ordinary test-arm64 1
-check "the group route on the train's ref checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
 route_to pull_request
 actions=false
 printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"

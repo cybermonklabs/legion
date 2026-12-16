@@ -1289,7 +1289,7 @@ def merge_group_context(document):
     triggers = document.get("on", document.get(True)) or {}
     declared = ((triggers.get("workflow_dispatch") if isinstance(triggers, dict) else None) or {}).get("inputs") or {}
     return {"github": {"event_name": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1",
-                       "triggering_actor": "", "event": {"pull_request": {"draft": None}}},
+                       "event": {"pull_request": {"draft": None}}},
             "inputs": {str(name): None for name in declared}}
 
 

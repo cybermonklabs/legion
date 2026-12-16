@@ -19,13 +19,13 @@ The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) giv
 
 ## Routes and events
 
-`.github/scripts/ci-route.sh` validates the event, ref, actor and dispatch inputs before any other work.
-Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declarations define the named jobs, the authorized train dispatches and the refs the merge bot dispatches.
+`.github/scripts/ci-route.sh` validates the event, ref and dispatch inputs before any other work.
+Its `WORK_JOBS` and `MERGE_BOT_PREFIXES` declarations define the named jobs and the refs the merge bot dispatches.
 
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Ready pull request | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
+| `group` | Merge group, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
@@ -33,7 +33,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 Every route excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
-Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.
+Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, the merge bot's dispatch or a manual-main full dispatch.
 The pull-request and references browser shards follow the same exclusion; the full browser shards cover those rows on groups.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
@@ -44,7 +44,7 @@ The bypass checker dispatches main with `migration-base` when a push has no pass
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
-An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train or the merge bot's dispatch.
+An off-main dispatch must name a work job or `two-builds-previous`, unless it is the merge bot's dispatch.
 The merge bot dispatches ci.yaml with `migration-base` and `merge-bot-intent` (a UUID), naming no job, on `refs/heads/automation/merge-bot/<UUIDv7>/<n>` (a staging) or on a merge group's `refs/heads/gh-readonly-queue/main/` branch (a final tree no staging tested).
 ci-route.sh routes it as `group` on those refs alone, and refuses either input beside a job or `two-builds-previous`, or on any other ref.
 A merge-bot dispatch that carries `merge-bot-intent` must also carry `merge-bot-staging: true`; ci-route.sh refuses one that does not.
@@ -59,7 +59,7 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 ## Graph selection and partitioning
 
 `.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
-A merge group, the train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
+A merge group and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
@@ -171,7 +171,7 @@ A merge group or main dispatch keys on its commit and is not cancelled; schedule
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 
 An off-main dispatch names its verdict `ci-ok (dispatch)`.
-A dispatch starts no pr-title, since none of its steps checks anything there: a named job, a release comparison or the train starts only its route's jobs (a release comparison's dispatch, `targets` and `test-x86_64`); pr-title's name still gives a dispatch `pr-title (dispatch)`.
+A dispatch starts no pr-title, since none of its steps checks anything there: a named job, a release comparison or the merge bot's dispatch starts only its route's jobs (a release comparison's dispatch, `targets` and `test-x86_64`); pr-title's name still gives a dispatch `pr-title (dispatch)`.
 A dispatch runs on the branch head that a pull request also uses, so plain names would let a reader that takes check runs by name confuse the branch-tree result with the pull request's merge-tree result.
 A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
 On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.

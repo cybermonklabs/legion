@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Holds .github/scripts/ci-route.sh and the job conditions of .github/workflows/ci.yaml to each
-# other. One case per route and per refusal, each an event fixture (event, ref, actor, inputs):
+# other. One case per route and per refusal, each an event fixture (event, ref, inputs):
 # the case runs the real ci-route.sh, and evaluates every job's `if:` in the real ci.yaml over the
 # same fixture with the shared evaluator, .github/scripts/workflow_expressions.py, following each
 # job's needs (a job that needs `targets` starts only where `targets` succeeded, unless its `if:`
@@ -68,10 +68,8 @@ MERGE_BOT_PREFIXES = ("refs/heads/automation/merge-bot/", "refs/heads/gh-readonl
 INTENT = "0193b6c4-1111-7000-8000-000000000001"
 RUN_ID = "46000000001"
 GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
-# ALL's clauses for the train and for the merge bot's dispatch, as each job of ci.yaml writes them,
-# and private-names' arm for the bot's first attempt, which the broken copies take out.
-TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
-                "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
+# ALL's clause for the merge bot's dispatch, as each job of ci.yaml writes it, and private-names'
+# arm for the bot's first attempt, which the broken copies take out.
 BOT_CLAUSE = ("((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
               "inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || "
               "startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))")
@@ -115,9 +113,9 @@ def dispatch_inputs(document, event, given):
 
 
 class Case:
-    def __init__(self, name, event, ref, *, actor="someone", inputs=None, draft=False, attempt="1",
+    def __init__(self, name, event, ref, *, inputs=None, draft=False, attempt="1",
                  route=None, job=None, refusal=None):
-        self.name, self.event, self.ref, self.actor = name, event, ref, actor
+        self.name, self.event, self.ref = name, event, ref
         self.inputs, self.draft, self.attempt = inputs or {}, draft, attempt
         self.route, self.job, self.refusal = route, job, refusal
 
@@ -128,7 +126,7 @@ class Case:
 
     def context(self, document):
         # The event fields alone: a job `if:` that reads any other context is unresolved.
-        return {"github": {"event_name": self.event, "ref": self.ref, "triggering_actor": self.actor,
+        return {"github": {"event_name": self.event, "ref": self.ref,
                            "run_attempt": self.attempt, "run_id": RUN_ID, "sha": "c" * 40,
                            "event": {"pull_request": {"draft": self.draft if self.event == "pull_request" else None,
                                                       "number": 42 if self.event == "pull_request" else None}}},
@@ -136,7 +134,7 @@ class Case:
 
     def environment(self):
         return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
-                "GITHUB_REF": self.ref, "GITHUB_TRIGGERING_ACTOR": self.actor, "GITHUB_RUN_ATTEMPT": self.attempt}
+                "GITHUB_REF": self.ref, "GITHUB_RUN_ATTEMPT": self.attempt}
 
     def run_route(self, document):
         """The real ci-route.sh, with the env ci.yaml's route step gives it over this fixture, so a
@@ -210,9 +208,6 @@ CASES = [
     Case("merge group", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", route="group"),
     Case("merge group re-run", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", attempt="2",
          route="group"),
-    Case("train by sjawhar", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar", route="group"),
-    Case("train re-run by sjawhar-agent[bot]", "workflow_dispatch", "refs/heads/force-march/train-1",
-         actor="sjawhar-agent[bot]", attempt="2", route="group"),
     Case("schedule", "schedule", "refs/heads/main", route="full"),
     Case("bypass check's dispatch of main", "workflow_dispatch", "refs/heads/main",
          inputs={"migration-base": "1" * 40}, route="full"),
@@ -224,8 +219,6 @@ CASES = [
            inputs={"job": job, "fresh": True}, route="named", job=job) for job in sorted(WORK_JOBS)],
     Case("named job on main", "workflow_dispatch", "refs/heads/main", inputs={"job": "test-browser"},
          route="named", job="test-browser"),
-    Case("named job on a force-march ref by another actor", "workflow_dispatch", "refs/heads/force-march/x",
-         actor="someone", inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
     Case("dispatch off main naming nothing", "workflow_dispatch", "refs/heads/feature",
          refusal="must name a job (one of"),
     Case("unknown job off main", "workflow_dispatch", "refs/heads/feature", inputs={"job": "lint"},
@@ -236,22 +229,11 @@ CASES = [
          inputs={"two-builds-previous": "legion-envoy-v1.2.2"}, refusal="not on refs/heads/main"),
     Case("two-builds-previous beside a job", "workflow_dispatch", "refs/heads/feature",
          inputs={"job": "test-x86_64", "two-builds-previous": "legion-envoy-v1.2.2"}, refusal="without job 'test-x86_64'"),
-    Case("two-builds-previous on the train", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar",
-         inputs={"two-builds-previous": "legion-envoy-v1.2.2"}, refusal="cannot ride the train"),
-    Case("a job on the train", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar",
-         inputs={"job": "test-arm64"}, refusal="is the train, which starts every job"),
-    Case("force-march by another actor naming nothing", "workflow_dispatch", "refs/heads/force-march/train-1",
-         actor="someone", refusal="who does not drive the train, must name a job"),
-    Case("force-march by another actor with a release", "workflow_dispatch", "refs/heads/force-march/train-1",
-         actor="someone", inputs={"two-builds-previous": "legion-envoy-v1.2.2"},
-         refusal="who does not drive the train, must name a job"),
     Case("main spelled in another case", "workflow_dispatch", "refs/heads/Main", refusal="which is not refs/heads/main"),
-    Case("train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/t", actor="sjawhar",
-         refusal="which is not refs/heads/main"),
     Case("an event ci.yaml does not run on", "push", "refs/heads/main", refusal="not on push"),
     # The merge bot's dispatch (#9216): merge-bot-staging true, migration-base and the intent, a
     # UUID, on its staging ref and on a merge group's ref, naming no job.
-    *[Case(f"merge bot staging on {where}", "workflow_dispatch", ref, actor="merge-bot[bot]",
+    *[Case(f"merge bot staging on {where}", "workflow_dispatch", ref,
            inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT},
            route="group")
       for where, ref in (("its staging ref", f"refs/heads/automation/merge-bot/{INTENT}/1"),
@@ -259,27 +241,23 @@ CASES = [
     # #9216's contract: the intent only beside merge-bot-staging true, and a UUID; a staging only
     # with migration-base, the main commit it was built on.
     Case("merge bot intent without staging", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]", inputs={"migration-base": "3" * 40, "merge-bot-intent": INTENT},
+         inputs={"migration-base": "3" * 40, "merge-bot-intent": INTENT},
          refusal="merge-bot-intent needs merge-bot-staging true"),
     Case("merge bot intent that is no UUID", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]",
          inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": "not-a-uuid"},
          refusal="merge-bot-intent 'not-a-uuid' is not a UUID"),
     Case("merge bot staging without migration-base", "workflow_dispatch",
-         f"refs/heads/automation/merge-bot/{INTENT}/1", actor="merge-bot[bot]",
+         f"refs/heads/automation/merge-bot/{INTENT}/1",
          inputs={"merge-bot-staging": True, "merge-bot-intent": INTENT},
          refusal="merge-bot-staging needs migration-base"),
     Case("merge bot staging re-run", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
-         actor="merge-bot[bot]", attempt="2",
+         attempt="2",
          inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT}, route="group"),
     Case("merge bot staging on another ref", "workflow_dispatch", "refs/heads/feature",
          inputs={"merge-bot-staging": True, "merge-bot-intent": INTENT},
          refusal="merge-bot-staging is the merge bot's, which dispatches only refs under"),
     Case("merge bot intent on main", "workflow_dispatch", "refs/heads/main", inputs={"merge-bot-intent": INTENT},
          refusal="merge-bot-intent is the merge bot's, which dispatches only refs under"),
-    Case("merge bot staging on the train's ref", "workflow_dispatch", "refs/heads/force-march/train-1",
-         actor="sjawhar", inputs={"merge-bot-staging": True},
-         refusal="merge-bot-staging is the merge bot's, which dispatches only refs under"),
     Case("merge bot staging beside a job", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
          inputs={"merge-bot-staging": True, "job": "test-arm64"},
          refusal="merge-bot-staging is the merge bot's group route, which starts every job; dispatch it without job 'test-arm64'"),
@@ -455,10 +433,8 @@ class Routes(unittest.TestCase):
             ("test-x86_64 forgets the release",
              [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}",
                "|| inputs.job == 'test-x86_64' }}")], "release at a tag"),
-            ("ci-ok without the train",
-             [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {BOT_CLAUSE}) }}")], "train by sjawhar"),
             ("ci-ok without the merge bot's dispatch",
-             [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {TRAIN_CLAUSE}) }}")],
+             [(f"|| {BOT_CLAUSE}) }}", ") }}")],
              "merge bot staging on its staging ref"),
             ("test-browser without the merge bot's dispatch",
              [(f"|| {BOT_CLAUSE} || inputs.job == 'test-browser' }}", "|| inputs.job == 'test-browser' }}")],
@@ -575,7 +551,7 @@ class NativeStormRoute(unittest.TestCase):
         baseline, old_names = self.skip_pattern(cases["merge group"])
         self.assertNotIn(self.STORM, old_names)
         self.assertGreater(len(old_names), 1)
-        for name in ("schedule", "bypass check's dispatch of main", "train by sjawhar",
+        for name in ("schedule", "bypass check's dispatch of main",
                      "named envoy-go-legs on a branch"):
             with self.subTest(case=name):
                 self.assertEqual(self.skip_pattern(cases[name]), (baseline, old_names))
@@ -890,12 +866,10 @@ class Shape(unittest.TestCase):
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
         "pull request": 43, "draft pull request": 2, "merge group": 46, "merge group re-run": 45,
-        "train by sjawhar": 44, "train re-run by sjawhar-agent[bot]": 44, "schedule": 46,
-        "bypass check's dispatch of main": 44, "release at a tag": 16, "release on a branch": 16,
+        "schedule": 46, "bypass check's dispatch of main": 44, "release at a tag": 16, "release on a branch": 16,
         "named envoy-go-legs on a branch": 6, "named envoy-go-race-docs on a branch": 4,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
-        "named job on a force-march ref by another actor": 16,
         "merge bot staging on its staging ref": 45, "merge bot staging on a merge group's ref": 45,
         "merge bot staging re-run": 44,
     }

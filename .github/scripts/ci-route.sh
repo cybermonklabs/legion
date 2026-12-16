@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ci-route: the one validator of a run of .github/workflows/ci.yaml. The first step of its
-# `targets` job runs it, before any other work. It reads the event, the ref, the actor who started
-# the run and the dispatch's inputs; it prints the run's route and refuses the runs no route
+# `targets` job runs it, before any other work. It reads the event, the ref and the dispatch's
+# inputs; it prints the run's route and refuses the runs no route
 # admits. It decides nothing any other job reads: every job of ci.yaml reads the same event fields
 # directly in its `if:`, and every work job needs `targets`, so a refusal here, which fails the step and
 # with it `targets`, starts no work job whatever those conditions say. ci-route.test.sh holds the
@@ -12,8 +12,7 @@
 # without the targets tagged native-envoy-go, whose tests a retained native leg job runs:
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow or merge-group-placement. Every job starts.
-#   group         a merge_group event; a workflow_dispatch of a refs/heads/force-march/ ref that
-#                 sjawhar or sjawhar-agent[bot] started (the train); or the merge bot's dispatch, a
+#   group         a merge_group event; or the merge bot's dispatch, a
 #                 workflow_dispatch of a refs/heads/automation/merge-bot/ ref (a staging) or a
 #                 refs/heads/gh-readonly-queue/main/ ref (a merge group's final tree) that sets
 #                 merge-bot-staging and names neither a job nor
@@ -34,21 +33,19 @@
 # Refused, with an ::error:: naming why, and exit 1:
 #   * an event ci.yaml does not run on;
 #   * a job no route starts (only the work jobs below can be named);
-#   * two-builds-previous beside a job, on main, or on a train dispatch;
-#   * a job on a train dispatch, which starts every job, so the job would select nothing;
+#   * two-builds-previous beside a job, or on main;
 #   * merge-bot-staging or merge-bot-intent beside a job or two-builds-previous, or on any ref but
 #     the bot's two prefixes, and merge-bot-staging neither true, false nor empty; and, as #9216's
 #     scope step refused them, merge-bot-intent beside anything but merge-bot-staging true or not
 #     a UUID, and merge-bot-staging true with no migration-base;
-#   * a refs/heads/force-march/ dispatch by any other actor that names no job;
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
-# The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
-# refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
-# as main or as the train. Such a run starts nothing, since every work job needs `targets`.
+# The ref is compared exactly, where GitHub's expressions ignore case: a dispatch of
+# refs/heads/Main is refused here although a job's `if:` reads it as main. Such a run starts
+# nothing, since every work job needs `targets`.
 #
 # Inputs, from the runner and from the step's env:
-#   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
+#   GITHUB_EVENT_NAME, GITHUB_REF   as Actions sets them;
 #   CI_JOB                 the dispatch's `job` input, empty or unset elsewhere;
 #   TWO_BUILDS_PREVIOUS    the dispatch's `two-builds-previous` input, empty or unset elsewhere;
 #   MERGE_BOT_STAGING      the dispatch's `merge-bot-staging` input, true or false, empty or unset
@@ -62,16 +59,12 @@ set -euo pipefail
 
 # The jobs of ci.yaml a dispatch may name: the test jobs and the two retained native leg jobs.
 WORK_JOBS=(test-arm64 test-x86_64 test-browser envoy-go-legs envoy-go-race-docs)
-# The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
-TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
-TRAIN_PREFIX=refs/heads/force-march/
 # The refs the merge bot dispatches ci.yaml on: a staging's numbered push, and a merge group's
 # branch, whose final tree no staging tested.
 MERGE_BOT_PREFIXES=(refs/heads/automation/merge-bot/ refs/heads/gh-readonly-queue/main/)
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 ref=${GITHUB_REF:?GITHUB_REF must name the ref the run is of}
-actor=${GITHUB_TRIGGERING_ACTOR:-}
 job=${CI_JOB:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 staging=${MERGE_BOT_STAGING:-}
@@ -97,15 +90,6 @@ case $event in
   workflow_dispatch) ;;
   *) refuse "ci.yaml runs on pull_request, merge_group, schedule and workflow_dispatch, not on $event" ;;
 esac
-
-train=
-forced=
-if [[ $ref == "$TRAIN_PREFIX"* ]]; then
-  forced=true
-  for allowed in "${TRAIN_ACTORS[@]}"; do
-    if [ "$actor" = "$allowed" ]; then train=true; fi
-  done
-fi
 
 # The merge bot's dispatch: a staging (merge-bot-staging) or the intent a check of the bot binds a
 # run by (merge-bot-intent, which the run's title carries). It is a merge group of the bot's, so
@@ -140,18 +124,13 @@ if [ -n "$job" ]; then
   done
   [ -n "$known" ] || refuse "job '$job' is no job a dispatch can name; name one of ${WORK_JOBS[*]}"
   [ -z "$previous" ] || refuse "two-builds-previous selects the release comparison, which is its own route; dispatch it without job '$job'"
-  [ -z "$train" ] || refuse "a dispatch of $ref by $actor is the train, which starts every job; dispatch it without job '$job'"
   route named "job $job, dispatched on $ref"
 fi
 
 if [ -n "$previous" ]; then
   [ "$ref" != refs/heads/main ] || refuse "two-builds-previous runs the release comparison at a release's tag or a branch, not on refs/heads/main"
-  [ -z "$train" ] || refuse "two-builds-previous cannot ride the train: dispatch $ref without it"
-  [ -z "$forced" ] || refuse "a dispatch of $ref by $actor, who does not drive the train, must name a job"
   route release "two-builds-previous $previous, dispatched on $ref"
 fi
 
 [ "$ref" != refs/heads/main ] || route full "a dispatch of refs/heads/main"
-[ -z "$train" ] || route group "the train, $ref, dispatched by $actor"
-[ -z "$forced" ] || refuse "a dispatch of $ref by '$actor', who does not drive the train, must name a job (one of ${WORK_JOBS[*]})"
 refuse "a dispatch of $ref, which is not refs/heads/main, must name a job (one of ${WORK_JOBS[*]}) or two-builds-previous"

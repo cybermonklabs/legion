@@ -166,15 +166,14 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
-    # histories.
+    # Job test-arm64: the main bypass check's decision. A case reads the workflow that runs the
+    # check.
     harness_test(
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
-        data = native.glob(["testdata/main-bypass-check/**"]) + [
+        data = [
             "main-bypass-check.sh",
             "test-lib.sh",
-            "//:.github/workflows/ci.yaml",
             "//:.github/workflows/main-bypass-check.yaml",
         ],
     )

@@ -3,12 +3,12 @@
 # programs over a fixture graph a fake `bazel query` answers (and, for impacted.sh, a fake
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
-# select: each route's population (a merge group or the train selects every required test, whatever
+# select: each route's population (a merge group or the merge bot's dispatch selects every required test, whatever
 # the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
 # .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
 # native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
 # exactly one class population; pull_request leaves out
-# slow and merge-group-placement, which every other route keeps; merge-group, train and manual
+# slow and merge-group-placement, which every other route keeps; merge-group, merge-bot and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
 # fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
@@ -429,7 +429,7 @@ class Routes(unittest.TestCase):
 
     def test_group_routes_leave_out_merge_group_excluded_and_keep_slow(self):
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
-                           ("workflow_dispatch", "refs/heads/force-march/train")):
+                           ("workflow_dispatch", "refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1")):
             graph = Graph()
             self.assertEqual(graph.select("group", impacted=EVERYTHING, event=event, ref=ref).returncode, 0, graph.stderr)
             self.assertSelected(graph, ARM + ["//a:slow_test"],
@@ -533,11 +533,11 @@ class Routes(unittest.TestCase):
         self.assertEqual(len(placed), len(set(placed)))
 
     def test_a_group_requests_every_required_test_the_change_does_not_reach(self):
-        # Root R6: a merge group and the train request every required test, and Bazel's test cache
-        # answers the ones the change did not touch. An impacted set that reaches one test narrows
-        # nothing, and the route needs none.
+        # Root R6: a merge group and the merge bot's dispatch request every required test, and
+        # Bazel's test cache answers the ones the change did not touch. An impacted set that
+        # reaches one test narrows nothing, and the route needs none.
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
-                           ("workflow_dispatch", "refs/heads/force-march/train")):
+                           ("workflow_dispatch", "refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1")):
             for impacted in (["//a:arm_test"], None):
                 graph = Graph()
                 self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)

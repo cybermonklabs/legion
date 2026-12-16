@@ -14,9 +14,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      targets on release and other named dispatches. This placement changes no test population.
      The repository-cache fill still fetches the audits. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
-     where it wrote that pattern), and //... on every other route: group (a merge group, the
-     train or the merge bot's dispatch) requests every required test, and Bazel's test cache
-     answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
+     where it wrote that pattern), and //... on every other route: group (a merge group or the
+     merge bot's dispatch) requests every required test, and Bazel's test cache answers the ones
+     the change did not touch (root R6), so bazel-diff serves pull requests alone.
      On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
      impacted file whose lines name no target of this repository, and a change between --base and
@@ -492,8 +492,8 @@ def select(args):
     elif args.route == "named" and args.job in NATIVE_JOBS:
         universe = []
     else:
-        # group (a merge group, the train or the merge bot's dispatch) requests every required
-        # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
+        # group (a merge group or the merge bot's dispatch) requests every required test, as full
+        # does, and Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)
     if args.route == "pull_request" and not tests and changed:
