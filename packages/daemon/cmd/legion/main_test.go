@@ -2169,7 +2169,7 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 			return 1, "", "legion config check: dispatch_token_transition_file names a file that could not be read: it does not exist\n"
 		}},
 		{"the setting beside dispatch_token_file", "dispatch_token_file: ./dispatch-token\n" + broker, false, func(string) (int, string, string) {
-			return 1, "", "legion config check: dispatch_token_file and dispatch_token_broker are both set: the daemon's Dispatch credential is the bearer a file holds or its own pod identity traded at the secrets broker, never both\n"
+			return 1, "", "legion config check: dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file\n"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -26,18 +26,23 @@ import (
 // bootReads is what boot reads from the configuration, the daemon's environment and the files they
 // name before it writes anything (readBoot).
 type bootReads struct {
-	project, operatorToken, dispatchToken string
-	secrets                               map[string]string
-	paneNatsUser                          string             // the pane seed's user's public key, "" with no pane seed
-	nats                                  natsConnection     // the user the daemon's own NATS connection authenticates as
-	privateNameRules                      *leakguard.RuleSet // compiled from the launch secret leakguard.RulesSecret; nil when the deployment names no rule file
-	instructions                          []byte             // nil when the configuration names none
-	planGuidance                          []byte             // nil when the configuration names none
-	variantInstructions                   []variantInstructions
-	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
-	rolePrompts                           []rolePrompt      // the words read for each role with a configured prompt file
-	tmux                                  tmuxReads         // runtime: tmux
-	sandbox                               sandboxReads      // runtime: kubernetes
+	project, operatorToken string
+	// dispatchToken is the bearer the daemon's own Dispatch calls present, dispatch_token_file's
+	// without dispatch_token_broker and "" under it (dispatchCredential). paneDispatchToken is the
+	// bearer every tmux pane presents, dispatch_token_file's on either side of the setting: never
+	// the token the daemon trades for its own session.
+	dispatchToken, paneDispatchToken string
+	secrets                          map[string]string
+	paneNatsUser                     string             // the pane seed's user's public key, "" with no pane seed
+	nats                             natsConnection     // the user the daemon's own NATS connection authenticates as
+	privateNameRules                 *leakguard.RuleSet // compiled from the launch secret leakguard.RulesSecret; nil when the deployment names no rule file
+	instructions                     []byte             // nil when the configuration names none
+	planGuidance                     []byte             // nil when the configuration names none
+	variantInstructions              []variantInstructions
+	hookPrompts                      map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
+	rolePrompts                      []rolePrompt      // the words read for each role with a configured prompt file
+	tmux                             tmuxReads         // runtime: tmux
+	sandbox                          sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
 	// (checkOperatorConfig), and the line of a boot probe of the pane user that ended before it
 	// answered or finished, or could not read its self-test helper's /proc entry
@@ -213,21 +218,27 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 	}
 	// The loader takes dispatch_token_broker only beside dispatch_url, and the transition file only
-	// beside the broker, so the broker reads no bearer file. A launch's Dispatch credential is the
-	// bearer, or under the broker the role's own trade and the shared token
-	// dispatch_token_transition_file holds ("" with no such file), which a launch into a pod built
-	// before the setting carries and the daemon's own calls never present.
+	// beside the broker under kubernetes. A launch's Dispatch credential is the bearer, or under the
+	// broker the role's own trade and the shared token dispatch_token_transition_file holds ("" with
+	// no such file), which a launch into a pod built before the setting carries and the daemon's own
+	// calls never present. Under tmux the broker is the daemon's own credential alone: a pane has no
+	// identity to trade, so dispatch_token_file stays the panes' bearer, which the loader requires
+	// there, and the daemon's own calls never present it.
 	credential := sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}
 	switch {
 	case cfg.DispatchTokenBroker && cfg.DispatchTokenTransitionFile != "":
 		if credential.Transition, err = config.ReadSecretPointer("dispatch_token_transition_file", cfg.DispatchTokenTransitionFile); err != nil {
 			return bootReads{}, err
 		}
+	case cfg.DispatchURL != "" && cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux":
+		if r.paneDispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
+			return bootReads{}, err
+		}
 	case cfg.DispatchURL != "" && !cfg.DispatchTokenBroker:
 		if r.dispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
 			return bootReads{}, err
 		}
-		credential.Bearer = r.dispatchToken
+		credential.Bearer, r.paneDispatchToken = r.dispatchToken, r.dispatchToken
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
