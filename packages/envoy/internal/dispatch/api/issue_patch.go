@@ -1199,7 +1199,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 		if len(below) > 0 {
-			moved, err := s.queueAncestorStateEvents(ctx, tx, ledger, actor, key, below)
+			moved, err := s.queueAncestorStateEvents(ctx, tx, ledger, actor, after, payload.Ancestors, payload.AncestorStates, below)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -1475,13 +1475,17 @@ func (s *server) queueInheritedPriorityEvents(
 // under written as the write read them, for a write of written that moved what written gives the
 // ancestor_states of each issue under it (its hold, its legion label as Dispatch reads it, or its
 // parent). changed names ancestor_states alone, so the event is quiet (events.Quiet), the actor is
-// the write's, and each payload is the issue as the write leaves it with its ancestors and their
-// states read in tx (newIssueEventPayload). It answers the events it queued, nearest first.
+// the write's, and each payload is the issue as the write leaves it. Each issue's chain follows
+// from its parent's, written's own after the write first (ancestors and states), down the descent
+// in one pass, as queueInheritedPriorityEvents builds each chain: a write over a large tree pays one
+// descent and one read however many issues are under it. It answers the events it queued, nearest
+// first.
 func (s *server) queueAncestorStateEvents(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, below []refs.IssueDescendant,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written model.Issue, ancestors []string,
+	states []model.AncestorState, below []refs.IssueDescendant,
 ) ([]*model.Event, error) {
-	seen := map[string]struct{}{written: {}}
 	keys := make([]string, 0, len(below))
+	seen := map[string]struct{}{written.Key: {}}
 	for _, issue := range below {
 		if _, done := seen[issue.Key]; done {
 			continue
@@ -1493,23 +1497,51 @@ func (s *server) queueAncestorStateEvents(
 	if err != nil {
 		return nil, err
 	}
+	issues[written.Key] = written
+	// chains is each issue's ancestors and their states, parent first, written's from its own read.
+	type chain struct {
+		keys   []string
+		states []model.AncestorState
+	}
+	chains := map[string]chain{written.Key: {keys: ancestors, states: states}}
 	queued := make([]*model.Event, 0, len(keys))
-	for _, key := range keys {
-		issue, stored := issues[key]
-		if !stored {
+	for _, below := range below {
+		if _, done := chains[below.Key]; done {
 			continue
 		}
-		payload, err := newIssueEventPayload(ctx, tx, issue, model.ReferenceChanges{}, []string{"ancestor_states"})
-		if err != nil {
-			return nil, err
+		issue, stored := issues[below.Key]
+		parent, parentStored := issues[below.Parent]
+		above, known := chains[below.Parent]
+		if !stored || !parentStored || !known {
+			continue
 		}
-		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
+		// The chain stops at refs.IssueDepthCap links, as refs.IssueAncestorRows' walk does.
+		n := min(len(above.keys), refs.IssueDepthCap-1)
+		parentState := ancestorStateOf(parent, above.states)
+		next := chain{
+			keys:   append([]string{below.Parent}, above.keys[:n]...),
+			states: append([]model.AncestorState{parentState}, above.states[:n]...),
+		}
+		chains[below.Key] = next
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		payload.Changed = []string{"ancestor_states"}
+		payload.Ancestors, payload.AncestorStates = next.keys, next.states
+		event, err := s.queueEvent(ledger, issueOwner(below.Key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
 		queued = append(queued, event)
 	}
 	return queued, nil
+}
+
+// ancestorStateOf is issue's own state as the issues below it read it (model.AncestorState), with
+// above the states of the issues above it, parent first: it carries the legion label as Dispatch
+// reads it where it carries it itself, or where its parent is of its own project and carries it so
+// (ancestorStates' rule, read from the top down).
+func ancestorStateOf(issue model.Issue, above []model.AncestorState) model.AncestorState {
+	labelled := carriesLegionLabel(issue.Labels) || (len(above) > 0 && above[0].Project == issue.Project && above[0].Labelled)
+	return model.AncestorState{Key: issue.Key, Project: issue.Project, Held: legion.Held(issue.Status), Labelled: labelled}
 }
 
 // askIDs is the ids of asks, in their order.

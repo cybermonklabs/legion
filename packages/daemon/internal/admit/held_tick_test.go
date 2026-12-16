@@ -122,9 +122,9 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	// it out (record.Store.LiveIssues) and the member's tree is read from the records that read
 	// leaves behind (record.ReadTreeRoots), while the state's read holds the root itself: the
 	// two readers meet one issue over two reads, and the gates of those roots are read where the
-	// facts are built (record.ReadLineFacts), so both classify over the same gates. Nothing of
-	// the tree is closed, parked or waiting on a person and the gate is open, so no word above
-	// `unclassified` is true of the member, in either reader.
+	// facts are built (record.ReadLineFacts), so both classify over the same gates. A root in
+	// triage holds the work below it (rule 2 of INFRA-6532's tree model, record.HoldStatus), so the
+	// member reads tree_parked in either reader.
 	putIssue(t, pool, record.Issue{Key: triaged, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: triaged, Tree: triaged, Phase: phase.Done, Generation: 1,
 		Status: "triage", Rank: "E", HandedOver: true})
@@ -150,7 +150,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		Held: []record.HeldIssue{
 			{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
 			{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
-			{Issue: triagedMember, Reason: record.HeldUnclassified},
+			{Issue: triagedMember, Reason: record.HeldTreeParked, HeldBy: []string{triaged}},
 		},
 	}
 	if !reflect.DeepEqual(notice, want) {

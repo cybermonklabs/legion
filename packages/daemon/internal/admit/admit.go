@@ -2167,6 +2167,15 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
 	}
+	// A re-admission starts a new generation, so a pause that held the old one (a move to backlog,
+	// or a stop from above while that generation ran) holds nothing of it: its claims are stopped
+	// below, and the line must not take the new run for that pause's return.
+	if stored.Backlog != nil {
+		if err := a.store.EndBacklogPause(ctx, tx, stored.Key); err != nil {
+			return err
+		}
+		stored.Backlog = nil
+	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()

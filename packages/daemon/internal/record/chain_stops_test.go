@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // treeIssue is one issue of the tree model's state (Cores/Tree/Cases.lean): its status, its
@@ -147,4 +149,28 @@ func chainText(chain []AncestorState) string {
 		parts = append(parts, above.Key+"/"+above.Project)
 	}
 	return strings.Join(parts, " > ")
+}
+
+// The tree model's agents cases (Cases.lean: `good` agents, `today` agents), in the daemon's terms.
+// The model's "agent" is a phase worker of an open step: the daemon always has an architect for a
+// runnable root, so the model's "no agent" means no phase worker. good's issue 1 is a repaired
+// parent, in_progress with no plan task of its own while its child 2 works: it is runnable (no
+// ancestor stops it) and stands at awaiting_children, which keeps no slot and runs no phase worker.
+// today's issue 2 has open steps: it is runnable, keeps a slot where it stands, and the worker of
+// the step that stands now (implementing's) runs.
+func TestTheTreeModelsAgentsCasesInTheDaemonsTerms(t *testing.T) {
+	t.Parallel()
+	rootKey := "LEGION-1"
+	root := Issue{Key: rootKey, Tree: rootKey, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", HandedOver: true}
+	child := Issue{Key: "LEGION-2", Tree: rootKey, Parent: &rootKey, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	runs := func(project string) bool { return project == "LEGION" }
+	if ChainStops(nil, runs) || ChainStops([]AncestorState{{Key: rootKey, Project: "LEGION", Labelled: true}}, runs) {
+		t.Fatal("an ancestor stops good's issue 1 or today's issue 2, want both runnable")
+	}
+	if MainRule.NeedsSlot(root, root, true) || MainRule.PhaseKeepsSlot(StandsAt(root)) {
+		t.Errorf("good's issue 1 at %s keeps a slot, want none: a parent with no open step of its own holds no slot and runs no phase worker", StandsAt(root))
+	}
+	if !MainRule.NeedsSlot(child, root, true) || StandsAt(child) != phase.Implementing {
+		t.Errorf("today's issue 2 at %s keeps no slot, want one, with the worker of the step that stands now", StandsAt(child))
+	}
 }

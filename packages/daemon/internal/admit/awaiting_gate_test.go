@@ -739,16 +739,6 @@ func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 				apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: "LEGION-752", ResolvedRepo: "acme/widgets", Seq: 30,
 					Type: "issue.updated", Status: "todo", Title: "child", Rank: "C", Parent: "LEGION-100", HandedOver: true}, admission.engine)
 			}},
-		{name: "the legion label is put back",
-			guard: func(t *testing.T, pool *pgxpool.Pool) {
-				root := issue(t, pool, "LEGION-100")
-				root.HandedOver, root.DispatchStatus = false, "in_progress"
-				putIssue(t, pool, root)
-			},
-			clear: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				apply(t, pool, admission, "label-back", intake.DispatchIssue{Key: "LEGION-100", ResolvedRepo: "acme/widgets", Seq: 30,
-					Type: "issue.updated", Status: "in_progress", Title: "LEGION-100", Rank: "A", HandedOver: true}, admission.engine)
-			}},
 		{name: "a claim release first seen on an issue event, then its issue.released",
 			guard: personHoldsTheClaim,
 			clear: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {

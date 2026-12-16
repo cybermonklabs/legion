@@ -196,12 +196,15 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 // ancestorStoppedColumn is Issue.AncestorStopped of the issue of the outer row of issues: the
 // verdict of rule 2 over the chain Dispatch last showed above it (chain_stopped, which admission
 // writes with record.ChainStops and the projects the deployment runs, and which reads ancestors the
-// daemon does not record), or an issue of its recorded parent chain that stops every issue below
-// it (Issue.StopsBelow): its status holds work (HoldStatus, so a done ancestor stops nothing), or it
-// is a root whose legion label is off (Issue.LabelOff). Every recorded issue is of a project the
-// deployment runs, so its label is one rule 2 reads.
+// daemon does not record), or an issue of its recorded parent chain whose status holds work
+// (HoldStatus, so a done ancestor stops nothing), or a recorded root in the workflow whose legion
+// label is off (Issue.LabelOff). The recorded walk is the fast path for what the daemon itself
+// saw move: the chain verdict is the whole rule, a closed unlabelled ancestor's stop among it, and
+// the recorded walk reads no label of a closed root, whose handed_over a record from before
+// migration 0022 can hold false for a root Dispatch still labels.
 var ancestorStoppedColumn = builtSQL(`(issues.chain_stopped or exists (with recursive up(key) as (select issues.parent union select p.parent from issues p join up on p.key = up.key)
-	select 1 from up join issues a on a.key = up.key where a.status in (` + sqlTexts(holdStatuses()) + `) or (a.key = a.tree and not a.handed_over)))`)
+	select 1 from up join issues a on a.key = up.key where a.status in (` + sqlTexts(holdStatuses()) + `)
+	or (a.key = a.tree and not a.handed_over and a.status not in (` + sqlTexts(OutOfWorkflowStatuses) + `))))`)
 
 // holdStatuses is the statuses HoldStatus answers true for, from OutOfWorkflowStatuses.
 func holdStatuses() []string {

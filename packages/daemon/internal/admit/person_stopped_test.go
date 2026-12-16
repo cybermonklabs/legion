@@ -33,10 +33,10 @@ func rowsOf(t *testing.T, pool *pgxpool.Pool, key string) []effect {
 // moves such an issue, which is read here as the one act C4 gives: the live tree's architect
 // releases the closed tree's member, and that record moves while the other two stand.
 //
-// The rule for a root whose label a person took off is read as it stands today: the root leaves
-// the waiting line, and the tree running under it is not stopped — its member at work keeps its
-// slot, its record and every claim it holds, because taking the label off is a pause the label
-// ends (admit's unslotted, which this change leaves exactly as it was).
+// A root whose label a person took off leaves the waiting line, and the tree running under it is
+// stopped as a move to backlog stops it (INFRA-3570 scope item 12, design row 31; rule 2 of
+// INFRA-6532's tree model): its member at work is paused — its save is queued, it keeps its status
+// and, until the save and the close of its pod give it back, the slot it started on.
 func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	t.Parallel()
 	const parkedTree, parkedMember = "LEGION-700", "LEGION-701"
@@ -76,7 +76,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	putIssue(t, pool, treeMember(closedMember, closedTreeOfItsOwn, closedTreeOfItsOwn, "D", 3))
 
 	stopped := []string{parkedMember, labelOffRoot, closedMember}
-	before := snapshot(t, pool, append(stopped, labelOffMember)...)
+	before := snapshot(t, pool, stopped...)
 	slotsBefore := slots(t, pool)
 	// The lifecycle rows as they stand: the two trees that ran have one each, and the two
 	// members have none. A pass that made a tree root of any of these would open one.
@@ -87,7 +87,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 
-	if got := snapshot(t, pool, append(stopped, labelOffMember)...); !reflect.DeepEqual(got, before) {
+	if got := snapshot(t, pool, stopped...); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the records after the pass = %#v, want them as they stood, %#v: the daemon starts nothing a person stopped", got, before)
 	}
 	for _, key := range stopped {
@@ -105,17 +105,24 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	} {
 		assertHeld(t, pool, admission, want, key)
 	}
-	// The tree running under the root whose label is off is not stopped: its member keeps the
-	// record and the slot it was started on, and the only row the pass queues for it is the start
-	// that brings its role back — nothing suspends it, closes its tree or writes its status.
+	// The tree running under the root whose label is off stops: its member is paused through the
+	// backlog's own save, keeps its status and Dispatch is written nothing, and its slot stays until
+	// the save and its pod's close give it back.
+	member := issue(t, pool, labelOffMember)
+	if member.Backlog == nil || !member.AncestorStopped || member.Status != atWork.Status {
+		t.Fatalf("%s under the label-off root = status %s, pause %+v, stopped %t; want it paused at %s", labelOffMember, member.Status, member.Backlog, member.AncestorStopped, atWork.Status)
+	}
+	saved := false
 	for _, row := range rowsOf(t, pool, labelOffMember) {
-		request, start := row.payload.(record.SuperviseRequest)
-		if !start || request.Op != "start" {
-			t.Fatalf("the pass queued %#v for %s, want nothing that stops it: taking the label off a root stops no tree running under it", row.payload, labelOffMember)
+		if check, ok := row.payload.(record.IssueWorkspaceCheck); ok && check.Save {
+			saved = true
 		}
 	}
+	if !saved {
+		t.Fatalf("the pass queued %#v for %s, want its backlog save", rowsOf(t, pool, labelOffMember), labelOffMember)
+	}
 	if got := slots(t, pool); !reflect.DeepEqual(got, slotsBefore) {
-		t.Fatalf("slots after the pass = %#v, want %#v", got, slotsBefore)
+		t.Fatalf("slots after the pass = %#v, want %#v: the pause holds the slot until its save", got, slotsBefore)
 	}
 	assertWaiting(t, pool, nil)
 
@@ -128,7 +135,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	if got := issue(t, pool, closedMember); got.Tree != liveTree || got.Phase != phase.Admitted || got.Generation != before[closedMember].Generation+1 {
 		t.Fatalf("%s = %#v, want it admitted in the tree of %s at generation %d", closedMember, got, liveTree, before[closedMember].Generation+1)
 	}
-	for _, key := range []string{parkedMember, labelOffRoot, labelOffMember} {
+	for _, key := range []string{parkedMember, labelOffRoot} {
 		if got := issue(t, pool, key); !reflect.DeepEqual(got, before[key]) {
 			t.Fatalf("%s after the release = %#v, want it as it stood, %#v", key, got, before[key])
 		}
