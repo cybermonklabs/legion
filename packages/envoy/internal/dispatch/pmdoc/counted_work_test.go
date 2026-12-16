@@ -673,13 +673,11 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 // countedPosition matches the start and end positions after a file name in a coverage profile.
 var countedPosition = regexp.MustCompile(`^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$`)
 
-// countedProfilePackages are the packages each counted profile must name a block of: pmdoc, and
-// goldmark's extensions, which pmdoc's parse runs.
-var countedProfilePackages = []string{"github.com/sjawhar/envoy/internal/dispatch/pmdoc", "github.com/yuin/goldmark/extension"}
-
 // parseCountedProfile reads a count-mode coverage profile and sums statements times executions.
-// It refuses unknown packages, a profile that names no block of one of countedProfilePackages
-// (it counts another set), and counts outside the nonnegative signed 64-bit range.
+// It refuses a package outside modules, a profile that names no block of one of them (a counted
+// binary's profile names every block of each package it counts, those that never ran with a count
+// of 0, so such a profile counts another set), and counts outside the nonnegative signed 64-bit
+// range.
 func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile, error) {
 	lines := bufio.NewScanner(r)
 	if !lines.Scan() && lines.Err() != nil {
@@ -732,10 +730,33 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 	if err := lines.Err(); err != nil {
 		return countedProfile{}, err
 	}
-	for _, pkg := range countedProfilePackages {
+	for _, pkg := range slices.Sorted(maps.Keys(modules)) {
 		if !named[pkg] {
-			return countedProfile{}, fmt.Errorf("the profile names no block of %s, so it counts another set than this package's", pkg)
+			return countedProfile{}, fmt.Errorf("the profile names no block of %s, one of the %d counted packages, so it counts another set than this binary's", pkg, len(modules))
 		}
 	}
 	return result, nil
+}
+
+func TestACountedProfileThatLacksACountedPackageIsRefused(t *testing.T) {
+	t.Parallel()
+	modules := map[string]string{
+		"github.com/sjawhar/envoy/internal/dispatch/pmdoc": "github.com/sjawhar/envoy",
+		"github.com/yuin/goldmark/extension":               "github.com/yuin/goldmark",
+		"github.com/yuin/goldmark/parser":                  "github.com/yuin/goldmark",
+	}
+	whole := []string{
+		"mode: count",
+		"github.com/sjawhar/envoy/internal/dispatch/pmdoc/parse.go:1.1,2.2 3 4",
+		"github.com/yuin/goldmark/extension/table.go:5.1,6.2 2 0",
+		"github.com/yuin/goldmark/parser/parser.go:7.1,8.2 1 5",
+	}
+	profile, err := parseCountedProfile(strings.NewReader(strings.Join(whole, "\n")+"\n"), modules)
+	if err != nil || profile.total != 3*4+1*5 {
+		t.Errorf("a profile naming every counted package: total %d, %v, want %d and no error", profile.total, err, 3*4+1*5)
+	}
+	_, err = parseCountedProfile(strings.NewReader(strings.Join(whole[:3], "\n")+"\n"), modules)
+	if want := "names no block of github.com/yuin/goldmark/parser"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("a profile without goldmark/parser's block: %v, want a refusal that %s", err, want)
+	}
 }

@@ -227,7 +227,8 @@ func findingsAnswer(found []Finding) string {
 // profileCounts is what a coverage profile counts: each block's statements times the times it ran,
 // summed, and the block that ran most often, with its count. It refuses a profile of another mode
 // than the counted build's atomic, one that counts a package outside packages, and one that names no
-// block of ste: such a profile counts something else.
+// block of one of them (a counted binary's profile names every block of each package it counts,
+// those that never ran with a count of 0): such a profile counts something else.
 func profileCounts(profile string, packages map[string]bool) (countedJudgment, error) {
 	file, err := os.Open(profile)
 	if err != nil {
@@ -235,7 +236,7 @@ func profileCounts(profile string, packages map[string]bool) (countedJudgment, e
 	}
 	defer file.Close()
 	var counted countedJudgment
-	ste := false
+	named := make(map[string]bool, len(packages))
 	lines := bufio.NewScanner(file)
 	if !lines.Scan() || lines.Text() != "mode: atomic" {
 		return countedJudgment{}, fmt.Errorf("%s: the first line is %q, want mode: atomic, the counted build's mode", profile, lines.Text())
@@ -250,7 +251,7 @@ func profileCounts(profile string, packages map[string]bool) (countedJudgment, e
 		if !packages[pkg] {
 			return countedJudgment{}, fmt.Errorf("%s counts %s, which is not one of the counted packages, so it is another build's profile", profile, pkg)
 		}
-		ste = ste || pkg == steImportPath
+		named[pkg] = true
 		stmts, err := strconv.ParseUint(fields[1], 10, 64)
 		if err != nil {
 			return countedJudgment{}, fmt.Errorf("%s: %q: %w", profile, line, err)
@@ -267,10 +268,42 @@ func profileCounts(profile string, packages map[string]bool) (countedJudgment, e
 	if err := lines.Err(); err != nil {
 		return countedJudgment{}, err
 	}
-	if !ste {
-		return countedJudgment{}, fmt.Errorf("%s names no block of %s, whose walks the work table counts, so it counts another set", profile, steImportPath)
+	for _, pkg := range slices.Sorted(maps.Keys(packages)) {
+		if !named[pkg] {
+			return countedJudgment{}, fmt.Errorf("%s names no block of %s, one of the %d counted packages, so it counts another set", profile, pkg, len(packages))
+		}
 	}
 	return counted, nil
+}
+
+func TestACountedProfileThatLacksACountedPackageIsRefused(t *testing.T) {
+	t.Parallel()
+	packages := map[string]bool{
+		"github.com/sjawhar/envoy/internal/dispatch/specform": true,
+		steImportPath:                     true,
+		"github.com/yuin/goldmark/parser": true,
+	}
+	whole := []string{
+		"mode: atomic",
+		"github.com/sjawhar/envoy/internal/dispatch/specform/judge.go:1.1,2.2 3 4",
+		steImportPath + "/walk.go:3.1,4.2 2 7",
+		"github.com/yuin/goldmark/parser/parser.go:5.1,6.2 1 0",
+	}
+	write := func(lines []string) string {
+		profile := filepath.Join(t.TempDir(), "cover.out")
+		if err := os.WriteFile(profile, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return profile
+	}
+	counted, err := profileCounts(write(whole), packages)
+	if err != nil || counted.statements != 3*4+2*7 || counted.busiest != 7 {
+		t.Errorf("a profile naming every counted package: %d statements, busiest %d, %v; want %d, 7 and no error", counted.statements, counted.busiest, err, 3*4+2*7)
+	}
+	_, err = profileCounts(write(whole[:3]), packages)
+	if want := "names no block of github.com/yuin/goldmark/parser"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("a profile without goldmark/parser's block: %v, want a refusal that %s", err, want)
+	}
 }
 
 // TestCountedWorkOfOneJudgment is the run of the counted build that the work table counts: it
