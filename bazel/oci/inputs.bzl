@@ -271,16 +271,17 @@ def _recorded_proxy_impl(rctx):
             )
             continue
 
-        # A checksum-keyed download reads the cache before the URL and could hide changed
-        # committed bytes. Watch and read this exact file before any checksum-cache lookup; only
-        # the bytes that matched the row are then stored under their checksum.
+        # The committed body is read by its sha256, so the repository cache, or bazel-remote through
+        # the remote downloader, serves it with no download, and a fetch with
+        # --repository_disable_download passes over a warm cache. A cache miss reads the file and
+        # fails on a mismatch with Bazel's checksum line, naming the file. A cache hit reads no file,
+        # so the file is then held byte for byte to the bytes served (rctx.read keeps every byte):
+        # a body edited by hand without its row fails here too, whichever way the bytes came.
         committed = lock.dirname.get_child(row["file"])
         rctx.watch(committed)
-        fetched = rctx.download(url = "file://%s" % committed, output = "_committed")
-        if fetched.sha256 != digest:
-            fail("recorded_proxy: %s gives %s the sha256 %s, and its committed body %s has the sha256 %s: refusing these bytes" % (rctx.attr.lock, row["path"], digest, row["file"], fetched.sha256))
-        rctx.download(url = "file://%s" % rctx.path("_committed"), output = body, sha256 = digest)
-        rctx.delete("_committed")
+        rctx.download(url = "file://%s" % committed, output = body, sha256 = digest)
+        if rctx.read(committed) != rctx.read(body):
+            fail("recorded_proxy: %s gives %s the sha256 %s, and its committed body %s holds other bytes: refusing these bytes" % (rctx.attr.lock, row["path"], digest, row["file"]))
     rctx.file("context/record.json", json.encode_indent({"responses": rows, "upstream": record["upstream"]}, indent = "  ") + "\n", executable = False)
     _finish(rctx, "recorded_proxy", exports = ["context/record.json"])
 
