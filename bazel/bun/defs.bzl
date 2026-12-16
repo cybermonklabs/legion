@@ -15,12 +15,16 @@ bun_build: a package script that writes a directory (a web app's bundle), as a b
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
 also hold the node_modules repository and //:bun_install_inputs. A deadline bounds the whole
-run through //bazel/sh:deadline.sh. bun_build uses bazel/bun/build.sh and the declared
-@bun_checkout//:install archive to publish the install into its build copy.
+run through //bazel/sh:deadline.sh. A target that names tools (bazel/tools/defs.bzl's TOOLS) runs
+the runner under //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets
+its variables to absolute paths before the runner copies anything. bun_build uses
+bazel/bun/build.sh and the declared @bun_checkout//:install archive to publish the install into
+its build copy.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _PINS = [
     "@bun//:bun",
@@ -60,7 +64,7 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, tools = [], **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -93,9 +97,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
         # but these.
         tags.append("bun-no-install")
-    deadline_test(
+    runner = dict(
         name = name,
-        src = "//bazel/bun:runner.sh",
         deadline = deadline,
         # A file a target names twice (a package glob and a shared list both holding it) is
         # named once: Bazel refuses a label given twice in one attribute.
@@ -111,6 +114,12 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         tags = tags,
         **kwargs
     )
+    if tools:
+        # with-tools.sh resolves each tool's runfiles to an absolute path and execs the runner
+        # with these args, so the copy the runner makes reads the declared binaries.
+        with_tools_test(test = "//bazel/bun:runner.sh", tools = tools, **runner)
+    else:
+        deadline_test(src = "//bazel/bun:runner.sh", **runner)
 
 def bun_test(
         name,
@@ -130,6 +139,7 @@ def bun_test(
         deadline = None,
         output_files = [],
         check = None,
+        tools = [],
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -162,10 +172,12 @@ def bun_test(
       check: the label of an executable the runner runs once the run has passed, over its JUnit
         report: `<check> $XML_OUTPUT_FILE`, from the run's directory with its environment. The test
         fails with the check's status when the check fails. The check joins data.
+      tools: names of bazel/tools/defs.bzl's TOOLS the tests run (a binary they read from a
+        variable or PATH): each is a declared input, which with-tools.sh resolves before the run.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, tools = tools, **kwargs)
 
 def bun_script_test(
         name,
@@ -179,6 +191,7 @@ def bun_script_test(
         env = None,
         tags = None,
         deadline = None,
+        tools = [],
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -196,13 +209,14 @@ def bun_script_test(
       env: the environment the step reads beyond the runner's.
       tags: Bazel's tags.
       deadline: the hard outer deadline of the step, in whole seconds.
+      tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, tools = tools, **kwargs)
 
 def _bun_build_impl(ctx):
     directory = ctx.attr.directory or ctx.label.package

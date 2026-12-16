@@ -516,9 +516,9 @@ and does not register.
 ### Native Codex checks
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
-CI's ARM64 `claude-envoy-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
-`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
-Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
+In CI, `bun_test_alone` declares the `codex` tool (`bazel/tools/defs.bzl`): the default release in the repository root's `.codex-pin`, which Bazel downloads and checks against the integrity committed there before anything runs it, and whose path the target sets in `LEGION_TEST_CODEX`.
+`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both; `MODULE.bazel` holds the `linux-x64` tarball's integrity beside it.
+Only that target sets `LEGION_TEST_CODEX`.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
@@ -1169,7 +1169,8 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 `tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
-except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
+except on GitHub Actions, where `bun_test_alone`'s declared `claude` tool (`bazel/tools/defs.bzl`)
+names the pin.
 
 The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The startup, resume, compaction and subagent cases need neither.

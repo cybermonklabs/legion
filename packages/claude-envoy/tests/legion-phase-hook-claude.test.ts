@@ -147,13 +147,12 @@ function serveStandin(answer: (url: URL, body: Record<string, unknown>) => Respo
 // name, which a skill loads its siblings by, scripts a skill runs by their path that run, and no
 // question tool.
 //
-// LEGION_TEST_CLAUDE names the binary: the one the worker image installs from this branch's
-// `packages/daemon/docker/claude-code/package-lock.json`
+// LEGION_TEST_CLAUDE names the binary: on a dev box, the one the worker image installs from this
+// branch's `packages/daemon/docker/claude-code/package-lock.json`
 // (`node_modules/@anthropic-ai/claude-code-linux-x64/claude`; the `node_modules/.bin/claude`
-// symlink is a `.exe` shim that does not exec on Linux). A run without one skips the whole file.
-// Unlike `packages/pi-legion/extensions/legion-phase-stall-omp.test.ts`, which also runs on
-// GitHub Actions because CI's pi-envoy job installs the Oh My Pi pin, nothing in CI installs the
-// Claude Code binary, so there is no host where a skip here would hide the only run of the check.
+// symlink is a `.exe` shim that does not exec on Linux); in CI, the declared claude tool of
+// bun_test_alone (bazel/tools/defs.bzl), the release .claude-code-pin names. A run without one
+// skips the whole file.
 //
 // What runs is real: a fresh `scripts/build.ts --out` build of this tree, whose generated `legion/`
 // plugin tree and built `dist/envoy-channel.js` (the pane's `legion` MCP server) are what main's

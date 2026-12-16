@@ -86,7 +86,6 @@ var stagingSetupSteps = [...]string{
 	"Set up job",
 	"Download this run's selection",
 	"Pull the test container images",
-	"Run ./.github/actions/install-codex",
 	"Run ./.github/actions/install-model-tools",
 	"Run ./.github/actions/install-tmux",
 	"Run ./.github/actions/install-zsh",
