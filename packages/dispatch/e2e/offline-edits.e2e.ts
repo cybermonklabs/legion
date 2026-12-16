@@ -2,13 +2,8 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
 import { admittedSocket, lastSocket, socketAnswers } from "./document-checks";
-import {
-  connectedDot,
-  documentEditor,
-  documentTransport,
-  pendingEditRows,
-  typeAtEnd,
-} from "./editor";
+import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { pendingEditRows } from "./kept-edits";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 

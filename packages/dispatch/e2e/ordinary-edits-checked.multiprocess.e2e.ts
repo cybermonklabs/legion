@@ -36,12 +36,12 @@ import {
   lastFrameIndex,
   mountedEditorHandle,
   paste,
-  pendingEditRows,
   placeCaret,
   selectTextIn,
   updateHolds,
 } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
+import { pendingEditRows } from "./kept-edits";
 import {
   deregisterKilledProcess,
   killProcess,
