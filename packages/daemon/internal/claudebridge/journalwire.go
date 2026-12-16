@@ -784,8 +784,8 @@ func (b *bridge) openJournalNow(ctx context.Context) journalOpened {
 
 func (b *bridge) journalOptions(path string) JournalOptions {
 	cfg := b.cfg
-	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) }, Mark: b.rows.mark, Log: b.log,
-		openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
+	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) }, Mark: b.rows.mark, Start: b.launch.startRecord,
+		Log: b.log, openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
 }
 
 // journalOpenEnded takes the end of the open: an open journal is the bridge's from now on, and a
@@ -803,11 +803,7 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.journal = o.journal
 	b.rows.opened(o.journal)
 	records := o.journal.Records()
-	for _, r := range records {
-		if r.Kind != JournalCaptureStart && r.At.After(b.restoredAfter) {
-			b.restoredAfter = r.At
-		}
-	}
+	b.gaps = b.launch.gapsIn(records)
 	b.indexJournal(records)
 	b.standing = b.standingWithdrawals(records)
 	b.pumpJournal()

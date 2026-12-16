@@ -44,7 +44,8 @@ const unreadBound = 30 * time.Second
 // each file, and those a hook dropped, where it ended in each transcript file, how many bytes it
 // read, each span it skipped as no transcript row, and how long it took, or why it could not be
 // read. Where restoring, it read every file from its start, and restored is the rows it found that
-// a card or Send may match past the newest of the journal's transcript_read records (restoredRow).
+// a card or Send may match past the newest of the journal's transcript_read records (restoredRow),
+// and places where it found each row that bounds a gap of this start (JournalGap.holds).
 type nativeSnapshot struct {
 	read      uint64
 	written   map[string]struct{}
@@ -57,6 +58,7 @@ type nativeSnapshot struct {
 	err       error
 	restoring bool
 	restored  []restoredRow
+	places    map[string][]rowPlace
 }
 
 // nativeFile is where a read of one transcript file ended: the file it read, the offset just past
@@ -85,9 +87,11 @@ func (b *bridge) readNative() {
 	cfg, files, number := b.cfg, b.nativeFiles, b.reads
 	restoring := !b.restoredLoaded && b.journal != nil
 	var marks, kept map[string]struct{}
+	var places map[string][]rowPlace
 	if restoring {
 		files = nil
 		marks, kept = b.restoredMarks()
+		places = gapPlaces(b.gaps)
 	}
 	go func() {
 		start := time.Now()
@@ -96,9 +100,9 @@ func (b *bridge) readNative() {
 		if restoring {
 			collect = &restored
 		}
-		rows, ended, total, skipped, err := cfg.nativeWritesRestoring(files, collect, marks, kept)
+		rows, ended, total, skipped, err := cfg.nativeWritesRestoring(files, collect, marks, kept, places)
 		read <- nativeSnapshot{read: number, written: rows.written, found: rows.found, dropped: rows.dropped, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err,
-			restoring: restoring, restored: restored}
+			restoring: restoring, restored: restored, places: places}
 	}()
 }
 
@@ -171,7 +175,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.nativeFiles = snapshot.files
 		if snapshot.restoring {
 			b.restored, b.restoredLoaded = snapshot.restored, true
-			b.indexRestored()
+			b.indexRestored(snapshot.places)
 		}
 		b.rows.found(snapshot.found)
 		b.readFailure = nil
@@ -1294,9 +1298,11 @@ func (b *bridge) restoredMarks() (marks, kept map[string]struct{}) {
 // recordRestoredRows records the rows the first read of this start loaded for the first-start rule
 // that no record names as a line's own, legacy or row UUID and no restored_rows record holds yet,
 // the rows of a bridge that kept no journal (JournalRestoredRows), which makes this start the first
-// after that bridge's run (restoredFirst), and only once that record is durable has the journal's
-// own rewrites record how far they read (transcriptRows.markReads): a rewrite's transcript_read
-// record never covers such a row before the journal keeps it.
+// after that bridge's run (restoredFirst), and, in the same batch, that this start decided its
+// gaps (JournalRunGap), so no later start decides them again (launchGaps). Only once that batch
+// is durable has the journal's own rewrites record how far they read
+// (transcriptRows.markReads): a rewrite's transcript_read record never covers such a row before
+// the journal keeps it.
 func (b *bridge) recordRestoredRows() {
 	_, known := b.restoredMarks()
 	for _, r := range b.journal.Records() {
@@ -1312,25 +1318,35 @@ func (b *bridge) recordRestoredRows() {
 			rows = append(rows, row.uuid)
 		}
 	}
-	if len(rows) == 0 {
+	var records []JournalRecord
+	if len(rows) > 0 {
+		b.restoredFirst = true
+		records = append(records, JournalRecord{Kind: JournalRestoredRows, Rows: rows})
+	}
+	if len(b.gaps) > 0 {
+		records = append(records, JournalRecord{Kind: JournalRunGap, Launch: b.launch.id})
+	}
+	if len(records) == 0 {
 		b.rows.markReads()
 		return
 	}
-	b.restoredFirst = true
-	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRestoredRows, Rows: rows}}, durable: b.rows.markReads, unwritable: keepTrying})
+	b.record(&journalOp{records: records, durable: b.rows.markReads, unwritable: keepTrying})
 }
 
 // indexRestored keeps of the rows the first read loaded those of a bridge that kept no journal
-// (bridge.restored): the restored_rows records' rows, and the others only where they were written
-// after restoredAfter, the last a journal-keeping run recorded. It marks each row a take the
-// journal holds rests on taken by that take's attempt, and each row an outnumbered record names
-// outnumbered, so a restart's first-start rule counts a card or Send against what an earlier start
-// decided (decideRestored).
-func (b *bridge) indexRestored() {
+// (bridge.restored): the restored_rows records' rows, and the others only where they lie in a gap
+// of this start (JournalGap.holds), places being where that read found the rows that bound the
+// gaps. A row the bridge gave a prompt of the daemon's (bridgePrompt) is never such a row. It
+// marks each row a take the journal holds rests on taken by that take's attempt, and each row an
+// outnumbered record names outnumbered, so a restart's first-start rule counts a card or Send
+// against what an earlier start decided (decideRestored).
+func (b *bridge) indexRestored(places map[string][]rowPlace) {
 	_, kept := b.restoredMarks()
 	b.restored = slices.DeleteFunc(b.restored, func(row restoredRow) bool {
-		_, era := kept[row.uuid]
-		return !era && !b.restoredAfter.IsZero() && !row.at.After(b.restoredAfter)
+		if _, era := kept[row.uuid]; era {
+			return false
+		}
+		return bridgePrompt(row.uuid) || !slices.ContainsFunc(b.gaps, func(g JournalGap) bool { return g.holds(row.place, places) })
 	})
 	takes, outnumbered := make(map[string]string), make(map[string]bool)
 	for _, r := range b.journal.Records() {
@@ -1349,6 +1365,96 @@ func (b *bridge) indexRestored() {
 		}
 		row.outnumbered = outnumbered[row.uuid]
 	}
+}
+
+// launchGaps is the gaps a launch's first-start rule reads (JournalRunStart), from records, those
+// the journal held when it opened, and tails, where the transcript's files ended before its
+// Claude Code started. A journal that holds no record at all gives one gap of every row up to
+// tails: no run before kept one, as after an upgrade from a bridge that kept none. One that holds
+// no start record, as one a build before the marker wrote, gives none: which of its rows a run
+// that kept no journal wrote cannot be told. Otherwise the newest start record decides: its gaps
+// no run_gap record says it decided, which are still to decide, and, where its launch ended
+// cleanly (JournalRunEnd), the rows after that end's tails and up to tails, unless the two are
+// the same, as at an ordinary restart. A start whose launch ended with no end record, a crash or
+// a kill, adds no gap: its own Claude Code's rows and a later run's cannot be told apart. Nor does
+// a launch whose tails could not be read, or that found no transcript.
+func launchGaps(records []JournalRecord, tails []JournalTail) []JournalGap {
+	if len(records) == 0 {
+		if len(tails) == 0 {
+			return nil
+		}
+		return []JournalGap{{UpTo: tails}}
+	}
+	newest := -1
+	for i, r := range records {
+		if r.Kind == JournalRunStart {
+			newest = i
+		}
+	}
+	if newest < 0 {
+		return nil
+	}
+	start := records[newest]
+	var gaps []JournalGap
+	if !slices.ContainsFunc(records, func(r JournalRecord) bool { return r.Kind == JournalRunGap && r.Launch == start.Launch }) {
+		gaps = append(gaps, start.Gaps...)
+	}
+	end := slices.IndexFunc(records, func(r JournalRecord) bool { return r.Kind == JournalRunEnd && r.Launch == start.Launch })
+	if end >= 0 && len(tails) > 0 && !sameTails(records[end].Tails, tails) {
+		gaps = append(gaps, JournalGap{From: records[end].Tails, UpTo: tails})
+	}
+	return gaps
+}
+
+// sameTails is whether a and b, each in the order of their paths, name the same files ending at
+// the same offset and row: nothing was written between them. The device and inode are left out, so
+// a transcript restored from the store into a new pod is still the same.
+func sameTails(a, b []JournalTail) bool {
+	return slices.EqualFunc(a, b, func(x, y JournalTail) bool { return x.Path == y.Path && x.Size == y.Size && x.Row == y.Row })
+}
+
+// rowPlace is where a read from the files' start found a row: its file, by the order the read
+// found them in, and its line's offset in that file.
+type rowPlace struct {
+	file   int
+	offset int64
+}
+
+// gapPlaces is the map a restoring read fills with where it finds each row the tails of gaps name
+// (nativeRows.places), for JournalGap.holds.
+func gapPlaces(gaps []JournalGap) map[string][]rowPlace {
+	places := make(map[string][]rowPlace)
+	for _, g := range gaps {
+		for _, tail := range slices.Concat(g.From, g.UpTo) {
+			if tail.Row != "" {
+				places[tail.Row] = nil
+			}
+		}
+	}
+	return places
+}
+
+// holds is whether a row at at lies in g: after each row of g.From the read found in the same
+// file, and at or before a row of g.UpTo it found there. A row of a file g.From names no row of
+// lies after that file's end, as a file that was empty at the end or that the later run made does.
+// Rows are told by their UUID, not by an offset, so a transcript the store restored, under another
+// inode or in another project directory, is read the same. Where the read found no row a tail of
+// g.From names, the transcript was cut or restored from a save older than that end, so whether a
+// row came after it cannot be told, and no row lies in g. A file g.UpTo names no row of was made
+// after the launch, and holds that launch's own rows.
+func (g JournalGap) holds(at rowPlace, places map[string][]rowPlace) bool {
+	for _, tail := range g.From {
+		if tail.Row == "" {
+			continue
+		}
+		found := places[tail.Row]
+		if len(found) == 0 || slices.ContainsFunc(found, func(p rowPlace) bool { return p.file == at.file && p.offset >= at.offset }) {
+			return false
+		}
+	}
+	return slices.ContainsFunc(g.UpTo, func(tail JournalTail) bool {
+		return tail.Row != "" && slices.ContainsFunc(places[tail.Row], func(p rowPlace) bool { return p.file == at.file && at.offset <= p.offset })
+	})
 }
 
 // journalClaims is whether a record of the journal names uuid as a line's own, legacy or row UUID.
@@ -1482,37 +1588,64 @@ func (b *bridge) indexFamily(uuid string) {
 // it read, and skipped each span it passed over as not a transcript row. The read syncs nothing:
 // the rows it found settle a take only once a sync covers them (transcriptRows).
 func (cfg Config) nativeWrites(from map[string]nativeFile) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
-	return cfg.nativeWritesRestoring(from, nil, nil, nil)
+	return cfg.nativeWritesRestoring(from, nil, nil, nil, nil)
 }
 
 // nativeWritesRestoring is nativeWrites, and where restored is set it also adds to it each row it
-// reads that a card or Send may match (restoredRowOf), in the order it reads them, but none of a
-// file that comes before or at a row whose UUID marks names, except those whose UUID kept names
-// (restoredMarks).
-func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]restoredRow, marks, kept map[string]struct{}) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
-	rows = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{}), restored: restored, marks: marks, kept: kept}
+// reads that a card or Send may match (restoredRowOf), in the order it reads them, with where it
+// found it, but none of a file that comes before or at a row whose UUID marks names, except those
+// whose UUID kept names (restoredMarks); and it adds to places, where set, where it finds each row
+// whose UUID is one of its keys (gapPlaces).
+func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]restoredRow, marks, kept map[string]struct{}, places map[string][]rowPlace) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
+	rows = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{}), restored: restored, marks: marks, kept: kept, places: places}
 	ended = make(map[string]nativeFile)
-	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
-		return nativeRows{}, nil, 0, nil, errors.New("the native transcript needs this session's id")
-	}
-	config := envValue(cfg.Env, "CLAUDE_CONFIG_DIR")
-	if config == "" {
-		home := envValue(cfg.Env, "HOME")
-		if home == "" {
-			home, err = os.UserHomeDir()
-			if err != nil {
-				return nativeRows{}, nil, 0, nil, err
+	files := 0
+	err = cfg.eachTranscriptFile(os.Open, func(path, project string, file *os.File) error {
+		fileRows := nativeRows{written: rows.written, spans: make(map[string]rowSpan), dropped: rows.dropped, restored: rows.restored, marks: rows.marks, kept: rows.kept,
+			places: rows.places, file: files}
+		files++
+		if restored != nil {
+			fileRows.restoredFrom = len(*restored)
+		}
+		end, read, spans, err := readNativeFile(file, from[path], fileRows)
+		if err != nil {
+			return fmt.Errorf("read native user UUIDs: %w", err)
+		}
+		if len(fileRows.spans) > 0 {
+			if f, ok := foundIn(path, project, end.info, end.end-read, fileRows.spans); ok {
+				rows.found = append(rows.found, f)
 			}
 		}
-		config = filepath.Join(home, ".claude")
+		ended[path] = end
+		total += read
+		skipped = append(skipped, spans...)
+		return nil
+	})
+	if err != nil {
+		return nativeRows{}, nil, 0, nil, err
+	}
+	return rows, ended, total, skipped, nil
+}
+
+// eachTranscriptFile hands each this session's transcript file in each project directory, a link
+// to a directory included, in the order of their names, as Claude Code's own lookup finds them
+// (packages/claude-envoy's readClaudeProject), opened with open and closed after; a regular file,
+// and a link to one, is no project. It ends at the first error, an open's or each's.
+func (cfg Config) eachTranscriptFile(open func(string) (*os.File, error), each func(path, project string, file *os.File) error) error {
+	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
+		return errors.New("the native transcript needs this session's id")
+	}
+	config, err := claudeConfigDir(cfg.Env)
+	if err != nil {
+		return err
 	}
 	projects := filepath.Join(config, "projects")
 	entries, err := os.ReadDir(projects)
 	if errors.Is(err, os.ErrNotExist) {
-		return rows, ended, 0, nil, nil
+		return nil
 	}
 	if err != nil {
-		return nativeRows{}, nil, 0, nil, err
+		return err
 	}
 	for _, entry := range entries {
 		link := entry.Type()&os.ModeSymlink != 0
@@ -1521,7 +1654,7 @@ func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]
 		}
 		project := filepath.Join(projects, entry.Name())
 		path := filepath.Join(project, cfg.SessionID+".jsonl")
-		file, err := os.Open(path)
+		file, err := open(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -1531,30 +1664,103 @@ func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]
 			}
 		}
 		if err != nil {
-			return nativeRows{}, nil, 0, nil, err
+			return err
 		}
-		fileRows := nativeRows{written: rows.written, spans: make(map[string]rowSpan), dropped: rows.dropped, restored: rows.restored, marks: rows.marks, kept: rows.kept}
-		if restored != nil {
-			fileRows.restoredFrom = len(*restored)
+		err = each(path, project, file)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
 		}
-		end, read, spans, err := readNativeFile(file, from[path], fileRows)
-		if err == nil && len(fileRows.spans) > 0 {
-			if f, ok := foundIn(path, project, end.info, end.end-read, fileRows.spans); ok {
-				rows.found = append(rows.found, f)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// transcriptTails is where each of this session's transcript files ends now, in the order of their
+// paths (JournalTail): the files a read of the transcript reads (eachTranscriptFile), each read
+// back from its end (fileTail). A file that is no regular file fails it, unopened, and the open
+// waits for no writer, so a pipe that takes a file's place meanwhile holds nothing up either.
+func (cfg Config) transcriptTails() ([]JournalTail, error) {
+	var tails []JournalTail
+	open := func(path string) (*os.File, error) {
+		info, err := os.Stat(path)
+		if err == nil && !info.Mode().IsRegular() {
+			err = fmt.Errorf("%s is no regular file", path)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	}
+	err := cfg.eachTranscriptFile(open, func(path, _ string, file *os.File) error {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !info.Mode().IsRegular() || !ok {
+			return fmt.Errorf("%s is no regular file", path)
+		}
+		end, row, err := fileTail(file, info.Size())
+		if err != nil {
+			return fmt.Errorf("read the end of %s: %w", path, err)
+		}
+		tails = append(tails, JournalTail{Path: path, Dev: uint64(stat.Dev), Ino: stat.Ino, Size: end, Row: row})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return tails, nil
+}
+
+// fileTail is where the rows of file, size bytes long, end, as a read of the whole file finds them
+// (readNativeFile): the offset just past its last complete line, and the UUID of the last row up to
+// there that has one (parseLine), "" where none does. It reads back from the end, in blocks that
+// double, so it costs what the last lines take, not what the file does.
+func fileTail(file io.ReaderAt, size int64) (int64, string, error) {
+	var buf []byte // the file from off to size
+	off := size
+	back := func() error {
+		n := min(off, max(int64(len(buf)), 64<<10))
+		block := make([]byte, n, n+int64(len(buf)))
+		if _, err := io.ReadFull(io.NewSectionReader(file, off-n, n), block); err != nil {
+			return err
+		}
+		buf, off = append(block, buf...), off-n
+		return nil
+	}
+	end := int64(-1)
+	for end < 0 {
+		switch i := bytes.LastIndexByte(buf, '\n'); {
+		case i >= 0:
+			end = off + int64(i) + 1
+		case off == 0:
+			return 0, "", nil
+		default:
+			if err := back(); err != nil {
+				return 0, "", err
 			}
 		}
-		closeErr := file.Close()
-		if err != nil {
-			return nativeRows{}, nil, 0, nil, fmt.Errorf("read native user UUIDs: %w", err)
-		}
-		if closeErr != nil {
-			return nativeRows{}, nil, 0, nil, closeErr
-		}
-		ended[path] = end
-		total += read
-		skipped = append(skipped, spans...)
 	}
-	return rows, ended, total, skipped, nil
+	stop := end // just past the line looked at, its newline included
+	for {
+		i := bytes.LastIndexByte(buf[:stop-1-off], '\n')
+		if i < 0 && off > 0 {
+			if err := back(); err != nil {
+				return 0, "", err
+			}
+			continue
+		}
+		if row, _ := parseLine(buf[i+1 : stop-off]); row.UUID != "" {
+			return end, row.UUID, nil
+		}
+		if i < 0 {
+			return end, "", nil
+		}
+		stop = off + int64(i) + 1
+	}
 }
 
 // readNativeFile reads the rows of file into rows, from where last ended where file is the file
@@ -1594,8 +1800,9 @@ func readNativeFile(file *os.File, last nativeFile, rows nativeRows) (nativeFile
 // read that keeps spans keeps where in its source each written UUID's row first lies, and found
 // is those rows by file. A read that keeps restored adds each row a card or Send may match, from
 // restoredFrom on for the file it reads, and drops those of that file but the ones kept names where
-// it reads a row whose UUID marks names. One that keeps last sets it to the UUID of the last row it
-// read.
+// it reads a row whose UUID marks names. One that keeps places adds where it finds each row whose
+// UUID is one of its keys, file being the file's place in the read. One that keeps last sets it to
+// the UUID of the last row it read.
 type nativeRows struct {
 	written      map[string]struct{}
 	spans        map[string]rowSpan
@@ -1604,18 +1811,21 @@ type nativeRows struct {
 	restored     *[]restoredRow
 	restoredFrom int
 	marks, kept  map[string]struct{}
+	places       map[string][]rowPlace
+	file         int
 	last         *string
 }
 
 // restoredRow is a user row of the restored transcript that the first-start rule may match a card
 // or Send to (bridge.restored), or the queued_command attachment Claude Code writes for an input
 // that came mid-turn: its UUID, the UUID of the input an attachment names, the words it carries as
-// the line rule reads them (comparableWords), when Claude Code wrote it, the UUID of the card or
-// Send it took, "" until one does, and whether the cards and Sends of its words outnumbered the
-// rows of them, so none takes it (decideRestored).
+// the line rule reads them (comparableWords), when Claude Code wrote it, where the read found it,
+// the UUID of the card or Send it took, "" until one does, and whether the cards and Sends of its
+// words outnumbered the rows of them, so none takes it (decideRestored).
 type restoredRow struct {
 	uuid, source, words string
 	at                  time.Time
+	place               rowPlace
 	took                string
 	outnumbered         bool
 }
@@ -1798,6 +2008,7 @@ func readNativeWrites(source io.Reader, rows nativeRows) (int64, []skippedText, 
 		row.addUserInputs(inputs)
 		if rows.restored != nil && (row.Type == "user" && row.Message.Role == "user" || row.Type == "attachment" && row.Attachment.Type == "queued_command") {
 			if r, ok := restoredRowOf(line[start:]); ok {
+				r.place = rowPlace{file: rows.file, offset: read}
 				*rows.restored = append(*rows.restored, r)
 			}
 		}
@@ -1810,6 +2021,9 @@ func readNativeWrites(source io.Reader, rows nativeRows) (int64, []skippedText, 
 		}
 		if row.UUID != "" && rows.last != nil {
 			*rows.last = row.UUID
+		}
+		if places, bound := rows.places[row.UUID]; bound && row.UUID != "" {
+			rows.places[row.UUID] = append(places, rowPlace{file: rows.file, offset: read})
 		}
 		// A fold attachment names the input it folded by source_uuid; its delivery_id is an id of
 		// Claude Code's own that no input carries.

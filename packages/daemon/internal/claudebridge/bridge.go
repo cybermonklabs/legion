@@ -248,26 +248,29 @@ type bridge struct {
 	offered, claimed map[string]struct{}
 	// restored is the first-start rule's rows (takeByRestoredRow): the rows of a bridge that kept
 	// no journal. They are the restored transcript's user rows and mid-turn attachments past the
-	// newest of the journal's transcript_read records, all of them where it holds none, that were
-	// written after restoredAfter, the newest record the journal held when this start opened it
-	// other than a capture start (none where it holds none), and those its restored_rows records
-	// hold wherever they lie, that a card, or a person's Send that gives its message's time, may
-	// still be matched to by its message's words. A row a journal-keeping run wrote and no record
-	// names, text typed into the pane among them, is told from such a bridge's only by that mark
-	// and that time: the rows a journal-keeping run wrote after its newest record count as the
-	// rule's. The first read that succeeds while the journal is open loads them (restoredLoaded),
-	// at every start; a start whose rows hold no such row has none, and the rule takes nothing.
-	// restoredFirst is that read's having loaded rows no restored_rows record held yet: this start
-	// is the first after the run of the bridge that kept no journal (recordRestoredRows).
+	// newest of the journal's transcript_read records, all of them where it holds none, that lie in
+	// a gap of this start (gaps), and those its restored_rows records hold wherever they lie, that a
+	// card, or a person's Send that gives its message's time, may still be matched to by its
+	// message's words. A row of this start's own Claude Code, or of a launch whose end the journal
+	// does not record, lies in no gap, so text typed into a journal-keeping run's pane is never
+	// such a row. The first read that succeeds while the journal is open loads them
+	// (restoredLoaded), at every start; a start whose rows hold no such row has none, and the rule
+	// takes nothing. restoredFirst is that read's having loaded rows no restored_rows record held
+	// yet: this start is the first after the run of the bridge that kept no journal
+	// (recordRestoredRows).
 	// counting, while a read decides the queue, is each card and Send the rule counts that waits
 	// for that pass to end (decideRestored), and nil otherwise; outnumbered is the reason of each
 	// UUID the rule refused, a line's own or legacy UUID, from that refusal's record on and after a
 	// restart from the journal (indexJournal).
 	restoredLoaded, restoredFirst bool
-	restoredAfter                 time.Time
 	restored                      []restoredRow
 	counting                      []delivery
 	outnumbered                   map[string]string
+	// launch is this launch of Claude Code, whose start record the journal's open appends
+	// (launch.startRecord), and gaps the gaps of the transcript that record names, which the
+	// first-start rule reads (launchGaps): set once an open succeeds (journalOpenEnded).
+	launch launch
+	gaps   []JournalGap
 	// takeRows is the row each take rests on where that row is not its attempt's own
 	// (JournalRecord.Row): a sync of that row answers the take's line, and sends its settled line
 	// (rowOf). The journal's take records give it after a restart (indexJournal).
@@ -542,7 +545,8 @@ type bridge struct {
 // the wait within flushTimeout. end's timers need nothing of the loop, Claude Code is reaped by
 // Grace after its SIGTERM, the loop takes that exit at once, drainTimeout bounds what is left of
 // Claude Code's stdout, inboxFlushTimeout the answers the inbox's clients are owed, and
-// flushTimeout what is left of the shim's frames. Where Config.Held is set, the session's held
+// flushTimeout what is left of the shim's frames, and, beside them from Claude Code's end on, the
+// append of this launch's end record (endLaunch). Where Config.Held is set, the session's held
 // count of 0 goes to Dispatch as the loop takes Claude Code's end, beside the inbox's removal
 // (endHeld), and Run waits for it only until exitTimeout has passed since the stop, or, not told
 // to stop, heldCloseTimeout, 3 s, more (closeHeld). The journal closes before the capture stops,
@@ -576,8 +580,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	b.stop, b.expiries, b.journalDone, b.withdrawals = stop, make(chan frameExpiry), make(chan error), make(chan cardReadEnd)
 	b.replied = make(chan replyEnd)
 	// The capture records in the journal and Claude Code's environment names it, so the journal
-	// is opened, and the capture started, before Claude Code starts. What the open decides
+	// is opened, and the capture started, before Claude Code starts. The open makes this launch's
+	// start record durable, naming where the transcript ended before Claude Code started, as a
+	// later open does where this one fails (launch.startRecord). What the open decides
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
+	b.launch = b.newLaunch()
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
 	b.claudeVersion = b.probeClaudeVersion(ctx)
 	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
@@ -696,7 +703,26 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		inputGone                      = (<-chan struct{})(inputEnded)
 		done                           = ctx.Done()
 		drainBound, flushBound         <-chan time.Time
+		// launchEnded is closed once the append of this launch's end record returns (endLaunch),
+		// started once Claude Code is done; Run waits for it until endBound, flushTimeout after
+		// that start, beside the shim's frames, so the stop's bound stays exitTimeout.
+		launchEnded <-chan struct{}
+		endBound    <-chan time.Time
 	)
+	endLaunch := func() {
+		if launchEnded == nil {
+			launchEnded, endBound = b.endLaunch(), cfg.clock().After(flushTimeout)
+		}
+	}
+	ended := func(code int, err error) (int, error) {
+		endLaunch()
+		select {
+		case <-launchEnded:
+		case <-endBound:
+			b.log.Printf("this launch's end record is not durable %v after Claude Code ended; the journal's close ends its store call", flushTimeout)
+		}
+		return code, err
+	}
 	pastCap := false
 	for {
 		if l := b.nextOutput(); l != nil {
@@ -709,7 +735,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				l.line.close()
 			}
 			b.backlog, b.backlogBytes = nil, 0
-			return 1, b.outputError
+			return ended(1, b.outputError)
 		}
 		if b.claudeExited && drained == nil && !b.outputDrained {
 			b.drainOutput()
@@ -720,6 +746,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			claudeDone = true
 		}
 		if claudeDone {
+			endLaunch()
 			answerAll(b.taking, errClaudeExited)
 			answerAll(b.unechoed, errClaudeExited)
 			answerAll(b.queue, errClaudeExited)
@@ -748,7 +775,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.endHeld()
 			closeInbox()
 			if b.toShim.waiting() == 0 {
-				return status, nil
+				return ended(status, nil)
 			}
 			if stopping && flushBound == nil {
 				flushBound = cfg.clock().After(flushTimeout)
@@ -932,7 +959,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-flushBound:
 			b.log.Printf("the shim has not read the %d frames still queued for it %v after the bridge was told to stop; leaving them",
 				b.toShim.waiting(), flushTimeout)
-			return status, nil
+			return ended(status, nil)
 		}
 	}
 }
@@ -1055,7 +1082,99 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 		return
 	}
 	b.beginRun(p.ID)
-	b.step(p.Message, nil, uuid.NewString())
+	b.step(p.Message, nil, bridgePromptUUID())
+}
+
+// bridgePromptTag is the first six bytes of the UUID the bridge gives each prompt of the daemon's,
+// "legion" in ASCII. Neither Claude Code nor a bridge that kept no journal makes such a UUID: both
+// make random ones, which carry the tag one time in 2^48. So the row of a prompt of the daemon's is
+// told as the bridge's own with no record of it, and the first-start rule never takes it for a
+// row of a run that kept no journal (indexRestored), also where a launch's start record never
+// became durable and its rows lie in a later start's gap.
+var bridgePromptTag = [6]byte{'l', 'e', 'g', 'i', 'o', 'n'}
+
+// bridgePromptUUID is a UUID for a prompt of the daemon's: the tag, then random bits, as a version
+// 4 UUID, which every check of a UUID's form accepts.
+func bridgePromptUUID() string {
+	id := uuid.New()
+	copy(id[:], bridgePromptTag[:])
+	return id.String()
+}
+
+// bridgePrompt is whether id is the UUID of a prompt of the daemon's (bridgePromptUUID).
+func bridgePrompt(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && len(id) == 36 && [6]byte(parsed[:6]) == bridgePromptTag && parsed.Version() == 4
+}
+
+// launch is a launch of Claude Code (JournalRunStart): its random id, and where each of the
+// session's main transcript files ended before Claude Code started, read once, before the journal
+// opens (Config.transcriptTails).
+type launch struct {
+	id    string
+	tails []JournalTail
+}
+
+// newLaunch is this launch of Claude Code. Where the transcript's files cannot be read it names no
+// tails, so its start adds no gap of a clean end, and its first-start rule takes no row it would
+// not take of an earlier start (launchGaps).
+func (b *bridge) newLaunch() launch {
+	var id [16]byte
+	_, _ = rand.Read(id[:]) // crypto/rand.Read always fills its buffer
+	l := launch{id: hex.EncodeToString(id[:])}
+	tails, err := b.cfg.transcriptTails()
+	if err != nil {
+		b.log.Printf("where the transcript ended before Claude Code started cannot be read: %v; this start's record names no tails", err)
+		return l
+	}
+	l.tails = tails
+	return l
+}
+
+// startRecord is the start record of l that an open of the journal appends in its rewrite
+// (JournalOptions.Start), from records, those the open keeps: its tails, and the gaps of the
+// transcript its first-start rule reads (launchGaps). It is nil where records hold it already, as
+// after an open that failed once the store had replaced its lines. An open after the first, where
+// that one failed, gives the tails read before Claude Code started, not the transcript's ends
+// then, so the rows Claude Code wrote meanwhile lie in no gap at a later start.
+func (l launch) startRecord(records []JournalRecord) *JournalRecord {
+	if slices.ContainsFunc(records, func(r JournalRecord) bool { return r.Kind == JournalRunStart && r.Launch == l.id }) {
+		return nil
+	}
+	return &JournalRecord{Kind: JournalRunStart, Launch: l.id, Tails: l.tails, Gaps: launchGaps(records, l.tails)}
+}
+
+// gapsIn is the gaps l's start record in records names, nil where they hold none.
+func (l launch) gapsIn(records []JournalRecord) []JournalGap {
+	if i := slices.IndexFunc(records, func(r JournalRecord) bool { return r.Kind == JournalRunStart && r.Launch == l.id }); i >= 0 {
+		return records[i].Gaps
+	}
+	return nil
+}
+
+// endLaunch appends this launch's end record apart from the loop (JournalRunEnd), once Claude Code
+// has exited and its output is read: where each transcript file ends now, which no row of that
+// Claude Code's can follow. The answer is closed once the append returns. Where the journal is not
+// open, or the files cannot be read, no end record is written, and the next start cannot tell this
+// launch's rows from a later run's, so its first-start rule takes none of them.
+func (b *bridge) endLaunch() <-chan struct{} {
+	ended := make(chan struct{})
+	j, cfg, id, logger := b.journal, b.cfg, b.launch.id, b.log
+	go func() {
+		defer close(ended)
+		if j == nil {
+			return
+		}
+		tails, err := cfg.transcriptTails()
+		if err != nil {
+			logger.Printf("this launch's end record is not written: where the transcript ends cannot be read: %v", err)
+			return
+		}
+		if err := j.Append(JournalRecord{Kind: JournalRunEnd, Launch: id, Tails: tails}); err != nil {
+			logger.Printf("this launch's end record is not durable: %v", err)
+		}
+	}()
+	return ended
 }
 
 // deliver queues Envoy deliveries in arrival order. Startup holds deliveries.

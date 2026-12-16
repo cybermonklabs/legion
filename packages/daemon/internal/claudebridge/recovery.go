@@ -905,7 +905,10 @@ func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
 // restart judges the replay by its own evidence (replayBar). Before it goes out, the first-start
 // rule decides it (takeByRestoredRow): a bridge that kept no journal, as main's during a rollback,
 // may have run the frame since its handover under a row id of its own, which neither the frame's
-// row nor the capture witnesses. That happens when the snapshot loads (answeredNatively), or here
+// row nor the capture witnesses. The rule's rows are only those of such a run: the rows after the
+// clean end of the launch before it and up to this one's start (launchGaps). After a launch that
+// ended with no end record, a crash or a kill, no row that launch or a later run wrote is the
+// rule's, and the frame goes out. That happens when the snapshot loads (answeredNatively), or here
 // where it has loaded already.
 func (b *bridge) replay(s *attemptState, d delivery) {
 	h := s.handover

@@ -2374,3 +2374,63 @@ func TestARowAppendedBeforeAFailedFsyncReturnedNeverCounts(t *testing.T) {
 		}
 	}
 }
+
+// The journal's open appends the record JournalOptions.Start gives, from the records it keeps, as
+// the last line of its own rewrite: once the open returns it is in the file and the store, and an
+// open whose Start gives none appends nothing. A rewrite keeps the newest start record, with the
+// end and gap records of its launch, and drops each older launch's.
+func TestTheOpenAppendsTheStartRecordAndARewriteKeepsTheNewestLaunchs(t *testing.T) {
+	path := claudelaunch.JournalPath(t.TempDir(), "session")
+	sink := &journalStore{}
+	settled := func(JournalAttempt) (bool, error) { return true, nil }
+	var given []JournalRecord
+	open := func(launch string) *Journal {
+		t.Helper()
+		j, err := OpenJournal(context.Background(), JournalOptions{Path: path, Sink: sink, Holds: settled, Start: func(records []JournalRecord) *JournalRecord {
+			given = records
+			if slices.ContainsFunc(records, func(r JournalRecord) bool { return r.Kind == JournalRunStart && r.Launch == launch }) {
+				return nil
+			}
+			return &JournalRecord{Kind: JournalRunStart, Launch: launch}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	launches := func(records []JournalRecord) []string {
+		var got []string
+		for _, r := range records {
+			got = append(got, string(r.Kind)+" "+r.Launch)
+		}
+		return got
+	}
+	held := func(want ...string) {
+		t.Helper()
+		if file, store := launches(journalRead(t, path)), launches(sink.stored(t)); !slices.Equal(file, want) || !slices.Equal(store, want) {
+			t.Fatalf("the file holds %q and the store %q, want %q", file, store, want)
+		}
+	}
+	first := open("a")
+	held("run_start a")
+	journalAppend(t, first, JournalRecord{Kind: JournalRunGap, Launch: "a"}, JournalRecord{Kind: JournalRunEnd, Launch: "a"})
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second := open("b")
+	if got := launches(given); !slices.Equal(got, []string{"run_start a", "run_gap a", "run_end a"}) {
+		t.Fatalf("the second open's Start was given %q, want the first launch's records", got)
+	}
+	held("run_start a", "run_gap a", "run_end a", "run_start b")
+	if err := second.Rewrite(settled); err != nil {
+		t.Fatal(err)
+	}
+	held("run_start b")
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := open("b").Close(); err != nil {
+		t.Fatal(err)
+	}
+	held("run_start b")
+}

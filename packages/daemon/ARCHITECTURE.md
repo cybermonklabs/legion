@@ -129,6 +129,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The first-start rule (`internal/claudebridge/native_writes.go`) is the one exception to telling a line by its uuid: after a run of a bridge that kept no journal and gave Claude Code no uuid of its own, a card or a person's Send is taken on a restored row by its words.
   Its rows are only those such a run could have written, so a journal-keeping run's own rows that no line names, text typed into its pane among them, are never its rows.
+  Each launch of Claude Code records, before Claude Code starts, where the transcript ends, and, once Claude Code has exited and its output is read, where the transcript ends then.
+  A row is the rule's only where it lies after such a clean end and up to the next launch's start, told by row ids and not by time or words, or where the journal holds no record at all.
+  After a launch with no record of its end, as a crash, a kill or a lost pod leaves, or beside a journal a build before these records wrote, no new row is the rule's: the roll forward that follows such an end may hand a Send over twice, and that duplicate is the accepted residual.
+  A prompt of the daemon's goes to Claude Code under a uuid the bridge marks as its own, so its row is never the rule's.
   A row takes a message only where it was written no earlier than the message's event time, less the difference the listener's clock and Claude Code's may have.
   The cards and Sends of one text that wait for one read of the transcript are counted together against that text's rows that no line took: where they outnumber those rows, none is taken, and each is answered `transcript_unread` and never written, since a row cannot say which of them Claude Code wrote, and a Send handed over beside it could run twice.
   The rule's rows, and each take that rests on one, stay the rule's at each later start while the transcript holds them, until Envoy's stream can hold no frame of that run, since such a frame can come again until then.
