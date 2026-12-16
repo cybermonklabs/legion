@@ -116,10 +116,11 @@ func newStatusRightsRig(t *testing.T) statusRightsRig {
 	return statusRightsRig{legionStatusRig: rig, architect: rig.provenSession(t, detachArchitect), controller: rig.provenSession(t, detachController)}
 }
 
-// family is a parent in work whose architect is detachArchitect, and a child under it in status.
+// family is a parent in work that carries the legion label, whose architect is detachArchitect,
+// and a child under it in status, which Legion runs by its parent's label.
 func (rig statusRightsRig) family(t *testing.T, status string) (parent, child string) {
 	t.Helper()
-	parent = rig.issue(t, nil, "", "in_progress")
+	parent = rig.issue(t, []string{"legion"}, "", "in_progress")
 	child = rig.issue(t, nil, parent, status)
 	rig.publishRoles(t, parent, architectOf(detachArchitect))
 	return parent, child
@@ -133,11 +134,14 @@ func (rig statusRightsRig) unprovenArchitect() legionCredential {
 }
 
 // TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone (design rows 14 and 31, plan v73's
-// p-tree): a status write that moves a child to backlog, icebox, triage or done is taken from a
+// p-tree): a status write that moves a child Legion runs, one that carries the legion label or
+// whose ancestor of its own project does, to backlog, icebox, triage or done is taken from a
 // person, the project's controller on its own broker credential and the project's Legion daemon,
 // and refused to every other agent session, the child's own architect among them, with 403
 // STATUS_WRITE_NOT_PERMITTED on each route that writes a status, a dry run included, and nothing
-// is written.
+// is written. A child Legion does not run is no one's to refuse, and neither is a child of a
+// project the parent-status rule does not hold in, where the deployed architects end their
+// children with their own status writes.
 func TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone(t *testing.T) {
 	t.Parallel()
 	rig := newStatusRightsRig(t)
@@ -218,6 +222,41 @@ func TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone(t *testing.T) 
 		(ruleRig{database: rig.database}).requireIssue(t, root, "backlog", "")
 	})
 
+	t.Run("a child Legion does not run", func(t *testing.T) {
+		for _, credential := range []legionCredential{rig.architect, rig.unprovenArchitect()} {
+			t.Run(credential.name, func(t *testing.T) {
+				parent := rig.issue(t, nil, "", "in_progress")
+				rig.publishRoles(t, parent, architectOf(detachArchitect))
+				child := rig.issue(t, nil, parent, "todo")
+				for _, status := range []string{"backlog", "todo", "done"} {
+					requireTaken(t, "the move of an unlabelled child to "+status, credential.send(t, http.MethodPatch, "/api/v1/issues/"+child,
+						map[string]any{"status": status}), http.StatusOK)
+					(ruleRig{database: rig.database}).requireIssue(t, child, status, parent)
+				}
+			})
+		}
+	})
+
+	t.Run("a grandchild below the labelled root", func(t *testing.T) {
+		root, middle := rig.family(t, "todo")
+		grandchild := rig.issue(t, nil, middle, "todo")
+		before := detachWritten(t, rig.database, root, middle, grandchild)
+		requireStatusWriteRefused(t, rig.architect.send(t, http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]any{"status": "done"}))
+		if after := detachWritten(t, rig.database, root, middle, grandchild); after != before {
+			t.Errorf("the refused close changed %s to %s, want nothing written", before, after)
+		}
+	})
+
+	t.Run("a project the parent-status rule does not hold in", func(t *testing.T) {
+		off := newLegionStatusRigOn(t, testServerOptions{settle: time.Hour})
+		parent := off.issue(t, []string{"legion"}, "", "in_progress")
+		child := off.issue(t, nil, parent, "todo")
+		off.publishRoles(t, parent, architectOf(detachArchitect))
+		requireTaken(t, "the architect's close of its child", off.provenSession(t, detachArchitect).send(t, http.MethodPatch,
+			"/api/v1/issues/"+child, map[string]any{"status": "done"}), http.StatusOK)
+		(ruleRig{database: off.database}).requireIssue(t, child, "done", parent)
+	})
+
 	t.Run("the architect's close with include_children closes no child", func(t *testing.T) {
 		parent, child := rig.family(t, "todo")
 		before := detachWritten(t, rig.database, parent, child)
@@ -234,7 +273,7 @@ func TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone(t *testing.T) 
 	})
 
 	t.Run("the architect's refused close settles nothing", func(t *testing.T) {
-		parent := rig.issue(t, nil, "", "in_progress")
+		parent := rig.issue(t, []string{"legion"}, "", "in_progress")
 		rig.publishRoles(t, parent, architectOf(detachArchitect))
 		child := createdIssue(t, "file a child with a spec", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": brokerTestProject, "title": rig.title(), "force": true, "parent": parent, "spec": "Context\n",
@@ -257,7 +296,7 @@ func TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone(t *testing.T) 
 }
 
 // TestOnlyTheManagingArchitectSetsAnUnstartedChildToTodo (design row 14, plan v73's p-tree): an
-// agent session sets a child to todo only as the architect of an issue above it, proven by its own
+// agent session sets a child Legion runs to todo only as the architect of an issue above it, proven by its own
 // broker credential, and only while the child is in triage: not started, and not parked by a person
 // or the controller. Any other agent session, an architect of another tree and the managing
 // architect's session named on the shared token among them, and the managing architect's todo on a
