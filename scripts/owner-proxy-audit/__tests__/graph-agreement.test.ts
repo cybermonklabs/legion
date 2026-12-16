@@ -941,7 +941,7 @@ test("the backtest refuses a case whose packet holds a thread it cannot hold to 
 
   // questions/a.md's two cases are judged in the same run, so the judge was reachable.
   expect(judgedPaths).toEqual(["questions/a.md", "questions/a.md"]);
-  expect(report).toContain("packets with evidence from after their cut 1.");
+  expect(report).toContain("packets with evidence after their cut, or with no date 1.");
   expect(report).toMatch(
     /- `questions\/e\.md` at 2026-11-13T23:59:59Z, expected close: refused: thread-0\.md: text with no dated message header/
   );

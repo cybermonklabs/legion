@@ -1104,7 +1104,7 @@ async function snapshot(flags: Map<string, string>, deps: AuditDeps): Promise<nu
   const person = required(flags, "--person");
   const server = required(flags, "--server");
   const out = required(flags, "--out");
-  // The reader of the poll job, so the snapshot lists what the kind lists; it reads only `person`.
+  // The shadow runner's own reader, so the snapshot lists what the kind lists; it reads only `person`.
   const read = await readGraphItems(
     {
       mode: "shadow",

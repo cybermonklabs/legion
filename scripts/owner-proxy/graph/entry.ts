@@ -29,8 +29,8 @@ export type GraphAct =
 
 /**
  * One step of one judgement of one graph record. Every entry of a judgement carries the same
- * `id`, which the poll job mints when it lists the item and which names the judgement's graph
- * write (`CTX_SESSION=owner-proxy.graph_items.<id>`).
+ * `id`, which the wake that lists the item mints and which names the judgement's graph write
+ * (`CTX_SESSION=owner-proxy.graph_items.<id>`).
  */
 export interface GraphEntry {
   kind: "graph_items";

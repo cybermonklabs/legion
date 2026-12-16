@@ -1061,7 +1061,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     "# graph_items backtest",
     "",
     `Window ${o.since} to ${o.until}; ${cases.length} cases drawn (at most ${perClass} per outcome and 2 per record, seed ${seed}); judge model asked for ${o.model}; models that answered: ${answered}; runs that named no model ${answeredByNone}.`,
-    `Left out before judging: undated outcomes ${undated.length}; unreadable records ${unreadableRecords.length}; outcomes that build the same packet as another ${distinct.dropped}; unreadable packets ${unreadable}; packets with evidence from after their cut ${refused}.`,
+    `Left out before judging: undated outcomes ${undated.length}; unreadable records ${unreadableRecords.length}; outcomes that build the same packet as another ${distinct.dropped}; unreadable packets ${unreadable}; packets with evidence after their cut, or with no date ${refused}.`,
     `Left out after judging, judge runs: that called or were offered a tool or ran an advisor ${score.excluded.contaminated}; whose stream showed no tool list ${score.excluded.toolsUnknown}; with a model call that carried no price ${score.excluded.unpriced}; that failed ${score.excluded.failed}; whose answer the runner would refuse ${score.excluded.refused}.`,
     "",
     `| Outcome | Agreed | Total | ${PERCENT} lower bound |`,
