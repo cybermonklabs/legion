@@ -226,7 +226,6 @@ func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *
 	if list.Unread != nil {
 		list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
 	}
-	findings = slices.DeleteFunc(slices.Clone(findings), func(finding specFormFinding) bool { return hidden[finding.Issue] })
 	var ids []string
 	for _, finding := range findings {
 		if finding.ArtifactID != read && !slices.Contains(ids, finding.ArtifactID) {
