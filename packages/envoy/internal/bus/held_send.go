@@ -207,7 +207,7 @@ func (s *heldSend) leave(unsent bool) (heldResult, bool, bool) {
 func (c *Client) heldSendEnded(ctx context.Context, subject string, unsent bool) error {
 	if err := ctx.Err(); err != nil {
 		if unsent {
-			return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(subject), err)}
+			return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 		}
 		return err
 	}
