@@ -257,7 +257,12 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // recordAnswer answers the ask the path names as input says, for actor, once the route has read
@@ -472,7 +477,12 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // recordResolution resolves or retracts the ask the path names without an answer, for actor, once
@@ -596,7 +606,12 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
+	read, err := s.newShapedAsk(r.Context(), ask, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 // recordDecline declines the ask the path names for actor, a person, once the route has read its

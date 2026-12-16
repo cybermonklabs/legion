@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { READING_MATH_TEXT, READING_MATH_TREE } from "../../__tests__/reading-math";
 import type { DecisionEntry } from "../../api/types";
 import { fromEntry } from "./adapters";
 import { decisionRef, KEY } from "./decision-fixture";
@@ -132,68 +131,4 @@ test("only a tie to a block is a statement the decision shaped, with the tie's o
       text: "Notices are stored.",
     },
   ]);
-});
-
-test("chosen labels keep their own native trees and literal separators without pairing dollar fragments", () => {
-  const chosen = fromEntry(
-    model({
-      node: { id: "ask-1", kind: "ask" },
-      selected: ["$u", "v$", READING_MATH_TEXT],
-      selected_trees: [
-        { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "$u" }] }] },
-        { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "v$" }] }] },
-        READING_MATH_TREE,
-      ],
-    })
-  );
-  expect(chosen.text).toBe(`$u, v$, ${READING_MATH_TEXT}`);
-  expect(chosen.text_tree?.content).toEqual([
-    {
-      type: "paragraph",
-      content: [
-        { type: "text", text: "$u" },
-        { type: "text", text: ", " },
-        { type: "text", text: "v$" },
-        { type: "text", text: ", " },
-        ...READING_MATH_TREE.content[0]!.content,
-      ],
-    },
-    ...READING_MATH_TREE.content.slice(1),
-  ]);
-});
-
-test("a server without label trees keeps every chosen character in one literal paragraph", () => {
-  const chosen = fromEntry(
-    model({ node: { id: "ask-1", kind: "ask" }, selected: ["$u", "v$", READING_MATH_TEXT] })
-  );
-  expect(chosen.text_tree).toEqual({
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [
-          { type: "text", text: "$u" },
-          { type: "text", text: ", " },
-          { type: "text", text: "v$" },
-          { type: "text", text: ", " },
-          { type: "text", text: READING_MATH_TEXT },
-        ],
-      },
-    ],
-  });
-});
-
-test("an authored answer wins over chosen labels even when its text is empty", () => {
-  const answerTree = { type: "doc", content: [] };
-  const chosen = fromEntry(
-    model({
-      answer: "",
-      answer_tree: answerTree,
-      node: { id: "ask-1", kind: "ask" },
-      selected: ["Not the answer"],
-      selected_trees: [READING_MATH_TREE],
-    })
-  );
-  expect(chosen.text).toBe("");
-  expect(chosen.text_tree).toBe(answerTree);
 });

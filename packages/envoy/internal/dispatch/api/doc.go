@@ -168,6 +168,25 @@
 // Browser identity can use a signed session cookie from a Cognito sign-in pool or direct Google
 // sign-in. An IAP deployment can use the browser’s IAP identity.
 //
+// # Chosen answer label trees
+//
+// Answer reads with Dispatch-Trees: 1 carry selected_trees aligned with selected. New answers
+// capture each label's renderer-written source and semantic grammar in the answer transaction.
+// The source key is the ask, the exact answer time and the canonical answerer, not the current
+// option list or the event actor. Native duplicate labels capture the first document-order match.
+//
+// Activity keeps its existing envelope tree paths: current chosen labels use
+// payload.options.<index>.label, and previous choices use payload.previous_answer.selected.<index>.
+// The REST log and live encoder read the same snapshots after their transaction commits. Neither
+// changes the event payload or adds a tree field inside it.
+//
+// A failed source query, invalid snapshot or failed native-label extraction fails the read.
+// It is not a display-tree cache miss. The derivable tree cache can still rebuild from a source.
+// Missing snapshots on older answers retain their existing behavior; no recovery policy is implied.
+//
+// Selected-only Decisions remain literal selected strings and carry no selected_trees field.
+// This presentation does not change the Markdown trees served to other answer consumers.
+//
 // # WebSocket routes
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.

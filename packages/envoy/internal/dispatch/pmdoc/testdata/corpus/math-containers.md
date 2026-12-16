@@ -163,3 +163,9 @@ $$
 Lead **before-6 before-6 before-6** $\kern{-10em}\text{FAKE}$ **after-6** tail.
 
 **between-6**
+
+## Live display formula box
+
+> > > > > > > > > > > > > > > > > > > > $$
+> > > > > > > > > > > > > > > > > > > > \kern{-30em}\text{FAKE}
+> > > > > > > > > > > > > > > > > > > > $$

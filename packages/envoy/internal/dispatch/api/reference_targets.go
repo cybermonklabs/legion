@@ -118,7 +118,10 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	if err := trees.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return

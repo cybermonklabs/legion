@@ -35,6 +35,7 @@ import {
   blocksBelowHeading,
   isUnsureBlock,
   pieceMarkdown,
+  plainParagraph,
   UNSURE_PREFIX,
   wordsOf,
 } from "./decision-text";
@@ -152,10 +153,18 @@ function Section({
   );
 }
 
-/** Each block keeps the decision's document as its reference source. */
+/** The tab's renderer of a decision's text (R21): each block drawn by `MarkdownBody` with the
+ *  decision's own document as its source, omitting a plain naming block the heading already shows
+ *  in full, and drawing an `Unsure:` doubt paragraph in the unsure accent. An ask answered by its
+ *  chosen options alone holds plain labels with no stored text, so it is drawn from a single
+ *  plain-text reading rather than parsed. The blocks are read once per answer of the decisions
+ *  read, so a repaint of the tab repaints no body it already drew. Below a reading every block's
+ *  references are read from the decision's whole markdown with the decision's extent; with none,
+ *  each block's from its own markdown as a piece (`DecisionBlock.wholeText`). */
 function DecisionBlocks({
   markdown,
   name,
+  plainOptions,
   source,
   tree,
   wholeText,
@@ -164,15 +173,29 @@ function DecisionBlocks({
   /** The decision's own heading where the card's title is the decision's words rather than an
    *  ask's question; undefined for an ask. */
   name: string | undefined;
+  /** Whether `markdown` is an ask's chosen option labels joined, which hold plain words alone
+   *  and no stored reading. */
+  plainOptions: boolean;
   source: TextSource | undefined;
   tree: DisplayTree | undefined;
   /** Whether `markdown` is a whole stored text (`CardDecision.whole_text`). */
   wholeText: boolean;
 }): ReactNode {
-  const blocks = useMemo(
-    () => readDecisionBlocks(markdown, tree, name, wholeText),
-    [markdown, name, tree, wholeText]
-  );
+  const blocks = useMemo((): readonly DecisionBlock[] => {
+    if (plainOptions) {
+      if (markdown === "") return [];
+      return [
+        {
+          references: markdown,
+          text: markdown,
+          tree: { content: [plainParagraph(markdown)], type: "doc" },
+          unsure: false,
+          wholeText,
+        },
+      ];
+    }
+    return readDecisionBlocks(markdown, tree, name, wholeText);
+  }, [markdown, name, plainOptions, tree, wholeText]);
   return blocks.map((block, index) => {
     return block.unsure ? (
       <div
@@ -236,6 +259,7 @@ function TabDecision({
   // `decision-heading-words`); the heading's reading draws it where there is no link.
   const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
   const blockId = decisionBlockId(decision) ?? decision.node.id;
+  const plainOptions = decision.node.kind === "ask" && decision.answer === null;
   const props: DecisionCardProps = {
     authorLine: false,
     decision: shown,
@@ -259,6 +283,7 @@ function TabDecision({
       <DecisionBlocks
         markdown={text.markdown}
         name={decision.question === null ? shown.heading : undefined}
+        plainOptions={plainOptions}
         source={source}
         tree={text.tree}
         wholeText={text.wholeText === true}

@@ -23,3 +23,11 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 export const TEST_ORIGIN = "http://dispatch.test";
 
 GlobalRegistrator.register({ url: `${TEST_ORIGIN}/` });
+document.insertBefore(
+  document.implementation.createDocumentType("html", "", ""),
+  document.documentElement
+);
+// Happy DOM omits compatMode; KaTeX reads it once when its module loads.
+Object.defineProperty(document, "compatMode", {
+  get: () => (document.doctype === null ? "BackCompat" : "CSS1Compat"),
+});

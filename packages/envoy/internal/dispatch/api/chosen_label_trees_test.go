@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -141,7 +144,7 @@ func requireChosenLabelTrees(t *testing.T, handler http.Handler, target, answerP
 // frame's own reading of the same payload answers the same keys.
 func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "CHEV", "Navigation instruments", "# Spec\n\nThe plan.\n")
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which navigation instrument takes the altitude?",
@@ -191,7 +194,11 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 		// otherwise pass on the log's trees.
 		live := event
 		live.Trees = nil
-		requireChosenLabelEventTrees(t, "a live frame", eventDisplayTrees(live), want)
+		liveTrees, err := eventDisplayTrees(live, served.liveEventTrees(t.Context()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireChosenLabelEventTrees(t, "a live frame", liveTrees, want)
 	}
 	if replaced != 1 {
 		t.Fatalf("the event log carried %d ask.answered events that replaced an answer, want 1", replaced)
@@ -214,7 +221,7 @@ func requireChosenLabelEventTrees(t *testing.T, what string, trees, want map[str
 	}
 }
 
-func TestChosenDecisionLabelsKeepTheirGrammarAndNeverPairAcrossSlots(t *testing.T) {
+func TestChosenLabelsKeepTheirGrammarAndNeverPairAcrossSlots(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	corpus, _ := apiMathReadingCorpus(t)
 	selected := []string{"$u", "v$", strings.TrimSuffix(corpus, "\n")}
@@ -236,14 +243,14 @@ func TestChosenDecisionLabelsKeepTheirGrammarAndNeverPairAcrossSlots(t *testing.
 			}
 			askID := decodeBody[model.Ask](t, created).ID
 			answerSearchAsk(t, handler, askID, map[string]any{"selected": selected})
-			target := "/api/v1/issues/" + issue.Key + "/decisions"
+			target := "/api/v1/asks/" + askID
 			bare := treesRequest(t, handler, target, false)
-			if _, held := valueAt(t, bare, "entries.0.selected_trees"); held {
+			if _, held := valueAt(t, bare, "ask.answer.selected_trees"); held {
 				t.Fatal("a read without Dispatch-Trees carries selected trees")
 			}
 			read := treesRequest(t, handler, target, true)
 			for index, label := range selected {
-				raw, held := valueAt(t, read, "entries.0.selected_trees."+strconv.Itoa(index))
+				raw, held := valueAt(t, read, "ask.answer.selected_trees."+strconv.Itoa(index))
 				if !held {
 					t.Fatalf("no tree for chosen slot %d: %s", index, read.Body)
 				}
@@ -254,7 +261,7 @@ func TestChosenDecisionLabelsKeepTheirGrammarAndNeverPairAcrossSlots(t *testing.
 				if got := len(mathCutTreeSources(t, displaymodel.DisplayTree(raw))); got != want {
 					t.Fatalf("creating=%t slot %d draws %d formulas, want %d: %s", creating, index, got, want, raw)
 				}
-				if !creating {
+				if index < 2 {
 					var tree footnotedTreeNode
 					if err := json.Unmarshal(raw, &tree); err != nil || len(tree.Content) != 1 ||
 						len(tree.Content[0].Content) != 1 || tree.Content[0].Content[0].Text != label {
@@ -314,7 +321,6 @@ func TestChosenNativeLabelsStayWithTheAnsweredOptionAfterANativeOnlyEdit(t *test
 		{"/api/v1/me/answers", "rows.0.answer.selected_trees.0", "https://price.test/second"},
 		{"/api/v1/me/answers", "rows.1.answer.selected_trees.0", "https://price.test/first"},
 		{"/api/v1/issues/" + issueKey + "/asks", "0.answer.selected_trees.0", "https://price.test/second"},
-		{"/api/v1/issues/" + issueKey + "/decisions", "entries.0.selected_trees.0", "https://price.test/second"},
 	} {
 		tree, _ := valueAt(t, treesRequest(t, handler, surface.target, true), surface.path)
 		if got := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(got) != 1 || got[0] != "x^2" ||
@@ -346,24 +352,21 @@ func TestChosenNativeLabelsStayWithTheAnsweredOptionAfterANativeOnlyEdit(t *test
 	}
 }
 
-func TestBaseNativeChosenLabelsRemainLiteralOnDecisions(t *testing.T) {
+func TestBaseNativeChosenLabelsKeepTheirRichMarkdownSource(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Base native labels", "plain",
+	_, askID := seedBlockAsk(t, handler, "Base native labels", "plain",
 		":::ask{#plain urgency=\"med\"}\nWhich label?\n\n- **Pick** [now](https://price.test/base)\n:::\n",
 		"Which label?")
 	answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pick now"}})
-	read := treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/decisions", true)
-	raw, _ := valueAt(t, read, "entries.0.selected_trees.0")
-	var tree footnotedTreeNode
-	if err := json.Unmarshal(raw, &tree); err != nil || len(tree.Content) != 1 ||
-		len(tree.Content[0].Content) != 1 || tree.Content[0].Content[0].Text != "Pick now" ||
-		len(tree.Content[0].Content[0].Marks) != 0 {
-		t.Fatalf("a base-native chosen label gained rich content: %s", raw)
-	}
-	shared, _ := valueAt(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.answer.selected_trees.0")
-	if !strings.Contains(string(shared), `"strong"`) || !strings.Contains(string(shared), "https://price.test/base") {
-		t.Fatalf("the Decisions-only literal policy changed a shared chosen-label reader: %s", shared)
+	for _, surface := range []struct{ target, path string }{
+		{"/api/v1/asks/" + askID, "ask.answer.selected_trees.0"},
+		{"/api/v1/me/answers", "rows.0.answer.selected_trees.0"},
+	} {
+		tree, _ := valueAt(t, treesRequest(t, handler, surface.target, true), surface.path)
+		if !strings.Contains(string(tree), `"strong"`) || !strings.Contains(string(tree), "https://price.test/base") {
+			t.Fatalf("%s lost its native chosen-label rendering: %s", surface.target, tree)
+		}
 	}
 }
 
@@ -393,6 +396,25 @@ func TestChosenLabelSourcesAtACutCannotReadALaterAnswersRendering(t *testing.T) 
 	current, _ := valueAt(t, treesRequest(t, world.handler, target, true), "ask.answer.selected_trees.0")
 	if sources := mathCutTreeSources(t, displaymodel.DisplayTree(current)); len(sources) != 0 || !strings.Contains(string(current), "$y$") {
 		t.Fatalf("the present answer borrowed the earlier rendering: %s", current)
+	}
+	var events []model.Event
+	eventTarget := withAsOf(t, "/api/v1/issues/"+world.issue+"/events", cut)
+	if err := json.Unmarshal(treesRequest(t, world.handler, eventTarget, true).Body.Bytes(), &events); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Type != "ask.answered" {
+			continue
+		}
+		found = true
+		tree := event.Trees["payload.options.0.label"]
+		if sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(sources) != 1 || sources[0] != "x" {
+			t.Fatalf("the event at the cut borrowed a later answer's rendering: %s", tree)
+		}
+	}
+	if !found {
+		t.Fatal("the event log at the cut carries no answer")
 	}
 }
 
@@ -425,4 +447,234 @@ func TestNativeOptionTreesAtACutReadTheDocumentsVersionThen(t *testing.T) {
 			t.Fatalf("%s did not read its own version's native label: %s", test.target, tree)
 		}
 	}
+}
+
+func TestChosenLabelEventsKeepNativeCurrentAndPreviousAnswerSources(t *testing.T) {
+	// Not parallel: CreateStagedForTest seeds native formulas.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	const before = ":::ask{#price urgency=\"med\"}\nWhich price?\n\n- **Pay** [$x$](https://price.test/first)\n- Wait\n:::\n"
+	var issueKey, askID string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		issue, id := seedBlockAsk(t, handler, "Event label sources", "price", before, "Which price?")
+		issueKey, askID = issue.Key, id
+	}()
+	first := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pay x"}})
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		after := strings.ReplaceAll(before, "https://price.test/first", "https://price.test/second")
+		after = strings.ReplaceAll(after, "**Pay**", "*Pay*")
+		after = strings.ReplaceAll(after, "- *Pay* [$x$](https://price.test/second)\n- Wait", "- Wait\n- *Pay* [$x$](https://price.test/second)")
+		agentUploadAs(t, handler, issueKey, "spec.md", after, nil)
+	}()
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+		"selected": []string{"Pay x"}, "expected_answer_at": timestampValue(first.At),
+	}, "alice")
+	request.Header.Set(displayTreesHeader, "1")
+	written := httptest.NewRecorder()
+	handler.ServeHTTP(written, request)
+	if written.Code != http.StatusOK {
+		t.Fatalf("answer with trees: %d %s", written.Code, written.Body)
+	}
+	secondAsk := decodeBody[model.Ask](t, written)
+	if secondAsk.Answer == nil {
+		t.Fatal("the write returned no answer")
+	}
+	second := *secondAsk.Answer
+	writeTree, _ := valueAt(t, written, "answer.selected_trees.0")
+	if sources := mathCutTreeSources(t, displaymodel.DisplayTree(writeTree)); len(sources) != 1 || sources[0] != "x" ||
+		!strings.Contains(string(writeTree), "https://price.test/second") {
+		t.Fatalf("the write read no committed native snapshot: %s", writeTree)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into ask_chosen_label_sources (ask_id, answered_at, answered_by, sources)
+		select ask_id, answered_at, 'bob', jsonb_set(sources, '{0,rendering,markdown}', '"Wrong answerer"')
+		from ask_chosen_label_sources where ask_id = $1 and answered_at = $2 and answered_by = 'alice'`,
+		askID, second.At); err != nil {
+		t.Fatalf("seed another answerer's source at the same time: %v", err)
+	}
+	canonical := second
+	canonical.User = "ALICE"
+	canonicalRead, err := served.newShapedAsk(t.Context(), model.Ask{ID: askID, Answer: &canonical}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree := canonicalRead.Answer.SelectedTrees[0]; !strings.Contains(string(tree), "https://price.test/second") {
+		t.Fatalf("canonical answer identity lost its source: %s", tree)
+	}
+	var listed []model.Event
+	if err := json.Unmarshal(treesRequest(t, handler, "/api/v1/issues/"+issueKey+"/events", true).Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, event := range listed {
+		var payload askEventTexts
+		if event.Type != "ask.answered" || json.Unmarshal(eventPayloadJSON(event), &payload) != nil || payload.PreviousAnswer == nil {
+			continue
+		}
+		found++
+		if payload.ID != askID || payload.Answer == nil || !payload.Answer.At.Equal(second.At) || !payload.PreviousAnswer.At.Equal(first.At) {
+			t.Fatalf("the event has the wrong answer identities: %+v", payload)
+		}
+		for _, live := range []bool{false, true} {
+			trees := event.Trees
+			if live {
+				clean := event
+				clean.Trees = nil
+				encoded, err := encodeLiveEvent(clean, served.liveEventTrees(t.Context()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var decoded model.Event
+				if err := json.Unmarshal(encoded, &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(eventPayloadJSON(decoded), eventPayloadJSON(event)) {
+					t.Fatalf("live encoding changed payload bytes")
+				}
+				trees = decoded.Trees
+			}
+			for _, want := range []struct{ path, link, mark string }{
+				{"payload.options.1.label", "https://price.test/second", `"emphasis"`},
+				{"payload.previous_answer.selected.0", "https://price.test/first", `"strong"`},
+			} {
+				tree := trees[want.path]
+				if math := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(math) != 1 || math[0] != "x" ||
+					!strings.Contains(string(tree), want.link) || !strings.Contains(string(tree), want.mark) {
+					t.Errorf("live=%t %s lost its exact answer's native label: %s", live, want.path, tree)
+				}
+			}
+		}
+	}
+	if found != 1 {
+		t.Fatalf("found %d replacement events, want 1", found)
+	}
+}
+
+func TestChosenLabelEventsKeepCreatingGrammarOnAnOrdinaryRead(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the input grammar.
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "EVGRAM", "Event grammar", "The spec.")
+	var askID string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+			"question": "Which formula?", "options": []map[string]string{{"label": "**Pay** [$x$](https://price.test/creating)"}},
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create ask: %d %s", created.Code, created.Body)
+		}
+		askID = decodeBody[model.Ask](t, created).ID
+		answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"**Pay** [$x$](https://price.test/creating)"}})
+	}()
+	var events []model.Event
+	if err := json.Unmarshal(treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/events", true).Body.Bytes(), &events); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Type != "ask.answered" {
+			continue
+		}
+		found = true
+		live := event
+		live.Trees = nil
+		liveTrees, err := eventDisplayTrees(live, served.liveEventTrees(t.Context()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tree := range []json.RawMessage{event.Trees["payload.options.0.label"], liveTrees["payload.options.0.label"]} {
+			if math := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(math) != 1 || math[0] != "x" ||
+				!strings.Contains(string(tree), `"strong"`) || !strings.Contains(string(tree), "https://price.test/creating") {
+				t.Fatalf("ordinary event read changed the captured grammar: %s", tree)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no answered event")
+	}
+}
+
+func TestChosenLabelSourceFailuresRefuseSourceBackedReads(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []struct{ name, sql string }{
+		{"query", "alter table ask_chosen_label_sources rename to unavailable_chosen_sources"},
+		{"decode", `update ask_chosen_label_sources set sources = '[42]'::jsonb`},
+		{"misaligned", `update ask_chosen_label_sources set sources = '[]'::jsonb`},
+		{"mislabelled", `update ask_chosen_label_sources set sources = jsonb_set(sources, '{0,label}', '"Wait"')`},
+		{"unbound", `update ask_chosen_label_sources set sources = '[{"label":"Pay","rendering":{"markdown":"Pay"}}]'::jsonb`},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+			issue := createInteractionIssue(t, handler, "SRCFAIL", "Unread source", "The spec.")
+			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+				"question": "Which price?", "options": []map[string]string{{"label": "Pay"}},
+			}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create ask: %d %s", created.Code, created.Body)
+			}
+			askID := decodeBody[model.Ask](t, created).ID
+			answer := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pay"}})
+			var event model.Event
+			if err := database.Pool.QueryRow(t.Context(), `select payload from events where type = 'ask.answered' and payload->>'id' = $1`, askID).Scan(&event.Payload); err != nil {
+				t.Fatal(err)
+			}
+			event.Type = "ask.answered"
+			if _, err := database.Pool.Exec(t.Context(), fault.sql); err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []string{
+				"/api/v1/asks/" + askID, "/api/v1/issues/" + issue.Key + "/asks",
+				"/api/v1/me/answers", "/api/v1/search?q=price&limit=50",
+				"/api/v1/issues/" + issue.Key + "/events",
+				"/api/v2/asks/" + askID, "/api/v2/issues/" + issue.Key + "/events",
+			} {
+				request := httptest.NewRequest(http.MethodGet, target, nil)
+				request.Header.Set("X-Dispatch-User", "alice")
+				request.Header.Set(displayTreesHeader, "1")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
+					t.Errorf("%s returned %d %s, want internal failure", target, response.Code, response.Body)
+				}
+			}
+			if _, err := served.newShapedAsk(t.Context(), model.Ask{ID: askID, Answer: &answer}, true); err == nil {
+				t.Error("write shaping concealed an authoritative source failure")
+			}
+			if _, err := encodeLiveEvent(event, served.liveEventTrees(t.Context())); err == nil {
+				t.Error("live encoding concealed an authoritative source failure")
+			}
+			treesRequest(t, handler, "/api/v1/asks/"+askID, false)
+		})
+	}
+}
+
+type failingNativeLabelDocs struct {
+	docs.API
+}
+
+func (f failingNativeLabelDocs) AskOptionRenderings(context.Context, string, string) ([]docs.AskOptionRendering, error) {
+	return nil, fmt.Errorf("extract native labels: %w", pmdoc.ErrPanic)
+}
+
+func TestNativeLabelExtractionFailureKeepsTheInternalErrorMapping(t *testing.T) {
+	// Not parallel: captureDebugLog swaps the default logger.
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	_, askID := seedBlockAsk(t, handler, "Unread native source", "price",
+		":::ask{#price urgency=\"med\"}\nWhich price?\n\n- **Pay**\n:::\n", "Which price?")
+	logged := captureDebugLog(t)
+	served.deps.Docs = failingNativeLabelDocs{API: served.deps.Docs}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/asks/"+askID, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(displayTreesHeader, "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
+		t.Fatalf("native extraction returned %d %s, want internal failure", response.Code, response.Body)
+	}
+	if _, failures := handlerErrorLines(logged); len(failures) == 0 {
+		t.Fatalf("native extraction lost its ERROR mapping: %s", logged.String())
+	}
+	treesRequest(t, handler, "/api/v1/asks/"+askID, false)
 }

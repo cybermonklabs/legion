@@ -183,21 +183,27 @@ func TestMathExcerptTreesNeverDrawAPartialBlock(t *testing.T) {
 			{"referenced-by-excerpt", func() displaymodel.DisplayTree {
 				reader := builtDisplayTrees(true)
 				read := newReplyBlockRead(&model.ReplyBlock{Node: "comment/c1#b1", Text: cut}, reader)
-				reader.resolve()
+				if err := reader.resolve(); err != nil {
+					t.Fatal(err)
+				}
 				return read.TextTree
 			}},
 			{"referenced-by-excerpt", func() displaymodel.DisplayTree {
 				reader := builtDisplayTrees(true)
 				var tree displaymodel.DisplayTree
 				registerBlockTree(reader, pmdoc.DisplayVersion, &tree, cut, blockTreeSource{read: pmdoc.RenderingRead{Rendered: true, Math: true}, piece: true})
-				reader.resolve()
+				if err := reader.resolve(); err != nil {
+					t.Fatal(err)
+				}
 				return tree
 			}},
 			{"referenced-by-excerpt", func() displaymodel.DisplayTree {
 				reader := builtDisplayTrees(true)
 				read := graphNodeRead{GraphNode: model.GraphNode{Kind: "comment", Text: cut}}
 				read.shape(reader, graphFootnotes{}, graphPrefixes{})
-				reader.resolve()
+				if err := reader.resolve(); err != nil {
+					t.Fatal(err)
+				}
 				return read.TextTree
 			}},
 		} {
@@ -316,7 +322,9 @@ func TestMathFirstLineReaderNeverDrawsFromInsideInlineSource(t *testing.T) {
 						reader := builtDisplayTrees(true)
 						var tree displaymodel.DisplayTree
 						reader.firstLineIn(pmdoc.DisplayBody, &tree, first, piece)
-						reader.resolve()
+						if err := reader.resolve(); err != nil {
+							t.Fatal(err)
+						}
 						want := pmdoc.DisplayRenderingGrammar(false).DisplayJSON(first, pmdoc.DisplayBody)
 						if !bytes.Equal(sameShape(t, json.RawMessage(tree)), sameShape(t, want)) {
 							t.Fatalf("first-line tree = %s, want the ordinary tree %s", tree, want)

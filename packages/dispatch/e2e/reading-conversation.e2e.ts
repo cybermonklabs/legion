@@ -18,8 +18,6 @@ import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
-  CREATES_MATH,
-  FORMULA_ERROR,
   expectReadsMath,
   expectReadsReferences,
   formReadings,
@@ -253,38 +251,6 @@ test("issue-decision: a decision's paragraph draws every form of a stored refere
   await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
 
   await expectReadsReferences(card, world, "link");
-
-  const selected = ["$u", "v$", readingText(world, [])];
-  const chosen = await createAsk(
-    world.host.key,
-    {
-      question: "Which labels were chosen?",
-      multiple: true,
-      options: selected.map((label) => ({ label })),
-    },
-    readingAgent
-  );
-  await answerAsk(
-    chosen.id,
-    { expected_edited_at: null, selected },
-    { login: "bob" }
-  );
-  await page.reload();
-  const choice = page
-    .getByRole("region", { name: "Your decisions" })
-    .locator("[data-decision]")
-    .filter({ has: page.getByRole("heading", { name: "Which labels were chosen?" }) });
-  await expect(choice).toHaveCount(1);
-  const body = choice.locator("[data-decision-text]");
-  await expect(body).toContainText("$u, v$, ");
-  if (CREATES_MATH) {
-    await expectReadsMath(body, world);
-  } else {
-    await expect(body.locator(RENDERED_BODY)).toHaveCount(1);
-    await expect.poll(() => body.textContent()).toBe(selected.join(", "));
-    await expect(body.locator("[data-math]")).toHaveCount(0);
-  }
-  await expect(body.locator(FORMULA_ERROR)).toHaveCount(0);
 });
 
 // SLOW(>=2s): seeds the reading world and the reader's comment, then one cold load of the new

@@ -298,7 +298,9 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	reader := served.readDisplayTrees(held, true)
 	read := shapedComment{Comment: model.Comment{Body: body}}
 	read.shape(reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		t.Fatal(err)
+	}
 	if read.BodyTree == nil {
 		t.Errorf("the shaping inside the read-only transaction answered no tree of %q", body)
 	}

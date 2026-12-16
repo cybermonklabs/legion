@@ -1013,6 +1013,9 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 	// beside the rest of the request (displayTreeReader).
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer.shape(reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }

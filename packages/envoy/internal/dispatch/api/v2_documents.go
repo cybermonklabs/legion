@@ -341,7 +341,9 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			reader.rendering(&rows[index].MarkdownTree, *rows[index].Markdown, rows[index].math)
 		}
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return nil, err
+	}
 	return rows, nil
 }
 
@@ -798,7 +800,10 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -951,7 +956,10 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	listed := pageOf(reviews, query)
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReviewReads(listed.Items, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, newPage(reads, listed.Total, query))
 }
 

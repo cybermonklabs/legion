@@ -213,6 +213,7 @@ async function readFormula(
   // Shown, not hidden by the editor for its source: an inline preview whose words a negative kern
   // pulls back can have no width at all, which Playwright reads as not visible.
   await expect(preview).toHaveJSProperty("hidden", false);
+  await expect(shell.locator("annotation")).toHaveText(formula.source);
   const mathML = preview.locator(".katex-mathml");
   if (readMathML) await expect(mathML).toHaveCount(1);
   const placed = await preview.evaluate((element, display) => {
@@ -621,7 +622,16 @@ for (const surface of ["comment", "version", "editor", "ask", "message", "live"]
             formula.source === inlineKern ? { ...formula, source: liveKern } : formula
           )
         : FORMULAS;
-    const body = surface === "live" ? markdown.replaceAll(inlineKern, liveKern) : markdown;
+    let body = markdown;
+    if (surface === "live") {
+      const display = boxSections.get("Live display formula box");
+      if (display === undefined)
+        throw new Error("missing the Live display formula box corpus section");
+      // Native quote indentation leaves room to see escaped ink before the transcript clips it.
+      body = body
+        .replaceAll(inlineKern, liveKern)
+        .replace(`$$\n${String.raw`\kern{-30em}\text{FAKE}`}\n$$`, () => display);
+    }
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Formula boxes", spec: body });
     const alice = await asUser(browser, "alice", {
@@ -727,7 +737,6 @@ test("hidden MathML on an ask paints nothing and takes no sampled hit points", a
     const shell = card.locator('[data-math="inline"]');
     await expect(shell).toHaveCount(1);
     await expect(shell).toHaveAttribute("data-math-state", "ready");
-    await expect(shell.locator("annotation")).toHaveText(formula.source);
     const neighbours = {
       above: card.getByText("above-6", { exact: true }),
       before: card.getByText("before-6 before-6 before-6", { exact: true }),
@@ -807,7 +816,6 @@ test("a compact display equation tag draws only inside its inline boxes beside t
     await expect(shell).toHaveCount(1);
     await expect(shell).toHaveAttribute("data-math-state", "ready");
     await expect(preview.locator("[data-math-error]")).toHaveCount(0);
-    await expect(shell.locator("annotation")).toHaveText(formula.source);
     await expect(shell.locator("[data-math-source]")).toBeHidden();
     await expect(shell.locator("[data-math-preview]")).toHaveAttribute("title", formula.source);
     const tag = shell.locator(".katex-html > .tag");

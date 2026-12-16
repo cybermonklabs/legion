@@ -148,7 +148,10 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The decisions' own trees are filled now, and each decision is copied with its tree.
 	// kept for one release: compat-objects
 	answer.Decisions = decisionReads(decisions, answer.Entries)

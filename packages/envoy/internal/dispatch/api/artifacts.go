@@ -77,7 +77,10 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)
 }
@@ -1294,7 +1297,10 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	read := artifactRead{Artifact: artifact}
 	read.shape(reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
 	if artifact.Retired {
 		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
@@ -1383,7 +1389,10 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
 		reader.rendering(&answer.MarkdownTree, answer.Markdown, answer.math)
-		reader.resolve()
+		if err := reader.resolve(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -1805,7 +1814,10 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		answer := artifactVersionText{Markdown: markdown, Version: version, RendererVersion: stamp, Blocks: blocks}
 		reader.rendering(&answer.MarkdownTree, markdown, math)
-		reader.resolve()
+		if err := reader.resolve(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
@@ -2391,7 +2403,10 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)
 }

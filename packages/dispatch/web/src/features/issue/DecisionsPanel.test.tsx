@@ -655,8 +655,9 @@ test("a person's answer is drawn from the reading the server sent with it, parsi
   }
 });
 
-test("chosen options from an older server keep every character in one body without parsing", async () => {
-  const selected = ["$u", "v$", READING_MATH_TEXT, "A **bold** name"];
+// This field is literal: syntax in one selected label must not affect a neighbouring label.
+test("an answer of chosen options alone is drawn as their labels' words, parsing nothing", async () => {
+  const selected = ["$u", "v$", READING_MATH_TEXT, "# $x$", "A **bold** name"];
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
     answeredView({ answer: null, selected })
   );
@@ -670,45 +671,6 @@ test("chosen options from an older server keep every character in one body witho
       expect(bodies[0]?.textContent).toBe(selected.join(", "));
     });
     expect(mine.querySelectorAll("[data-math], [data-math-error]").length).toBe(0);
-    expect(parse).not.toHaveBeenCalled();
-  } finally {
-    parse.mockRestore();
-    read.mockRestore();
-  }
-});
-
-
-test("chosen options draw label-local native math, marks and links without parsing their joined text", async () => {
-  const linked = "**Pick** [a price](https://price.test/pick)";
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
-    answeredView({
-      answer: null,
-      selected: ["$u", "v$", READING_MATH_TEXT, "Pick a price"],
-      selected_trees: [
-        { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "$u" }] }] },
-        { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "v$" }] }] },
-        READING_MATH_TREE,
-        displayTree(linked),
-      ],
-    })
-  );
-  const parse = countParses();
-  try {
-    renderPanel();
-    const mine = await screen.findByRole("region", { name: "Your decisions" });
-    await waitFor(() => {
-      const formulas = [...mine.querySelectorAll("[data-math]")];
-      expect(formulas.map((formula) => formula.getAttribute("data-math-state"))).toEqual([
-        "ready", "ready", "ready", "ready",
-      ]);
-      expect(formulas.every((formula) => formula.querySelector(".katex") !== null)).toBe(true);
-    });
-    expect(mine.textContent).toContain("$u, v$, ");
-    expect(within(mine).getByRole("link", { name: "a price" }).getAttribute("href")).toBe(
-      "https://price.test/pick"
-    );
-    expect(within(mine).getByText("Pick").tagName).toBe("STRONG");
-    expect(mine.querySelectorAll('[data-math-state="error"]').length).toBe(0);
     expect(parse).not.toHaveBeenCalled();
   } finally {
     parse.mockRestore();

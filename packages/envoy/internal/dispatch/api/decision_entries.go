@@ -84,14 +84,13 @@ type decisionEntry struct {
 	// AnswerTree is Answer read as the tree a reader is shown, present only for a caller that
 	// sent `Dispatch-Trees: 1` and only where the ask holds an answer's text: the Decisions tab
 	// draws a person's decision by that text.
-	AnswerTree    displaymodel.DisplayTree   `json:"answer_tree,omitempty"`
-	Selected      []string                   `json:"selected"`
-	SelectedTrees []displaymodel.DisplayTree `json:"selected_trees,omitempty"`
-	AnsweredBy    *string                    `json:"answered_by"`
-	AnsweredAt    *time.Time                 `json:"answered_at"`
-	Resolution    *model.AskResolution       `json:"resolution"`
-	Declined      bool                       `json:"declined"`
-	DeclinedNote  *string                    `json:"declined_note"`
+	AnswerTree   displaymodel.DisplayTree `json:"answer_tree,omitempty"`
+	Selected     []string                 `json:"selected"`
+	AnsweredBy   *string                  `json:"answered_by"`
+	AnsweredAt   *time.Time               `json:"answered_at"`
+	Resolution   *model.AskResolution     `json:"resolution"`
+	Declined     bool                     `json:"declined"`
+	DeclinedNote *string                  `json:"declined_note"`
 
 	Uncertainty       *string          `json:"uncertainty"`
 	UncertaintyReason *string          `json:"uncertainty_reason"`
@@ -458,11 +457,6 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text,
 			graphTextSource(called[node], node.Kind == refs.BlockNodeKind, entries[index].textMath))
 		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
-		entry := &entries[index]
-		if reader != nil && len(entry.Selected) > 0 && entry.AnsweredAt != nil && entry.AnsweredBy != nil {
-			entry.SelectedTrees = make([]displaymodel.DisplayTree, len(entry.Selected))
-			reader.chosenLabels(entry.Node.ID, model.AskAnswer{Selected: entry.Selected, At: *entry.AnsweredAt, User: *entry.AnsweredBy}, entry.SelectedTrees, true)
-		}
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {

@@ -158,7 +158,10 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	// the pool refuses a caller still holding the transaction's, so the read ends here, ahead of
 	// the deferred rollback.
 	_ = tx.Rollback(ctx)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 

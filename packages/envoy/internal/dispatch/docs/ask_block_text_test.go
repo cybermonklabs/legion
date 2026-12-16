@@ -347,10 +347,11 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 				"- **Pick** [$x^2$ now](https://price.test/pick): A description\n" +
 				"- **Marked:** description\n" +
 				"- $a: b$: Tail\n" +
-				"- $u\n- v$\n:::\n"
+				"- $u\n- v$\n" +
+				"- &#x2003;&#13;&#10;**Wide**&#x2003;: &#13;&#10;  trimmed&#x2003;\n:::\n"
 			options, err := AskBlockOptionRenderings(markdown, "price", new(pmdoc.MathRendererVersion))
-			if err != nil || len(options) != 5 {
-				t.Fatalf("native options = %+v, %v, want five", options, err)
+			if err != nil || len(options) != 6 {
+				t.Fatalf("native options = %+v, %v, want six", options, err)
 			}
 			if _, err := AskBlockOptionRenderings(markdown, "missing", new(pmdoc.MathRendererVersion)); err == nil {
 				t.Fatal("a missing ask block returned native labels")
@@ -360,6 +361,7 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 				{Label: "Marked", Description: "description"},
 				{Label: "a", Description: "b: Tail"},
 				{Label: "$u"}, {Label: "v$"},
+				{Label: "Wide", Description: "trimmed"},
 			} {
 				if options[index].Option != want {
 					t.Fatalf("option %d = %+v, want %+v", index, options[index].Option, want)

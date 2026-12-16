@@ -147,7 +147,8 @@ func buildDisplayTrees(count int, build func(index int)) {
 func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 	reader := builtDisplayTrees(trees)
 	shape(reader)
-	reader.resolve()
+	// This built-only reader has no authoritative source service that can fail.
+	_ = reader.resolve()
 }
 
 // The read shapes below are the dashboard's own view of a stored row: each embeds the row the
@@ -214,7 +215,7 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	}
 	if reader != nil && len(a.Options) > 0 && a.BlockArtifactID != nil && a.BlockID != nil {
 		reader.nativeOptions = append(reader.nativeOptions, nativeOptionRead{
-			askID: a.ID, artifactID: *a.BlockArtifactID, blockID: *a.BlockID, options: a.Options,
+			artifactID: *a.BlockArtifactID, blockID: *a.BlockID, options: a.Options,
 		})
 	}
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
@@ -294,12 +295,14 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
-func (s *server) newShapedAsk(ctx context.Context, ask model.Ask, trees bool) shapedAsk {
+func (s *server) newShapedAsk(ctx context.Context, ask model.Ask, trees bool) (shapedAsk, error) {
 	read := shapedAsk{Ask: ask}
 	reader := s.readDisplayTrees(ctx, trees)
 	read.shape(reader)
-	reader.resolve()
-	return read
+	if err := reader.resolve(); err != nil {
+		return shapedAsk{}, err
+	}
+	return read, nil
 }
 
 // shapedAsks is a list of asks shaped for the dashboard, an absent list staying absent.
@@ -965,5 +968,5 @@ func registerChosenLabels(reader *displayTreeReader, askID string, answer *displ
 		return
 	}
 	answer.SelectedTrees = make([]displaymodel.DisplayTree, len(answer.Selected))
-	reader.chosenLabels(askID, answer.AskAnswer, answer.SelectedTrees, false)
+	reader.chosenLabels(askID, answer.AskAnswer, answer.SelectedTrees)
 }

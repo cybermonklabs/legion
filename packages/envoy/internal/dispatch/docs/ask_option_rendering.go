@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -35,9 +34,12 @@ func (s *Service) AskOptionRenderings(ctx context.Context, artifactID, blockID s
 		return nil, err
 	}
 	if tree == nil && read != nil {
-		tree, err = pmdoc.ParseRendered(read.markdown, read.math)
-		if err != nil {
-			return nil, err
+		tree = read.tree
+		if tree == nil {
+			tree, err = pmdoc.ParseRendered(read.markdown, read.math)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if tree == nil {
@@ -54,23 +56,16 @@ func askOptionRenderings(tree *pmdoc.Node, blockID string) ([]AskOptionRendering
 	var options []AskOptionRendering
 	for _, list := range askBlockLists(block.node) {
 		for _, item := range list.Children {
-			option := AskOptionRendering{Option: optionOfItem(item)}
 			line := item.Children[0]
 			raw := pmdoc.TextContent(line)
-			plain := pmdoc.LineFeeds(raw)
-			trimmed := strings.TrimSpace(plain)
-			start := len(plain) - len(strings.TrimLeftFunc(plain, unicode.IsSpace))
-			label, description, split := strings.Cut(trimmed, ": ")
-			labelStart := start + len(label) - len(strings.TrimLeftFunc(label, unicode.IsSpace))
-			labelEnd := start + len(strings.TrimRightFunc(label, unicode.IsSpace))
-			option.Label, err = optionRangeRendering(line, rawTextOffset(raw, labelStart), rawTextOffset(raw, labelEnd))
+			split := splitOptionText(raw)
+			option := AskOptionRendering{Option: split.option}
+			option.Label, err = optionRangeRendering(line, rawTextOffset(raw, split.labelFrom), rawTextOffset(raw, split.labelTo))
 			if err != nil {
 				return nil, err
 			}
-			if split && option.Option.Description != "" {
-				from := start + len(label) + 2 + len(description) - len(strings.TrimLeftFunc(description, unicode.IsSpace))
-				to := start + len(label) + 2 + len(strings.TrimRightFunc(description, unicode.IsSpace))
-				option.Description, err = optionRangeRendering(line, rawTextOffset(raw, from), rawTextOffset(raw, to))
+			if split.option.Description != "" {
+				option.Description, err = optionRangeRendering(line, rawTextOffset(raw, split.descriptionFrom), rawTextOffset(raw, split.descriptionTo))
 				if err != nil {
 					return nil, err
 				}
@@ -79,17 +74,6 @@ func askOptionRenderings(tree *pmdoc.Node, blockID string) ([]AskOptionRendering
 		}
 	}
 	return options, nil
-}
-
-func rawTextOffset(raw string, normalized int) int {
-	at := 0
-	for range normalized {
-		if raw[at] == '\r' && at+1 < len(raw) && raw[at+1] == '\n' {
-			at++
-		}
-		at++
-	}
-	return at
 }
 
 func optionRangeRendering(line *pmdoc.Node, from, to int) (AskTextRendering, error) {

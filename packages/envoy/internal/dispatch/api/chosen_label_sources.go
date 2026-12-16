@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
+	"fmt"
 	"strings"
 	"time"
 
@@ -22,15 +22,15 @@ type chosenLabelSource struct {
 }
 
 type chosenLabelRead struct {
-	askID    string
-	answer   model.AskAnswer
-	trees    []displaymodel.DisplayTree
-	decision bool
+	askID  string
+	answer model.AskAnswer
+	trees  []displaymodel.DisplayTree
+	into   func(index int, tree json.RawMessage)
 }
 
 type nativeOptionRead struct {
-	askID, artifactID, blockID string
-	options                    []askOptionRead
+	artifactID, blockID string
+	options             []askOptionRead
 }
 
 type chosenAnswerKey struct {
@@ -91,22 +91,34 @@ func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledge
 	})
 }
 
-func (r *displayTreeReader) chosenLabels(askID string, answer model.AskAnswer, trees []displaymodel.DisplayTree, decision bool) {
+func (r *displayTreeReader) chosenLabels(askID string, answer model.AskAnswer, trees []displaymodel.DisplayTree) {
 	if r != nil {
-		r.chosen = append(r.chosen, chosenLabelRead{askID: askID, answer: answer, trees: trees, decision: decision})
+		r.chosen = append(r.chosen, chosenLabelRead{askID: askID, answer: answer, trees: trees})
 	}
 }
 
-func (r *displayTreeReader) resolveLabelSources() {
-	if r.server == nil {
-		for _, read := range r.chosen {
-			r.registerChosenSources(read, nil)
-		}
-		return
+func (r *displayTreeReader) resolveLabelSources() error {
+	sources, err := r.readChosenSources()
+	if err != nil {
+		return err
 	}
-	sources := r.readChosenSources()
 	for _, read := range r.chosen {
-		r.registerChosenSources(read, sources[chosenKey(read.askID, read.answer)])
+		labels, present := sources[chosenKey(read.askID, read.answer)]
+		if present {
+			if len(labels) != len(read.answer.Selected) {
+				return fmt.Errorf("chosen label sources do not match the answer's selected slots")
+			}
+			for index, label := range read.answer.Selected {
+				source := labels[index]
+				if source.Label != label || !source.Rendering.Read.Rendered {
+					return fmt.Errorf("chosen label source does not match its answer's selected slot %d", index)
+				}
+			}
+		}
+		r.registerChosenSources(read, labels)
+	}
+	if r.sources == nil {
+		return nil
 	}
 	for _, read := range r.nativeOptions {
 		var options []docs.AskOptionRendering
@@ -114,15 +126,15 @@ func (r *displayTreeReader) resolveLabelSources() {
 		if _, atCut := asof.CutFrom(r.ctx); atCut {
 			var markdown string
 			var stamp *int
-			markdown, _, stamp, _, err = r.server.versionAtTheCut(r.ctx, read.artifactID, false)
+			markdown, _, stamp, _, err = r.sources.versionAtTheCut(r.ctx, read.artifactID, false)
 			if err == nil {
 				options, err = docs.AskBlockOptionRenderings(markdown, read.blockID, stamp)
 			}
 		} else {
-			options, err = r.server.deps.Docs.AskOptionRenderings(r.ctx, read.artifactID, read.blockID)
+			options, err = r.sources.deps.Docs.AskOptionRenderings(r.ctx, read.artifactID, read.blockID)
 		}
 		if err != nil {
-			slog.Warn("dispatch: read native option labels", "ask", read.askID, "err", err)
+			return fmt.Errorf("read native option labels: %w", err)
 		}
 		matching := len(options) == len(read.options)
 		if matching {
@@ -134,24 +146,22 @@ func (r *displayTreeReader) resolveLabelSources() {
 				}
 			}
 		}
+		if !matching {
+			return fmt.Errorf("native option labels do not match the ask's options")
+		}
 		for index := range read.options {
 			option := &read.options[index]
-			if !matching {
-				r.text(&option.LabelTree, option.Label)
-				r.text(&option.DescriptionTree, option.Description)
-				continue
-			}
 			native := options[index]
 			r.rendering(&option.LabelTree, native.Label.Markdown, native.Label.Read.ReadsMath())
 			r.rendering(&option.DescriptionTree, native.Description.Markdown, native.Description.Read.ReadsMath())
 		}
 	}
+	return nil
 }
 
-func (r *displayTreeReader) readChosenSources() map[chosenAnswerKey][]chosenLabelSource {
-	sources := make(map[chosenAnswerKey][]chosenLabelSource, len(r.chosen))
-	if len(r.chosen) == 0 {
-		return sources
+func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLabelSource, error) {
+	if r.sources == nil || len(r.chosen) == 0 {
+		return nil, nil
 	}
 	ids, times := make([]string, len(r.chosen)), make([]time.Time, len(r.chosen))
 	users := make([]string, len(r.chosen))
@@ -159,35 +169,33 @@ func (r *displayTreeReader) readChosenSources() map[chosenAnswerKey][]chosenLabe
 		ids[index], times[index] = read.askID, read.answer.At
 		users[index] = model.CanonicalLogin(read.answer.User)
 	}
-	rows, err := r.server.deps.Store.Pool.Query(r.ctx, `
+	rows, err := r.sources.deps.Store.Pool.Query(r.ctx, `
 		select s.ask_id::text, s.answered_at, s.answered_by, s.sources
 		from ask_chosen_label_sources s
 		join unnest($1::uuid[], $2::timestamptz[], $3::text[]) wanted(ask_id, answered_at, answered_by)
 		  using (ask_id, answered_at, answered_by)`, ids, times, users)
 	if err != nil {
-		slog.Warn("dispatch: read chosen label sources", "err", err)
-		return sources
+		return nil, fmt.Errorf("read chosen label sources: %w", err)
 	}
 	defer rows.Close()
+	sources := make(map[chosenAnswerKey][]chosenLabelSource, len(r.chosen))
 	for rows.Next() {
 		var askID, user string
 		var at time.Time
 		var encoded []byte
 		var labels []chosenLabelSource
 		if err := rows.Scan(&askID, &at, &user, &encoded); err != nil {
-			slog.Warn("dispatch: read chosen label source", "err", err)
-			continue
+			return nil, fmt.Errorf("read chosen label source: %w", err)
 		}
 		if err := json.Unmarshal(encoded, &labels); err != nil {
-			slog.Warn("dispatch: decode chosen label sources", "ask", askID, "err", err)
-			continue
+			return nil, fmt.Errorf("decode chosen label sources: %w", err)
 		}
 		sources[chosenKey(askID, model.AskAnswer{At: at, User: user})] = labels
 	}
 	if err := rows.Err(); err != nil {
-		slog.Warn("dispatch: read chosen label sources", "err", err)
+		return nil, fmt.Errorf("read chosen label sources: %w", err)
 	}
-	return sources
+	return sources, nil
 }
 
 func (r *displayTreeReader) registerChosenSources(read chosenLabelRead, sources []chosenLabelSource) {
@@ -196,23 +204,14 @@ func (r *displayTreeReader) registerChosenSources(read chosenLabelRead, sources 
 		if index < len(sources) && sources[index].Label == label {
 			source = &sources[index]
 		}
-		field := &read.trees[index]
-		if read.decision && (source == nil && !pmdoc.WritesMath(nil) || source != nil && !source.Rendering.Read.ReadsMath()) {
-			*field = literalLabelTree(label)
-		} else if source != nil {
-			r.rendering(field, source.Rendering.Markdown, source.Rendering.Read.ReadsMath())
+		markdown, grammar := label, pmdoc.DisplayGrammarNow()
+		if source != nil {
+			markdown, grammar = source.Rendering.Markdown, pmdoc.DisplayRenderingGrammar(source.Rendering.Read.ReadsMath())
+		}
+		if read.into != nil {
+			r.intoGrammar(pmdoc.DisplayLatest, func(tree json.RawMessage) { read.into(index, tree) }, markdown, grammar)
 		} else {
-			r.text(field, label)
+			r.textInGrammar(r.mode, &read.trees[index], markdown, grammar)
 		}
 	}
-}
-
-func literalLabelTree(label string) displaymodel.DisplayTree {
-	quoted, _ := json.Marshal(label)
-	const before = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":`
-	const after = `}]}]}`
-	tree := make(displaymodel.DisplayTree, 0, len(before)+len(quoted)+len(after))
-	tree = append(tree, before...)
-	tree = append(tree, quoted...)
-	return append(tree, after...)
 }

@@ -128,7 +128,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		if err == nil {
 			reader := s.readDisplayTrees(r.Context(), trees)
 			reads = shapedComments(comments, reader)
-			reader.resolve()
+			err = reader.resolve()
 		}
 	} else {
 		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
@@ -470,7 +470,9 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 	read := commentRead{Replies: shapedComments(replies, reader)}
 	read.Comment.Comment = comment
 	read.Comment.shape(reader)
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return commentRead{}, err
+	}
 	return read, nil
 }
 

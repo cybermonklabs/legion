@@ -208,6 +208,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			reader.body(&row.Reply.BodyTree, row.Reply.Body)
 		}
 	}
-	reader.resolve()
+	if err := reader.resolve(); err != nil {
+		return displaymodel.MyAnswersResponse{}, err
+	}
 	return response, nil
 }
