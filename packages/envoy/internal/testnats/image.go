@@ -20,9 +20,11 @@ import (
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
+	dockernetwork "github.com/docker/docker/api/types/network"
 	"github.com/docker/go-connections/nat"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
+	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/internal/testport"
@@ -97,6 +99,106 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 		testcontainers.WithMounts(testcontainers.VolumeMount(name, imageStoreDir)),
 		testcontainers.WithCmdArgs("-sd", imageStoreDir),
 	}
+}
+
+// StartImageOnPrivateNetwork runs the container StartImageConfig runs, on config, attached to a
+// fresh Docker network of t's own and to no other, with its client port published at that
+// network's gateway, on a port Docker chooses, and returns that client URL once the server answers
+// a client with no credential the way anonymous says (awaitAuth). The gateway is the daemon's own
+// end of the network: an address of this machine that is not loopback, which is how a server on
+// another machine looks to a client, and one the kernel still routes by the loopback device, so a
+// process whose only route is loopback reaches it (.github/actions/setup-bazel/test-docker.sh
+// gives CI's requires-docker tests no other). Only a daemon on this machine (localDaemon) puts its
+// gateway on this machine, so any other fails t. The container, then the network, is removed when
+// the test ends.
+func StartImageOnPrivateNetwork(t testing.TB, image, config string, serverArgs []string, anonymous bool) string {
+	t.Helper()
+	ctx := context.Background()
+	if reason := dockerReason(); reason != "" {
+		t.Fatal(reason)
+	}
+	local, err := localDaemon(ctx)
+	if err != nil {
+		t.Fatalf("find where the Docker daemon runs: %v", err)
+	}
+	if !local {
+		t.Fatal("the Docker daemon testcontainers reaches is not on this machine, so the gateway of a network of its own is no address of this one")
+	}
+	private, err := network.New(ctx)
+	if err != nil {
+		t.Fatalf("create a private Docker network: %v", err)
+	}
+	// Registered before the container's removal, so it runs after it: Docker refuses to remove a
+	// network a container is still attached to.
+	t.Cleanup(func() {
+		if err := private.Remove(context.Background()); err != nil {
+			t.Errorf("remove the private Docker network %s: %v", private.Name, err)
+		}
+	})
+	gateway := networkGateway(t, private.ID)
+	ctr, err := startImageAt(image, config, serverArgs, gateway, 0, []testcontainers.ContainerCustomizer{network.WithNetwork(nil, private)})
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatalf("start NATS on %s on the private network %s, published at %s: %v", image, private.Name, gateway, err)
+	}
+	uri := ImageURL(t, ctr)
+	awaitAuth(t, uri, anonymous)
+	return uri
+}
+
+// networkGateway is the gateway address of the Docker network id: the address its bridge holds on
+// this machine.
+func networkGateway(t testing.TB, id string) string {
+	t.Helper()
+	provider, err := testcontainers.NewDockerProvider()
+	if err != nil {
+		t.Fatalf("reach Docker to read the private network's gateway: %v", err)
+	}
+	defer provider.Close()
+	inspected, err := provider.Client().NetworkInspect(context.Background(), id, dockernetwork.InspectOptions{})
+	if err != nil {
+		t.Fatalf("inspect the private Docker network %s: %v", id, err)
+	}
+	for _, config := range inspected.IPAM.Config {
+		if ip := net.ParseIP(config.Gateway); ip != nil && ip.To4() != nil {
+			return config.Gateway
+		}
+	}
+	t.Fatalf("the private Docker network %s has no IPv4 gateway: %+v", id, inspected.IPAM.Config)
+	return ""
+}
+
+// SkipWithoutDocker skips t where no Docker daemon answers testcontainers (dockerReason), for a
+// caller that runs where a daemon may be missing by design and must not fail there. A caller that
+// must fail instead names the reason itself (StartImageOnPrivateNetwork).
+func SkipWithoutDocker(t *testing.T) {
+	t.Helper()
+	if reason := dockerReason(); reason != "" {
+		t.Skip(reason)
+	}
+}
+
+// dockerReason is "" where a Docker daemon answers testcontainers, and otherwise why none does.
+// testcontainers panics where it finds no daemon at all (core.MustExtractDockerHost), so the
+// panic is read here and becomes a reason a caller can skip or fail with, rather than the
+// stack of a test binary that died.
+func dockerReason() (reason string) {
+	defer func() {
+		if r := recover(); r != nil {
+			reason = fmt.Sprintf("no Docker daemon answers testcontainers: %v", r)
+		}
+	}()
+	provider, err := testcontainers.ProviderDocker.GetProvider()
+	if err != nil {
+		return fmt.Sprintf("no Docker provider: %v", err)
+	}
+	if closer, ok := provider.(interface{ Close() error }); ok {
+		defer closer.Close()
+	}
+	if err := provider.Health(context.Background()); err != nil {
+		return fmt.Sprintf("the Docker daemon testcontainers reaches is not healthy: %v", err)
+	}
+	return ""
 }
 
 // startImage runs the container StartImageConfig runs and returns it with its client URL, before
@@ -176,7 +278,12 @@ func startImageAt(image, config string, serverArgs []string, host string, port i
 			if hostConfig.PortBindings == nil {
 				hostConfig.PortBindings = nat.PortMap{}
 			}
-			hostConfig.PortBindings[imageClientPort] = []nat.PortBinding{{HostIP: host, HostPort: strconv.Itoa(port)}}
+			// Port 0 leaves the choice of port to Docker (StartImageOnPrivateNetwork).
+			hostPort := ""
+			if port != 0 {
+				hostPort = strconv.Itoa(port)
+			}
+			hostConfig.PortBindings[imageClientPort] = []nat.PortBinding{{HostIP: host, HostPort: hostPort}}
 		}),
 		// The line nats-server logs once its listeners are up, in place of the NATS module's own
 		// wait, a dial of the client port at localhost, where the port is not published; each

@@ -80,10 +80,10 @@ go_library(
     ],
 )
 
-# The tests that reach this machine's own NATS through a non-loopback address of the machine, as
-# a remote server looks (remote_nats_test.go, remoteLookingURL): a network namespace whose one
-# interface is loopback has no such address, so there they fail on GitHub Actions and skip
-# elsewhere. They run in bus_remote_reach_test below, which keeps the machine's network.
+# The tests that put the refusal of another machine's NATS to a NATS image of the test's own on a
+# private Docker network, reached at a port published on that network's gateway
+# (remote_nats_live_test.go, remoteNATS): the natslive build holds them, and bus_remote_reach_test
+# below runs them, not bus_natslive_test.
 # keep
 REMOTE_REACH = [
     "TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines",
@@ -234,6 +234,7 @@ go_test(
         "refusal_subject_test.go",
         "registration_lost_test.go",
         "release_test.go",
+        "remote_nats_live_test.go",
         "remote_nats_test.go",
         "request_cancel_lock_test.go",
         "request_denied_window_test.go",
@@ -323,11 +324,6 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    # REMOTE_REACH runs in bus_remote_reach_test below.
-    args = [
-        "-test.skip",
-        anchored(REMOTE_REACH),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
         # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
@@ -381,11 +377,16 @@ go_test(
     ],
 )
 
-# The tests of bus_test's //go:build natslive files, in its build with that tag.
+# The tests of bus_test's //go:build natslive files, in its build with that tag, but REMOTE_REACH,
+# which bus_remote_reach_test below runs.
 # keep
 go_tagged_test(
     name = "bus_natslive_test",
     of = "bus_test",
+    args = [
+        "-test.skip",
+        anchored(REMOTE_REACH),
+    ],
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     tag = "natslive",
@@ -407,18 +408,26 @@ go_test_part(
     deadline = 480,
 )
 
-# REMOTE_REACH, in the race build as bus_test runs the rest: they need an address of the machine
-# other than loopback, so they keep the machine's network, and no pass of them is reused.
+# REMOTE_REACH, in the natslive build under the race detector, as bus_test runs the rest. A
+# requires-docker test (bazel/sh/defs.bzl): each case starts the NATS //bazel/images:ci_nats_2_15_1
+# loads into the test's Docker, by the tag that load gives it, on a private Docker network of its
+# own, and reaches it at a port published on that network's gateway, an address of this machine
+# that is not loopback. The image is an input of the test's key, so Bazel reuses its pass, and the
+# test reads nothing else outside its binary and the package.
 # keep
 go_test_part(
     name = "bus_remote_reach_test",
-    of = "bus_test",
+    of = "bus_natslive_test",
     args = [
         "-test.run",
         anchored(REMOTE_REACH),
     ],
+    data = [],
+    env = {"LEGION_TEST_NATS_IMAGE": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.1-023a08c4"},
+    env_inherit = [],
+    images = ["//bazel/images:ci_nats_2_15_1"],
     race = "on",
-    tags = ["requires-network"],
+    tags = ["requires-docker"],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

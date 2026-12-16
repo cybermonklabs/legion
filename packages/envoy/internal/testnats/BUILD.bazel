@@ -53,9 +53,11 @@ go_library(
     deps = [
         "//packages/envoy/internal/testport",
         "@com_github_docker_docker//api/types/container",
+        "@com_github_docker_docker//api/types/network",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//network",
         "@com_github_testcontainers_testcontainers_go//wait",
         "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
     ] + select({

@@ -7,35 +7,35 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
 
-// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. The existing text-checks
-// Bazel route runs it on GitHub Actions, in tools_docker_test, the part of tools_test that runs
-// outside the sandbox with the network. Real Docker proof runs only there, not in local pods or
-// external compilation Jobs.
+// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. The Bazel route runs it in
+// tools_docker_test, the requires-docker part of tools_test: it runs in the sandbox on the Docker
+// CI's runner gives such a test, which cannot pull and whose containers reach nothing, and
+// //bazel/images loads its one image there before it runs (BUILD.bazel, images). A run in CI
+// without that Docker fails; any other run, a build-cluster pod among them, skips.
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
-	if os.Getenv("GITHUB_ACTIONS") != "true" {
-		t.Skip("real Docker cancellation proof runs only on GitHub Actions")
-	}
+	image := dockerProofImage()
 	if !onPath("docker") {
-		t.Fatal("GitHub Actions must provide Docker for the owned-container cancellation proof")
+		skipOrFail(t, "the owned-container cancellation proof needs docker on PATH")
 	}
 	root := t.TempDir()
 	ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer stop()
 	info, err := command(ctx, root, nil, "docker", "info", "--format", "{{.ServerVersion}}")
 	if err != nil || info.Exit != 0 || strings.TrimSpace(string(info.Stdout)) == "" {
-		t.Fatalf("Docker daemon is unavailable on the required CI surface: %+v, %v", info, err)
+		skipOrFail(t, "no Docker daemon answers the owned-container cancellation proof: %+v, %v", info, err)
 	}
-	pull, err := command(ctx, root, nil, "docker", "pull", ShellCheckImage)
-	if err != nil || pull.Exit != 0 {
-		t.Fatalf("pull the pinned cancellation fixture image: %+v, %v", pull, err)
+	loaded, err := command(ctx, root, nil, "docker", "image", "inspect", "--format", "{{.Id}}", image)
+	if err != nil || loaded.Exit != 0 {
+		skipOrFail(t, "the fixture image %s is not loaded, and this test pulls none: under Bazel //bazel/images loads it before the test (exit %d, %v)", image, loaded.Exit, err)
 	}
-	target := startDockerContainer(t, ctx, root)
-	sibling := startDockerContainer(t, ctx, root)
+	target := startDockerContainer(t, ctx, root, image)
+	sibling := startDockerContainer(t, ctx, root, image)
 	targetID := waitDockerContainer(t, ctx, root, target.name)
 	siblingID := waitDockerContainer(t, ctx, root, sibling.name)
 	if targetID == siblingID {
@@ -59,6 +59,33 @@ func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	requireDockerContainerRemoved(t, ctx, root, siblingID)
 }
 
+// dockerProofImageVar names the image the fixture containers run: the tag //bazel/images loads
+// into the test's Docker, which tools_docker_test sets (BUILD.bazel, images). A loaded image
+// carries no registry digest, so a run under Bazel must name that tag: a digest reference would
+// make the start a pull, and the Docker a requires-docker test gets cannot pull. A run outside
+// Bazel sets nothing and takes ShellCheckImage, the digest the report itself runs, which such a
+// run may already hold.
+const dockerProofImageVar = "LEGION_TEST_SHELLCHECK_IMAGE"
+
+func dockerProofImage() string {
+	if image := os.Getenv(dockerProofImageVar); image != "" {
+		return image
+	}
+	return ShellCheckImage
+}
+
+// skipOrFail ends the test with reason: as a failure in CI, where a requires-docker test runs on
+// the Docker its runner gives it (.github/actions/setup-bazel/test-docker.sh) and a missing one
+// is the runner's fault, and as a skip anywhere else, since a build-cluster pod and a checkout
+// with no Docker run this package's other tests and must not fail on this one.
+func skipOrFail(t *testing.T, reason string, args ...any) {
+	t.Helper()
+	if os.Getenv("CI") == "true" || os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatalf(reason, args...)
+	}
+	t.Skipf(reason, args...)
+}
+
 type dockerContainer struct {
 	name   string
 	cancel context.CancelFunc
@@ -66,24 +93,31 @@ type dockerContainer struct {
 	err    error
 }
 
-func startDockerContainer(t *testing.T, parent context.Context, root string) *dockerContainer {
+// dockerRemovalRunning is the daemon's answer to a removal of a container it is already removing,
+// which the cancellation path's own `docker rm -f` leaves running (docker.go, removeContainer).
+var dockerRemovalRunning = regexp.MustCompile(`removal of container \S+ is already in progress`)
+
+func startDockerContainer(t *testing.T, parent context.Context, root, image string) *dockerContainer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(parent)
 	c := &dockerContainer{name: "quality-cancel-" + strings.ToLower(rand.Text()), cancel: cancel, done: make(chan struct{})}
 	t.Cleanup(func() {
 		cancel()
 		c.wait(t)
-		// Exact owned name only, including a failure before readiness could record its ID.
+		// Exact owned name only, including a failure before readiness could record its ID. The
+		// cancellation path's own removal may still be running, which the daemon answers with
+		// "removal of container <name> is already in progress" (dockerRemovalRunning): the
+		// container is going, so that answer is no failure of this test's cleanup.
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		out, err := command(cleanup, root, nil, "docker", "rm", "-f", "-v", c.name)
-		if err != nil || out.Exit != 0 {
-			t.Errorf("fixture removal of %s: %+v, %v", c.name, out, err)
+		if err != nil || (out.Exit != 0 && !dockerRemovalRunning.Match(out.Stderr)) {
+			t.Errorf("fixture removal of %s: exit %d, %v\n%s", c.name, out.Exit, err, lastLines(out.Stderr, 5))
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
-			"-c", "echo quality-container-ready; exec sleep 300")
+		_, c.err = dockerRunNamed(ctx, root, c.name, "--pull", "never", "--network", "none", "--cpus", "0.25", "--memory", "64m",
+			"--entrypoint", "sh", image, "-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()
 	return c
@@ -127,14 +161,30 @@ func waitDockerContainer(t *testing.T, parent context.Context, root, name string
 	return ""
 }
 
+// requireDockerContainerRemoved fails t unless the container id is gone within the five seconds
+// the cancellation path gives its own removal (dockerCleanupWait). It reads until then rather
+// than once: `docker rm -f` returns while the daemon is still removing the container, which a
+// single read of a loaded machine catches as "removal is already in progress" and reads as a
+// container that was never removed.
 func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, id string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, dockerCleanupWait)
 	defer cancel()
-	out, err := command(ctx, root, nil, "docker", "inspect", id)
-	if !dockerInspectReportsContainerAbsent(out, err, id) {
-		t.Fatalf("owned container %s was not removed: %+v, %v", id, out, err)
+	var last output
+	var lastErr error
+	for ctx.Err() == nil {
+		out, err := command(ctx, root, nil, "docker", "inspect", id)
+		if dockerInspectReportsContainerAbsent(out, err, id) {
+			return
+		}
+		last, lastErr = out, err
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
+	t.Fatalf("owned container %s was still there %s after its removal: exit %d, %v\n%s\n%s",
+		id, dockerCleanupWait, last.Exit, lastErr, lastLines(last.Stdout, 5), lastLines(last.Stderr, 5))
 }
 
 // dockerInspectReportsContainerAbsent reports whether a failed inspect printed Docker's not-found

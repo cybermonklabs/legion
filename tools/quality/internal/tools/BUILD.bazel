@@ -84,9 +84,11 @@ go_test(
     }),
 )
 
-# TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's Docker
-# on GitHub Actions and pulls their image, so it runs outside the sandbox, as a part of its own,
-# and the rest of tools_test above runs in the sandbox.
+# TestDockerCancellationRemovesOnlyItsOwnedContainer, a requires-docker test (bazel/sh/defs.bzl):
+# its containers run the actionlint copy //bazel/images:ci_actionlint loads into the test's
+# Docker, by the tag that load gives it, with docker run --pull never and no network. The image
+# is an input of the test's key, so Bazel reuses its pass: it reads none of tools_test's data, so
+# its own is the package alone. The rest of tools_test above runs in the sandbox with no Docker.
 # keep
 go_test_part(
     name = "tools_docker_test",
@@ -95,10 +97,10 @@ go_test_part(
         "-test.run",
         anchored(["TestDockerCancellationRemovesOnlyItsOwnedContainer"]),
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    data = [],
+    env = {"LEGION_TEST_SHELLCHECK_IMAGE": "ghcr.io/cybermonklabs/legion/ci:actionlint-1.7.12-b1934ee5"},
+    images = ["//bazel/images:ci_actionlint"],
+    tags = ["requires-docker"],
 )
 
 # The pin the boundary check reads golangci-lint's version from (GolangciVersion),
