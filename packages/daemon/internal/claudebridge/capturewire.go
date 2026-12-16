@@ -170,7 +170,8 @@ func (cfg Config) captureRoute() (captureRoute, error) {
 // at base, the capture's, and turns every provider switch off: flag settings win over user,
 // project and local settings, also when one of them changes while Claude Code runs, so none of
 // them can send a model call past the capture. It holds the bridge's own flag settings too, since
-// Claude Code reads one --settings.
+// Claude Code reads one --settings. It follows the command line's own arguments, which keep their
+// order, and comes before a "--" that ends its options.
 func (r captureRoute) argv(base string) []string {
 	env := map[string]any{}
 	if own, ok := r.settings["env"].(map[string]any); ok {
@@ -183,7 +184,11 @@ func (r captureRoute) argv(base string) []string {
 	settings := maps.Clone(r.settings)
 	settings["env"] = env
 	flag, _ := json.Marshal(settings) // decoded JSON and strings always encode
-	return append([]string{r.rest[0], "--settings", string(flag)}, r.rest[1:]...)
+	end := slices.Index(r.rest, "--")
+	if end < 0 {
+		end = len(r.rest)
+	}
+	return slices.Concat(r.rest[:end], []string{"--settings", string(flag)}, r.rest[end:])
 }
 
 // settingsBaseURL is the ANTHROPIC_BASE_URL that the env of settings, the text of source, sets,
