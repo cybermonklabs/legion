@@ -8,7 +8,9 @@ body: |-
   release refuses `comment` at load, naming the key, until the reviewer's completion carries its
   verdict. Under both words the reviewer's text names its decision as the verdict `approve` or
   `changes`; under `approve` it submits `APPROVE` for `approve` and `REQUEST_CHANGES` for
-  `changes`, as before.
+  `changes`, as before. Every role's text, and the `legion-pr-state` skill, now name the merge of
+  the base on a strict base with no merge queue as due once the head's review passed, where they
+  said once the head is approved.
 time: 2026-12-16T09:09:23Z
 custom:
     Issue: INFRA-4192
