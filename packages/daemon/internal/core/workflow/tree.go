@@ -31,6 +31,9 @@ type ChildrenWait struct {
 	Reason   string
 	Since    core.Time
 	Children []string
+	// Fresh says the start the wait holds begins a new session once the children close (design
+	// row 4 of INFRA-3570).
+	Fresh bool
 }
 
 type OpenChild struct {

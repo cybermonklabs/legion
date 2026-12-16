@@ -110,6 +110,14 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+
+	// RerunFreshAfter is the deployment's rerun_fresh_after (design row 4 of INFRA-3570): a step that
+	// runs again this many times in a row starts a fresh agent, and twice this many tells the
+	// controller. 0 is never; the config refuses a value below 1.
+	RerunFreshAfter int64
+	// OpenDefects is each defect the issue recorded whose next change has not started: a failure that
+	// would record one of them again records nothing new (record_defect is idempotent).
+	OpenDefects []Defect
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -172,6 +180,20 @@ type Task struct {
 	CapTold        int64
 
 	AgentHeldByChildren bool
+
+	// Reruns counts the runs again of the step at At, in a row (design row 4 of INFRA-3570); 0 once
+	// the task leaves that place. The adapter sets it to 0 at a new generation.
+	Reruns int64
+	// LastReturn is the task's last head_failed return: its head and the failing checks it has
+	// carried so far. A later head_failed at that head makes no second return.
+	LastReturn HeadReturn
+}
+
+// HeadReturn is the head of a task's last head_failed return and the failing checks that return has
+// carried so far. The runner clears it when the head of the task's pull request moves.
+type HeadReturn struct {
+	Head    string
+	Failing []string
 }
 
 type LineStep struct {
@@ -414,6 +436,10 @@ type HeadFailed struct {
 	Task string
 	Head string
 	Kind string
+	// Failing and Cancelled are the checks the record reads once the settlement applies, so the one
+	// start the core owes carries them (R7a).
+	Failing   []string
+	Cancelled []string
 }
 
 // NewHeadFailed applies failed, a check of CI or the merge that failed at a task's head.
@@ -574,6 +600,9 @@ type Owe struct {
 	// FromAgentWait makes the carrier use the original persisted WaitedStart rather than
 	// reconstructing its pull selection, first-start flag, task and readmission.
 	FromAgentWait bool
+	// Fresh makes the start begin a new session of its claim (design row 4: a step that ran again
+	// RerunFreshAfter times in a row).
+	Fresh bool
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
@@ -595,6 +624,12 @@ const (
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
 	NoticePullRequestBlocked = "pr-blocked"
+	// NoticeRerunFresh tells the owner a step ran again RerunFreshAfter times in a row and starts a
+	// fresh agent (design row 4 of INFRA-3570).
+	NoticeRerunFresh = "rerun-fresh"
+	// NoticeRerunController, addressed to no one (To ""), tells the project's controller of a step
+	// that keeps running again; the runner routes it there.
+	NoticeRerunController = "rerun-controller"
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
