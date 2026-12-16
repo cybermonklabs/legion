@@ -520,8 +520,9 @@ describe("a user message a Dispatch message became", () => {
   });
 
   // Every runtime publishes a card that delivers a Dispatch message, whoever wrote it, in one
-  // shape under any id: the view reads its body as the part after the heading, and draws the card
-  // as an event row under that heading, its notes and placeholders under the body.
+  // shape under any id (`formatAgentStreamDeliveredMessage`): the view reads its body as the
+  // part after the heading, and draws the card as an event row under its sender, its notes and
+  // placeholders under the body.
   test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
     const heading = "Envoy message from Architect · CORE-1:";
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
@@ -534,7 +535,11 @@ describe("a user message a Dispatch message became", () => {
         mergeHistory(EMPTY_CONVERSATION, [frame]),
       ]) {
         const turn = dispatchTurns(state).get(id);
-        expect(turn).toEqual({ card: true, dispatchMessageId: "m-card", text: body });
+        expect(turn).toEqual({
+          dispatchMessageId: "m-card",
+          sender: "Architect · CORE-1",
+          text: body,
+        });
         if (turn === undefined) throw new Error("Missing card take");
         expect(matchTurnBody(turn, body)).toBe(true);
         const [row] = toThreadMessages(state);
@@ -548,6 +553,39 @@ describe("a user message a Dispatch message became", () => {
         expect(row?.stream).toEqual({ at: 20, id });
       }
     }
+  });
+
+  test("a card's empty body is its turn, and its note stays a note under no blank line", () => {
+    const frame = deliveredCard("c20:delivery", "bob", "Envoy message from bob:", "", "note: n");
+    const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    expect(dispatchTurns(state).get("c20:delivery")).toEqual({
+      dispatchMessageId: "m-card",
+      sender: "bob",
+      text: "",
+    });
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: { body: "note: n", code: false, source: "Envoy message from bob:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  // A frame that names a sender but is not in the delivered card's layout says nothing the view
+  // can check against a stored message: it takes no message's place, and it is still drawn under
+  // its sender, never as the viewer's own turn.
+  test("a card whose first part is no heading naming its sender takes no message's place", () => {
+    const frame = deliveredCard("c20:delivery", "bob", "Ship it.", "note: n");
+    const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    expect(dispatchTurns(state).size).toBe(0);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: { body: "Ship it.\nnote: n", code: false, source: "Envoy message from bob:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
   });
 
   test("a tagged turn with no sender is a person's direct turn in its words, drawn as text under any id", () => {
@@ -589,7 +627,7 @@ describe("a user message a Dispatch message became", () => {
 // the bound rides whole, so no head of a body ever says it.
 describe("a card's body part against a stored body Dispatch's event cut", () => {
   const BOUND = DISPATCH_EVENT_BODY_MAX;
-  const card = (text: string) => ({ card: true, dispatchMessageId: "m-1", text }) as const;
+  const card = (text: string) => ({ dispatchMessageId: "m-1", sender: "Architect", text }) as const;
   const blocks = `${"a".repeat(20_000)}\n\n${"b".repeat(15_000)}`;
 
   test("the whole body, read in full, says the message", () => {

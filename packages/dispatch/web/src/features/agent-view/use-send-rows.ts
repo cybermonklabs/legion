@@ -250,7 +250,7 @@ function reconcile(
     const current = slot?.attemptId === holder?.attemptId ? slot : undefined;
     if (current !== undefined && holdsStreamTurns(current)) {
       const matchesBody = matchTurnBody(turn, sendSlotBody(current)) !== undefined;
-      if ((current.kind === "held" && turn.card !== true) || matchesBody) {
+      if ((current.kind === "held" && turn.sender === undefined) || matchesBody) {
         return { matchesBody, slot: current };
       }
     }

@@ -17934,8 +17934,9 @@ describe("envoy OMP extension", () => {
     }
 
     // A body the event carried in part is read whole before the card is rendered, so the card
-    // holds the stored body; a read that fails leaves the card the part the event carried, still
-    // tagged, with the note that says so as a part of its own.
+    // holds the stored body, and an edit since as a note of its own; a read that fails leaves the
+    // card the part the event carried, still tagged, with the note that says so as a part of its
+    // own.
     for (const [name, answer, parts] of [
       [
         "read whole",
@@ -17945,6 +17946,22 @@ describe("envoy OMP extension", () => {
             replies: [],
           }),
         [{ text: "Where is the dashboard, and who owns it?", type: "text" }],
+      ],
+      [
+        "read whole after an edit",
+        () =>
+          response({
+            message: {
+              body: "Where is the dashboard, and who owns it?",
+              edited_at: "2026-09-30T01:00:00Z",
+              id: DIRECT_MESSAGE_ID,
+            },
+            replies: [],
+          }),
+        [
+          { text: "Where is the dashboard, and who owns it?", type: "text" },
+          { text: "body_note: edited 2026-09-30T01:00:00Z", type: "text" },
+        ],
       ],
       [
         "whose whole read fails",

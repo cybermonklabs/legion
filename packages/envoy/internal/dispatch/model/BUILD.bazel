@@ -32,6 +32,7 @@ go_test(
         "reference_changes_test.go",
     ],
     data = [
+        "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
     ],

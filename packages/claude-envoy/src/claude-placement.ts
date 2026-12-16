@@ -1,15 +1,17 @@
 // Where the live Claude Code conversation's rows stand on its timeline. The transcript follower
-// places each row it reads (`followClaudeTranscriptEvents`), and a row the mod reports goes out
-// at the place the follower gives its transcript row.
+// hands each row it reads here (`followClaudeTranscriptEvents`), a row the mod reports goes out
+// at the place its transcript row takes, and the events only the transcript holds go out at theirs.
 import {
   type AgentStreamPosition,
   type AgentStreamPublisher,
   agentStreamKey,
   conversationPlace,
+  type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
 import type { ModEvent } from "../hooks/mod-protocol"
 import type { ClaudeRowIdentity, StreamInput } from "./agent-stream-claude"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import type { ClaudeTranscriptRead } from "./claude-transcript"
 
 /**
  * The most row ids the live view remembers of each kind: the rows it has read, so a row that
@@ -34,6 +36,13 @@ export const AGENT_STREAM_SEEN_ROWS_MAX = 512
  */
 const PLACEMENT_WAIT_MS = 2_000
 
+/**
+ * The places a millisecond holds for the rows the follower reads before the mod reports them
+ * (`ClaudePlacement`'s `place`). A power of two, so each is exact, and few enough that a double
+ * still tells each from the next at this century's times (it resolves 2^-11 ms below 2^42 ms).
+ */
+const SLOTS_PER_MS = 1_024
+
 /** A streamed step's frame: where it goes out, and whether the transcript follower has placed its
  *  first row, after which it stands at that row's place. */
 export interface StepAnchor {
@@ -54,10 +63,8 @@ export type ProjectedRow = [
 ]
 
 export interface ClaudePlacementOptions {
-  readonly publisher: Pick<AgentStreamPublisher, "record" | "reposition">
+  readonly publisher: Pick<AgentStreamPublisher, "backfill" | "record" | "reposition">
   readonly framesSubject: () => string
-  /** Whether the follower has published the event `id`, which then goes out no second time. */
-  readonly published: (id: string) => boolean
   /** Keeps a row's identity beside the transcript (`ClaudeTranscript`'s `noteRow`). */
   readonly noteRow: (identity: ClaudeRowIdentity) => void
   /** The place a row's identity keeps (`ClaudeTranscript`'s `placeOf`): an earlier process's row
@@ -65,6 +72,19 @@ export interface ClaudePlacementOptions {
   readonly recordedPlace: (uuid: string) => number | undefined
 }
 
+/**
+ * The places of the live conversation's rows, as the transcript reader gives them again
+ * (`timelinePlaces` in `./claude-transcript`).
+ *
+ * A row that takes a place by itself (`ClaudeTimelineRow`'s `takesPlace`), or that the live view
+ * drew before the follower read it, takes a whole place on the follower's chain
+ * (`conversationPlace`). A row that takes none, read before the mod reports it, gets a slot within
+ * the millisecond after the chain's last place, the next of `SLOTS_PER_MS` there: if the mod then
+ * reports it, it goes out at that slot at once and its identity keeps it; if nobody does, the slot
+ * is never used and moves nothing. A row read before the chain holds any place, or past the last
+ * slot of its millisecond, gets none, and its report waits `PLACEMENT_WAIT_MS` and goes out at the
+ * publisher's own place.
+ */
 export class ClaudePlacement {
   readonly #options: ClaudePlacementOptions
   readonly #positions = new Map<string, AgentStreamPosition>()
@@ -83,35 +103,52 @@ export class ClaudePlacement {
     string,
     { readonly rows: ProjectedRow[]; readonly timer: ReturnType<typeof setTimeout> }
   >()
-  /** The place the follower gave the last row it placed, and the newest place this stream has
-   *  given any frame: a row or a step that went out before the follower placed its first row. */
+  /** The slot of each row the follower read that took no place, by its uuid. */
+  readonly #slots = new Map<string, number>()
+  /** The streamed steps whose first row the follower has not placed, by their frame's key, in the
+   *  order they went out, which is the order of their places. */
+  readonly #unplacedSteps = new Map<string, StepAnchor>()
+  /** The events the follower published, which a mod row of the same id does not repeat. */
+  readonly #transcriptRows = new Set<string>()
+  /** The place of the last row the follower placed on its chain, the last slot given or read back
+   *  since it, and the newest place this stream has given any frame: a row or a step that went out
+   *  before the follower placed its first row. */
   #placed: number | undefined
+  #lastSlot: number | undefined
   #newest: number | undefined
   #stepAnchor: StepAnchor | undefined
   /** The byte after the last line the follower read before it went live, once it has. */
-  caughtUpThrough: number | undefined
+  #caughtUpThrough: number | undefined
 
   constructor(options: ClaudePlacementOptions) {
     this.#options = options
   }
 
   /** What the row `message`, projected from the mod's event `source`, goes out by: the row's own
-   *  uuid for a row appended with a time of its own, the current step for a step's snapshot, or
-   *  nothing for a row with no time of its own, which stands at the receiver's clock. */
+   *  uuid for a row appended with a time of its own, which takes the slot the follower kept for it
+   *  if it read the row first, the current step for a step's snapshot, or nothing for a row with
+   *  no time of its own, which stands at the receiver's clock. */
   anchor(
     message: StreamInput,
     source: Extract<ModEvent, { kind: "append" | "step" }>,
   ): string | StepAnchor | undefined {
     if (source.at === undefined || !Number.isFinite(source.at)) return undefined
     if (source.kind === "append") {
-      rememberBounded(this.#anchoredRows, source.uuid, AGENT_STREAM_SEEN_ROWS_MAX)
-      return source.uuid
+      const { uuid } = source
+      rememberBounded(this.#anchoredRows, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
+      const slot = this.#slots.get(uuid)
+      if (slot !== undefined && !this.#positions.has(uuid)) {
+        this.#slots.delete(uuid)
+        rememberBoundedEntry(this.#positions, uuid, { at: slot }, AGENT_STREAM_SEEN_ROWS_MAX)
+      }
+      return uuid
     }
     if (this.#stepAnchor === undefined) {
       const key = agentStreamKey(message)
       if (key !== null) {
         this.#newest = conversationPlace(this.#newest, source.at)
         this.#stepAnchor = { key, placed: false, position: { at: this.#newest } }
+        rememberBoundedEntry(this.#unplacedSteps, key, this.#stepAnchor, AGENT_STREAM_SEEN_ROWS_MAX)
       }
     }
     return this.#stepAnchor
@@ -131,38 +168,38 @@ export class ClaudePlacement {
     rememberBounded(this.#anchoredRows, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
   }
 
-  /** Whether the row `uuid`, which takes no place by its own content, takes one all the same:
-   *  this stream anchored it, or an earlier process did and its identity keeps the place. */
-  anchored(uuid: string): boolean {
-    return this.#anchoredRows.has(uuid) || this.#options.recordedPlace(uuid) !== undefined
-  }
-
-  /** Places the row `uuid` the follower has read, of time `time`, and publishes what waits for
-   *  that place. */
-  place(uuid: string, time: number | undefined): AgentStreamPosition {
+  /**
+   * Places the row `uuid` the follower has read, of time `time`, and publishes what waits for that
+   * place; `takesPlace` says whether the row takes one by itself. Answers its place, or undefined
+   * for a row that takes none.
+   */
+  place(
+    uuid: string,
+    time: number | undefined,
+    takesPlace: boolean,
+  ): AgentStreamPosition | undefined {
     const kept = this.#positions.get(uuid)
     if (kept !== undefined) return kept
-    const waiting = this.#awaitingPosition.get(uuid)
-    // A row an earlier process placed stands where its identity keeps it, and the first row of a
-    // streamed step where the step went out, unless a row placed since stands there or later;
-    // every other row stands at its own time. The transcript reader places the file's rows alike
-    // (`conversationPlace`), reading each kept place back from the row's identity.
-    const step = waiting?.find(
-      (target): target is StepAnchor => typeof target !== "string" && !target.placed,
-    )
-    const placed = conversationPlace(
-      this.#placed,
-      this.#options.recordedPlace(uuid) ?? step?.position.at ?? time,
-    )
-    this.#placed = placed
-    this.#newest = Math.max(this.#newest ?? placed, placed)
-    const position = { at: placed }
+    const recorded = this.#options.recordedPlace(uuid)
+    let at: number
+    if (recorded !== undefined && this.#placed !== undefined && recorded < this.#placed + 1) {
+      // An earlier process drew the row at the slot it read the row at, before its report.
+      at = recorded
+      this.#lastSlot = Math.max(this.#lastSlot ?? recorded, recorded)
+    } else if (takesPlace || recorded !== undefined || this.#anchoredRows.has(uuid)) {
+      at = this.#chain(uuid, recorded ?? time)
+    } else {
+      this.#keepSlot(uuid)
+      return undefined
+    }
+    const position = { at }
     rememberBoundedEntry(this.#positions, uuid, position, AGENT_STREAM_SEEN_ROWS_MAX)
     const note = this.#unplacedNotes.get(uuid)
     if (note !== undefined) {
       this.#unplacedNotes.delete(uuid)
-      this.#options.noteRow({ ...note, place: placed })
+      this.#options.noteRow({ ...note, place: at })
     }
+    const waiting = this.#awaitingPosition.get(uuid)
     if (waiting !== undefined) {
       this.#awaitingPosition.delete(uuid)
       for (const target of waiting) this.#placeTarget(target, position)
@@ -204,12 +241,42 @@ export class ClaudePlacement {
     return undefined
   }
 
+  /** Publishes an event only the transcript holds, at the place the follower gave its row, once. */
+  record({ event, position }: PositionedAgentStreamEvent): void {
+    if (this.#transcriptRows.has(event.id)) return
+    rememberBounded(this.#transcriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
+    this.#write(this.#options.framesSubject(), event, false, undefined, position)
+  }
+
+  /** Takes the events the follower read before it went live, and the byte after the last line it
+   *  read then. */
+  backfill(rows: readonly PositionedAgentStreamEvent[], through: number): void {
+    this.#caughtUpThrough = through
+    for (const { event } of rows) {
+      rememberBounded(this.#transcriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
+    }
+    this.#options.publisher.backfill(this.#options.framesSubject(), rows)
+  }
+
+  /** Whether the follower published the row `uuid` as an event of the transcript's own. */
+  transcriptHolds(uuid: string): boolean {
+    return this.#transcriptRows.has(uuid)
+  }
+
+  /** The place below which a restore of `read` draws the rows: the rows the follower read before
+   *  it went live are the conversation so far, and every later row is this process's, which the
+   *  mod reports live. Before the follower has caught up, every row the read holds is among those
+   *  it reads first. */
+  restoreCut(read: Pick<ClaudeTranscriptRead, "liveFrom">): number {
+    return read.liveFrom(this.#caughtUpThrough ?? Number.POSITIVE_INFINITY)
+  }
+
   /** Publishes every held row unplaced: no follower places a row once the session's events end. */
   releaseHeld(): void {
     for (const uuid of [...this.#held.keys()]) this.#releaseUnplaced(uuid)
   }
 
-  /** Forgets every place, anchor and held row: the follower stopped. */
+  /** Forgets every place, anchor, held row and published event: the follower stopped. */
   reset(): void {
     this.#positions.clear()
     this.#awaitingPosition.clear()
@@ -217,17 +284,70 @@ export class ClaudePlacement {
     this.#unplacedNotes.clear()
     for (const { timer } of this.#held.values()) clearTimeout(timer)
     this.#held.clear()
+    this.#slots.clear()
+    this.#unplacedSteps.clear()
+    this.#transcriptRows.clear()
     this.#placed = undefined
+    this.#lastSlot = undefined
     this.#newest = undefined
     this.#stepAnchor = undefined
-    this.caughtUpThrough = undefined
+    this.#caughtUpThrough = undefined
   }
 
-  #send(
-    [subject, message, streaming, dispatchId]: ProjectedRow,
-    position?: AgentStreamPosition,
+  /**
+   * The whole place of the row `uuid` of time `time` on the follower's chain. The first row of a
+   * streamed step stands where the step went out, unless a row placed since stands there or later;
+   * every other row stands at its own time, or at the place an earlier process gave it. A step
+   * that still waits for its first row and stands at the place a row takes moves a millisecond up
+   * before the row goes out, and so does a step it then meets, so no two frames ever share a
+   * place. A step below or above that place stays: its first row moves it once, as far as the rows
+   * read before that row reach.
+   */
+  #chain(uuid: string, time: number | undefined): number {
+    const step = this.#awaitingPosition
+      .get(uuid)
+      ?.find((target): target is StepAnchor => typeof target !== "string" && !target.placed)
+    const at = conversationPlace(this.#placed, step?.position.at ?? time)
+    this.#placed = at
+    this.#lastSlot = undefined
+    this.#newest = Math.max(this.#newest ?? at, at)
+    let taken = at
+    for (const waiting of this.#unplacedSteps.values()) {
+      if (waiting === step || waiting.position.at < taken) continue
+      if (waiting.position.at > taken) break
+      taken += 1
+      waiting.position = { at: taken }
+      this.#options.publisher.reposition(
+        this.#options.framesSubject(),
+        waiting.key,
+        waiting.position,
+      )
+    }
+    return at
+  }
+
+  #keepSlot(uuid: string): void {
+    if (this.#placed === undefined) return
+    const slot = (this.#lastSlot ?? this.#placed) + 1 / SLOTS_PER_MS
+    if (slot >= this.#placed + 1) return
+    this.#lastSlot = slot
+    rememberBoundedEntry(this.#slots, uuid, slot, AGENT_STREAM_SEEN_ROWS_MAX)
+  }
+
+  #send(row: ProjectedRow, position?: AgentStreamPosition): boolean {
+    const [subject, message, streaming, dispatchId] = row
+    if (message.role === "event" && this.#transcriptRows.has(message.id)) return false
+    return this.#write(subject, message, streaming, dispatchId, position)
+  }
+
+  /** The one path every frame of a row takes to the publisher. */
+  #write(
+    subject: string,
+    message: StreamInput,
+    streaming: boolean,
+    dispatchId: string | undefined,
+    position: AgentStreamPosition | undefined,
   ): boolean {
-    if (message.role === "event" && this.#options.published(message.id)) return false
     return this.#options.publisher.record(subject, message, streaming, dispatchId, position)
   }
 
@@ -268,6 +388,7 @@ export class ClaudePlacement {
       // A streamed step may have several response rows. Only the first match places it.
       target.placed = true
       target.position = position
+      this.#unplacedSteps.delete(target.key)
       this.#options.publisher.reposition(this.#options.framesSubject(), target.key, position)
     }
   }

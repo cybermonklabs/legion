@@ -39,6 +39,7 @@ import {
   type ClaudeRowIdentity,
   claudeAgentStreamCommands,
   createClaudeAgentStream,
+  writtenCardText,
 } from "../src/agent-stream-claude"
 import { modSession } from "../src/mod-session"
 
@@ -647,6 +648,97 @@ test("a stamped card of a cut body is tagged with the cut words, its note a part
     sender: "alice",
   })
 })
+
+/** The stand-in Dispatch's outbox publishes for a message the bus refused whole, as
+ *  `renderInbound` writes its card: the message's id and author, and no body. */
+function standInCard(actor: {
+  readonly id: string
+  readonly kind: string
+  readonly origin?: object
+}) {
+  return renderInbound(
+    JSON.stringify({
+      event_id: "evt-card",
+      issued_at: 1,
+      payload: JSON.stringify({
+        delivery: { attempt: 1, mode: "steer" },
+        event: {
+          actor,
+          issue_key: "CORE-1",
+          payload: {
+            author: actor,
+            created_at: "2026-09-12T00:00:00Z",
+            id: "55555555-5555-4555-8555-555555555555",
+            issue_key: "CORE-1",
+            payload_omitted: true,
+          },
+          type: "message.created",
+        },
+      }),
+      payload_summary: "CORE-1 message",
+      source: "dispatch",
+      ...(actor.kind === "session" && { source_session: actor.id }),
+      topic: `notifications.agent.${SESSION}`,
+    }),
+    SESSION,
+  ).content
+}
+
+const ARCHITECT = {
+  id: "architect-session",
+  kind: "session",
+  origin: { session_title: "Architect" },
+}
+
+// A card that names its Dispatch message but holds none of its body has nothing the page can
+// check against its stored copy, so it is the card it is, under the sender its heading names, as
+// Oh My Pi and Codex draw it: never a tagged user row, which the page draws as the viewer's own.
+// A read of the transcript draws it from the sender the live view recorded.
+test.each([
+  ["an empty body", dispatchCard("", ARCHITECT, "CORE-1")],
+  ["a stand-in with no body", standInCard(ARCHITECT)],
+] as const)(
+  "a stamped card of another session's message with %s is an event under its sender, live and after a restart",
+  (_, card) => {
+    const annotations: ClaudeRowIdentity[] = []
+    const live = harness({
+      appendedRow: (row) => row === "row-card",
+      noteRow: (row) => void annotations.push(row),
+      tagFor: (row) => (row === "row-card" ? "dispatch-sent" : undefined),
+    })
+    const row = stampedCard("row-card", card)
+    live.feed(row)
+
+    const [drawn] = messages(live.replay())
+    expect(drawn?.id).toBe("e:row-card")
+    expect(drawn?.role).toBe("user")
+    expect(drawn?.dispatchMessageId).toBeUndefined()
+    expect(drawn?.sender).toBeUndefined()
+    expect(drawn?.parts[0]).toEqual({ text: "Envoy message from architect-session:", type: "text" })
+
+    // After a restart the session's claim of the row is gone; the router's record of the message
+    // and the row's identity are what a read of the transcript has.
+    const [identity] = annotations
+    if (identity === undefined || row.kind !== "append") throw new Error("the row was not drawn")
+    const restarted = harness({
+      tagFor: (uuid) => (uuid === "row-card" ? "dispatch-sent" : undefined),
+    })
+    const read = [
+      ...restarted.stream.appendMessages(
+        row,
+        identity.at,
+        undefined,
+        writtenCardText(row.message.content),
+        identity.dispatchMessageId,
+        identity.sender,
+      ),
+    ]
+    expect(read).toMatchObject([
+      { id: "row-card", origin: "Envoy message from architect-session", role: "event" },
+    ])
+    expect(read[0]).not.toHaveProperty("sender")
+  },
+)
 
 // The card the mod wrote as a row and stamped with the Dispatch message it delivers is read twice:
 // for the card the row's one text block holds (`writtenCardText`), and for what that card says

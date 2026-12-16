@@ -192,7 +192,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
   const seenRows = new Set<string>()
-  const seenTranscriptRows = new Set<string>()
 
   const readTwice = (uuid: string): boolean => {
     if (seenRows.has(uuid)) return true
@@ -223,7 +222,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     framesSubject,
     noteRow: (identity) => nativeTranscript?.noteRow(identity),
     publisher,
-    published: (id) => seenTranscriptRows.has(id),
     recordedPlace: (uuid) => nativeTranscript?.placeOf(uuid),
   })
   const stream = createClaudeAgentStream({
@@ -291,12 +289,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       .read()
       .then(async (read) => {
         if (read === undefined || !current()) return
-        // The rows the follower read before it went live are the conversation so far; every later
-        // row is this process's, which the mod reports live, and a restore of one it has not
-        // reported yet would draw a response under its transcript identity beside the live one.
-        // Before the follower has caught up, every row this read holds is among those it reads
-        // first.
-        const priorTo = read.liveFrom(placement.caughtUpThrough ?? Number.POSITIVE_INFINITY)
+        // A restore of a row the live view has not drawn yet would draw a response under its
+        // transcript identity beside the live one.
+        const priorTo = placement.restoreCut(read)
         const applied = await publisher.restoreHistory(read, priorTo, current)
         if (applied && current()) restored = true
       })
@@ -339,25 +334,18 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     const current = (): boolean => !control.stopped && transcript === owner
     const owner = followClaudeTranscriptEvents({
-      anchored: (uuid) => current() && placement.anchored(uuid),
       backfill: (rows, through) => {
-        if (!current()) return
-        placement.caughtUpThrough = through
-        for (const { event } of rows) {
-          rememberBounded(seenTranscriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
-        }
-        publisher.backfill(framesSubject(), rows)
+        if (current()) placement.backfill(rows, through)
       },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
         ? {}
         : { discover: options.transcript.discover }),
-      place: (uuid, time) => (current() ? placement.place(uuid, time) : undefined),
+      place: (uuid, time, takesPlace) =>
+        current() ? placement.place(uuid, time, takesPlace) : undefined,
       ready: reader.readIdentities(),
-      record: ({ event, position }) => {
-        if (!current() || seenTranscriptRows.has(event.id)) return
-        rememberBounded(seenTranscriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
-        publisher.record(framesSubject(), event, false, undefined, position)
+      record: (row) => {
+        if (current()) placement.record(row)
       },
       sessionId: runtimeSession,
       warn,
@@ -603,7 +591,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     runtimeSession = next
     options.paneCards?.move(next)
     if (options.followsSessionId) session = next
-    seenTranscriptRows.clear()
     seenRows.clear()
     lastStepTurn = undefined
     lastStepIndex = undefined
@@ -702,7 +689,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
         readThrough()
       }
-      if (event.kind === "append" && seenTranscriptRows.has(event.uuid)) continue
+      if (event.kind === "append" && placement.transcriptHolds(event.uuid)) continue
       stream.record(framesSubject(), named, paneCard?.text)
       // A step is the one event that can change the thinking level, and the model event is the
       // mod's own report of a model change: neither is worth a read of the mod to notice.

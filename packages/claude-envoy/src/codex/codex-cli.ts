@@ -150,6 +150,20 @@ export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   }
 }
 
+/** The whole text `fitArgument` wrote to the file `ending` names, where that file still holds a
+ *  text of the size `ending` names that opens with `head`, the start the argument kept; undefined
+ *  where the file is gone or holds anything else. A caller reads only an ending whose text this
+ *  plugin handed `codex queue` itself, since any other names a path of someone else's choosing. */
+export function readSpilledText(ending: SpilledEndingAt, head: string): string | undefined {
+  let text: string
+  try {
+    text = readFileSync(ending.file, "utf8")
+  } catch {
+    return undefined
+  }
+  return Buffer.byteLength(text) === ending.bytes && text.startsWith(head) ? text : undefined
+}
+
 /**
  * `text` as one argument `codex queue` can take: itself, or, past the bound, its start and a line
  * naming a file under `spillDirectory` that holds the whole of it. Throws when it is too long and

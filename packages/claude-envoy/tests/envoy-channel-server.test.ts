@@ -837,8 +837,9 @@ function messageFrame(
   })
 }
 
-/** A Dispatch whose message read answers `stored` as message `id`'s body, or fails every read. */
-function storedMessages(id: string, stored: string | undefined) {
+/** A Dispatch whose message read answers `stored` as message `id`'s body, edited at `editedAt`
+ *  where that is given, or fails every read. */
+function storedMessages(id: string, stored: string | undefined, editedAt: string | null = null) {
   const reads: string[] = []
   const fetchImpl = async (input: string | URL | Request): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input.toString())
@@ -855,7 +856,7 @@ function storedMessages(id: string, stored: string | undefined) {
         deleted_at: null,
         deleted_by: null,
         deliveries: [],
-        edited_at: null,
+        edited_at: editedAt,
         id,
         in_reply_to: null,
         issue_key: null,
@@ -913,62 +914,77 @@ test("a card of any Dispatch message names that message, whoever wrote it", asyn
   ])
 })
 
+const WHOLE = "The whole stored body, past the cut."
+const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${FIRST_SEND}`
+const EDITED_AT = "2026-09-30T01:00:00Z"
+
+/** Each read of a cut card's body: the body Dispatch stores, the time of an edit since, and the
+ *  body and notes the card then holds. An edit's mark is a note of its own, so the body is the
+ *  stored body alone. */
+const CUT_READS = [
+  ["read whole", WHOLE, null, WHOLE, []],
+  ["read whole after an edit", WHOLE, EDITED_AT, WHOLE, [`body_note: edited ${EDITED_AT}`]],
+  ["whose read fails", undefined, null, "The whole", [CUT_NOTE]],
+] as const
+
 // A body longer than its event carries is read whole before the card is written, so the card holds
 // the stored body and the live view places it at the take; a read that fails leaves the card the
 // cut words and the note, and it still names its message.
-test.each([
-  ["read whole", "The whole stored body, past the cut.", "The whole stored body, past the cut."],
-  ["whose read fails", undefined, "The whole"],
-] as const)("a cut card %s names its message", async (_, stored, held) => {
-  const notifier = new FakeNotifier()
-  const dispatch = storedMessages(FIRST_SEND, stored)
-  const delivery = createChannelDelivery({
-    dispatch: dispatch.dispatch,
-    identity: new SessionIdentity("ses_claude", "/tmp"),
-    notifier,
-    reply: async () => undefined,
-    stderr: () => undefined,
-  })
-  const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
+test.each(CUT_READS)(
+  "a cut card %s names its message",
+  async (_, stored, editedAt, held, notes) => {
+    const notifier = new FakeNotifier()
+    const dispatch = storedMessages(FIRST_SEND, stored, editedAt)
+    const delivery = createChannelDelivery({
+      dispatch: dispatch.dispatch,
+      identity: new SessionIdentity("ses_claude", "/tmp"),
+      notifier,
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
 
-  expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
-  expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
-  const [card] = notifier.notifications
-  expect(card?.dispatchMessageId).toBe(FIRST_SEND)
-  const read = agentStreamCard(card?.content ?? "")
-  expect(read?.message?.body).toBe(held)
-  expect(read?.message?.notes.length).toBe(stored === undefined ? 1 : 0)
-})
+    expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
+    expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
+    const [card] = notifier.notifications
+    expect(card?.dispatchMessageId).toBe(FIRST_SEND)
+    const read = agentStreamCard(card?.content ?? "")
+    expect(read?.message?.body).toBe(held)
+    expect(read?.message?.notes).toEqual(notes)
+  },
+)
 
 // Codex's channel writes each card to the session's inbox (`codexCardNotifier`), naming the
 // message it delivers as the card's tag, and reads a cut body whole through Codex's own Dispatch
 // client first, as Claude Code's does; a read that fails leaves the cut words, still tagged.
-test.each([
-  ["read whole", "The whole stored body, past the cut.", "The whole stored body, past the cut."],
-  ["whose read fails", undefined, "The whole"],
-] as const)("a cut Codex card %s is tagged in the inbox", async (_, stored, held) => {
-  const inbox: CodexInboxItem[] = []
-  const dispatch = storedMessages(FIRST_SEND, stored)
-  const delivery = createChannelDelivery({
-    dispatch: async (ms) =>
-      codexDispatchClient(
-        { credential: bearerCredential("token"), enabled: true, url: "https://dispatch.example" },
-        ms,
-        dispatch.fetchImpl,
-      ),
-    identity: new SessionIdentity("ses_claude", "/tmp"),
-    notifier: codexCardNotifier(async (item) => void inbox.push(item)),
-    reply: async () => undefined,
-    stderr: () => undefined,
-  })
-  const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
+test.each(CUT_READS)(
+  "a cut Codex card %s is tagged in the inbox",
+  async (_, stored, editedAt, held, notes) => {
+    const inbox: CodexInboxItem[] = []
+    const dispatch = storedMessages(FIRST_SEND, stored, editedAt)
+    const delivery = createChannelDelivery({
+      dispatch: async (ms) =>
+        codexDispatchClient(
+          { credential: bearerCredential("token"), enabled: true, url: "https://dispatch.example" },
+          ms,
+          dispatch.fetchImpl,
+        ),
+      identity: new SessionIdentity("ses_claude", "/tmp"),
+      notifier: codexCardNotifier(async (item) => void inbox.push(item)),
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
 
-  expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
-  expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
-  const [card] = inbox
-  expect(card?.cardDispatchMessageId).toBe(FIRST_SEND)
-  expect(agentStreamCard(card?.content ?? "")?.message?.body).toBe(held)
-})
+    expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
+    expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
+    const [card] = inbox
+    expect(card?.cardDispatchMessageId).toBe(FIRST_SEND)
+    const read = agentStreamCard(card?.content ?? "")
+    expect(read?.message?.body).toBe(held)
+    expect(read?.message?.notes).toEqual(notes)
+  },
+)
 
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {
   const pictures = Promise.withResolvers<void>()

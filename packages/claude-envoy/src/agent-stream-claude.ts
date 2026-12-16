@@ -245,7 +245,7 @@ export interface ClaudeAgentStream {
    *  drawn from it, in the words the projection reads. */
   readonly appendMessages: (
     event: AppendEvent,
-    at: number,
+    at: number | undefined,
     mode?: "metadata",
     claimedCard?: string,
     dispatchMessageId?: string,
@@ -681,7 +681,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
    *  `sender` the sender the row's identity records (`ClaudeAgentStream["appendMessages"]`). */
   function* appendMessages(
     event: AppendEvent,
-    at: number,
+    at: number | undefined,
     mode?: "metadata",
     claimedCard?: string,
     dispatchMessageId?: string,
@@ -704,7 +704,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
    *  own (`isMeta`) has only where this session wrote it. */
   function* projectAppend(
     event: AppendEvent,
-    at: number,
+    at: number | undefined,
     mode: "metadata" | undefined,
     claimedCard: string | undefined,
     dispatchMessageId: string | undefined,
@@ -870,9 +870,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       }
       return
     }
-    // An existing Dispatch UUID match takes precedence over either kind of card claim.
+    // A row this session wrote that a Dispatch message names is the person's own turn, but a card
+    // never is: a card that holds no body of its message is the card it is, below.
     const person =
-      personOrigin || ((claimed || claimedCard !== undefined) && dispatchId !== undefined)
+      personOrigin || (claimed && claimedCard === undefined && dispatchId !== undefined)
     if (!person) {
       const contextDoor =
         door === "note" || door === "tool-message" || door === "delivery" || door === "notice"

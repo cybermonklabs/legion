@@ -656,8 +656,8 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   const followUp = user(65, "a second follow-up queued during the run");
   transcript.push(followUp);
   stream.record(SUBJECT, followUp, false);
-  // The report of a person's `!command`, which the host never writes, stands at its own stamp and
-  // is no row a later message is placed after.
+  // The report of a person's `!command`, which the host never writes, stands within the
+  // millisecond before its own stamp and is no row a later message is placed after.
   stream.record(
     SUBJECT,
     { content: "ls\n\nThe command printed nothing.", role: "user", tag: "send", timestamp: 300 },
@@ -682,7 +682,7 @@ test("a viewer is armed only once the whole transcript can be read, and is never
     { at: 151, id: "u120" },
     { at: 152, id: "u65" },
     { at: 153, id: "u70" },
-    { at: 300, id: "u300:send" },
+    { at: 299.5, id: "u300:send" },
   ]);
 
   // A branch move while the viewer watches, whose transcript cannot be read now, stops the stream
@@ -703,6 +703,39 @@ test("a viewer is armed only once the whole transcript can be read, and is never
     { at: 152, id: "u65" },
     { at: 153, id: "u70" },
   ]);
+});
+
+test("a report recorded after a partial restore's walk stands above the reports the walk placed, at an `at` no other row holds", async () => {
+  const { cut, transcript } = compacted();
+  const { published, stream } = restoredAfterCut(transcript, cut);
+  // The report of a person's `!command`, which the host never writes, tagged with its Dispatch
+  // message.
+  const report = (tag: string) =>
+    stream.record(
+      SUBJECT,
+      { content: `ls\n\n${tag}`, role: "user", tag, timestamp: 100 },
+      false,
+      tag,
+      undefined,
+      false
+    );
+  report("first");
+  report("second");
+  stream.noteViewer();
+  report("third");
+
+  const rows = await everyRecord(stream);
+  expect(rows.map(({ id }) => id)).toEqual([
+    "u60",
+    "a100",
+    "a150",
+    "u120",
+    "u100:first",
+    "u100:second",
+    "u100:third",
+  ]);
+  expect(new Set(rows.map(({ at }) => at)).size).toBe(rows.length);
+  expect(messagesOf(published).map(({ at, id }) => ({ at, id }))).toEqual(rows.slice(-1));
 });
 
 /** More rows than a replay and a page hold, each stamped in one millisecond: events, which every

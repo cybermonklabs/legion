@@ -2,10 +2,14 @@ import { createHash } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
-import { agentStreamCardOrigin, PICTURE_PLACEHOLDER } from "@legion/contracts"
-import { type AgentStreamDeliveredMessage, agentStreamCard } from "@legion/pi-shared/agent-stream"
+import {
+  type AgentStreamDeliveredMessage,
+  agentStreamCardOrigin,
+  PICTURE_PLACEHOLDER,
+} from "@legion/contracts"
+import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
-import { readSpilledEnding, spilledEnding } from "./codex-cli"
+import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
@@ -370,13 +374,39 @@ function cardSend(
       }
 }
 
+/** The row of a message this plugin delivered as `words` for `delivery`: a person's Dispatch
+ *  message theirs, with all of its words and its tag; a card that delivers a Dispatch message that
+ *  message's row, tagged with it, in its words and under its author (`cardSend`); else an Envoy
+ *  message Envoy's. `ending` follows the words. */
+function deliveredRow(
+  delivery: Pick<CodexQueuedDelivery, "cardDispatchMessageId" | "dispatchMessageId">,
+  words: string,
+  id: string,
+  at: number,
+  ending = "",
+): CodexTranscriptEvent {
+  const person =
+    delivery.dispatchMessageId === undefined
+      ? cardSend(delivery.cardDispatchMessageId, words)
+      : { dispatchMessageId: delivery.dispatchMessageId, text: words }
+  if (person === undefined) return envoyEvent(words, id, at, ending)
+  return {
+    at,
+    ...("card" in person && { card: person.card }),
+    dispatchMessageId: person.dispatchMessageId,
+    id,
+    kind: "user",
+    text: `${person.text}${ending}`,
+  }
+}
+
 /** The UserMessage `words`, of the input `content`, that this plugin handed `codex queue` as
- *  `queued` says: a person's Dispatch message, theirs and tagged with it; a card that delivers a
- *  Dispatch message, that message's row, tagged with it, in its words and under its author
- *  (`cardSend`); else an Envoy message. Each carries the take `queued` holds. A text
- *  `fitArgument` cut (it cuts every queued text past its bound) shows the start Codex got, read
- *  as a card where it reads as one, then the line naming the file that holds all of it, a local
- *  path of this plugin's, hidden. */
+ *  `queued` says (`deliveredRow`), with the take `queued` holds. A text `fitArgument` cut (it cuts
+ *  every queued text past its bound) shows the start Codex got, read as a card where it reads as
+ *  one, then the line naming the file that holds all of it, a local path of this plugin's,
+ *  hidden. A card that delivers a Dispatch message is read from that file instead where the file
+ *  still holds the whole card, so its body is the stored body: the inbox's record of these very
+ *  words names the file, so the path is this plugin's own. */
 function queuedEvent(
   queued: CodexQueuedDelivery,
   words: string,
@@ -386,52 +416,35 @@ function queuedEvent(
 ): CodexTranscriptEvent {
   const cut = queued.cut === true ? readSpilledEnding(words) : undefined
   const start = cut === undefined ? words : words.slice(0, cut.start)
-  const ending = cut === undefined ? "" : spilledEnding(cut.bytes, "[local path]")
+  const whole =
+    cut !== undefined &&
+    queued.dispatchMessageId === undefined &&
+    queued.cardDispatchMessageId !== undefined
+      ? readSpilledText(cut, start)
+      : undefined
+  const row =
+    whole !== undefined
+      ? deliveredRow(queued, whole, id, at)
+      : deliveredRow(
+          queued,
+          start,
+          id,
+          at,
+          cut === undefined ? "" : spilledEnding(cut.bytes, "[local path]"),
+        )
   const take = queued.take === undefined ? {} : { take: queued.take }
-  const person =
-    queued.dispatchMessageId === undefined
-      ? cardSend(queued.cardDispatchMessageId, start)
-      : { dispatchMessageId: queued.dispatchMessageId, text: start }
-  if (person === undefined) return { ...envoyEvent(start, id, at, ending), ...take }
-  return {
-    at,
-    ...("card" in person && { card: person.card }),
-    dispatchMessageId: person.dispatchMessageId,
-    id,
-    kind: "user",
-    text: `${person.text}${ending}`,
-    ...userInput(content),
-    ...take,
-  }
+  return row.kind === "user" ? { ...row, ...userInput(content), ...take } : { ...row, ...take }
 }
 
 /** The rows of a hook context whose messages the inbox kept (`CodexDeliveries.context`), each in
- *  its place: a person's Dispatch message theirs, with all of its words and its tag, a card that
- *  delivers a Dispatch message that message's row, tagged with it, in its words and under its
- *  author (`cardSend`), and an Envoy message Envoy's. None carries a take: the hook records its
- *  own once Codex has its context. */
+ *  its place (`deliveredRow`). None carries a take: the hook records its own once Codex has its
+ *  context. */
 function hookEvents(
   items: readonly CodexInboxItem[],
   id: string,
   at: number,
 ): CodexTranscriptEvent[] {
-  return items.map((item, index): CodexTranscriptEvent => {
-    const itemId = `${id}:${index}`
-    const person =
-      item.dispatchMessageId === undefined
-        ? cardSend(item.cardDispatchMessageId, item.content)
-        : { dispatchMessageId: item.dispatchMessageId, text: item.content }
-    return person === undefined
-      ? envoyEvent(item.content, itemId, at)
-      : {
-          at,
-          ...("card" in person && { card: person.card }),
-          dispatchMessageId: person.dispatchMessageId,
-          id: itemId,
-          kind: "user",
-          text: person.text,
-        }
-  })
+  return items.map((item, index) => deliveredRow(item, item.content, `${id}:${index}`, at))
 }
 
 /** Whether a context item holds the model's base or personality prompt: by its own kind, or, on

@@ -9,12 +9,14 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
+  agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
   dispatchEventBody,
   isAgentStreamEventId,
   isAgentStreamHistoryTie,
   isAgentStreamPiCardId,
+  readAgentStreamDeliveredMessage,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
@@ -378,30 +380,43 @@ function messageTexts(message: AgentStreamMessage): string[] {
 /** The one data part a runtime event or an Envoy card becomes, or undefined for any other
  *  message. The wire marks an event by its id alone (`AgentStreamMessage.id`), and a card that
  *  delivers a Dispatch message by its `sender`, whatever its id; each keeps its `user` role for
- *  webs that predate the data part. Such a card's heading is its first part and its body and
- *  notes the parts after it. Any other tagged turn is a person's direct message the session took
- *  as its own turn, drawn as its text. */
+ *  webs that predate the data part. Such a card is drawn under its sender, its body and notes
+ *  read as `readAgentStreamDeliveredMessage` reads them, or every text part where it is not in
+ *  that layout. Any other tagged turn is a person's direct message the session took as its own
+ *  turn, drawn as its text. */
 function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
   if (message.role !== "user") return undefined;
-  const delivered = message.sender !== undefined;
   const card = isAgentStreamPiCardId(message.id);
   if (
-    !delivered &&
+    message.sender === undefined &&
     (typeof message.dispatchMessageId === "string" || (!card && !isAgentStreamEventId(message.id)))
   ) {
     return undefined;
   }
-  const [first = "", ...rest] = messageTexts(message);
   let data: AgentEventData;
-  if (delivered) {
-    data = { body: rest.join("\n"), code: false, source: first };
-  } else if (card) {
-    const { body, heading } = splitAgentStreamPiCardText(first);
-    const fenced = fencedCardWords(body);
-    const words = body === "" ? rest : [fenced ?? body, ...rest];
-    data = { body: words.join("\n"), code: fenced !== undefined, source: heading };
+  if (message.sender !== undefined) {
+    const delivered = readAgentStreamDeliveredMessage(message);
+    const words =
+      delivered === undefined
+        ? messageTexts(message)
+        : delivered.body === ""
+          ? delivered.notes
+          : [delivered.body, ...delivered.notes];
+    data = {
+      body: words.join("\n"),
+      code: false,
+      source: agentStreamDeliveredHeading(message.sender),
+    };
   } else {
-    data = { body: rest.join("\n"), code: false, source: first || "Conversation event:" };
+    const [first = "", ...rest] = messageTexts(message);
+    if (card) {
+      const { body, heading } = splitAgentStreamPiCardText(first);
+      const fenced = fencedCardWords(body);
+      const words = body === "" ? rest : [fenced ?? body, ...rest];
+      data = { body: words.join("\n"), code: fenced !== undefined, source: heading };
+    } else {
+      data = { body: rest.join("\n"), code: false, source: first || "Conversation event:" };
+    }
   }
   return [{ data, name: AGENT_EVENT_PART, type: "data" }];
 }
@@ -568,11 +583,11 @@ export function sessionSettingsView(
  *  and what the session sent of it, which a person's direct turn sends as its text parts joined in
  *  the order they arrived, and a card as the message's body part. */
 export interface DispatchTurn {
-  /** The session took the message as an Envoy card that names its sender
-   *  (`AgentStreamMessage.sender`), not as its own user turn. */
-  readonly card?: true;
   readonly dispatchMessageId: string;
   readonly text: string;
+  /** Who wrote the message, where the session took it as an Envoy card that delivers it
+   *  (`readAgentStreamDeliveredMessage`) rather than as its own user turn. */
+  readonly sender?: string;
 }
 
 /**
@@ -687,13 +702,14 @@ export function matchTurnBody(turn: DispatchTurn, body: string): true | string |
  * tags a user message that delivered one with its Dispatch id, in one of two shapes: a person's
  * direct message the session took as its own user turn, whose words are its text parts, and any
  * Dispatch message the session took as an Envoy card, whoever wrote it, which names its sender
- * (`AgentStreamMessage.sender`) and whose words are its body part, the part after its heading,
- * never cut out of text. The view stops showing Dispatch's stored copy only on a body or
- * completed report match (`matchTurnBody`). A turn the session left untagged is not in the map,
- * so its stored copy keeps showing beside it (`packages/pi-envoy/README.md`, "A person's message
- * from Dispatch", says which turns go untagged). The bus is open to any client, so a tag counts
- * only as the publisher's contract puts it, a string on a user message; any other is ignored
- * rather than taking the message with it, since a message shown twice beats one lost.
+ * (`AgentStreamMessage.sender`) and whose words are its body part as
+ * `readAgentStreamDeliveredMessage` reads it; a card in any other layout delivers nothing the
+ * view can check. The view stops showing Dispatch's stored copy only on a body or completed
+ * report match (`matchTurnBody`). A turn the session left untagged is not in the map, so its
+ * stored copy keeps showing beside it (`packages/pi-envoy/README.md`, "A person's message from
+ * Dispatch", says which turns go untagged). The bus is open to any client, so a tag counts only
+ * as the publisher's contract puts it, a string on a user message; any other is ignored rather
+ * than taking the message with it, since a message shown twice beats one lost.
  */
 export function dispatchTurns(
   state: Pick<AgentConversation, "messages">
@@ -701,13 +717,15 @@ export function dispatchTurns(
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role !== "user" || typeof message.dispatchMessageId !== "string") continue;
-    const texts = messageTexts(message);
-    turns.set(
-      message.id,
-      message.sender === undefined
-        ? { dispatchMessageId: message.dispatchMessageId, text: texts.join("\n") }
-        : { card: true, dispatchMessageId: message.dispatchMessageId, text: texts[1] ?? "" }
-    );
+    const { dispatchMessageId } = message;
+    if (message.sender === undefined) {
+      turns.set(message.id, { dispatchMessageId, text: messageTexts(message).join("\n") });
+      continue;
+    }
+    const delivered = readAgentStreamDeliveredMessage(message);
+    if (delivered !== undefined) {
+      turns.set(message.id, { dispatchMessageId, sender: delivered.sender, text: delivered.body });
+    }
   }
   return turns;
 }

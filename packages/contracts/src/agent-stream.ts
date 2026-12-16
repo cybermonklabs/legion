@@ -176,6 +176,45 @@ export function splitAgentStreamPiCardText(text: string): { heading: string; bod
   };
 }
 
+/** A Dispatch message an Envoy card delivered, as the frame that delivers it carries it
+ *  (`AgentStreamMessage.sender`). */
+export interface AgentStreamDeliveredMessage {
+  /** Who wrote it, as the card recorded them at delivery. */
+  readonly sender: string;
+  /** Its body as the card holds it: the stored body alone, or the part its event carried. */
+  readonly body: string;
+  /** What the frame carries after the body, each a part of its own: the card's notes (`note: …`,
+   *  `body_note: …`) and a placeholder for each picture the card carries. */
+  readonly notes: readonly string[];
+}
+
+/** The heading a frame that delivers a Dispatch message names its sender by, which a viewer shows
+ *  the card under: `Envoy message from <sender>:`. */
+export function agentStreamDeliveredHeading(sender: string): string {
+  return `${agentStreamCardOrigin(sender)}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+}
+
+/** The text parts of a frame that delivers `message`: the heading naming its sender, its body,
+ *  then each of its notes. The body is always the second part, an empty one included, so a reader
+ *  never takes a note or a picture for it (`readAgentStreamDeliveredMessage`). */
+export function formatAgentStreamDeliveredMessage(message: AgentStreamDeliveredMessage): string[] {
+  return [agentStreamDeliveredHeading(message.sender), message.body, ...message.notes];
+}
+
+/** The delivered message a frame's message carries, read as `formatAgentStreamDeliveredMessage`
+ *  writes it, or undefined for a message that names no sender or whose first text part is not the
+ *  heading naming that sender. */
+export function readAgentStreamDeliveredMessage(
+  message: Pick<AgentStreamMessage, "parts" | "sender">
+): AgentStreamDeliveredMessage | undefined {
+  const { sender } = message;
+  if (sender === undefined) return undefined;
+  const [heading, body = "", ...notes] = message.parts.flatMap((part) =>
+    part.type === "text" ? [part.text] : []
+  );
+  return heading === agentStreamDeliveredHeading(sender) ? { body, notes, sender } : undefined;
+}
+
 export interface AgentStreamMessage {
   /** `e:` is reserved for runtime events. Pi Envoy cards use `c<timestamp>:<card>`. */
   readonly id: string;
@@ -185,7 +224,9 @@ export interface AgentStreamMessage {
    * its transcript's order: a row stands at its own time or a millisecond after the row before it,
    * whichever is later, so a queued user message or card written after newer turns stands after
    * them. A row the transcript does not hold yet stands after the rows it holds, and moves to the
-   * place its write gives it; a row the host never writes stands within the millisecond before the
+   * place its write gives it; a row the transcript holds that takes a place only once its host
+   * reports it, and is reported after the publisher has read past it, stands within the millisecond
+   * after the row before it; a row the host never writes stands within the millisecond before the
    * place a written row of its time would take. A current publisher puts no two rows at one place.
    * Viewers draw this time and sort by it alone.
    */
@@ -197,8 +238,8 @@ export interface AgentStreamMessage {
   /** A runtime event's first text part is its source heading (`<origin>:`); later parts carry the
    *  body. A Pi Envoy card puts `Envoy message:` or `Envoy message from <sender>:` at the start of
    *  its first text part, then a blank line and the body. A card that delivers a Dispatch message
-   *  (`sender`) carries its heading as the first text part alone, the message's body as the second,
-   *  then each of the card's notes as a part of its own. */
+   *  (`sender`) is written and read by one pair, `formatAgentStreamDeliveredMessage` and
+   *  `readAgentStreamDeliveredMessage`. */
   readonly parts: readonly AgentStreamPart[];
   readonly streaming: boolean;
   /**
@@ -210,12 +251,12 @@ export interface AgentStreamMessage {
    */
   readonly dispatchMessageId?: string;
   /**
-   * Who wrote the Dispatch message an Envoy card delivered, as the card recorded them at delivery
-   * (`agentStreamCardOrigin` names them in the first text part). Set on such a card alone, beside
-   * `dispatchMessageId`; a person's own turn carries none. Its second text part is the message's
-   * body as the card holds it: the stored body, or, where the session could not read a body its
-   * event carried in part, that part, which is the server's own cut (`dispatchEventBody`). An older
-   * viewer ignores the field and shows the parts as they are.
+   * Who wrote the Dispatch message an Envoy card delivered, as the card recorded them at delivery.
+   * Set on such a card alone, beside `dispatchMessageId`; a person's own turn carries none. Its
+   * parts are that message as `formatAgentStreamDeliveredMessage` writes it, whose body is the
+   * stored body alone, or, where the session could not read a body its event carried in part, that
+   * part, which is the server's own cut (`dispatchEventBody`). An older viewer ignores the field
+   * and shows the parts as they are.
    */
   readonly sender?: string;
   /**

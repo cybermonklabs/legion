@@ -2064,6 +2064,31 @@ describe("a card that delivers a Dispatch message", () => {
     });
   });
 
+  // The layout is the one `formatAgentStreamDeliveredMessage` writes: a picture the card carries
+  // before its text still goes after the body, so the body stays the second part.
+  test("whose picture comes before its text keeps the body the second part", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      card(
+        20,
+        [
+          { data: "the picture's bytes", mimeType: "image/png", type: "image" },
+          { text: dispatchMessageCard(body, ARCHITECT), type: "text" },
+        ],
+        { dispatchMessageId: DELIVERED_ID, event_id: "dispatch-1" }
+      ),
+      false
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message.parts).toEqual([
+      { text: "Envoy message from Architect · CORE-1:", type: "text" },
+      { text: body, type: "text" },
+      { text: PICTURE_PLACEHOLDER, type: "text" },
+    ]);
+  });
+
   // The session could not read the body its event carried in part: the card still delivers the
   // message, with the part the server cut as its body and the note that says so as a part of its
   // own, so the view compares the body part alone with its own cut of the stored body.
@@ -2182,6 +2207,41 @@ describe("a runtime's user message that names a card's sender", () => {
       sender: "alice",
       streaming: false,
     });
+  });
+
+  // Claude Code's and Codex's frame has Oh My Pi's layout (`formatAgentStreamDeliveredMessage`):
+  // an empty body is still the second part, and a picture before the body goes after it.
+  test.each([
+    [
+      "an empty body",
+      [
+        { text: "", type: "text" },
+        { text: "note: n", type: "text" },
+      ],
+      ["", "note: n"],
+    ],
+    [
+      "a picture before its body",
+      [
+        { data: "the picture's bytes", mimeType: "image/png", type: "image" },
+        { text: "Look.", type: "text" },
+        { text: "note: n", type: "text" },
+      ],
+      ["Look.", PICTURE_PLACEHOLDER, "note: n"],
+    ],
+  ] as const)("keeps the body the second part with %s", (_, content, after) => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      { content, role: "user", sender: "alice", timestamp: 20 },
+      false,
+      DELIVERED_ID
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message.parts).toEqual(
+      ["Envoy message from alice:", ...after].map((text) => ({ text, type: "text" }))
+    );
   });
 
   test("keeps a body past a user part's cap whole, and a million characters within a second", () => {
@@ -2978,6 +3038,65 @@ describe("a row's place in the conversation", () => {
     const ats = places.map(([, at]) => at);
     expect(ats).toEqual([...ats].sort((left, right) => left - right));
     expect([ats[0], ats[3]]).toEqual([100, 101]);
+  });
+
+  // A row with no time of its own is known by the place its slot names, so it is the same row
+  // again only where it is read at that place.
+  test("a row with no time the journal does not hold yet keeps its slot when it is recorded again", () => {
+    const { publisher } = journalHarness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, user(100, "A request."), false, undefined, "journal");
+    const draft = { content: [{ text: "A reply.", type: "text" }], role: "assistant" };
+    publisher.record(SUBJECT, draft, true);
+    publisher.record(SUBJECT, draft, false);
+
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["u100", 100],
+      ["a101", 101],
+    ]);
+  });
+
+  test("a report with no time keeps its slot when it is recorded again", () => {
+    const { publisher } = journalHarness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, user(100, "A request."), false, undefined, "journal");
+    const report = { content: "!ls\n\na.ts", role: "user", tag: "m-1" };
+    publisher.record(SUBJECT, report, false, "m-1", undefined, false);
+    publisher.record(SUBJECT, report, false, "m-1", undefined, false);
+
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["u100", 100],
+      ["u100.5:m-1", 100.5],
+    ]);
+  });
+
+  test("a draft a partial restore's walk places stands after a draft a viewer has read", () => {
+    let clock = 1_000;
+    const publisher = new AgentStreamPublisher({
+      journalOrder: true,
+      now: () => clock,
+      publish: () => undefined,
+    });
+    const request = user(100, "A request.");
+    publisher.attachHistory("s1", { read: () => undefined }, () => true);
+    publisher.noteViewer();
+    publisher.record(SUBJECT, request, false, undefined, "journal");
+    // Handed over before the journal holds it while a viewer watches, so the viewer has its place.
+    publisher.record(SUBJECT, assistant(100, [{ text: "A reply.", type: "text" }]), false);
+    clock += AGENT_STREAM_WATCH_TTL_MS;
+    publisher.record(
+      SUBJECT,
+      { id: "noted", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+      false
+    );
+    publisher.restore([request], undefined, () => [request]);
+    publisher.noteViewer();
+
+    expect(placed(publisher.replay("s1").frames)).toEqual([
+      ["u100", 100],
+      ["a100", 101],
+      ["e:noted", 102],
+    ]);
   });
 
   test("a correction made while nobody watches marks the replay stale through it", () => {

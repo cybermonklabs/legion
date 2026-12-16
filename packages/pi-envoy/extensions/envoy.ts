@@ -64,7 +64,10 @@ import {
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
+  renderWithWholeBody,
   senderLabel,
+  WHOLE_BODY_TIMEOUT_MS,
+  type WholeBody,
   wholeCarriedBody,
 } from "@legion/envoy-client/delivery";
 import {
@@ -522,9 +525,6 @@ const NATS_RETRY_INTERVAL_MS = 15_000;
 const RELAY_CONNECTION_CLOSED = "the NATS connection closed";
 /** How long a delivery waits for the pictures it embeds before it goes out as text alone. */
 const DELIVERY_PICTURES_TIMEOUT_MS = 20_000;
-/** How long a delivery waits on the whole body of an item an event carried only in part before
- *  it goes out with that part and the note saying so. */
-const WHOLE_BODY_TIMEOUT_MS = 10_000;
 /** The most BTW event ids an instance remembers, so a failure notice naming one stays inert. */
 const BTW_EVENTS_LIMIT = 1_000;
 /** The line a late BTW's card ends with: it runs nothing and asks for nothing. */
@@ -2943,7 +2943,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // A Legion controller is told every frame Envoy delivers to it, so the renderer skips none for
   // it (`skipNothing`): a quiet Dispatch event, its own, a follower change naming another session
   // and a frame that is no envelope are each a card. Every other session renders as before.
-  const renderFrame = (raw: string, session: string, subject: string, wholeBody?: string) =>
+  const renderFrame = (raw: string, session: string, subject: string, wholeBody?: WholeBody) =>
     renderInbound(raw, session, subject, wholeBody, {
       skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
     });
@@ -3030,7 +3030,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           rendered.delivery
         );
         if (checked === undefined) return;
-        rendered = renderFrame(raw, session, subject, checked.body);
+        rendered = renderFrame(raw, session, subject, { body: checked.body });
       }
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
@@ -3109,7 +3109,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 relayed.nak();
                 return;
               }
-              storedShell = body !== undefined && commandKind(body) === "shell";
+              storedShell = body !== undefined && commandKind(body.body) === "shell";
             }
             // Reserve before accept records the attempt. Skills and slash inputs can expand
             // to prompts, so only a confirmed shell bypasses the model-input bound.
@@ -3438,12 +3438,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const cut = accepted === undefined ? rendered.cutItem : undefined;
       const wasOpen = sessionOpen(session);
       if (cut !== undefined) {
-        const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
-        const body =
-          dispatch === undefined ? undefined : await wholeCarriedBody(dispatch, cut, session);
-        if (body !== undefined) {
-          rendered = renderFrame(relayed.data, session, relayed.subject, body);
-        }
+        rendered = await renderWithWholeBody(
+          rendered,
+          session,
+          (ms) => timedDispatchClient(ms, () => session),
+          (whole) => renderFrame(relayed.data, session, relayed.subject, whole)
+        );
       }
       if (returnBtw?.() === true) return;
       if (envelope !== undefined && accepted === undefined) {

@@ -29,7 +29,7 @@ import {
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
-  wholeCarriedBody,
+  renderWithWholeBody,
 } from "@legion/envoy-client/delivery"
 import {
   closeReplayedRemoval,
@@ -235,9 +235,6 @@ const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
-/** How long a card waits for Dispatch to read a body its event carried in part, as Oh My Pi's
- *  does; past it, the card goes out with that part and the note saying so. */
-const WHOLE_BODY_TIMEOUT_MS = 10_000
 
 /** `promise`, or a rejection naming `what` once `ms` pass. Its text is this server's own, so a
  *  NATS failure line prints it whole (`LoggableError`). */
@@ -562,7 +559,7 @@ export interface ChannelSessionOptions {
    */
   readonly configFile: SessionConfigFile
   /** The Dispatch client a card's body its event carried in part is read whole through
-   *  (`wholeCarriedBody`), bounded to `ms`, or undefined while nothing configures Dispatch;
+   *  (`renderWithWholeBody`), bounded to `ms`, or undefined while nothing configures Dispatch;
    *  omitted, every card goes out with the part its event carried. */
   readonly dispatch?: (ms: number) => Promise<DispatchClient | undefined>
   readonly handoffFlushTimeoutMs?: number
@@ -931,22 +928,19 @@ export function createChannelDelivery(input: {
     }
   }
 
-  /** `rendered` again with the body its event carried in part read whole (`wholeCarriedBody`), so
-   *  the card holds the stored body; `rendered` itself where the event carried it whole, where
-   *  nothing configures Dispatch, and where the read fails, when the card keeps that part and the
-   *  note that says so. */
+  /** `rendered` again with the body its event carried in part read whole (`renderWithWholeBody`),
+   *  so the card holds the stored body; `rendered` itself where nothing configures Dispatch. */
   const readWhole = async (
     rendered: RenderInboundResult,
     raw: string,
     subject: string,
     recipient: string,
-  ): Promise<RenderInboundResult> => {
-    const cut = rendered.cutItem
-    if (cut === undefined || input.dispatch === undefined) return rendered
-    const client = await input.dispatch(WHOLE_BODY_TIMEOUT_MS).catch(() => undefined)
-    const body = client === undefined ? undefined : await wholeCarriedBody(client, cut, recipient)
-    return body === undefined ? rendered : renderInbound(raw, recipient, subject, body)
-  }
+  ): Promise<RenderInboundResult> =>
+    input.dispatch === undefined
+      ? rendered
+      : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
+          renderInbound(raw, recipient, subject, whole),
+        )
 
   // A late BTW is never answered: the question was asked while this session was not taking
   // messages, and Dispatch has long since recorded the attempt. Only a live one runs

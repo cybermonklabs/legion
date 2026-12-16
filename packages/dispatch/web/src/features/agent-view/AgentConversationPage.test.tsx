@@ -17,7 +17,10 @@ import type {
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
-import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
+import {
+  formatAgentStreamDeliveredMessage,
+  MOVED_ACCEPTED_SEND_REPLY,
+} from "@legion/contracts/agent-stream";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
@@ -2833,8 +2836,9 @@ test("a bound Aside taken before an earlier Send moves with its reply, keeps bot
 });
 
 /** A card the session took that delivers Dispatch message `id` from `sender` at `at`, as every
- *  runtime publishes one: the heading that names the sender, then `words`, its body, then each of
- *  `notes`, a part each, under Oh My Pi's card id (`c<at>:<card>`) or Claude Code's row id. */
+ *  runtime publishes one (`formatAgentStreamDeliveredMessage`): the heading that names the sender,
+ *  then `words`, its body, then each of `notes`, a part each, under Oh My Pi's card id
+ *  (`c<at>:<card>`) or Claude Code's row id. */
 function deliveredCard(
   seq: number,
   at: number,
@@ -2852,9 +2856,11 @@ function deliveredCard(
     message: {
       ...turn.message,
       id: card.cardId ? `c${at}:dispatch-1` : turn.message.id,
-      parts: [`Envoy message from ${card.sender}:`, card.words, ...(card.notes ?? [])].map(
-        (text) => ({ text, type: "text" as const })
-      ),
+      parts: formatAgentStreamDeliveredMessage({
+        body: card.words,
+        notes: card.notes ?? [],
+        sender: card.sender,
+      }).map((text) => ({ text, type: "text" as const })),
       sender: card.sender,
     },
   } satisfies AgentStreamFrame;
@@ -3094,6 +3100,50 @@ test("a card that holds the server's cut of a long body draws the whole stored m
   const [row, ...others] = screen.getAllByTestId("agent-message-other");
   expect(others).toEqual([]);
   expect(row?.textContent).toContain("Second part.");
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+});
+
+// A message edited before the session read its long body whole: every runtime's card holds the
+// stored body alone as its body part and the edit's mark as a note of its own, so the view draws
+// the stored message once, at the card, and the stored message shows the edit.
+test("a long card read whole after an edit draws the stored message once at the card, marked edited", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "edited-card";
+  const body = `${"First part. ".repeat(1_700)}\n\n${"Second part. ".repeat(1_100)}`;
+  expect(body.length).toBeGreaterThan(32_000);
+  const editedAt = "2026-09-27T21:16:40Z";
+  const stored = message(id, body, {
+    author: ARCHITECT,
+    created_at: "2026-09-27T21:17:00Z",
+    edited_at: editedAt,
+    issue_key: "CORE-1",
+  });
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: stored, replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+  await screen.findByTestId("agent-message-other");
+  const before = assistantFrame(1, at + 100, "A tool's result before the card");
+  const card = deliveredCard(2, at + 600, id, {
+    cardId: true,
+    notes: [`body_note: edited ${editedAt}`],
+    sender: "Architect · CORE-1",
+    words: body,
+  });
+  const reply = assistantFrame(3, at + 700, "The answer to the card");
+  view.frame(before);
+  view.frame(card);
+  view.frame(reply);
+  await screen.findByText("The answer to the card");
+  await waitFor(() =>
+    expect(drawnTurns()).toEqual([before.message.id, `dispatch:${id}`, reply.message.id])
+  );
+  const [row, ...others] = screen.getAllByTestId("agent-message-other");
+  expect(others).toEqual([]);
+  expect(row?.textContent).toContain("Second part.");
+  expect(row?.textContent).toContain("edited");
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
 

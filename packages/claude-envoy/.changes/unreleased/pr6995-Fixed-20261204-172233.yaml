@@ -35,6 +35,9 @@ body: |-
     send it, so the live view places the stored message where the session took it, and it does not
     wait. A body the event carried in part is read whole before the card is written; where that
     read fails, the card keeps the part the event held and its note, and still names the message.
+    A message edited or deleted since its event keeps that mark as a note of its own, so the body
+    is the stored body alone. A card that holds none of its message's body, such as a stand-in the
+    bus dropped the body of, shows as the card it is under its sender, never as the viewer's words.
     Such a row, and every other message the Send router identified, keeps its Dispatch ID and its
     words in the earlier turns a view loads and after a restart, also in a long session that has
     taken so many newer messages that the session no longer holds its own record of the row. Each

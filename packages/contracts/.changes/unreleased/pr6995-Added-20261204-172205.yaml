@@ -11,11 +11,14 @@ body: |-
     A session posts this reply if its relay closes before the host takes an accepted message.
     The viewer uses it to stop waiting for that message's turn.
     A message can carry `sender`: who wrote the Dispatch message an Envoy card delivered, beside its
-    `dispatchMessageId`. Such a card's first text part is the heading that names the sender
-    (`agentStreamCardOrigin`), its second the message's body, and each card note a part of its own.
-    An older viewer ignores the field and shows the parts as they are.
+    `dispatchMessageId`. `formatAgentStreamDeliveredMessage` writes such a card's parts and
+    `readAgentStreamDeliveredMessage` reads them back: the heading that names the sender
+    (`agentStreamDeliveredHeading`), the message's body, an empty one included, then each card note
+    and picture placeholder as a part of its own. An older viewer ignores the field and shows the
+    parts as they are.
     `dispatchEventBody` is the body Dispatch's server puts on an event for a stored body: the same
-    cut the server makes past `DISPATCH_EVENT_BODY_MAX` UTF-16 units.
+    cut the server makes past `DISPATCH_EVENT_BODY_MAX` UTF-16 units, held to the server's own
+    answers by `fixtures/dispatch-event-body.json`, which the server's Go test writes.
     A row the transcript does not hold yet stands after the rows it holds, and a row the host never
     writes stands within the millisecond before the next written row's place, so a current publisher
     puts no two rows at one `at`.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -9,7 +9,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { codexRow } from "../src/codex/codex-agent-stream"
-import { spilledEnding } from "../src/codex/codex-cli"
+import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
   inboxContext,
@@ -710,6 +710,55 @@ describe("the sender of a row this plugin delivered", () => {
     const line = userMessageLine("queued", item.content, queueClientId(QUEUED_AT + 40))
 
     expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
+  })
+
+  // A card past what `codex queue` takes as one argument goes to it as its start and the line
+  // naming the file that holds all of it (`fitArgument`). The inbox's record of that very text
+  // names the file, and where the file still holds the whole card the row is read from it: the
+  // card's body is then the stored body, which the page can match, and the edit's mark is a note.
+  // Where the file is gone the row is the start Codex got and the spill line, with its path hidden.
+  describe("a card codex queue was handed past its bound", () => {
+    const body = `${"word ".repeat(20_000)}end`
+    const longCard = `envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: ${body}\n  body_note: edited 2026-09-30T01:00:00Z`
+    const queue = () => {
+      const inbox = inboxes()
+      const argument = fitArgument(longCard, join(inbox, "long-messages"))
+      const item: CodexInboxItem = { ...sendAsCard, content: longCard }
+      recordQueued(inbox, argument, item, QUEUED_AT)
+      return { argument, inbox }
+    }
+
+    test("is its tagged row in the stored body, read whole from the spill file", () => {
+      const { argument, inbox } = queue()
+      expect(argument.length).toBeLessThan(longCard.length)
+      const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
+
+      expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([
+        {
+          at,
+          attachments: [],
+          card: { notes: ["body_note: edited 2026-09-30T01:00:00Z"], sender: "alice" },
+          dispatchMessageId: "send-1",
+          id: "queued",
+          kind: "user",
+          take: sendTake,
+          text: body,
+          texts: [argument],
+        },
+      ])
+    })
+
+    test("whose spill file is gone is the start Codex got and the spill line, its path hidden", () => {
+      const { argument, inbox } = queue()
+      rmSync(join(inbox, "long-messages"), { recursive: true })
+      const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
+
+      const [row] = transcriptReader(inboxDeliveries(inbox))(line)
+      expect(row?.kind).toBe("user")
+      const text = row?.kind === "user" ? row.text : ""
+      expect(text.startsWith("word word")).toBe(true)
+      expect(text.endsWith(spilledEnding(Buffer.byteLength(longCard), "[local path]"))).toBe(true)
+    })
   })
 
   // A whole realtime delegation block names no sender: Codex submits its own with no client id,

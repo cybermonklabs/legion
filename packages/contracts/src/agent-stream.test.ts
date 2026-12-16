@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-
 import stop from "../fixtures/agent-stream-stop.json";
+import eventBodies from "../fixtures/dispatch-event-body.json";
 import {
   AGENT_STREAM_HISTORY_TIE_PATTERN,
   AGENT_STREAM_LIMITS,
@@ -10,6 +10,7 @@ import {
   compareAgentStreamHistoryPosition,
   completedShellOutput,
   dispatchEventBody,
+  formatAgentStreamDeliveredMessage,
   formatAgentStreamPiCardText,
   isAgentStreamHistoryTie,
   isAgentStreamTurnFrame,
@@ -17,6 +18,7 @@ import {
   isTypableCommandName,
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
+  readAgentStreamDeliveredMessage,
   shellCommandFrom,
   shellCommandReportOutput,
   splitAgentStreamPiCardText,
@@ -136,63 +138,89 @@ test("an Envoy card's heading names its sender, or names none", () => {
   });
 });
 
+// The one layout a frame that delivers a Dispatch message an Envoy card brought is written in and
+// read back by: the heading naming its sender, the body, then each later part, each a part of its
+// own, so the body is the second part whatever it holds.
+describe("the parts of a card that delivers a Dispatch message", () => {
+  const text = (parts: readonly string[]) =>
+    parts.map((part) => ({ text: part, type: "text" as const }));
+
+  test("are the heading naming its sender, the body, then each note", () => {
+    const parts = formatAgentStreamDeliveredMessage({
+      body: "Ship it.",
+      notes: ["body_note: edited 2026-12-16T08:00:00Z"],
+      sender: "alice · CORE-1",
+    });
+    expect(parts).toEqual([
+      "Envoy message from alice · CORE-1:",
+      "Ship it.",
+      "body_note: edited 2026-12-16T08:00:00Z",
+    ]);
+    expect(
+      readAgentStreamDeliveredMessage({ parts: text(parts), sender: "alice · CORE-1" })
+    ).toEqual({
+      body: "Ship it.",
+      notes: ["body_note: edited 2026-12-16T08:00:00Z"],
+      sender: "alice · CORE-1",
+    });
+  });
+
+  test("keep an empty body as the body part, so a note is never read as the body", () => {
+    const parts = formatAgentStreamDeliveredMessage({
+      body: "",
+      notes: ["note: n"],
+      sender: "bob",
+    });
+    expect(parts).toEqual(["Envoy message from bob:", "", "note: n"]);
+    expect(readAgentStreamDeliveredMessage({ parts: text(parts), sender: "bob" })).toEqual({
+      body: "",
+      notes: ["note: n"],
+      sender: "bob",
+    });
+  });
+
+  test("read a picture's placeholder after the body as a later part", () => {
+    expect(
+      readAgentStreamDeliveredMessage({
+        parts: text(["Envoy message from bob:", "Look.", "[image]"]),
+        sender: "bob",
+      })
+    ).toEqual({ body: "Look.", notes: ["[image]"], sender: "bob" });
+  });
+
+  test("are no delivered card without a sender or under another heading", () => {
+    expect(
+      readAgentStreamDeliveredMessage({ parts: text(["Envoy message from bob:", "Hi."]) })
+    ).toBe(undefined);
+    expect(
+      readAgentStreamDeliveredMessage({ parts: text(["[image]", "Hi.", "note: n"]), sender: "bob" })
+    ).toBe(undefined);
+    expect(
+      readAgentStreamDeliveredMessage({
+        parts: text(["Envoy message from eve:", "Hi."]),
+        sender: "bob",
+      })
+    ).toBe(undefined);
+  });
+});
+
 const BOUND = DISPATCH_EVENT_BODY_MAX;
 
-// Each case is one of `model.EventBody`'s own tests, with the answer that test holds the Go
-// server to (packages/envoy/internal/dispatch/model/event_body_test.go), so the two cuts agree.
+/** A text as the fixture writes one: runs of `repeat`, each written `times` over. */
+function joinRuns(runs: readonly { readonly repeat: string; readonly times: number }[]): string {
+  return runs.map(({ repeat, times }) => repeat.repeat(times)).join("");
+}
+
+// Each case is a body `model.EventBody`'s own tests cut, with the answer the Go server gives for
+// it, as packages/envoy/internal/dispatch/model/event_body_test.go writes them, so the two cuts
+// agree.
 describe("the body an event carries for a stored body, as Dispatch's server cuts it", () => {
-  test.each([
-    ["empty", ""],
-    ["one line", "Ship it."],
-    ["at the bound", "a".repeat(BOUND)],
-    ["wide at the bound", "あ".repeat(BOUND)],
-    ["a surrogate pair at the bound", `${"a".repeat(BOUND - 2)}\u{1F680}`],
-  ])("a body %s rides whole", (_, body) => {
-    expect(dispatchEventBody(body)).toEqual({ body, cut: false });
-  });
-
-  test("a longer body is cut at the last blank line inside the bound", () => {
-    const [first, second, third] = ["a", "b", "c"].map((letter) => letter.repeat(15_000));
-    expect(dispatchEventBody(`${first}\n\n${second}\n\n${third}`)).toEqual({
-      body: `${first}\n\n${second}`,
-      cut: true,
-    });
-  });
-
-  test("with no blank line it is cut at the last line break, and with neither at the bound", () => {
-    const line = `${"a".repeat(12_000)}\n`;
-    expect(dispatchEventBody(line.repeat(4))).toEqual({
-      body: line + "a".repeat(12_000),
-      cut: true,
-    });
-    expect(dispatchEventBody("a".repeat(BOUND + 1_000))).toEqual({
-      body: "a".repeat(BOUND),
-      cut: true,
-    });
-  });
-
-  test("a character whose UTF-16 form is a surrogate pair is carried whole or not at all", () => {
-    const body = "a".repeat(BOUND - 1) + "\u{1F680}".repeat(10);
-    expect(dispatchEventBody(body)).toEqual({ body: "a".repeat(BOUND - 1), cut: true });
-  });
-
-  test.each([
-    ["paragraphs", `${"word ".repeat(100)}\n\n`.repeat(400)],
-    ["one long line", "x".repeat(200_000)],
-    ["wide characters", "あ".repeat(50_000)],
-    ["blank line first", `\n\n${"y".repeat(BOUND + 10)}`],
-    ["no text at all", "\n".repeat(BOUND + 10)],
-  ])("a cut body of %s is a head of the body within the bound, never empty", (_, body) => {
-    const carried = dispatchEventBody(body);
-    expect(carried.cut).toBe(true);
-    expect(carried.body.length).toBeLessThanOrEqual(BOUND);
-    expect(carried.body).not.toBe("");
-    expect(body.startsWith(carried.body)).toBe(true);
-  });
-
-  test("a blank line at the very start falls through to the line break after it", () => {
-    expect(dispatchEventBody(`\n\n${"z".repeat(BOUND + 10)}`)).toEqual({ body: "\n", cut: true });
-  });
+  test.each(eventBodies.cases.map((entry) => [entry.name, entry] as const))(
+    "%s is cut as the server cuts it",
+    (_, { body, carried, cut }) => {
+      expect(dispatchEventBody(joinRuns(body))).toEqual({ body: joinRuns(carried), cut });
+    }
+  );
 
   test("a 1,000,000-character body is cut within 1,000 ms", () => {
     const body = `${"word ".repeat(199_999)}\n\nend.`;

@@ -72,6 +72,12 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
     : { actor: message.author, issue: message.issue_key ?? undefined };
 }
 
+/** The marks a stored message carries once its author corrected it, wherever it is drawn: at its
+ *  own time or at the turn that took it. */
+function correctionMarks(message: Message): DispatchMarks {
+  return { deleted: postDeletion(message) ?? undefined, edited: message.edited_at ?? undefined };
+}
+
 /** An exact takeover uses the original Markdown part, with shell output in a separate part.
  *  When the stream represents part of the body differently (e.g. pictures as placeholders),
  *  leave that content as the stream supplied it. */
@@ -357,10 +363,7 @@ function mergeTranscript(
   function addStored(message: Message, stream?: StreamPosition): void {
     const storedAt = storedTime(message);
     const id = dispatchId(message.id);
-    const corrected: DispatchMarks = {
-      deleted: postDeletion(message) ?? undefined,
-      edited: message.edited_at ?? undefined,
-    };
+    const corrected = correctionMarks(message);
     if (message.author.kind === "session" && message.author.id === sessionId) {
       timeline.push({
         content: [{ text: message.body, type: "text" }],
@@ -510,17 +513,18 @@ function mergeTranscript(
     // A card's frame is drawn as an event row and may hold only the server's cut of the body,
     // so a card that says its message draws the stored body.
     const content =
-      slot === undefined && turn.card !== true
+      slot === undefined && turn.sender === undefined
         ? message.content
         : localSendContent(
             message.content,
             source.body,
-            turn.card === true || turn.text === source.body,
+            turn.sender !== undefined || turn.text === source.body,
             report
           );
     addUser(
       { ...message, content },
       {
+        ...correctionMarks(source),
         author: otherAuthor(source, viewer),
         turn: first && slot === undefined ? dispatchId(source.id) : undefined,
       },

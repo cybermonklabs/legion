@@ -83,6 +83,14 @@ export function conversationPlace(newest: number | undefined, time: number | und
 }
 
 /**
+ * What a row is to the conversation order: `counted`, a row the host writes, under a journal once
+ * the journal holds it, which later rows stand after; a `draft`, a row the host writes that its
+ * journal does not hold yet, which its commit places; or a `report`, a row the host never writes,
+ * which no read of the transcript holds.
+ */
+export type ConversationRow = "counted" | "draft" | "report";
+
+/**
  * The host's conversation order: one rule, read over rows in the order the session's transcript
  * holds them, which the live ring and every transcript read apply alike, so live frames, replays,
  * pages and a restore give each row one position.
@@ -95,6 +103,14 @@ export function conversationPlace(newest: number | undefined, time: number | und
  * its frame's id and tie, never changes; only its place does. A row the order already holds as its
  * newest keeps the place it was counted at rather than moving past itself.
  *
+ * A row the order does not count shares its place with no counted row. A draft stands after the
+ * drafts before it too, and a counted row placed at or before a draft moves it, and each draft
+ * after it, up to stand after that row and after one another: the place its commit would give it
+ * then, since the journal writes it after that row. A report stands within the millisecond before
+ * the place a row of its time would take, after the report placed last where that stands there
+ * too. The rows the host writes stand at whole milliseconds and no page holds a report, so a report
+ * shares a place with no row and moves no row a page places.
+ *
  * `first` is the first row the order counted. claude-envoy records live messages before its
  * restore has walked the transcript, so until then the live order rests on those messages alone,
  * and a page that reads the transcript starts its own order again at that row (the publisher's
@@ -104,43 +120,85 @@ export function conversationPlace(newest: number | undefined, time: number | und
 export class ConversationOrder {
   #newest: OrderedHistoryEntry | undefined;
   #first: string | undefined;
+  /** The place of each draft, by key. */
+  readonly #drafts = new Map<string, number>();
+  #report: OrderedHistoryEntry | undefined;
 
   get first(): string | undefined {
     return this.#first;
   }
 
-  /** The time of a row its host gave none, which `place` stands a millisecond after the newest
-   *  row; 0 before the order counted any. */
-  get untimed(): number {
-    return conversationPlace(this.#newest?.at, undefined);
+  /** The draft or the report placed last: the one row of its kind with no time of its own that a
+   *  record of such a row can be again, since a draft or a report stands after the others. */
+  last(kind: "draft" | "report"): OrderedHistoryEntry | undefined {
+    if (kind === "report") return this.#report;
+    let last: OrderedHistoryEntry | undefined;
+    for (const [key, at] of this.#drafts) {
+      if (last === undefined || at > last.at) last = { at, key };
+    }
+    return last;
   }
 
-  /** Where a row of `time` would stand now, after `after` too where that is newer than the newest
-   *  row the order counted: a draft stands after the drafts before it, which the order does not
-   *  count. */
-  next(time: number | undefined, after?: number): number {
-    const newest = this.#newest?.at;
-    return conversationPlace(
-      after === undefined || (newest !== undefined && newest >= after) ? newest : after,
+  /** Where row `key` of `kind` and `time`, undefined for none, would stand now. */
+  next(kind: ConversationRow, time: number | undefined, key?: string): number {
+    const newest = this.#newest;
+    if (kind === "counted") {
+      return newest !== undefined && newest.key === key
+        ? newest.at
+        : conversationPlace(newest?.at, time);
+    }
+    let drafts: number | undefined;
+    for (const at of this.#drafts.values()) {
+      if (drafts === undefined || at > drafts) drafts = at;
+    }
+    const place = conversationPlace(
+      drafts === undefined || (newest !== undefined && newest.at >= drafts) ? newest?.at : drafts,
       time
     );
+    if (kind === "draft") return place;
+    // The reports before one place stand at a half, a third, a quarter… of a millisecond before
+    // it: the next after a report `gap` before the place stands `gap / (1 + gap)` before it.
+    const gap = this.#report === undefined ? undefined : place - this.#report.at;
+    return gap !== undefined && gap > 0 && gap < 1 ? place - gap / (1 + gap) : place - 1 / 2;
   }
 
-  /** Where a row stands now, after `after` too (`next`). It counts there unless it is not
-   *  `counted`: a row the transcript does not hold yet, or never will, which no later row the
-   *  transcript holds stands after. */
-  place<T extends OrderedHistoryEntry>(entry: T, counted = true, after?: number): T {
-    const newest = this.#newest;
-    const at = newest?.key === entry.key ? newest.at : this.next(entry.at, after);
-    const placed = at === entry.at ? entry : { ...entry, at };
-    if (counted) this.count(placed);
-    return placed;
+  /** Row `entry` of `kind` stands at its place now: the order counts a counted row there, or holds
+   *  a draft or the report placed last there. A counted row moves each draft at or after its place
+   *  up to stand after it and after one another, and returns those drafts at their new places. */
+  take(kind: ConversationRow, entry: OrderedHistoryEntry): OrderedHistoryEntry[] {
+    if (kind === "report") {
+      this.#report = { at: entry.at, key: entry.key };
+      return [];
+    }
+    if (kind === "draft") {
+      this.#drafts.set(entry.key, entry.at);
+      return [];
+    }
+    this.count(entry);
+    const moved: OrderedHistoryEntry[] = [];
+    let before = entry.at;
+    for (const [key, at] of [...this.#drafts].sort(([, left], [, right]) => left - right)) {
+      if (at < entry.at) continue;
+      const place = Math.max(at, before + 1);
+      before = place;
+      if (place === at) continue;
+      this.#drafts.set(key, place);
+      moved.push({ at: place, key });
+    }
+    return moved;
   }
 
-  /** Count a row whose position a copy already holds, such as the ring's. */
+  /** Count a row whose position a copy already holds, such as the ring's. A counted row is no
+   *  draft. */
   count(entry: OrderedHistoryEntry): void {
     this.#first ??= entry.key;
+    this.#drafts.delete(entry.key);
     if (this.#newest === undefined || compareHistory(entry, this.#newest) > 0) this.#newest = entry;
+  }
+
+  /** Forget a draft the ring no longer holds. */
+  forget(key: string): void {
+    this.#drafts.delete(key);
   }
 
   /** Take up where a restore's walk of the transcript ended: its first row, if it counted one,
@@ -150,10 +208,12 @@ export class ConversationOrder {
     if (walk.#newest !== undefined) this.count(walk.#newest);
   }
 
-  /** Start again with nothing counted. */
+  /** Start again with nothing counted, drafted or reported. */
   reset(): void {
     this.#newest = undefined;
     this.#first = undefined;
+    this.#drafts.clear();
+    this.#report = undefined;
   }
 }
 
