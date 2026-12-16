@@ -4896,7 +4896,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // into a non-default branch recorded as the head of another issue's pull request
 // in the same project and repository, and the merge is no merge of the issue
 // (MergedIntoIssueBranch): a task's own merge into the branch of an issue above it is the task's
-// merge and tells nobody this. The merge of the issue's own pull request closes no issue
+// merge and tells nobody this, unless that ancestor's plan opens no pull request, when workflow's
+// tellUncarriedBase tells the child's architect that only a pull request from that branch into the
+// default branch carries the change. The merge of the issue's own pull request closes no issue
 // and moves no phase; the merge of a pull request the issue links holds its close no longer, so
 // the close is judged again. The notice tells the architect
 // above a child, or a root's own architect, what the merge means for the issue and its production
