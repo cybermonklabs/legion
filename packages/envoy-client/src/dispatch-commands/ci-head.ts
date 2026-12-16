@@ -3,7 +3,6 @@ import type { DispatchToolResult, SessionContext } from "./context";
 import { optionalBoolean, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
 
-/** Why a head that is not held reads unread, by Dispatch's `unread`: neither reason is a pass. */
 function unreadReason(unread: string | null): string {
   switch (unread) {
     case "absent":

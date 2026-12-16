@@ -98,9 +98,9 @@ const readCIHeadCopiesStatement = `
 // readCIHeadStatement answers the row of ci_heads of the head $1, $2 with the time of its newest
 // revision, joined to every check and every status the copy holds of it: each part of the
 // two-row series part(n) joins one table alone, n 1 the checks by name, App id and check-run id
-// and n 2 the statuses by context, so a head of c checks and s statuses answers at most c+s rows,
-// never c×s, and a part with none answers one row whose columns of that table are null. A
-// status's description is not read.
+// and n 2 the statuses by context, so a head of c checks and s statuses answers
+// max(c, 1) + max(s, 1) rows, never c×s: a part with none answers one row whose columns of that
+// table are null. A status's description is not read.
 const readCIHeadStatement = `
 	select ` + ciHeadCheckFields + `, ''::text, ''::text, ` + ciHeadCheckEvidence + `, h.revision_at, s.repo is not null,
 		coalesce(s.context, ''), coalesce(s.state, ''), coalesce(s.target_url, ''), s.created_at,
@@ -125,10 +125,9 @@ func (r *ciHeadCopyRow) targets() []any {
 	return append([]any{&h.Known, &h.Held, &h.Revision, &h.Settled, &h.Complete, &r.hasCheck}, r.check.targets()...)
 }
 
-// add is held, what the earlier rows of the head read, with this row's head and its check.
-func (r *ciHeadCopyRow) add(held CopiedHead) CopiedHead {
+func (r *ciHeadCopyRow) add(earlier CopiedHead) CopiedHead {
 	head := r.head
-	head.Checks = held.Checks
+	head.Checks = earlier.Checks
 	if r.hasCheck {
 		head.Checks = append(head.Checks, r.check.copied())
 	}

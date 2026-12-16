@@ -107,7 +107,6 @@ func (s *server) getCIHead(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, ciHeadAnswer(head, copied))
 }
 
-// ciHeadAnswer is what the copy holds of head, copied, as GET /api/v2/ci/heads answers it.
 func ciHeadAnswer(head delivery.CIHead, copied delivery.WholeCopiedHead) ciHeadV2 {
 	answer := ciHeadV2{Repo: head.Repo, SHA: head.HeadSHA, Held: copied.Held}
 	switch {
@@ -141,8 +140,8 @@ func ciHeadAnswer(head delivery.CIHead, copied delivery.WholeCopiedHead) ciHeadV
 	return answer
 }
 
-// idOrNull and timeOrNull are an id or a time the copy stores as GitHub's empty value, 0 or the
-// zero time, answered as null: GitHub gave no value of it.
+// idOrNull and timeOrNull answer as null the 0 or the zero time the copy reads where it holds no
+// value, never as a value.
 func idOrNull(id int64) *int64 {
 	if id == 0 {
 		return nil
