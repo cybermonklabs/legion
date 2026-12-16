@@ -19,7 +19,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 | --- | --- | --- |
 | `CLEAN` or `HAS_HOOKS` | It can merge. | Merge it, or wait for the step that merges it. |
 | `DIRTY` (`mergeable` reads `CONFLICTING`) | The head may conflict with its base. GitHub starts no pull-request workflow on a conflicting head. | A missing check or status is the conflict, not broken CI or GitHub. Confirm the conflict, then merge the base (part 4). |
-| `BEHIND` | The base moved, and the base's rules require an up-to-date head. | It starts no merge, except on a base with no merge queue once the head is approved. Then merge the base (part 4). |
+| `BEHIND` | The base moved, and the base's rules require an up-to-date head. | It starts no merge, except on a base with no merge queue once the head's review passed. Then merge the base (part 4). |
 | `BLOCKED` | A required check or review is missing or failed. | Read part 2. |
 | `UNSTABLE` | A check that the base does not require failed. | It can merge. Read the log: the failure is a finding where it shows that the change breaks something. |
 | `UNKNOWN` | GitHub did not compute it yet, or the read failed. | Read again at a later wake. Do not poll. |
@@ -64,7 +64,7 @@ A merge keeps each pushed commit that reviews, CI runs and stacked branches name
 
 - a conflict that `git merge-tree` of the head and the base's tip shows. For a head that is not queued, two `DIRTY` reads a minute apart show it too.
 - a named check that needs the base's newer code and cannot pass on an unpushed merge in a scratch worktree
-- a `BEHIND` head on a strict base with no merge queue, once the head is approved
+- a `BEHIND` head on a strict base with no merge queue, once its review passed
 
 For a head that is not queued, the daemon's merge-forward message confirms a conflict too. A `BEHIND` state, a retarget, the branch's age or a time window alone starts no merge. Merge nothing into a queued head that merges cleanly. A merge of the base keeps the issue in its phase, starts no tester or reviewer step and moves no work back.
 
