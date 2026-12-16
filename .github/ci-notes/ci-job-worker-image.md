@@ -394,7 +394,7 @@ The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (n
 Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.
 
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
-A label run checks out a pull request's merge commit and the nightly main's head, and neither is a branch to dispatch the build on.
+The nightly runs main's head, passes over every `dispatch_only` row and builds no worker image; main's head may have no image yet, because release.yaml's automatic builds depend on the push's paths.
 
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.

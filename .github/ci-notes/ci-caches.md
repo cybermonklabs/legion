@@ -214,7 +214,7 @@ Each push fills it again from its newest entry
 runner: its readers, dispatch-browser.yaml's embedder job and dispatch-browser-nightly.yaml's
 re-record job, run on ubuntu-24.04.
 
-The envoy job builds the three binaries envoy-e2e-local's scripts/e2e-local.sh builds: the
+The envoy job builds the three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local: the
 listener, the in-process NATS server's natsd and fixturebuckets, which provisions that server with
 the buckets a listener copies. An -o ending in a separator names a directory, as
 packages/envoy-client/test/envoy-stack.ts's build does, so the three main packages build in one

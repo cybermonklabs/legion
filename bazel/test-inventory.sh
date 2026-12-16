@@ -139,10 +139,11 @@ package_of() {
 # fix_for PATH: what puts a test file that no target holds into one. A Go test file joins its
 # package's go_test, which Gazelle writes and names after the directory (<dir>_test). A shell
 # harness gets a harness_test of its own in the BUILD.bazel of its directory, named after the file
-# with - and . as _ (bazel/sh/defs.bzl). A Bun or Python test joins the test targets that hold a
-# test file of its kind in its directory, which one more query names; with none there, a test
-# target of its package's BUILD.bazel: the nearest directory at or above its own with a
-# BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
+# with - and . as _ (bazel/sh/defs.bzl); in .github/scripts, in the family file of
+# .github/scripts/families that holds its script's targets. A Bun or Python test joins the test
+# targets that hold a test file of its kind in its directory, which one more query names; with
+# none there, a test target of its package's BUILD.bazel: the nearest directory at or above its
+# own with a BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
 fix_for() {
   local path=$1 dir name kind near pkg out
   dir=$(dirname "$path")
@@ -154,7 +155,11 @@ fix_for() {
       [ "$dir" != . ] || dir=
       name=$(basename "$path" .sh)
       name=${name//[-.]/_}
-      echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
+      if [ "$dir" = .github/scripts ]; then
+        echo "add a harness_test named $name for it to the family file of .github/scripts/families that holds its script's targets (//$dir:$name)"
+      else
+        echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
+      fi
       return ;;
     *.test.ts | *.test.tsx) kind='[.]test[.]tsx?$' ;;
     *) kind='(^|/)(test_[^/]*|[^/]*_test)[.]py$' ;;
