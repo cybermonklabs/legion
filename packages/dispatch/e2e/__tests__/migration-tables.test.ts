@@ -109,7 +109,7 @@ test("tracks distinct creating versions, normalizes leading zeros and reads only
 test("finds the lasting tables in the checked-out Dispatch migrations", () => {
   const creators = scanMigrationTableCreators();
   expect(creators.get("kept_delivery_expiries")).toBe(20261127073000n);
-  expect(creators.get("server_process_mergeable_barriers")).toBe(20261210080924n);
+  expect(creators.get("merge_group_cancel_calls")).toBe(20261206044103n);
   expect(creators.get("owner_lock_legacy_mark")).toBe(20261115200014n);
   expect(creators.has("message_send_request_keys")).toBe(false);
   expect(creators.has("migrated_ask_replies")).toBe(false);

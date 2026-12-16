@@ -3705,7 +3705,8 @@ The caller must read the committed resource, not repeat the write under another 
 
 **The merge bot's schema is gone.**
 Migration `20261216070040_drop_merge_bot` drops the merge bot's fifteen tables, their two trigger functions, the `merge_window_judgements` sequence, `server_process_mergeable_barriers`, and `pull_request_window_facts`' `mergeable_head`, `mergeable_base_ref` and `mergeable_read_at`, which no build since the bot's removal reads or writes.
-A build from before that removal writes those columns on every merge window read of a pull request and deletes barrier rows when a process leaves, so once the migration has applied, a rollback goes no further back than the release that removed the bot.
+A build from before that removal names them with every bot mode off too: its registry's admission inserts into `server_process_mergeable_barriers`, so it cannot register and so cannot start, and its merge window's reads select the MERGEABLE columns, so they fail.
+Once the migration has applied, a rollback goes no further back than the release that removed the bot.
 
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.

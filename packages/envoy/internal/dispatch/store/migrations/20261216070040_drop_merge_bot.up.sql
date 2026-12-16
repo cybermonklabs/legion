@@ -25,11 +25,11 @@
 -- for the instant the drop updates the catalog (a column drop rewrites no row), within the
 -- runner's five-second lock timeout and its retries.
 --
--- Rollback: a build from before the bot's removal reads and writes these objects (the window
--- reconcile writes the MERGEABLE pair on every read of a pull request, and the registry deletes
--- barrier rows when a process leaves), so after this migration such a build fails those writes.
--- The rollback target of a deployment that ran this migration is the release that removed the
--- bot or a later one.
+-- Rollback: a build from before the bot's removal names these objects with every bot mode off
+-- too. Its registry's admission inserts into server_process_mergeable_barriers on every
+-- registration, so after this migration such a build cannot register and so cannot start, and its
+-- merge window's reads select the MERGEABLE columns, so they fail. The rollback target of a
+-- deployment that ran this migration is the release that removed the bot or a later one.
 -- squawk-ignore ban-drop-table
 drop table
     merge_bot_staging_prefixes,
