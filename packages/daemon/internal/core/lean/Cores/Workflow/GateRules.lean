@@ -306,12 +306,12 @@ def readOf (s : State) (t : Task) : ReadInputs :=
   { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := (latestRunAt s.runs t.id t.«at»).1.entry }
 
 /-- doc.go lines 320-322 and 569-570: the ancestry read `t`'s attestation waits for is due where its needs are done,
-no read proves its own head yet (a joined head, its join current, the attesters' heads held, its own head covered),
-and its step has run. -/
+no read proves its own head yet (a joined head, its join current, the attesters' heads held, a read of its own head
+standing, which a merged pull request is not: cybermonklabs/legion#9982), and its step has run. -/
 def ReadDue (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧
     ¬ (t.joinedHead ≠ "" ∧ joinedCurrent s.tasks t = true ∧ containsAttestationHeads s t = true ∧
-        ownHeadCovered t true = true) ∧
+        ownHeadCovered t = true) ∧
     (latestRunAt s.runs t.id t.«at»).2 = true
 
 instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance

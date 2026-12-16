@@ -473,6 +473,67 @@ func TestLean_Faults_DoneByPass_refutes(t *testing.T) {
 	faultsDoneByPass.Check(t, "Workflow.Faults.DoneByPass.refutes")
 }
 
+var ownHeadRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.OwnHeadRead",
+	"Workflow.OwnHeadRead.readFound_of_complete",
+	"Workflow.OwnHeadRead.finishAttested_reads_own_head",
+	"Workflow.OwnHeadRead.gate_opens_on_own_head_read",
+	"Workflow.OwnHeadRead.finishAttested_reads_own_head_coverage")
+
+func TestLean_OwnHeadRead_readFound_of_complete(t *testing.T) {
+	ownHeadRead.Check(t, "Workflow.OwnHeadRead.readFound_of_complete")
+}
+
+func TestLean_OwnHeadRead_finishAttested_reads_own_head(t *testing.T) {
+	ownHeadRead.Check(t, "Workflow.OwnHeadRead.finishAttested_reads_own_head")
+}
+
+func TestLean_OwnHeadRead_gate_opens_on_own_head_read(t *testing.T) {
+	ownHeadRead.Check(t, "Workflow.OwnHeadRead.gate_opens_on_own_head_read")
+}
+
+func TestLean_OwnHeadRead_finishAttested_reads_own_head_coverage(t *testing.T) {
+	ownHeadRead.Check(t, "Workflow.OwnHeadRead.finishAttested_reads_own_head_coverage")
+}
+
+var witnessesOwnHeadRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.OwnHeadRead",
+	"Workflow.Witnesses.OwnHeadRead.merged_head_is_read",
+	"Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed",
+	"Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes",
+	"Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read",
+	"Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read")
+
+func TestLean_Witnesses_OwnHeadRead_merged_head_is_read(t *testing.T) {
+	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.merged_head_is_read")
+}
+
+func TestLean_Witnesses_OwnHeadRead_read_lacking_input_keeps_passed(t *testing.T) {
+	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed")
+}
+
+func TestLean_Witnesses_OwnHeadRead_read_holding_input_finishes(t *testing.T) {
+	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes")
+}
+
+func TestLean_Witnesses_OwnHeadRead_open_head_unread_is_read(t *testing.T) {
+	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read")
+}
+
+func TestLean_Witnesses_OwnHeadRead_merge_gate_waits_for_read(t *testing.T) {
+	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read")
+}
+
+var faultsMergedHeadProves = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedHeadProves",
+	"Workflow.Faults.MergedHeadProves.control",
+	"Workflow.Faults.MergedHeadProves.refutes")
+
+func TestLean_Faults_MergedHeadProves_control(t *testing.T) {
+	faultsMergedHeadProves.Check(t, "Workflow.Faults.MergedHeadProves.control")
+}
+
+func TestLean_Faults_MergedHeadProves_refutes(t *testing.T) {
+	faultsMergedHeadProves.Check(t, "Workflow.Faults.MergedHeadProves.refutes")
+}
+
 var witnessesNoFailedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NoFailedInputs",
 	"Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
 	"Workflow.Witnesses.NoFailedInputs.named_step_entered",

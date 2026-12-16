@@ -2238,7 +2238,7 @@ theorem queue_reads (x : Stepping) (s : State) (T : Task) (h : ReadDue s T) :
     AsksRead s T (queueAttestationRead x s T).effects := by
   obtain ⟨h1, h2, h3⟩ := h
   have hc : (!inputsDone s.tasks T || T.joinedHead != "" && joinedCurrent s.tasks T && containsAttestationHeads s T &&
-      ownHeadCovered T true) = false := by
+      ownHeadCovered T) = false := by
     simp only [h1, Bool.not_true, Bool.false_or, Bool.and_eq_false_iff, bne_eq_false_iff_eq]
     by_cases a : T.joinedHead = ""
     · exact Or.inl (Or.inl (Or.inl a))
@@ -2246,7 +2246,7 @@ theorem queue_reads (x : Stepping) (s : State) (T : Task) (h : ReadDue s T) :
       · exact Or.inl (Or.inl (Or.inr rfl))
       · cases c : containsAttestationHeads s T
         · exact Or.inl (Or.inr rfl)
-        · cases d : ownHeadCovered T true
+        · cases d : ownHeadCovered T
           · exact Or.inr rfl
           · exact absurd ⟨a, b, c, d⟩ h2
   unfold queueAttestationRead

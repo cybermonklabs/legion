@@ -669,6 +669,51 @@
       "test": "TestLean_DoneOnlyStep_done_only_through_attestation_coverage"
     },
     {
+      "name": "Workflow.OwnHeadRead.readFound_of_complete",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_readFound_of_complete"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.finishAttested_reads_own_head",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_finishAttested_reads_own_head"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.gate_opens_on_own_head_read",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_gate_opens_on_own_head_read"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.finishAttested_reads_own_head_coverage",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_finishAttested_reads_own_head_coverage"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merged_head_is_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merged_head_is_read"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_read_lacking_input_keeps_passed"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_read_holding_input_finishes"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_open_head_unread_is_read"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merge_gate_waits_for_read"
+    },
+    {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
       "module": "Cores.Workflow.Witnesses.NoFailedInputs",
       "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"
@@ -5671,6 +5716,16 @@
       "test": "TestLean_Faults_DoneByPass_refutes",
       "valid": "Workflow.Faults.DoneByPass.marks_differs",
       "valid_test": "TestLean_Faults_DoneByPass_marks_differs"
+    },
+    {
+      "id": "merged-head-proves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedHeadProves",
+      "refutes": "Workflow.OwnHeadRead.finishAttested_reads_own_head",
+      "witness": "Workflow.Faults.MergedHeadProves.refutes",
+      "test": "TestLean_Faults_MergedHeadProves_refutes",
+      "valid": "Workflow.Faults.MergedHeadProves.control",
+      "valid_test": "TestLean_Faults_MergedHeadProves_control"
     },
     {
       "id": "mr-review-report-bad-input",

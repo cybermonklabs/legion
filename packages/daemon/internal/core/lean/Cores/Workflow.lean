@@ -70,6 +70,9 @@ import Cores.Workflow.DoneOnly
 import Cores.Workflow.DoneOnlyWalk
 import Cores.Workflow.DoneOnlyStep
 import Cores.Workflow.Faults.DoneByPass
+import Cores.Workflow.Witnesses.OwnHeadRead
+import Cores.Workflow.OwnHeadRead
+import Cores.Workflow.Faults.MergedHeadProves
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly

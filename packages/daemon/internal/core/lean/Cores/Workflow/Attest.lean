@@ -551,12 +551,15 @@ def joinedCurrent (tasks : List Task) (t : Task) : Bool := Id.run do
       return false
   return true
 
-def ownHeadCovered (t : Task) (withPull : Bool) : Bool :=
-  t.joinedHead != "" && (headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead ||
-    withPull && t.pullState == PullRequestMerged && t.pullHead == t.joinedHead)
+/-- Go's `ownHeadCovered`: an ancestry read of `t`'s joined head, the head of its last own pass, stands. Only that
+read says which inputs the head holds: a pass carries its join's inputs to its new head unread (`passAttested`), and a
+pull request merged at that head proves where the branch stood, not what it holds, so it is no proof
+(cybermonklabs/legion#9982, model first: the core's `attest.go` follows). -/
+def ownHeadCovered (t : Task) : Bool :=
+  t.joinedHead != "" && headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead
 
 def passedHeadCurrent (t : Task) : Bool :=
-  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && ownHeadCovered t true
+  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && ownHeadCovered t
 
 def attesterCovered (s : State) (t : Task) : Bool := Id.run do
   let mut p : Int64 := 1
@@ -633,7 +636,7 @@ def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
 
 def queueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
   if !inputsDone s.tasks t ||
-      t.joinedHead != "" && joinedCurrent s.tasks t && containsAttestationHeads s t && ownHeadCovered t true then st
+      t.joinedHead != "" && joinedCurrent s.tasks t && containsAttestationHeads s t && ownHeadCovered t then st
   else
     let (run, ok) := latestRunAt s.runs t.id t.«at»
     if !ok then st
