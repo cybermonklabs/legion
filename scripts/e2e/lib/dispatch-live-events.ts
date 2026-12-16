@@ -115,7 +115,8 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
   if (fromWhoami && values.since !== undefined) {
     throw new UsageError("--from-whoami reads where the feed starts; it takes no --since");
   }
-  // whoami names a person: a bearer is an agent's, and Dispatch answers it no head.
+  // --from-whoami reads whoami as a person's page does, through a cookie or --user: whoami answers
+  // a bearer only when it holds the person scope, and this script sends no bearer there.
   if (fromWhoami && bearerFile !== undefined) {
     throw new UsageError("--from-whoami signs in as a person: give --cookie-file or --user");
   }
