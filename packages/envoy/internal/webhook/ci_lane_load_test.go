@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -114,7 +116,7 @@ func sendWorkflowJobs(t *testing.T, client *http.Client, url string, bodies [][]
 				t.Error(err)
 				return
 			}
-			req.Header.Set("X-GitHub-Delivery", id.New())
+			req.Header.Set("X-GitHub-Delivery", uuid.NewString())
 			req.Header.Set("X-GitHub-Event", contracts.GithubWorkflowJob)
 			req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
 			sent := time.Now()

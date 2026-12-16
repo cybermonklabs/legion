@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -50,11 +52,11 @@ func githubHandlerOptions(opts []GitHubOption) githubOptions {
 // The results the CI lane's counter counts a workflow_job delivery under: stored by this
 // delivery's publish; a duplicate, which the stream answered by its Nats-Msg-Id dedupe as a copy
 // it holds or one still in process under the same id; refused because the stream holds its byte
-// limit (full); refused for the delivery's own reason, the same on every resend (refused: a body
-// too large to publish whole, a subject NATS does not accept); any other failure (failed: no
-// stream answered, a timeout, a denied grant, a closed store, an acknowledgement with no sequence
-// or from another stream); and refused because the route has no CI lane (unconfigured: a listener
-// started with no CI signing key).
+// limit (full); refused for the delivery's own reason, the same on every resend (refused: a
+// delivery id that is no GUID, a body too large to publish whole, a subject NATS does not
+// accept); any other failure (failed: no stream answered, a timeout, a denied grant, a closed
+// store, an acknowledgement with no sequence or from another stream); and refused because the
+// route has no CI lane (unconfigured: a listener started with no CI signing key).
 const (
 	ciLaneStored       = "stored"
 	ciLaneDuplicate    = "duplicate"
@@ -98,6 +100,17 @@ const ciLaneRetryAfter = "1"
 // ciLaneNoLaneAnswer is the answer to a workflow_job on a route with no CI lane (WithCILane).
 const ciLaneNoLaneAnswer = "no CI lane: this listener stores no workflow_job"
 
+// ciLaneNoGUIDAnswer is the answer to a workflow_job whose X-GitHub-Delivery is no GUID.
+const ciLaneNoGUIDAnswer = "X-GitHub-Delivery is no GUID: the CI lane stores a workflow_job only under GitHub's delivery GUID"
+
+// githubDeliveryGUID reports whether delivery is a GUID in its 36-character form, as GitHub's
+// X-GitHub-Delivery is. The body's signature does not cover that header, and each reader of the
+// CI lane keeps one outcome for each delivery id, so the lane stores no id GitHub could not have
+// sent.
+func githubDeliveryGUID(delivery string) bool {
+	return len(delivery) == 36 && uuid.Validate(delivery) == nil
+}
+
 // publishCILane publishes the workflow_job delivery whose body is raw, and payload decoded, on the
 // CI lane within ctx, the route's write deadline with the bus's own 5 s bound, counts it by
 // result, and answers it. The route answers 2xx only when it holds a positive stored sequence on
@@ -109,15 +122,22 @@ const ciLaneNoLaneAnswer = "no CI lane: this listener stores no workflow_job"
 // (https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries), so a
 // delivery answered non-2xx is lost unless someone asks GitHub for it: each one this function
 // answers logs a line naming its delivery id, and the counter's full, refused, failed and
-// unconfigured series open the alert. A delivery answered before the route reaches this function
-// is not counted here and not logged by it: the listener's starting gate answers 503 before the
-// route opens and logs the path with no delivery id, and the handler's refusals of a body it
-// cannot read, verify or decode (GitHubHandler) come first.
+// unconfigured series open the alert. A delivery whose id is no GUID is refused 422 before it is
+// published. A delivery answered before the route reaches this function is not counted here and
+// not logged by it: the listener's starting gate answers 503 before the route opens and logs the
+// path with no delivery id, and the handler's refusals of a body it cannot read, verify or decode
+// (GitHubHandler) come first.
 func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, delivery string, payload map[string]any, raw []byte) {
 	if o.ciLane == nil {
 		o.ciCounted.Inc([2]string{"result", ciLaneUnconfigured})
 		log.Printf("github ci lane %s delivery=%q: %s", ciLaneUnconfigured, delivery, ciLaneNoLaneAnswer)
 		http.Error(w, ciLaneNoLaneAnswer, http.StatusServiceUnavailable)
+		return
+	}
+	if !githubDeliveryGUID(delivery) {
+		o.ciCounted.Inc([2]string{"result", ciLaneRefused})
+		log.Printf("github ci lane %s delivery=%q: %s", ciLaneRefused, delivery, ciLaneNoGUIDAnswer)
+		http.Error(w, ciLaneNoGUIDAnswer, http.StatusUnprocessableEntity)
 		return
 	}
 	item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{

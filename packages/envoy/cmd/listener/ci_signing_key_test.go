@@ -28,7 +28,7 @@ import (
 // unsigned message.
 func TestTheListenerSignsEachWorkflowJobWithItsKeyAndStoresNoneWithout(t *testing.T) {
 	t.Parallel()
-	const secret = "ci-signing-secret"
+	const secret, delivery = "ci-signing-secret", "72d3162e-cc78-11e3-81ab-4c9367dc0958"
 	binary := cmdtest.Build(t, "envoy-listener")
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -81,7 +81,7 @@ func TestTheListenerSignsEachWorkflowJobWithItsKeyAndStoresNoneWithout(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			request.Header.Set("X-GitHub-Delivery", "d-signing")
+			request.Header.Set("X-GitHub-Delivery", delivery)
 			request.Header.Set("X-GitHub-Event", contracts.GithubWorkflowJob)
 			request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 			if code, answer := do(t, request); code != row.want {
@@ -94,7 +94,7 @@ func TestTheListenerSignsEachWorkflowJobWithItsKeyAndStoresNoneWithout(t *testin
 				if err == nil {
 					t.Fatalf("%s holds a message on %s from a listener with no key, want none", topology.CIEventsStream, subject)
 				}
-				if line := `github ci lane unconfigured delivery="d-signing"`; !strings.Contains(listener.Output.String(), line) {
+				if line := `github ci lane unconfigured delivery="` + delivery + `"`; !strings.Contains(listener.Output.String(), line) {
 					t.Fatalf("the listener's output holds no line %q", line)
 				}
 				return
@@ -103,8 +103,8 @@ func TestTheListenerSignsEachWorkflowJobWithItsKeyAndStoresNoneWithout(t *testin
 				t.Fatalf("read the stored workflow_job: %v", err)
 			}
 			verified, err := contracts.VerifyCIMessage(keys, stored.Subject, stored.Header, stored.Data)
-			if id := signer.MessageID(stored.Subject, "d-signing"); err != nil || verified.Delivery != "d-signing" || stored.Header.Get(nats.MsgIdHdr) != id {
-				t.Fatalf("the stored workflow_job verifies as %+v, %v under id %q; want delivery d-signing under %s", verified, err, stored.Header.Get(nats.MsgIdHdr), id)
+			if id := signer.MessageID(stored.Subject, delivery); err != nil || verified.Delivery != delivery || stored.Header.Get(nats.MsgIdHdr) != id {
+				t.Fatalf("the stored workflow_job verifies as %+v, %v under id %q; want delivery %s under %s", verified, err, stored.Header.Get(nats.MsgIdHdr), delivery, id)
 			}
 		})
 	}

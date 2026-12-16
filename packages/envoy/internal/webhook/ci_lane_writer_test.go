@@ -88,11 +88,11 @@ func TestTheWriterReceivesEachJobAndAStoppedWriterLosesNoneAndHoldsBackNoNotific
 		return body
 	}
 
-	firstStored := time.Now()
-	body := post("d-receipt", "queued")
+	firstStored, receipt := time.Now(), testDelivery("receipt")
+	body := post(receipt, "queued")
 	got := fetchJobs(t, writer, 1, 5*time.Second)
-	if len(got) != 1 || sourceEventID(t, got[0]) != "d-receipt" || got[0].Header.Get(nats.MsgIdHdr) != testCISigner.MessageID(got[0].Subject, "d-receipt") {
-		t.Fatalf("the writer received %d messages, want the one of d-receipt under its CI message id", len(got))
+	if len(got) != 1 || sourceEventID(t, got[0]) != receipt || got[0].Header.Get(nats.MsgIdHdr) != testCISigner.MessageID(got[0].Subject, receipt) {
+		t.Fatalf("the writer received %d messages, want the one of %s under its CI message id", len(got), receipt)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(got[0].Data, &held); err != nil || held.Payload != string(body) {
@@ -102,16 +102,16 @@ func TestTheWriterReceivesEachJobAndAStoppedWriterLosesNoneAndHoldsBackNoNotific
 		t.Fatalf("acknowledge: %v", err)
 	}
 
-	post("d-receipt", "queued")
+	post(receipt, "queued")
 	if again := fetchJobs(t, writer, 1, 300*time.Millisecond); len(again) != 0 {
 		t.Fatalf("a redelivery within the window reached the writer as %d new messages, want none", len(again))
 	}
 	// The window is the stream's own clock, so the test waits it out from the first publish.
 	time.Sleep(time.Until(firstStored.Add(3*time.Second + 100*time.Millisecond)))
-	post("d-receipt", "queued")
+	post(receipt, "queued")
 	late := fetchJobs(t, writer, 1, 5*time.Second)
-	if len(late) != 1 || sourceEventID(t, late[0]) != "d-receipt" {
-		t.Fatalf("a redelivery after the window reached the writer as %d messages, want one more copy of d-receipt", len(late))
+	if len(late) != 1 || sourceEventID(t, late[0]) != receipt {
+		t.Fatalf("a redelivery after the window reached the writer as %d messages, want one more copy of %s", len(late), receipt)
 	}
 	if err := late[0].AckSync(); err != nil {
 		t.Fatalf("acknowledge: %v", err)
@@ -119,7 +119,7 @@ func TestTheWriterReceivesEachJobAndAStoppedWriterLosesNoneAndHoldsBackNoNotific
 
 	var stopped []string
 	for n := range 5 {
-		delivery := fmt.Sprintf("d-stopped-%d", n)
+		delivery := testDelivery(fmt.Sprintf("stopped-%d", n))
 		post(delivery, "in_progress")
 		stopped = append(stopped, delivery)
 	}
@@ -161,8 +161,10 @@ func TestTheWriterReceivesEachJobAndAStoppedWriterLosesNoneAndHoldsBackNoNotific
 			read = append(read, sourceEventID(t, msg))
 		}
 	}
+	want := slices.Clone(stopped)
+	slices.Sort(want)
 	slices.Sort(read)
-	if !slices.Equal(read, stopped) || !redelivered {
-		t.Fatalf("the writer read %v after its stop (the unacknowledged one again: %t), want every job it missed, %v, the unacknowledged one redelivered", read, redelivered, stopped)
+	if !slices.Equal(read, want) || !redelivered {
+		t.Fatalf("the writer read %v after its stop (the unacknowledged one again: %t), want every job it missed, %v, the unacknowledged one redelivered", read, redelivered, want)
 	}
 }

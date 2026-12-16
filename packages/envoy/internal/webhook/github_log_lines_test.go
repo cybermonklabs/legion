@@ -490,7 +490,7 @@ func TestGitHubDeliveryIdentityIncludesHeadAndParent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			postDelivery(t, handler, tc.event, "identity", raw, appDelivery("101"))
+			postDelivery(t, handler, tc.event, testDelivery("identity"), raw, appDelivery("101"))
 			lines := linesStarting(logged.String(), "github delivery identity ")
 			want := fmt.Sprintf(" head_sha=%q parent=%q", tc.head, tc.parent)
 			if len(lines) != 1 || !strings.Contains(lines[0], want) {

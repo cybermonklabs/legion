@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/verify",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -68,6 +69,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/topology",
+        "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

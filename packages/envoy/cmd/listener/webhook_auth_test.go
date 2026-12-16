@@ -464,7 +464,7 @@ func TestTheListenersGitHubRouteTakesAWorkflowJobOntoTheCILane(t *testing.T) {
 	t.Parallel()
 	addr, publisher, registry := serveWebhookRoutes(t, webhook.DefaultBodyBudget)
 	body := []byte(`{"action":"queued","workflow_job":{"id":1,"run_id":2,"name":"lint","status":"queued"},"repository":{"name":"widgets","full_name":"acme/widgets","owner":{"login":"acme"}}}`)
-	headers := githubHeaders(webhookTestSecret, "d-job", body)
+	headers := githubHeaders(webhookTestSecret, "72d3162e-cc78-11e3-81ab-4c9367dc0958", body)
 	headers["X-GitHub-Event"] = contracts.GithubWorkflowJob
 	if answer := postWebhook(t, testwait.Context(t), addr, "/webhook/github", headers, body); answer.status != http.StatusOK {
 		t.Fatalf("the route answered %d %q, want 200", answer.status, answer.body)
