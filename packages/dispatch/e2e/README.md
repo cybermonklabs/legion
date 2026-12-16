@@ -2387,13 +2387,11 @@ stubbed layer's own origin (e2e/stub/static-server.ts). The harness is the pool'
 `globalSetup` starts (e2e/harness-pool.ts).
 It is declared for a run that holds a stubbed row and for no other (e2e/stub/selection.ts
 says which runs those are and why the question has to be asked at all).
-`reuseExistingServer: false`, deliberately, and it is the one thing that makes the fixed
-port safe. The port has to be fixed because Playwright polls a URL before the command it
-starts exists; reusing whatever answers it would let a second checkout on one machine
-replay this one's rows against that one's `web/dist`, silently, since the probe only asks
-for a document every build serves. Refusing instead makes the collision a message:
-Playwright says the port is in use and names it, and `DISPATCH_E2E_STUB_PORT` moves this
-run off it.
+The server binds port 0, so no two runs on one machine can meet on a port and no run can
+replay its rows against another checkout's `web/dist`. It prints the address it got, and the
+declaration's `wait` reads that line (`stubListening`, e2e/stub/origin.ts) and stores the port
+as `DISPATCH_E2E_STUB_PORT` before any worker starts; each worker loads this config again and
+takes the stub projects' `baseURL` from it.
 
 `cwd`:
 Playwright runs a `webServer` command in the config's own directory, and every

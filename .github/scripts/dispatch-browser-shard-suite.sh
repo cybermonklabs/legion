@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One spec group of the Dispatch browser suite, a target `e2e_<lane>_shard_<n>` of
-# packages/dispatch/BUILD.bazel: a real-stack group's own file store and private runtime, its
-# readiness and no-growth checks, the group's specs in the lane's projects with four Playwright
+# packages/dispatch/BUILD.bazel: a real-stack group's declared file store (//bazel/seaweedfs:server,
+# which svcinit starts, health-checks and stops) with its collection rule and bucket prepared, its
+# no-growth check, the group's specs in the lane's projects with four Playwright
 # workers, and the reports, sampler readings and diagnostics cached in Bazel's test outputs.
 #
 #   .github/scripts/dispatch-browser-shard-suite.sh --target <n> <lane> <stub|real> \
@@ -24,7 +25,7 @@
 # The Bazel target sets the working directory to packages/dispatch, the root the Playwright
 # config and reporter paths below are read from, and bounds the target's execution.
 #
-# Each target owns its store and private runtime, on ports the OS picks. Bazel-built inputs reach
+# Each target's store is its own, started by svcinit on ports it assigned. Bazel-built inputs reach
 # a real-stack group through dispatch-browser-built-inputs.sh, which its command runs first.
 # Reports and records are undeclared test outputs: under leg-report/ where the caller set
 # RUNNER_TEMP (the nightly), at the top of the outputs where it did not (a leg of ci.yaml).
@@ -104,7 +105,6 @@ collection="$GITHUB_WORKSPACE/packages/envoy/internal/tests3/one-collection.sh"
 # shellcheck source=scripts/e2e/lib/process-tree.sh
 source "$GITHUB_WORKSPACE/scripts/e2e/lib/process-tree.sh"
 sampler=
-store=
 readiness=
 browser=
 reporter=
@@ -141,7 +141,7 @@ finish() {
   trap '' HUP INT TERM
   set +e
   if [ -n "$readiness" ]; then
-    # one-collection.sh's nested timeouts lead groups of their own. Freeze the direct
+    # The no-growth check's nested timeouts lead groups of their own. Freeze the direct
     # child before walking its children, so those groups cannot escape by reparenting.
     stop_tree "$readiness" || cleanup_status=$?
     wait "$readiness" 2>/dev/null
@@ -155,33 +155,22 @@ finish() {
     stop_owned_group "$sampler" TERM 5 sampler
   fi
   if [ -f "$RUNNER_TEMP/file-store-prepared" ]; then
-    if [ -z "$(proc_start "$store")" ]; then
-      echo "::error::the target's file store stopped during the browser run"
-      cleanup_status=1
-    fi
-    timeout --kill-after=5s 120s "$collection" check dispatch-e2e-objects "$RUNNER_TEMP/weed.log" ||
-      check_status=$?
+    timeout --kill-after=5s 120s "$collection" check dispatch-e2e-objects "$TESTS3_LOG" \
+      "$TESTS3_MASTER" "$TESTS3_FILER" || check_status=$?
     echo "file-store no-growth check: dispatch-e2e-objects exit $check_status"
     [ "$check_status" -eq 0 ] || cleanup_status=$check_status
     printf 'collection=dispatch-e2e-objects\nstatus=%s\n' "$check_status" \
       > "$RUNNER_TEMP/dispatch-e2e-record/file-store-check.txt" || cleanup_status=$?
-  fi
-  if [ -n "$store" ]; then
-    # The store is this target's own and goes with its runtime, and the no-growth check above
-    # has already read it, so it gets no graceful stop: SeaweedFS 3.97's waits 10 s for a master
-    # to drop its volumes (-volume.preStopSeconds), then up to 30 s more for each connection to
-    # the volume server that carries no request (httpdown's StopTimeout; the connection's idle
-    # deadline), and the store's own filer and S3 gateway leave such connections. The weed.log
-    # line "graceful stop cluster http server" is where such a stop waits.
-    kill -KILL "$store" 2>/dev/null
-    wait "$store" 2>/dev/null
+    # The server is svcinit's: it stops it after this test, and its log is the service's own,
+    # kept here beside the run's other diagnostics.
+    cp "$TESTS3_LOG" "$RUNNER_TEMP/dispatch-e2e-record/weed.log" 2>/dev/null || cleanup_status=$?
   fi
   "$scripts/dispatch-browser-shard-record.sh" || cleanup_status=$?
   if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
     cp "$RUNNER_TEMP/playwright-log.txt" "$RUNNER_TEMP/dispatch-e2e-record/" || cleanup_status=$?
   fi
-  # The seconds this group took, from the runner's start to here: its store's start and
-  # readiness, the browser run, the store's check and the record. ci-ok's row reader names a group
+  # The seconds this group took, from the runner's start to here: the browser run, the store's
+  # check and the record. ci-ok's row reader names a group
   # by them when they pass the 600 s a group may take (e2e/tools/dispatch-browser-target-rows.ts):
   # a group grows as specs join it, and its target passes all the same.
   if [ -n "${leg:-}" ] && [ -d "$RUNNER_TEMP/leg-report/rows" ]; then
@@ -280,58 +269,29 @@ for project in ${projects//$'\n'/ }; do
 done
 [ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the $lane lane names no $stack project" >&2; exit 1; }
 projects=${stack_projects[*]}
-ports=$(python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py")
-read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
-for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do
-  [[ $port =~ ^[1-9][0-9]*$ ]] || { echo "::error::port allocator returned invalid ports: $ports" >&2; exit 1; }
-done
-[ -z "${extra:-}" ] || { echo "::error::port allocator returned extra values: $ports" >&2; exit 1; }
-export SEAWEED_MASTER_PORT=$master SEAWEED_MASTER_GRPC_PORT=$master_grpc
-export SEAWEED_FILER_PORT=$filer SEAWEED_FILER_GRPC_PORT=$filer_grpc
-export DISPATCH_E2E_STUB_PORT=$stub
-store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
-  -filer.port="$filer" -filer.port.grpc="$filer_grpc"
-  -volume.port="$volume" -volume.port.grpc="$volume_grpc"
-  -s3.port="$s3" -s3.port.grpc="$s3_grpc")
-
-
 if [ "$stack" = real ]; then
-
-# The file store belongs to this target, never to an earlier workflow step or another lane.
-# Keep the image's volume flags and the single-node Raft flags used by the browser job.
-export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
-export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
-mkdir -p "$RUNNER_TEMP/weed"
-weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
-  -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-  -master.raftHashicorp -master.raftBootstrap > "$RUNNER_TEMP/weed.log" 2>&1 &
-store=$!
-# A live proof reads this one owned process, never a scan for a matching command.
-# The archived copy is diagnostic only: cached output must never be used to signal a PID.
-# weed.pid holds one line: "PID START_TICKS", or "PID gone" if the store already exited.
-store_start=$(proc_start "$store")
-printf '%s %s\n' "$store" "${store_start:-gone}" > "$RUNNER_TEMP/weed.pid.tmp"
-mv -f "$RUNNER_TEMP/weed.pid.tmp" "$RUNNER_TEMP/weed.pid"
-ready_status=0
-# Readiness runs in a session of its own: stopping its tree at the deadline freezes and kills
-# only that session's processes, never a member of this wrapper's own process group.
-(cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
-readiness=$!
-ready_deadline=$((SECONDS + 180))
-while [ -n "$(proc_start "$readiness")" ] && [ "$SECONDS" -lt "$ready_deadline" ]; do sleep 0.1; done
-if [ -n "$(proc_start "$readiness")" ]; then
-  ready_status=124
-  stop_tree "$readiness" || true
-  wait "$readiness" 2>/dev/null || true
-else
-  wait "$readiness" || ready_status=$?
-fi
-readiness=
-if [ "$ready_status" -ne 0 ]; then
-  echo "::error::the target's file-store readiness failed (exit $ready_status; 124 is the 180 s bound)"
-  cat "$RUNNER_TEMP/weed.log"
-  exit "$ready_status"
-fi
+  # The file store is the target's declared service, //bazel/seaweedfs:server: svcinit starts one
+  # for this test alone, on ports it assigned and held, health-checks its S3 gateway before the
+  # test runs and stops it after (bazel/go/services.bzl's seaweedfs). The variables it gives are
+  # the addresses below; a target that names no service has none of them.
+  # An apostrophe inside ${name:?message} opens a quoted string, so these messages hold none.
+  : "${TESTS3_ENDPOINT:?the real-stack group takes the seaweedfs service: its target names it in services}"
+  : "${TESTS3_MASTER:?the seaweedfs service gives the address of the master}"
+  : "${TESTS3_FILER:?the seaweedfs service gives the address of the filer}"
+  : "${TESTS3_LOG:?the seaweedfs service gives the log of the server}"
+  export DISPATCH_E2E_FILE_STORE_ENDPOINT="$TESTS3_ENDPOINT"
+  export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
+  # The collection rule and the lane's bucket, in a session of its own so a deadline that stops
+  # its tree reaches none of this wrapper's own process group.
+  (cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-store-prepare.sh") &
+  readiness=$!
+  prepare_status=0
+  wait "$readiness" || prepare_status=$?
+  readiness=
+  if [ "$prepare_status" -ne 0 ]; then
+    echo "::error::the target's file-store preparation failed (exit $prepare_status)"
+    exit "$prepare_status"
+  fi
 fi
 # Why the projects are named at all: `visual` and `visual-phone` are in the default selection, and
 # their image comparisons belong to the `visual` target, which runs them one row at a time; the

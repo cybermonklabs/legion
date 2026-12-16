@@ -7,6 +7,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 def browser_targets():
     """Declares the targets."""
+
     # Job test-arm64: the browser lane's run reads. Its negative control traces the read with strace
     # (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
     # /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
@@ -91,7 +92,7 @@ def browser_targets():
             "dispatch-browser-shard-outputs.sh",
             "dispatch-browser-shard-suite.sh",
             "dispatch-browser-shard-suite.test.sh",
-            "dispatch-browser-wait-for-store.sh",
+            "dispatch-browser-store-prepare.sh",
             "test-lib.sh",
             "//bazel/sh:checkout.sh",
             "//bazel/tools:with-tools.sh",
