@@ -2029,9 +2029,9 @@ func pageDeleteHeader(capabilities ...string) http.Header {
 // RESTORE_NOT_AVAILABLE, as a build that serves no restore does: where this build serves the
 // marked delete behind a flag that is off, that leg is the only one that judges the build a
 // rollback lands on. Beside a release of the marked delete, which answers that restore 200, and
-// beside a build before the restore route, whose router answers 404 with no code, they run through
-// this build alone; any other answer fails the row, so that leg never drops out unseen. The row
-// fails at a build whose delete writes or raises a mark.
+// beside a build before the restore route, whose router answers it 404 NOT_FOUND (no route), they
+// run through this build alone; any other answer fails the row, so that leg never drops out unseen.
+// The row fails at a build whose delete writes or raises a mark.
 func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -2076,11 +2076,11 @@ func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); {
 	case answer.status == http.StatusConflict && answer.code() == "RESTORE_NOT_AVAILABLE":
 		servers = append(servers, previous)
-	case answer.status == http.StatusOK, answer.status == http.StatusNotFound && answer.code() == "":
+	case answer.status == http.StatusOK, answer.status == http.StatusNotFound && answer.code() == "NOT_FOUND":
 		t.Logf("the %s answers the restore of a live document with %s: a release of the marked delete, or a build before the restore route, so the deletes run through the %s alone",
 			builds.previousName(), answer, builds.currentName())
 	default:
-		t.Fatalf("the %s answers the restore of a live document with %s, which no build answers that serves no restore (409 RESTORE_NOT_AVAILABLE), serves the marked delete (200) or predates the restore route (404 with no code)",
+		t.Fatalf("the %s answers the restore of a live document with %s, which no build answers that serves no restore (409 RESTORE_NOT_AVAILABLE), serves the marked delete (200) or predates the restore route (404 NOT_FOUND)",
 			builds.previousName(), answer)
 	}
 	for _, server := range servers {
