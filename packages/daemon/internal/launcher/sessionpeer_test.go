@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,9 +80,9 @@ func restartAt(t *testing.T, pod *guardPod, pid int, start uint64) {
 	pod.writeWhole(path, string(stat[:name+1])+" "+strings.Join(fields, " ")+"\n")
 }
 
-// The pids of peerRig's generation.
+// The pids of peerRig's generation, each above every real pid (fakePIDs).
 const (
-	peerInit = 400 + iota
+	peerInit = fakePIDs + 400 + iota
 	peerShim
 	peerAgent
 	peerRenewer
@@ -371,10 +372,23 @@ type writerRig struct {
 	dialer   *sessionDialer
 }
 
+// writerSocket is the longest path a writer rig binds under its roles directory: tester's session
+// socket of generation 9.
+var writerSocket = filepath.Join("tester", RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName)
+
+// newWriterRig is a writerRig whose roles directory no role's namespace reads: only the launcher
+// of the test's own process binds its sockets there, so it is a short directory of the test's own
+// (testtmp.Dir), under /tmp where TMPDIR is too long for the socket, as in Bazel's sandbox.
 func newWriterRig(t *testing.T, database ompsessions.Database, dialer *sessionDialer) *writerRig {
 	t.Helper()
-	r := &writerRig{log: &lockedBuffer{}, dialer: dialer}
-	r.rolesDir = namespaceScratch(t, filepath.Join("tester", RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
+	return newWriterRigIn(t, testtmp.Dir(t, writerSocket), database, dialer)
+}
+
+// newWriterRigIn is a writerRig with rolesDir as its roles directory, which a generation that runs
+// under the real role-init needs outside /tmp (namespaceScratch, startPeerGeneration).
+func newWriterRigIn(t *testing.T, rolesDir string, database ompsessions.Database, dialer *sessionDialer) *writerRig {
+	t.Helper()
+	r := &writerRig{log: &lockedBuffer{}, dialer: dialer, rolesDir: rolesDir}
 	if err := layOutRoles(r.rolesDir, "", map[string]string{"tester": ownToken("launcher-token-tester") + "\n"}); err != nil {
 		t.Fatal(err)
 	}
@@ -919,7 +933,7 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 		}
 	}
 	useRoleLayout(t, home, homeMounts, fixed)
-	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe}
+	g := &peerGeneration{t: t, writerRig: newWriterRigIn(t, namespaceScratch(t, writerSocket), writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe}
 	g.m.cfg.MicroVM = microVM
 	t.Cleanup(g.m.stopActive)
 	plan, err := json.Marshal(peerPlan{
