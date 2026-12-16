@@ -926,6 +926,16 @@ REPOSITORY_WALKS = [
 # api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
+# The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
+# each search statement reads with and without its access tests. While another database on the
+# same server runs DDL, as the other tests of a part do in their own databases, the statement with
+# its access tests read 817 shared buffers where it reads 606, every time, and the statement
+# without them its usual 595 (scratch run 49726918768; main's run 49608349533 failed on the same
+# 817). The extra buffers fall on plan nodes that read no table, and one more on each of several
+# index scans. So it runs in api_access_plan_test alone, on a Postgres of its own:
+# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
+ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
+
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the host go builds in the checkout (spec_form_terms_counted_test.go): they run in
 # api_norace_counted_test, outside the sandbox.
@@ -1957,11 +1967,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks, module-wide source guards, tests that need no database and the dispatch
-    # command's test, each a part of its own below.
+    # repository walks, module-wide source guards, tests that need no database, the dispatch
+    # command's test and the access-plan check, each a part of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
     ],  # keep
     # After its tests pass, envoy-go-race-api's database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2233,7 +2243,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI]),
+        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI + ACCESS_PLAN]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 4200,
@@ -2252,7 +2262,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI]),
+        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI + ACCESS_PLAN]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 4200,
@@ -2266,6 +2276,23 @@ go_test_part(
         "go",
         "postgresql",
     ],
+)
+
+# The access-plan check (ACCESS_PLAN) alone, on a Postgres of its own (api_test's postgres service,
+# which a part inherits): no other test's DDL runs on its server while it reads its plans.
+# keep
+go_test_part(
+    name = "api_access_plan_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_PLAN),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    race = "on",
+    tags = ["slow"],
+    tools = ["go"],
 )
 
 # The dispatch command's test (DISPATCH_CLI) in the race build, outside the sandbox and on the

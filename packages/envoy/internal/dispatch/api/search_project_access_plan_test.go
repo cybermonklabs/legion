@@ -263,13 +263,6 @@ type planCorpusNodeRead struct {
 // planner method turned off. A BM25 read runs unprepared with its arguments, under the read's own
 // plan settings (searchBM25ReadPlanSettings), which turn sequential scans, bitmap scans and sorts
 // off; mode changes nothing there.
-//
-// The statement runs once, in the same transaction and plan mode, before the run that is
-// measured, and the buffers answered are those of that second run. A first run can read buffers
-// the same plan does not read on a second: the first BM25 read in this check reads one buffer
-// more in each BM25 index scan than the same read run again, and the first generic read of
-// meaningEvery nine more in its CTE scans. The check reads four statements in turn, and such a cost
-// lands on whichever runs first, the statement with its access tests, as though its plan read it.
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
@@ -298,9 +291,6 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		}
 		defer func() { _, _ = tx.Exec(ctx, "deallocate plan_corpus_read") }()
 		run, arguments = "execute plan_corpus_read("+strings.Join(literals, ", ")+")", nil
-	}
-	if _, err := tx.Exec(ctx, run, arguments...); err != nil {
-		t.Fatalf("run %s before its measured run: %v", name, err)
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+run, arguments...).Scan(&raw); err != nil {
@@ -382,11 +372,18 @@ type planCorpusNode struct {
 // readable rows do not fill still comes back short and sorts them exactly a second time
 // (searchMeaningCandidates), for bob as for any reader whose candidates do not fill it.
 //
+// The counts are only the plans' while nothing else changes the server: the seed turns autovacuum
+// off on the corpus's tables and analyzes once the corpus is drained (seedPlanCorpus), and the test
+// runs in a Bazel part of its own, on a Postgres no other test's DDL reaches (ACCESS_PLAN,
+// BUILD.bazel). While another database on the same server ran DDL, the statement with its access
+// tests read 817 shared buffers where it reads 606.
+//
 // Where a read fails a bound, the test logs each node of both reads' plans with the shared
 // buffers it read itself, beside each read run again at once (logPlanCorpusReads), so a failure
-// names the node and relation that took the buffers and whether a second run reads them too. Its
-// control plants an unindexed lookup of issues in the one-project BM25 read: the bound must fail,
-// and the log must name the node on issues that read most, in both runs.
+// names the node and relation that took the buffers and whether a second run reads them too. Two
+// controls cover it: the whole statement's bound alone must fail at 817 shared buffers against 595,
+// and an unindexed lookup of issues planted in the one-project BM25 read must fail the bound, with
+// each run's log naming its node on issues that read most.
 func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
