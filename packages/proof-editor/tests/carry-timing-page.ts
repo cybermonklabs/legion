@@ -1,6 +1,7 @@
 /**
  * The browser side of the structural carry's timing rows. Dispatch's `e2e/tools/carry-timing.ts`
- * names this file by its path alone, bundles it with `Bun.build` and runs it in headless Chromium,
+ * takes this file's path (`CARRY_TIMING_PAGE`) and `CarryTimingPage` from
+ * `@legion/proof-editor/testing`, bundles it with `Bun.build` and runs it in headless Chromium,
  * where it puts `carryTiming` on `globalThis`. Each of its functions builds one case's input, times
  * the carry's work on it with `performance.now()`, and answers each timed run's time in
  * milliseconds; each throws where its case did not run as the row needs. It is no row of
@@ -220,4 +221,14 @@ function fallback(
   return { times, tokens };
 }
 
-Object.assign(globalThis, { carryTiming: { band, fallback, full } });
+/** What the page puts on `globalThis`. */
+export interface CarryTimingPage {
+  readonly carryTiming: {
+    readonly band: typeof band;
+    readonly fallback: typeof fallback;
+    readonly full: typeof full;
+  };
+}
+
+const page: CarryTimingPage = { carryTiming: { band, fallback, full } };
+Object.assign(globalThis, page);

@@ -23,6 +23,7 @@ import {
 import * as Y from "yjs";
 import { holdEditsToBlock } from "../src/block-edit-hold";
 import type { ItemRange } from "../src/item-ranges";
+import * as itemRanges from "../src/item-ranges";
 import {
   constructProofEditor,
   type DeliberateDeleteReporter,
@@ -40,7 +41,11 @@ import {
 } from "../src/promotion-yield";
 import * as carryPlanner from "../src/structural-carry";
 import * as alignment from "../src/structural-carry-alignment";
-import { STRUCTURAL_CARRY_META, structuralCarryOf } from "../src/structural-carry-plugin";
+import {
+  STRUCTURAL_CARRY_META,
+  STRUCTURAL_CARRY_TR_META,
+  structuralCarryOf,
+} from "../src/structural-carry-plugin";
 import {
   runTableAction,
   run as runTableTransaction,
@@ -364,6 +369,19 @@ function expectConverged(room: Room): void {
     expect(markdownOf(page)).toBe(markdownOf(first));
   }
   expect(fragment(room.server)).toBe(fragment(first.doc));
+}
+
+/** Runs `run` with `console.warn` silenced, and answers the lines the structural carry warned. */
+async function carryWarnings(run: () => Promise<void> | void): Promise<string[]> {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await run();
+    return warn.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.startsWith("structural carry:"));
+  } finally {
+    warn.mockRestore();
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -903,6 +921,41 @@ describe("carries during the progressive build", () => {
       );
     });
   }
+
+  test("a compensating delete whose write fails at the adoption is dropped with one warning, and the editor still adopts the document", async () => {
+    const held = heldBuild();
+    await withRoom(
+      LONG_AZB,
+      { bob: { betweenBatches: held.betweenBatches }, relay: "room" },
+      async (room) => {
+        const { alice, bob } = room;
+        await endOfTask();
+        const unitId = textblockId(bob.view.state.doc, "azb");
+        deletesTheZ(bob.view, unitId);
+        caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+        expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+        room.sync();
+        await room.settle();
+        const fail = spyOn(itemRanges, "deleteItemRanges").mockImplementationOnce(() => {
+          throw new Error("delete refused");
+        });
+        try {
+          const warnings = await carryWarnings(async () => {
+            held.release();
+            await bob.bound;
+          });
+          expect(warnings).toEqual([expect.stringContaining("whose write failed: delete refused")]);
+        } finally {
+          fail.mockRestore();
+        }
+        await room.settle();
+        expectConverged(room);
+        for (const doc of [alice.doc, bob.doc, room.server]) {
+          expect(textOf(elementById(doc, unitId))).toBe("azb");
+        }
+      }
+    );
+  });
 });
 
 describe("the row hold lets the carry through", () => {
@@ -1296,7 +1349,7 @@ describe("the listener classifies each local transaction", () => {
             carry.marker.mark("carry", () => {
               const at = positionIn(bob.view.state.doc, unitId, 1);
               bob.view.dispatch(
-                bob.view.state.tr.delete(at, at + 1).setMeta(STRUCTURAL_CARRY_META, true)
+                bob.view.state.tr.delete(at, at + 1).setMeta(STRUCTURAL_CARRY_TR_META, true)
               );
             });
             expect(transaction.meta.has(STRUCTURAL_CARRY_META)).toBe(true);
@@ -1592,7 +1645,7 @@ describe("typing restored after a reload into a replaced element is not carried"
   }
 });
 
-describe("the report of a compensating delete (R8)", () => {
+describe("the report of a compensating delete", () => {
   /** A reporter whose monitoring is on or off, recording each call. */
   function spyReporter(tracking: boolean) {
     const enabled = mock(() => tracking);
@@ -2400,6 +2453,38 @@ describe("an element above the alignment's size bound keeps the page's typed tex
     });
   }
 
+  test("an alignment error other than an allocation failure takes no fallback: the page carries nothing for that transaction, reports nothing and warns one line", async () => {
+    const spy = spyReporter();
+    await withRoom(
+      "- first\n- target\n",
+      { bob: { reporter: spy.reporter }, relay: "room" },
+      async (room) => {
+        const { alice, bob } = room;
+        const unit = textblockId(bob.view.state.doc, "target");
+        types(bob.view, unit, "K");
+        types(alice.view, unit, "q");
+        alicePresses("Tab")(room, unit);
+        const fail = spyOn(alignment, "alignTokens").mockImplementation(() => {
+          throw new TypeError("alignment defect");
+        });
+        try {
+          expect(warned(() => room.send(alice, true))).toEqual([
+            expect.stringContaining("whose reading failed: alignment defect"),
+          ]);
+        } finally {
+          fail.mockRestore();
+        }
+        expect(spy.report).not.toHaveBeenCalled();
+        await room.settle();
+        expectConverged(room);
+        expectEverywhere(room, unit, [
+          { marks: {}, text: "target" },
+          { marks: AUTHORED, text: "q" },
+        ]);
+      }
+    );
+  });
+
   for (const delivery of ["a catch-up batch", "a reconnect's SyncStep2"] as const) {
     for (const [added, reported] of [
       ["q", false],
@@ -2562,6 +2647,79 @@ describe("case 1: a third writer's duplicate character, with the third writer's 
       });
     }
   }
+});
+
+describe("an error in one carry's write or content drops that carry alone", () => {
+  test("a compensating delete whose write fails still lets the carry's text in, with one warning", async () => {
+    await withRoom(AZB_LIST, { relay: "room" }, async (room) => {
+      const { alice, bob } = room;
+      const unitId = textblockId(bob.view.state.doc, "azb");
+      // A text carry and a compensating delete in one plan.
+      deletesTheZ(bob.view, unitId);
+      caretAt(bob.view, positionIn(bob.view.state.doc, unitId));
+      typeText(bob.view, "K");
+      caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+      expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+      const fail = spyOn(itemRanges, "deleteItemRanges").mockImplementationOnce(() => {
+        throw new Error("delete refused");
+      });
+      try {
+        const warnings = await carryWarnings(async () => {
+          room.send(alice);
+          await Promise.resolve();
+        });
+        expect(warnings).toEqual([expect.stringContaining("whose write failed: delete refused")]);
+      } finally {
+        fail.mockRestore();
+      }
+      await room.settle();
+      expectConverged(room);
+      for (const doc of [alice.doc, bob.doc, room.server]) {
+        expect(textOf(elementById(doc, unitId))).toBe("azbK");
+      }
+    });
+  });
+
+  test("content the schema refuses drops its own transaction's carry, and the carry of another transaction in the same microtask is written", async () => {
+    await withRoom(
+      "- first\n- alpha\n\nGap\n\n- second\n- bravo",
+      { relay: "room" },
+      async (room) => {
+        const { alice, bob } = room;
+        const units = ["alpha", "bravo"].map((text) => textblockId(bob.view.state.doc, text));
+        for (const [unit, typed] of [
+          [units[0], "X"],
+          [units[1], "Y"],
+        ] as const) {
+          caretAt(bob.view, positionIn(bob.view.state.doc, unit));
+          typeText(bob.view, typed);
+        }
+        // Two Tabs, two frames: two transactions whose carries one microtask writes.
+        for (const unit of units) alicePresses("Tab")(room, unit);
+        const { schema: own } = bob.view.state;
+        const refuse = spyOn(own, "text").mockImplementation((text, marks) => {
+          if (text === "X") throw new RangeError("the schema refuses X");
+          return Object.getPrototypeOf(own).text.call(own, text, marks);
+        });
+        try {
+          const warnings = await carryWarnings(async () => {
+            room.send(alice);
+            await Promise.resolve();
+          });
+          expect(warnings).toEqual([
+            expect.stringContaining("whose reading failed: the schema refuses X"),
+          ]);
+        } finally {
+          refuse.mockRestore();
+        }
+        await room.settle();
+        expectConverged(room);
+        for (const doc of [alice.doc, bob.doc, room.server]) {
+          expect(units.map((unit) => textOf(elementById(doc, unit)))).toEqual(["alpha", "bravoY"]);
+        }
+      }
+    );
+  });
 });
 
 test("a thrown planner error leaves the update applied, the document intact and later listeners running", async () => {

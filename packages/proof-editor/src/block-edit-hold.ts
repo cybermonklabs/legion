@@ -5,7 +5,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 
 import type { DocumentJSON } from "./document-json";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import { STRUCTURAL_CARRY_META } from "./structural-carry-plugin";
+import { STRUCTURAL_CARRY_TR_META } from "./structural-carry-plugin";
 
 /**
  * Holds every edit the editor `view` makes of its own to the block `heldBlock` names, while its
@@ -52,7 +52,7 @@ import { STRUCTURAL_CARRY_META } from "./structural-carry-plugin";
  * one document share one editor, so an undo that would take back an earlier row's edit, outside
  * this row's block, is refused. A transaction that changes neither the document nor the
  * selection - a decoration drawn, a mark stored for the next letter - leaves the document as it
- * was, and applies. So does the structural carry's write (`STRUCTURAL_CARRY_META`,
+ * was, and applies. So does the structural carry's write (`STRUCTURAL_CARRY_TR_META`,
  * `./structural-carry-plugin.ts`), which brings back text of the reader's own that another
  * person's structural edit - a header-row delete, a Tab, a list's new type - took from its block.
  *
@@ -106,7 +106,7 @@ export function holdEditsToBlock(
     filterTransaction: (transaction, editorState) =>
       letGo ||
       transaction.getMeta(ySyncPluginKey) !== undefined ||
-      transaction.getMeta(STRUCTURAL_CARRY_META) === true ||
+      transaction.getMeta(STRUCTURAL_CARRY_TR_META) === true ||
       (!transaction.docChanged && !transaction.selectionSet) ||
       keepsToBlock(transaction, editorState, heldBlock(), plugin.getState(editorState)),
     // The block's start, as last found: the guess a transaction checks before it searches.

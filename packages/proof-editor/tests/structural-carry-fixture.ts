@@ -9,7 +9,6 @@ import * as Y from "yjs";
 
 export const FIXTURES = join(import.meta.dir, "fixtures", "structural-carry");
 
-/** Saved from the witness's K-tab b-offline row once a real run produces its reconnect frames. */
 export const SYNC_STEP2_CAPTURE = "K-tab-b-offline-1-process.json";
 
 export interface Frame {

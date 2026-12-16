@@ -9,8 +9,9 @@
  * other writer's. The rows of the witness records replay the captured frames, and the rows in
  * ./two-editors.ts run the real editors, each of which records its own promotion from the marker
  * its header-row delete puts on the Yjs transaction the binding writes for it
- * (src/structural-carry-plugin.ts). A page of this release is a document with the yield attached;
- * a page of the previous release and the API are writers without it.
+ * (src/structural-carry-plugin.ts). A page of this release is a document with a yield built as
+ * the structural carry builds one; a page of the previous release and the API are writers without
+ * it.
  */
 
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -29,11 +30,10 @@ import type { ItemRange } from "../src/item-ranges";
 import { createHeadlessProof } from "../src/lib-headless";
 import {
   addPromotionRange,
-  attachPromotionYield,
   PROMOTION_RECORD_BOUND,
   PROMOTION_YIELD_META,
   type PromotionRun,
-  type PromotionYield,
+  PromotionYield,
   type PromotionYieldOptions,
   promotionYieldWork,
   readPromotionRuns,
@@ -281,6 +281,20 @@ const deleting =
 
 type Release = "previous" | "this";
 
+/**
+ * A promotion yield on `doc` as the structural carry builds one (./structural-carry-plugin.ts):
+ * given the document's client ids, each transaction's added before the yield reads it.
+ */
+function promotionYieldOn(doc: Y.Doc, options?: PromotionYieldOptions): PromotionYield {
+  const own = new Set([doc.clientID]);
+  const promotions = new PromotionYield(doc, own, options);
+  doc.on("afterTransaction", (transaction: Y.Transaction) => {
+    own.add(doc.clientID);
+    promotions.onTransaction(transaction);
+  });
+  return promotions;
+}
+
 /** A page, of this release or the previous one, or the API: one document and its held frames. */
 class Writer {
   readonly doc = new Y.Doc();
@@ -308,7 +322,7 @@ class Writer {
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin !== RELAY) this.outbox.push(update);
     });
-    this.promotions = release === "this" ? attachPromotionYield(this.doc, options) : undefined;
+    this.promotions = release === "this" ? promotionYieldOn(this.doc, options) : undefined;
     this.yields = logYields(this.doc);
     // Yjs's format cleanup is a local transaction of its own, with no origin (yjs `YText.js`,
     // `cleanupYTextAfterTransaction`).
@@ -546,6 +560,36 @@ function exchange(room: BareRoom, page: Writer, other: Writer, order: Order): vo
   room.settle();
 }
 
+type Delivery = "as separate frames" | "as a room's encoding" | "as a SyncStep2";
+const DELIVERIES: readonly Delivery[] = [
+  "as separate frames",
+  "as a room's encoding",
+  "as a SyncStep2",
+];
+
+/**
+ * The page's and the other writer's held frames reach the room in `order`, the page takes the
+ * other's as `delivery` says, frame by frame or in the room's SyncStep2 once both reached it, and
+ * the room then settles.
+ */
+function deliverAs(
+  room: BareRoom,
+  page: Writer,
+  other: Writer,
+  order: Order,
+  delivery: Delivery
+): void {
+  if (delivery !== "as a SyncStep2") {
+    exchange(room, page, other, order);
+    return;
+  }
+  const [first, second] = order === "the page's frames first" ? [page, other] : [other, page];
+  room.send(first);
+  room.send(second);
+  room.reconnect(page);
+  room.settle();
+}
+
 /** A page of this release and another writer, in a room over `markdown` that `c` describes. */
 function twoWriters(
   markdown: string,
@@ -654,9 +698,14 @@ function formatsWithoutYield(markdown: string, c: Case): string[] {
   return formats;
 }
 
-function cellRunIds(writer: Writer, row: number, column: number, table = 0): string[] {
+/** The header runs `writer`'s promotions inserted into cell (`row`, `column`) of table `table`. */
+function cellRuns(writer: Writer, row: number, column: number, table = 0): PromotionRun[] {
   const cell = (tableOf(writer.doc, table).get(row) as Y.XmlElement).get(column) as Y.XmlElement;
-  return idsOfRuns(writer.runs.filter(({ paragraph }) => paragraph === cell.get(0)));
+  return writer.runs.filter(({ paragraph }) => paragraph === cell.get(0));
+}
+
+function cellRunIds(writer: Writer, row: number, column: number, table = 0): string[] {
+  return idsOfRuns(cellRuns(writer, row, column, table));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -842,7 +891,7 @@ describe("two pages' promotions leave A1 and A2", () => {
       const pages = Object.entries(capture.pages).map(([name, { client, frames }]) => {
         let yields: YieldWrite[] = [];
         const doc = replay(capture, name, (seeded) => {
-          const promotions = attachPromotionYield(seeded);
+          const promotions = promotionYieldOn(seeded);
           yields = logYields(seeded);
           // A replay's local transactions are the page's own frames, each recorded with the clocks
           // it gave the page's client, and Yjs's format cleanup, which inserts nothing and so
@@ -1315,14 +1364,13 @@ describe("a promotion followed at once by typing", () => {
   // The second body cell reads AB2, so the second header cell's run is AB. The other writer, a
   // page of the previous release, promotes and types an x at once; the page alone yields.
   const markdown = "Peer\n\n| H1 | H2 |\n| --- | --- |\n| A1 | AB2 |\n| B1 | B2 |";
-  const deliveries = ["as separate frames", "as a room's encoding", "as a SyncStep2"] as const;
   const shapes = [
     // The x right after the run: the other writer's run and x are one struct once Yjs merges.
     { name: "typing right after the run", offset: 2, pageLower: "ABx2", pageHigher: "ABx2" },
     // The x between the A and the B: the run is split around it.
     { name: "typing inside the run", offset: 1, pageLower: "ABx2", pageHigher: "AxB2" },
   ] as const;
-  for (const delivery of deliveries) {
+  for (const delivery of DELIVERIES) {
     for (const shape of shapes) {
       for (const order of ORDERS) {
         for (const pageLower of [true, false]) {
@@ -1373,6 +1421,177 @@ describe("a promotion followed at once by typing", () => {
             );
           });
         }
+      }
+    }
+  }
+});
+
+/**
+ * `longer` reads the first body cell as AB1 when it promotes, and `shorter` as A1: their runs in
+ * the first header cell are AB and A, after the same H and before the same 1. Answers the two runs.
+ */
+function promoteAAndAB(shorter: Writer, longer: Writer): [PromotionRun, PromotionRun] {
+  longer.write(typing(1, 0, 1, "B"));
+  shorter.promote();
+  longer.promote();
+  const shortRuns = cellRuns(shorter, 0, 0);
+  const longRuns = cellRuns(longer, 0, 0);
+  expect(shortRuns.map(({ characters }) => characters)).toEqual(["A"]);
+  expect(longRuns.map(({ characters }) => characters)).toEqual(["AB"]);
+  const [short] = shortRuns;
+  const [long] = longRuns;
+  expect(long.origin).toEqual(short.origin);
+  expect(long.rightOrigin).toEqual(short.rightOrigin);
+  return [short, long];
+}
+
+/**
+ * A page of this release in a room over `markdown` that `c` describes, and the API's document over
+ * the same seed, with the other client: the room takes each update the API writes as `inject` does.
+ */
+function pageAndApi(
+  markdown: string,
+  c: Case,
+  run: (room: BareRoom, page: Writer, api: Writer) => void
+): void {
+  const [pageClient, apiClient] = clientsOf(c);
+  inRoom(seedOf(markdown), c.relay, (room) => {
+    const page = room.join("page", pageClient);
+    const api = new Writer("API", apiClient, room.seed, "previous");
+    try {
+      run(room, page, api);
+    } finally {
+      api.doc.destroy();
+    }
+  });
+}
+
+/**
+ * The page's held frames and the API's writes reach the room in `order`, the API's first for "the
+ * other writer's frames first", and the page takes the API's as `delivery` says: frame by frame,
+ * the API's reaching the page before the page's reach the room, or in the room's SyncStep2 once
+ * both reached it. The room then settles.
+ */
+function deliverWithApi(
+  room: BareRoom,
+  page: Writer,
+  api: Writer,
+  order: Order,
+  delivery: Delivery
+): void {
+  const writes = api.outbox;
+  api.outbox = [];
+  if (order === "the page's frames first") {
+    room.send(page);
+    for (const update of writes) room.inject(update);
+  } else {
+    for (const update of writes) room.inject(update);
+    if (delivery !== "as a SyncStep2") room.deliver(page);
+    room.send(page);
+  }
+  if (delivery === "as a SyncStep2") room.reconnect(page);
+  room.settle();
+}
+
+/**
+ * Once the page's run A met `other`'s run AB, `runs` in that order: the page deleted the higher
+ * writer's A, and the second cell's higher A, the rest of both runs is live in every document, and
+ * the cell reads AB1.
+ */
+function expectOneAGone(
+  room: BareRoom,
+  page: Writer,
+  other: Writer,
+  [own, theirs]: [PromotionRun, PromotionRun]
+): void {
+  room.expectConverged();
+  const [, higher] = lowerAndHigher(page, other);
+  const { start } = higher === page ? own : theirs;
+  const gone = `${start.client}:${start.clock}`;
+  const kept = idsOfRuns([own, theirs]).filter((id) => id !== gone);
+  expectYielded(page.yields, [gone, ...cellRunIds(higher, 0, 1)]);
+  for (const doc of room.docs()) {
+    expect(headerTexts(doc)).toEqual(["AB1", "A2"]);
+    expect(liveIds(doc, kept)).toEqual(kept);
+  }
+}
+
+/**
+ * Once the page's run AB met the run A of `other`, which yields nothing: the page deleted only the
+ * second cell's higher A, both runs are live in every document, and the cell reads `text`.
+ */
+function expectBothRunsStay(
+  room: BareRoom,
+  page: Writer,
+  other: Writer,
+  runs: readonly PromotionRun[],
+  text: string
+): void {
+  room.expectConverged();
+  const [, higher] = lowerAndHigher(page, other);
+  const both = idsOfRuns(runs);
+  expect(other.yields).toEqual([]);
+  expectYielded(page.yields, cellRunIds(higher, 0, 1));
+  for (const doc of room.docs()) {
+    expect(headerTexts(doc)).toEqual([text, "A2"]);
+    expect(liveIds(doc, both)).toEqual(both);
+  }
+}
+
+describe("two promotions of one cell, one run the start of the other", () => {
+  // A page matches its own run alone, wherever the other run ends: a page whose run is the
+  // shorter takes the start of the longer for a copy, and a page whose run is the longer finds
+  // none in the shorter.
+  for (const delivery of DELIVERIES) {
+    for (const order of ORDERS) {
+      for (const pageLower of [true, false]) {
+        const relay: Relay = delivery === "as separate frames" ? "sender" : "room";
+        const c: Case = { order, pageLower, relay };
+        for (const otherRelease of ["this", "previous"] as const) {
+          test(`the page's run A beside the run AB of a page of the ${otherRelease} release: one A goes and the cell reads AB1, delivered ${delivery}, ${caseName(c)}`, () => {
+            twoWriters(
+              PLAIN_TABLE,
+              c,
+              (room, page, other) => {
+                const runs = promoteAAndAB(page, other);
+                deliverAs(room, page, other, order, delivery);
+                expectOneAGone(room, page, other, runs);
+              },
+              otherRelease
+            );
+          });
+        }
+
+        test(`the page's run A beside the API's run AB: one A goes and the cell reads AB1, delivered ${delivery}, ${caseName(c)}`, () => {
+          pageAndApi(PLAIN_TABLE, c, (room, page, api) => {
+            const runs = promoteAAndAB(page, api);
+            deliverWithApi(room, page, api, order, delivery);
+            expectOneAGone(room, page, api, runs);
+          });
+        });
+
+        // Yjs puts the lower client's run first.
+        const bothRuns = pageLower ? "ABA1" : "AAB1";
+        test(`the page's run AB beside the run A of a page of the previous release: both runs stay and the cell reads ${bothRuns}, delivered ${delivery}, ${caseName(c)}`, () => {
+          twoWriters(
+            PLAIN_TABLE,
+            c,
+            (room, page, other) => {
+              const runs = promoteAAndAB(other, page);
+              deliverAs(room, page, other, order, delivery);
+              expectBothRunsStay(room, page, other, runs, bothRuns);
+            },
+            "previous"
+          );
+        });
+
+        test(`the page's run AB beside the API's run A: both runs stay and the cell reads ${bothRuns}, delivered ${delivery}, ${caseName(c)}`, () => {
+          pageAndApi(PLAIN_TABLE, c, (room, page, api) => {
+            const runs = promoteAAndAB(api, page);
+            deliverWithApi(room, page, api, order, delivery);
+            expectBothRunsStay(room, page, api, runs, bothRuns);
+          });
+        });
       }
     }
   }

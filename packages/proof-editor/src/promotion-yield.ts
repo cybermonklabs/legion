@@ -365,20 +365,17 @@ export function applyYield(ydoc: Y.Doc, deletes: readonly ItemRange[]): ItemRang
 export class PromotionYield {
   private readonly records: PromotionRecord[] = [];
   private readonly runsByParagraph = new Map<Y.XmlElement, PromotionRun[]>();
-  /** Every client id the document has had: Yjs gives it a new one while it stays open. */
-  private readonly own = new Set<number>();
   private waiting: ItemRange[] = [];
-  private attached = false;
-  private readonly listener = (transaction: Y.Transaction): void => {
-    this.onTransaction(transaction);
-  };
 
+  /**
+   * `own` is every client id the document has had, which the structural carry keeps
+   * (`StructuralCarry.ownClients`): Yjs gives an open document a new one while it stays open.
+   */
   constructor(
     readonly doc: Y.Doc,
+    private readonly own: ReadonlySet<number>,
     private readonly options: PromotionYieldOptions = {}
-  ) {
-    this.own.add(doc.clientID);
-  }
+  ) {}
 
   /** How many promotion records the page holds. */
   get size(): number {
@@ -390,15 +387,6 @@ export class PromotionYield {
     return this.waiting;
   }
 
-  /** Reads every transaction of the document from now on, until `destroy`. */
-  attach(): this {
-    if (!this.attached) {
-      this.doc.on("afterTransaction", this.listener);
-      this.attached = true;
-    }
-    return this;
-  }
-
   /**
    * Records the runs `transaction`, a local write of the page's promotion, inserted into header
    * paragraphs within `range`. Answers the record, or undefined where the promotion inserted no
@@ -406,7 +394,6 @@ export class PromotionYield {
    * promotion racing it keeps both runs.
    */
   recordPromotion(transaction: Y.Transaction, range: PromotionRange): PromotionRecord | undefined {
-    this.own.add(range.client);
     const runs = readPromotionRuns(transaction.doc, range);
     if (runs.length === 0) return undefined;
     const record: PromotionRecord = { runs };
@@ -426,9 +413,11 @@ export class PromotionYield {
     return record;
   }
 
-  /** The `afterTransaction` listener `attach` installs. */
+  /**
+   * Reads `transaction`. The structural carry calls it for every transaction of the document,
+   * once it has added the document's client id to `own`.
+   */
   onTransaction(transaction: Y.Transaction): void {
-    this.own.add(this.doc.clientID);
     if (transaction.meta.has(PROMOTION_YIELD_META)) return;
     const promotions: readonly PromotionRange[] | undefined = transaction.meta.get(PROMOTION_META);
     if (transaction.local && promotions !== undefined) {
@@ -462,10 +451,8 @@ export class PromotionYield {
     return applyYield(this.doc, deletes);
   }
 
-  /** Stops reading the document and drops every record and waiting delete: the page closed. */
+  /** Drops every record and waiting delete: the page closed. */
   destroy(): void {
-    if (this.attached) this.doc.off("afterTransaction", this.listener);
-    this.attached = false;
     this.records.length = 0;
     this.runsByParagraph.clear();
     this.waiting = [];
@@ -480,12 +467,4 @@ export class PromotionYield {
       else this.runsByParagraph.set(run.paragraph, kept);
     }
   }
-}
-
-/** A `PromotionYield` reading every transaction of `ydoc`, for the binding and for tests. */
-export function attachPromotionYield(
-  ydoc: Y.Doc,
-  options: PromotionYieldOptions = {}
-): PromotionYield {
-  return new PromotionYield(ydoc, options).attach();
 }

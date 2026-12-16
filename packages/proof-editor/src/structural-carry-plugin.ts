@@ -1,12 +1,14 @@
 /**
  * Writes the structural carry (./structural-carry.ts) as the person's own editor transaction.
  *
- * Read remote transactions in `afterTransaction`, before Yjs collects deleted content. Write
- * their carry in one microtask after cleanup: compensating deletes by item id without history,
- * then runs, attributes and blocks through `view.dispatch`, with history. The progressive writer
- * handles that dispatch until the binding adopts; direct Yjs deletes wait for adoption because
- * the progressive writer skips ySyncPluginKey's origin. The row hold allows the dispatch's
- * STRUCTURAL_CARRY_META because the carried text was the person's own.
+ * Read remote transactions in `afterTransaction`, before Yjs collects deleted content, and build
+ * what each carries as ProseMirror nodes there, so content the schema refuses fails that
+ * transaction's reading alone. Write their carry in one microtask after cleanup: compensating
+ * deletes by item id without history, then runs, attributes and blocks through `view.dispatch`,
+ * with history. The progressive writer handles that dispatch until the binding adopts; direct Yjs
+ * deletes wait for adoption because the progressive writer skips ySyncPluginKey's origin. The row
+ * hold allows the dispatch's STRUCTURAL_CARRY_TR_META because the carried text was the person's
+ * own.
  *
  * Neither editor writer copies arbitrary ProseMirror meta to Yjs. WriteMarker bridges the
  * synchronous dispatch: mark an existing Yjs transaction immediately, or arm a one-shot slot for
@@ -18,7 +20,9 @@
  * owned by this page, even when they were restored from its pending-edit store.
  *
  * An error in the reading of a transaction never reaches the Yjs apply that runs the listener:
- * the page carries nothing for that transaction and says so in one `console.warn` line.
+ * the page carries nothing for that transaction and says so in one `console.warn` line. An error
+ * in a write never reaches the build's adoption or the microtask, nor stops the writes after it:
+ * that write is dropped with one `console.warn` line.
  */
 
 import type { Attrs, Mark, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
@@ -32,7 +36,6 @@ import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promo
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 import {
   type AttributeCarry,
-  type BlockCarry,
   type CarriedNode,
   type CarryDelete,
   type CarryDeleteKind,
@@ -44,11 +47,13 @@ import { ALIGNMENT_BOUND } from "./structural-carry-alignment";
 import { DeliberateDeleteLog, PendingMoveStore } from "./structural-carry-log";
 
 /**
- * The meta a carry's writes carry: on the ProseMirror transaction of its inserts `true`, which the
- * row hold reads; on each Yjs transaction it writes, the `ItemRange`s the write deleted, which the
- * log of deliberate deletes leaves out.
+ * The Yjs transaction meta of a carry's writes: the `ItemRange`s each deleted, which the log of
+ * deliberate deletes leaves out.
  */
 export const STRUCTURAL_CARRY_META = "structuralCarry";
+
+/** The ProseMirror meta of a carry's inserts, which the row hold (./block-edit-hold.ts) reads. */
+export const STRUCTURAL_CARRY_TR_META = "proof-editor:structural-carry";
 
 /**
  * The ProseMirror meta of the table menu's header-row delete (./table-commands.ts): `run` marks
@@ -120,7 +125,7 @@ interface AnchoredRun {
   /** Undefined where the planned offset found no content in the target; the offset is used. */
   readonly anchor: Anchor | undefined;
   readonly offset: number;
-  readonly content: readonly CarriedNode[];
+  readonly nodes: readonly ProseMirrorNode[];
 }
 
 interface AnchoredUnit {
@@ -134,11 +139,18 @@ interface Caret {
   readonly offset: number;
 }
 
+/** Blocks to insert as `parentBlockId`'s children at `index`, as `BlockCarry` places them. */
+interface PlacedBlocks {
+  readonly parentBlockId: string;
+  readonly index: number;
+  readonly nodes: readonly ProseMirrorNode[];
+}
+
 /** What the carry writes through `view.dispatch`. */
 interface CarryWork {
   readonly units: readonly AnchoredUnit[];
   readonly attributes: readonly AttributeCarry[];
-  readonly blocks: readonly BlockCarry[];
+  readonly blocks: readonly PlacedBlocks[];
   readonly caret: Caret | undefined;
 }
 
@@ -156,7 +168,7 @@ export class StructuralCarry {
   readonly pendingMoves: PendingMoveStore;
   readonly promotions: PromotionYield;
   readonly marker: WriteMarker;
-  /** Every client id the document has had since the carry was installed. */
+  /** Every client id the document has had since the carry was installed; the yield reads it. */
   readonly ownClients: Set<number>;
   private queue: Queued[] = [];
   private flushQueued = false;
@@ -176,8 +188,10 @@ export class StructuralCarry {
     const now = () => Date.now();
     this.log = new DeliberateDeleteLog(now);
     this.pendingMoves = new PendingMoveStore(now);
-    this.promotions = new PromotionYield(doc, { isProgressiveBuilding: () => !this.isAdopted });
     this.ownClients = new Set([doc.clientID]);
+    this.promotions = new PromotionYield(doc, this.ownClients, {
+      isProgressiveBuilding: () => !this.isAdopted,
+    });
     let shared = markers.get(doc);
     if (shared === undefined) {
       shared = { marker: new WriteMarker(doc), owners: 0 };
@@ -202,8 +216,8 @@ export class StructuralCarry {
     this.waitingDeletes = [];
     this.waitingWork = [];
     if (this.view.isDestroyed || !this.view.editable) return;
-    this.applyDeletes(deletes);
-    for (const each of work) this.write(each);
+    dropOnFailure("compensating deletes", () => this.applyDeletes(deletes));
+    for (const each of work) dropOnFailure("carried content", () => this.write(each));
   }
 
   /**
@@ -217,7 +231,7 @@ export class StructuralCarry {
       return;
     const units: AnchoredUnit[] = [];
     const attributes: AttributeCarry[] = [];
-    const blocks: BlockCarry[] = [];
+    const blocks: PlacedBlocks[] = [];
     const deletes: CarryDelete[] = [];
     let caret: Caret | undefined;
     for (const each of queue) {
@@ -230,9 +244,9 @@ export class StructuralCarry {
     // An open transaction has not redrawn the view yet: a diff of that stale document would
     // reinsert compensating deletes. In that case only, write the inserts before the deletes.
     const open = this.doc._transaction !== null;
-    if (!open) this.delete(deletes);
-    this.write({ attributes, blocks, caret, units });
-    if (open) this.delete(deletes);
+    if (!open) dropOnFailure("compensating deletes", () => this.delete(deletes));
+    dropOnFailure("carried content", () => this.write({ attributes, blocks, caret, units }));
+    if (open) dropOnFailure("compensating deletes", () => this.delete(deletes));
   }
 
   /** Stops reading the document and drops every record and waiting write: the page closed. */
@@ -300,10 +314,11 @@ export class StructuralCarry {
         this.reporter.report("alignment-fallback", [element, target]);
       }
     }
+    const work = workOf(plan, caret, this.view.state.schema);
     this.pendingMoves.settle(plan);
     const { attributes, blocks, deletes, units } = plan;
     if (units.length + attributes.length + blocks.length + deletes.length === 0) return;
-    this.queue.push({ deletes, work: workOf(plan, caret) });
+    this.queue.push({ deletes, work });
     if (this.flushQueued) return;
     this.flushQueued = true;
     queueMicrotask(() => {
@@ -354,7 +369,6 @@ export class StructuralCarry {
    */
   private write(work: CarryWork): void {
     const { view } = this;
-    const { schema } = view.state;
     const tr = view.state.tr;
     const wanted = new Set<string>();
     for (const { targetBlockId } of work.units) wanted.add(targetBlockId);
@@ -362,11 +376,8 @@ export class StructuralCarry {
     for (const { parentBlockId } of work.blocks) wanted.add(parentBlockId);
     if (wanted.size === 0) return;
     const found = blocksById(tr.doc, wanted);
-    const missing: { units: AnchoredUnit[]; attributes: AttributeCarry[]; blocks: BlockCarry[] } = {
-      attributes: [],
-      blocks: [],
-      units: [],
-    };
+    const missing: { units: AnchoredUnit[]; attributes: AttributeCarry[]; blocks: PlacedBlocks[] } =
+      { attributes: [], blocks: [], units: [] };
     let caret: { pos: number; offset: number } | undefined;
     for (const unit of work.units) {
       const at = found.get(unit.targetBlockId);
@@ -376,11 +387,11 @@ export class StructuralCarry {
       }
       const size = at.node.content.size;
       const placed = unit.runs
+        .filter(({ nodes }) => nodes.length > 0)
         .map((run) => ({
-          nodes: nodesOf(schema, run.content),
+          nodes: run.nodes,
           offset: Math.min(this.offsetOf(run, unit.targetBlockId) ?? run.offset, size),
         }))
-        .filter(({ nodes }) => nodes.length > 0)
         .sort((left, right) => left.offset - right.offset);
       // Each run's place in the target once the runs before it are in.
       const spans: [number, number][] = [];
@@ -418,7 +429,7 @@ export class StructuralCarry {
         missing.blocks.push(block);
         continue;
       }
-      const nodes = nodesOf(schema, block.nodes);
+      const { nodes } = block;
       if (nodes.length === 0) continue;
       let pos = at.pos + 1;
       const index = Math.min(block.index, at.node.childCount);
@@ -436,7 +447,7 @@ export class StructuralCarry {
       const textblock = tr.mapping.map(caret.pos);
       tr.setSelection(TextSelection.create(tr.doc, textblock + 1 + caret.offset));
     }
-    tr.setMeta(STRUCTURAL_CARRY_META, true);
+    tr.setMeta(STRUCTURAL_CARRY_TR_META, true);
     this.marker.mark("carry", () => dispatchAsOwnUndoStep(view, tr));
   }
 
@@ -569,16 +580,36 @@ function excludedItems(transaction: Y.Transaction): ItemRange[] {
   return [...carried, ...yielded];
 }
 
-/** The work of `plan`, its runs anchored to the targets the plan resolved, as they stand now. */
-function workOf(plan: CarryPlan, caret: Caret | undefined): CarryWork {
+/**
+ * Runs `write`; an error in it reaches neither its caller nor the writes after it: `what` it
+ * wrote is dropped, with one `console.warn` line.
+ */
+function dropOnFailure(what: string, write: () => void): void {
+  try {
+    write();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.warn(`structural carry: dropped ${what}, whose write failed: ${reason}`);
+  }
+}
+
+/**
+ * The work of `plan`, its runs anchored to the targets the plan resolved, as they stand now, and
+ * its content built as ProseMirror nodes of `schema`.
+ */
+function workOf(plan: CarryPlan, caret: Caret | undefined, schema: Schema): CarryWork {
   return {
     attributes: plan.attributes,
-    blocks: plan.blocks,
+    blocks: plan.blocks.map(({ index, nodes, parentBlockId }) => ({
+      index,
+      nodes: nodesOf(schema, nodes),
+      parentBlockId,
+    })),
     caret,
     units: plan.units.map(({ runs, target, targetBlockId }) => ({
       runs: runs.map(({ content, offset }) => ({
         anchor: anchorAt(target, offset),
-        content,
+        nodes: nodesOf(schema, content),
         offset,
       })),
       targetBlockId,

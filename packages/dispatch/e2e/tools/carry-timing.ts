@@ -5,9 +5,8 @@
  *  1,000,000 entries each) and the band's attempts up to its cell limit on two independent random
  *  texts (1,000 by 1,000 and 600 by 1,800 tokens), each 15 times after one run it does not time,
  *  and the fallback's whole `planCarry` on a 1,048,000-character item, the largest element a
- *  server write makes, 7 times. The page side is proof-editor's `tests/carry-timing-page.ts`. This
- *  names it by its path alone and bundles it in memory with `Bun.build`, so this program reads none
- *  of the editor's sources.
+ *  server write makes, 7 times. The page side is `CARRY_TIMING_PAGE` of
+ *  `@legion/proof-editor/testing`, which this bundles in memory with `Bun.build`.
  *
  *  Who runs it: a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested
  *  and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64, 156.0.8078.4). Never CI or
@@ -20,22 +19,8 @@
  *  and 0 otherwise. A page that throws, as it does for a case that did not run as the row needs,
  *  fails the run before the line. It writes nothing.
  */
-import { join } from "node:path";
+import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
-
-/**
- * What the page side puts on `globalThis`: each function answers each timed run's time in
- * milliseconds. The page is bundled from its path, so this restates its shape and imports nothing.
- */
-interface CarryTimingPage {
-  readonly carryTiming: {
-    full(m: number, n: number, runs: number): number[];
-    band(m: number, n: number, runs: number): number[];
-    fallback(characters: number, runs: number): { tokens: [number, number]; times: number[] };
-  };
-}
-
-const PAGE_ENTRY = join(import.meta.dir, "../../../proof-editor/tests/carry-timing-page.ts");
 
 /** The alignment cases, each the unit's tokens and the target's. */
 const ALIGNMENTS = [
@@ -89,7 +74,7 @@ if (import.meta.main) {
   // The bundle is an IIFE, since the page adds it as a classic script.
   const build = await Bun.build({
     define: { "process.env.NODE_ENV": JSON.stringify("production") },
-    entrypoints: [PAGE_ENTRY],
+    entrypoints: [CARRY_TIMING_PAGE],
     format: "iife",
     target: "browser",
   });

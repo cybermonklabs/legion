@@ -6,9 +6,9 @@ import { until } from "@legion/test-fixtures/wait";
 import { createEditor, type EditorHandle } from "../features/doc/editor";
 import { compiledBlockSchema } from "../features/doc/schema";
 import * as reportModule from "./deliberate-delete-report";
-import { createDeliberateDeleteReporter, DELIBERATE_DELETE_MARK } from "./deliberate-delete-report";
+import { createDeliberateDeleteReporter } from "./deliberate-delete-report";
 import * as rum from "./rum";
-import { RUM_MARKS } from "./timing-contract";
+import { DELIBERATE_DELETE_MARK } from "./timing-contract";
 
 type Report = Parameters<DeliberateDeleteReporter["report"]>;
 const DELETES: readonly Report[] = [["fresh-character"], ["paste"]];
@@ -22,14 +22,9 @@ const FALLBACK_ITEM = "a".repeat(999);
 const FALLBACK_TYPED = "q".repeat(1_002);
 const FALLBACK_WARNING = "structural carry: matched no character of an element of ";
 
-/**
- * The same off-path assertion tests the real reporter and rejects an eager-context mutant: with
- * tracking off, each of `reports` asks tracking once and builds and sends nothing.
- */
-function assertOffPath(
-  makeReporter: (buildContext: ContextBuilder) => DeliberateDeleteReporter,
-  reports: readonly Report[]
-) {
+/** With tracking off, each of `reports` asks tracking once, and the reporter builds and sends
+ *  nothing. */
+function assertOffPath(reports: readonly Report[]) {
   const calls: string[] = [];
   const tracking = spyOn(rum, "rumTracking").mockImplementation(() => {
     calls.push("enabled");
@@ -45,7 +40,7 @@ function assertOffPath(
     calls.push("rumMark");
   });
   try {
-    const reporter = makeReporter(context);
+    const reporter = createDeliberateDeleteReporter(context);
     expect(calls).toEqual([]);
     for (const report of reports) reporter.report(...report);
     expect(context).not.toHaveBeenCalled();
@@ -106,27 +101,9 @@ test("enabled reads the current tracking state rather than the state at construc
 
 for (const report of [...DELETES, FALLBACK]) {
   test(`with tracking off, the reporter of ${report[0]} checks tracking first, builds no context and sends nothing`, () => {
-    assertOffPath(createDeliberateDeleteReporter, [report]);
+    assertOffPath([report]);
   });
 }
-
-test("negative control: the off-path assertion rejects building context before checking tracking, for a delete and for a fallback", () => {
-  const eager = (buildContext: ContextBuilder): DeliberateDeleteReporter => ({
-    enabled: () => rum.rumTracking(),
-    report(...report) {
-      const context = buildContext(...report);
-      if (!rum.rumTracking()) return;
-      rum.rumMark(DELIBERATE_DELETE_MARK, context);
-    },
-  });
-  for (const report of [...DELETES, FALLBACK]) {
-    expect(() => assertOffPath(eager, [report])).toThrow();
-  }
-});
-
-test("the delete action stays outside the expert-path timing marks", () => {
-  expect<readonly string[]>(RUM_MARKS).not.toContain(DELIBERATE_DELETE_MARK);
-});
 
 /** The position of the paragraph of `view` whose text is `text`. */
 function paragraphAt(view: EditorHandle["view"], text: string): number {

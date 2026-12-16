@@ -2,8 +2,6 @@ import type { DeliberateDeleteReporter } from "@legion/proof-editor";
 import { rumMark, rumTracking } from "./rum";
 import { DELIBERATE_DELETE_MARK, type RumMarkContexts } from "./timing-contract";
 
-export { DELIBERATE_DELETE_MARK } from "./timing-contract";
-
 /** A report as the editor makes it: the case, and for an alignment fallback the two lengths. */
 type DeliberateDeleteReport = Parameters<DeliberateDeleteReporter["report"]>;
 type DeliberateDeleteContext = RumMarkContexts[typeof DELIBERATE_DELETE_MARK];

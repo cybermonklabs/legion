@@ -1190,7 +1190,6 @@ describe("plans the carry of an item Tab or Shift-Tab moved", () => {
 
 test("carries through a captured SyncStep2", () => {
   // This is a ygo room's captured reconnect, not Yjs's encodeStateAsUpdate standing in for it.
-  // readCapture names the missing file until the witness K-tab b-offline run produces it.
   const capture = readCapture(SYNC_STEP2_CAPTURE);
   expect(
     capture.pages.B.frames.some(
@@ -1298,7 +1297,7 @@ describe("the boundary", () => {
   });
 
   for (const delivery of ["one catch-up batch", "one SyncStep2"] as const) {
-    test(`the v5 review's trace in ${delivery}: x is carried into U`, () => {
+    test(`a writer that Tabs one item before it sees the page's typing and the other after, in ${delivery}: the first item's x is carried and the second keeps its y`, () => {
       const list = seed("- P\n- Q\n- R\n- S\n");
       const q = textblockId(list.doc, "Q");
       const s = textblockId(list.doc, "S");
@@ -1381,7 +1380,7 @@ describe("the boundary", () => {
   });
 
   for (const delivery of ["separate frames", "one catch-up batch", "one SyncStep2"] as const) {
-    test(`the v7 review's trace through ${delivery}: the page's new z matches c's copy of the old one, so x is not carried (case 6)`, () => {
+    test(`the page deletes a body cell's z and types xz, and a writer that missed both promotes the row, through ${delivery}: the page's new z matches the copy of the old one, so x is not carried (case 6)`, () => {
       const table = seed("Peer\n\n| H1 | H2 |\n| --- | --- |\n| z | A2 |\n| C1 | C2 |");
       const [header, cell, c2] = ["H1", "z", "C2"].map((text) => textblockId(table.doc, text));
       const { books, page, watch } = bookedPage(table);
@@ -1405,7 +1404,7 @@ describe("the boundary", () => {
     return { cell, header, table };
   }
 
-  test("the v8 review's trace: a header that keeps a z, and the page's deleted body z typed again after an x: the header reads xz", () => {
+  test("a header that keeps a z, and the page's deleted body z typed again after an x: the header reads xz", () => {
     const { cell, header, table } = twoZs();
     const { page, watch } = bookedPage(table);
     const alice = new Writer(ALICE, table);
@@ -1416,7 +1415,7 @@ describe("the boundary", () => {
     expect(resultText(page, watch, cell)).toBe("xz");
   });
 
-  test("the v8 review's trace without the retype: the header keeps its z, the deleted character back (case 7)", () => {
+  test("a header that keeps a z, and the page's body z deleted and not typed again: the header keeps its z, the deleted character back (case 7)", () => {
     const { cell, header, table } = twoZs();
     const { books, page, watch } = bookedPage(table);
     const alice = new Writer(ALICE, table);
@@ -1465,7 +1464,7 @@ describe("the cases the rules decide wrongly", () => {
     expect(resultText(page, watch, b)).toBe("Bx");
   });
 
-  test("case 2: the v7 review's xy, with a y the promotion kept", () => {
+  test("case 2: the page's xy, whose x the writer deleted before it promoted, beside a y the promotion kept", () => {
     const table = seed("Peer\n\n| H1 | Hy |\n| --- | --- |\n| A1 | A |\n| C1 | C2 |");
     const header = textblockId(table.doc, "H1");
     const cell = textblockId(table.doc, "A");
@@ -1549,7 +1548,8 @@ describe("the cases the rules decide wrongly", () => {
       alice.receive(third).receive(page.flush());
       alice.write(tab(s));
       // Alice's m, typed after both copies, matches Carol's: the copy's clock rises past S's copy,
-      // whose y then bounds the page's x. Without it, x is carried as in the v5 review's trace.
+      // whose y then bounds the page's x. Without it, x is carried, as where the writer Tabs Q
+      // before it sees the page's typing.
       if (typesAfter) alice.write(typing(q, "m"));
       page.receiveMerged(alice.flush());
       expect(watch.plans).toHaveLength(typesAfter ? 0 : 1);
@@ -2181,7 +2181,7 @@ describe("the edits that carry", () => {
     );
   });
 
-  test("the retype of R4", async () => {
+  test("the API's retype of the list", async () => {
     expectCarried(
       await carryInRoom(TAB_LIST, LIST_TYPISTS[1], apiRetypes, "the typing first", "sender")
     );
@@ -2392,7 +2392,7 @@ describe("the page's own deletes", () => {
     }
   }
 
-  test("a seeded body row the page deliberately deleted while another page's header delete promoted it plans nothing, and its text stays the header's (decision D11)", () => {
+  test("a seeded body row the page deliberately deleted while another page's header delete promoted it plans nothing, and its text stays the header's", () => {
     const table = seed("Peer\n\n| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |");
     const [header, a1, a2] = ["H1", "A1", "A2"].map((text) => textblockId(table.doc, text));
     const { books, page, watch } = bookedPage(table);
@@ -2492,7 +2492,7 @@ describe("a restored character retires its entry", () => {
       expect(textOf(elementById(page.doc, unit))).toBe("I saw the cat");
     });
 
-    test(`the delta review's azb with c's fresh z after the Undo, through ${kind}: azb stays`, () => {
+    test(`a z the page deletes and restores by Undo, while a writer that saw only the delete Tabs and types a fresh z, through ${kind}: the item reads azb`, () => {
       const list = seed("- A\n- azb\n");
       const unit = textblockId(list.doc, "azb");
       const { books, page, watch } = bookedPage(list);
@@ -2547,7 +2547,7 @@ describe("an element entry's window", () => {
     [59_999, true],
     [60_000, false],
   ] as const) {
-    test(`a deliberate paste by another page of an item it copied before this page deleted it, ${deleted ? "within 60 s, is deleted (decision D8)" : "after 60 s, stays"}`, () => {
+    test(`a deliberate paste by another page of an item it copied before this page deleted it, ${deleted ? "within 60 s, is deleted" : "after 60 s, stays"}`, () => {
       const list = seed("- A\n- B\n- C\n");
       const b = textblockId(list.doc, "B");
       const bItem = itemId(list.doc, "B");
@@ -2918,7 +2918,7 @@ describe("the pending records' bounds", () => {
     expect(textOf(elementById(carried(onlyPlan(watch)), first))).toBe("L0k");
   });
 
-  test("the 201st record drops the oldest with a console.warn line, and the paste of its unit is not carried (decision D8)", () => {
+  test("the 201st record drops the oldest with a console.warn line, and the paste of its unit is not carried", () => {
     const { first, lines, page, watch } = pendingRecords(201);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain(`bound of ${PENDING_MOVE_BOUND} records`);
@@ -2930,7 +2930,7 @@ describe("the pending records' bounds", () => {
     [59_999, true],
     [60_000, false],
   ] as const) {
-    test(`a record ${kept ? "within 60 s is carried into its paste" : "older than 60 s goes with a console.warn line, and its paste is not carried (decision D8)"}`, () => {
+    test(`a record ${kept ? "within 60 s is carried into its paste" : "older than 60 s goes with a console.warn line, and its paste is not carried"}`, () => {
       const list = seed("- A\n- B\n- C\n");
       const c = textblockId(list.doc, "C");
       const { books, page, watch } = bookedPage(list);
@@ -2973,7 +2973,7 @@ describe("the log's bound", () => {
   }
 
   for (const [side, over] of SIDES) {
-    test(`with element entries only, ${side}: ${over ? "the oldest drops with a console.warn line, and a paste of its item stays (decision D8)" : "a paste of the oldest item is deleted"}`, () => {
+    test(`with element entries only, ${side}: ${over ? "the oldest drops with a console.warn line, and a paste of its item stays" : "a paste of the oldest item is deleted"}`, () => {
       const start = rawSeed(DELETION_LOG_BOUND + 1, []);
       const { books, page, watch } = bookedPage(start);
       const alice = new Writer(ALICE, start);
@@ -2997,7 +2997,7 @@ describe("the log's bound", () => {
       expect(planned.plan.deletes).toEqual([{ id, kind: "paste", length: 1 }]);
     });
 
-    test(`with characters and elements mixed, ${side}: ${over ? "the oldest, a character, drops with a console.warn line, and a stale copy keeps it (decision D8)" : "a stale copy of the oldest, a character, has it deleted"}`, () => {
+    test(`with characters and elements mixed, ${side}: ${over ? "the oldest, a character, drops with a console.warn line, and a stale copy keeps it" : "a stale copy of the oldest, a character, has it deleted"}`, () => {
       const half = DELETION_LOG_BOUND / 2;
       const start = rawSeed(half + 1, [
         ["azb", "azb"],

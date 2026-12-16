@@ -1,11 +1,11 @@
 /**
- * The token alignment of the structural carry (./structural-carry.ts, section "The boundary and
- * the alignment" of its plan): a replaced unit's characters as they stood before the transaction,
- * aligned with its target's after it, and the replacer's characters the page's logged deletes in
- * the unit explain. An element whose whole table is within the size bound is aligned by the whole
- * table; one above it by a band of the table's diagonals (`alignTokensBanded`), widened until it
- * holds the whole table's best alignment, so that both give the same matches. It reads no Yjs
- * document: the planner hands it the tokens it read.
+ * The token alignment of the structural carry (./structural-carry.ts): a replaced unit's
+ * characters as they stood before the transaction, aligned with its target's after it, and the
+ * replacer's characters the page's logged deletes in the unit explain. An element whose whole
+ * table is within the size bound is aligned by the whole table; one above it by a band of the
+ * table's diagonals (`alignTokensBanded`), widened until it holds the whole table's best
+ * alignment, so that both give the same matches. It reads no Yjs document: the planner hands it
+ * the tokens it read.
  */
 
 import type { ItemId, ItemRange } from "./item-ranges";

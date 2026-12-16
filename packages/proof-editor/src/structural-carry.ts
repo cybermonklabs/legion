@@ -42,7 +42,7 @@ const CONTAINERS: Readonly<Record<string, true>> = {
   table_row: true,
 };
 
-/** Whether `element` is a list item, a table row or a header row (decision D4's containers). */
+/** Whether `element` is a list item, a table row or a header row, whose replacement carries. */
 export function isCarryContainer(element: Y.XmlElement): boolean {
   return CONTAINERS[element.nodeName] === true;
 }
@@ -681,8 +681,9 @@ class Carry {
     if (!this.replaced(element)) return undefined;
     const targetBlockId = this.blockIdBefore(element);
     if (targetBlockId === undefined) return undefined;
+    if (!this.heldByContainer(element)) return undefined;
     const target = this.twin(targetBlockId, element);
-    if (target === undefined || !this.heldByContainer(element)) return undefined;
+    if (target === undefined) return undefined;
     const tokens = this.unitTokens(element);
     const logged = this.log.characters(targetBlockId);
     if (tokens === undefined || (!tokens.some(({ own }) => own) && logged.length === 0)) return;
@@ -706,10 +707,10 @@ class Carry {
   /**
    * The alignment of a unit's characters as they stood before it was replaced with its target's,
    * then of the page's logged deletes in the unit with the replacer's characters the first
-   * alignment left over (section "The boundary and the alignment"). A unit whose whole table
-   * holds at most `ALIGNMENT_BOUND` entries is aligned by that table (`alignTokens`). Above the
-   * bound, a band of the table's diagonals (`alignTokensBanded`) aligns it, with the whole
-   * table's matches, and the cells it computes over all its widths are held to the same bound.
+   * alignment left over. A unit whose whole table holds at most `ALIGNMENT_BOUND` entries is
+   * aligned by that table (`alignTokens`). Above the bound, a band of the table's diagonals
+   * (`alignTokensBanded`) aligns it, with the whole table's matches, and the cells it computes
+   * over all its widths are held to the same bound.
    *
    * A unit the band cannot align within that bound, or whose table or band the platform cannot
    * allocate, takes the fallback: it matches nothing, so no pair the alignment did not make counts
@@ -731,8 +732,9 @@ class Carry {
       } else {
         matches = alignTokensBanded(tokens, targetTokens, replacer, ALIGNMENT_BOUND);
       }
-    } catch {
-      // The platform could not allocate the table or the band.
+    } catch (error) {
+      // Only the platform's refusal to allocate the table or the band takes the fallback.
+      if (!(error instanceof RangeError)) throw error;
       matches = undefined;
     }
     const fallback = matches === undefined;
@@ -762,8 +764,8 @@ class Carry {
   /**
    * The pending record of `element`, a textblock this transaction deleted with no live twin
    * left, inside a list item or row it deleted too, that held a character of the page's own or
-   * one the page deliberately deleted: the cut of a move in two transactions (section "Design",
-   * point 11), or a deliberate delete, which no paste takes.
+   * one the page deliberately deleted: the cut of a move in two transactions, which its paste
+   * takes, or a deliberate delete, which no paste takes.
    */
   private pendingRecord(element: Y.XmlElement): PendingMoveRecord | undefined {
     if (!this.replaced(element)) return undefined;
@@ -880,12 +882,11 @@ class Carry {
    * a new element, to delete in that element: a paste, a peer's Undo or a stale copy within the
    * entry's window. The guard: none where a live element held that block id before the
    * transaction (leaving out every element it inserted or gave that id), and none for an
-   * existing element given the id, as a promotion gives a body row's to the header row (decision
-   * D11). A delete takes everything inside the element, so none of an element that holds a list
-   * item or row whose block id the log does not hold, which the page never deleted (an item it
-   * lifted out of the deleted one first): that copy is left as `main` leaves it, and a copy inside
-   * it that holds no such item is deleted alone. An element inside another one deleted here goes
-   * with it.
+   * existing element given the id, as a promotion gives a body row's to the header row. A delete
+   * takes everything inside the element, so none of an element that holds a list item or row
+   * whose block id the log does not hold, which the page never deleted (an item it lifted out of
+   * the deleted one first): that copy is left as `main` leaves it, and a copy inside it that holds
+   * no such item is deleted alone. An element inside another one deleted here goes with it.
    */
   private deletedPastes(): ReadonlySet<Y.XmlElement> {
     if (this.deletedPasteSet !== undefined) return this.deletedPasteSet;

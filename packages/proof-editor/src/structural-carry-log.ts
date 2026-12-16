@@ -1,16 +1,16 @@
 /**
  * The books a page keeps for the carry of structural edits (./structural-carry.ts) between
- * transactions: the log of its deliberate deletes, and the pending records of a move in two
- * transactions (section "Design", points 6 and 11).
+ * transactions: the log of its deliberate deletes, so a copy made before a delete does not bring
+ * the deleted text back, and the pending records of a move in two transactions, so the paste of a
+ * cut carries the page's text the cut took.
  *
  * The page records each of its local transactions into the log inside `afterTransaction`, before
  * Yjs collects what the transaction deleted, and settles each plan `planCarry` returns into the
  * pending records. Both read the time from the `now` they are given, and both hold their entries
  * for 60 s: a copy of what the page deleted, or the paste of a cut, that arrives later is left
- * alone, as at `main` (decision D8). The log holds at most 10,000 entries in all and the pending
- * records at most 200; what either drops at its count bound, and a pending record that ages out,
- * goes with a `console.warn` line, while a log entry that ages out is the window working and ends
- * without one.
+ * alone, as at `main`. The log holds at most 10,000 entries in all and the pending records at
+ * most 200; what either drops at its count bound, and a pending record that ages out, goes with a
+ * `console.warn` line, while a log entry that ages out is the window working and ends without one.
  */
 
 import * as Y from "yjs";

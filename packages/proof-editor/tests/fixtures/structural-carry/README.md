@@ -51,7 +51,7 @@ This file is required by `carries through a captured SyncStep2` in `tests/struct
 It includes the room's real SyncStep2, not a synthetic update, and four outgoing frames that the severed connection never sent.
 The witness's order event `B's reconnect queued the room's SyncStep2` names this capture path.
 The filter below retains each frame's `step` and the `never sent` frames.
-The replay test covers the 28 original records and this reconnect capture.
+The replay test covers the 28 records above and this reconnect capture.
 
 ## What a file holds
 
@@ -64,7 +64,7 @@ Hex is used instead of base64 because a scan of added lines for private names re
 | `heading` | the record's heading, without `## ` |
 | `seed` | `.stored.seed.state`, re-encoded as lower-case hex |
 | `pages.<P>.client` | `[.held[] \| select(.page == P and .direction == "out" and .frame.kind == "sync" and (.frame.step == "update" or .frame.step == "step2")) \| .frame.payload.inserts[].client] \| unique`, one client for every page |
-| `pages.<P>.frames` | `.held[] \| select(.page == P and .frame.kind == "sync" and (.frame.step == "update" or .frame.step == "step2")) \| {direction, at, fate, step: .frame.step, base64: .frame.payload.base64}`, both directions in the record's order, with each frame's `base64` replaced by `hex`, the lower-case hex of the same bytes; the original 28 files predate the `step` field |
+| `pages.<P>.frames` | `.held[] \| select(.page == P and .frame.kind == "sync" and (.frame.step == "update" or .frame.step == "step2")) \| {direction, at, fate, step: .frame.step, base64: .frame.payload.base64}`, both directions in the record's order, with each frame's `base64` replaced by `hex`, the lower-case hex of the same bytes; of the files here, only `K-tab-b-offline-1-process.json` holds `step` |
 | `events` | `.order.events`, whole |
 | `tree` | `.merged.tree` |
 
@@ -82,7 +82,6 @@ No SyncStep1 (a state vector) and no awareness frame is taken.
 
 - In `T-menu-delete-type b-first, 2 process(es)` of `witness-tables-two-processes-2-md`, page B is client 1982426656.
   Its one incoming update deletes `{"client":1982426656,"clock":0,"length":7}`, clocks 0 to 6, every clock its four outgoing frames inserted.
-  Client 1714192141, which has been cited for this record, appears in none of the six documents.
   In `T-menu-delete-type a-first, 2 process(es)` of the same document, page B is client 673116998, and its one incoming update names none of its items.
 
 - `.merged.tree` equals `.stored.final.tree` in every one of these records but `K-markdown-replace page-before-api, 2 process(es)`.
@@ -165,3 +164,7 @@ bunx biome format --write "$out"/*.json
 ````
 
 Biome's format leaves the written files as they are, byte for byte.
+
+The recipe writes each frame's `step`.
+Of the files here, only `K-tab-b-offline-1-process.json` holds it: the 28 records of the six documents are stored without `step`.
+To write one of them as it is stored, leave `step` out of the filter's frame object and out of the script's frame map.
