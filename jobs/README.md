@@ -14,7 +14,7 @@ It tests an exact pushed commit of the application (`--head`) with the scripts o
 | --- | --- | --- |
 | `--kind web\|browser\|compare\|census` | yes | the check |
 | `--head <sha>` | yes | the pushed application commit to test, 40 hex |
-| `--base <sha>` | yes | the base commit, 40 hex: `web` compares pmdoc's writers against it |
+| `--base <sha>` | yes | the base commit, 40 hex: `web` compares pmdoc's writers against it, and `browser` builds `main`'s client from it, so give the tip of `main` that `--merge-with` names |
 | `--tools <sha>` | yes | the pushed tools-branch commit, 40 hex |
 | `--runner <path>` | yes | the deployment's `legion-remote-test.sh` |
 | `--namespace <name>` | yes | the namespace the runner makes the Job in |
@@ -38,7 +38,7 @@ A given `--cpus` or `--mem` sets that request to its limit.
 | Check | CPUs (request) | Memory (request) | PostgreSQL memory request | Work disk | Expected seconds | Deadline |
 | --- | --- | --- | --- | --- | --- | --- |
 | `web` | 3 (1) | 8Gi (7Gi) | 1Gi | 6Gi | 2400 | 7200 |
-| `browser` | 2 (1) | 6Gi (5Gi) | 3Gi | 14Gi | 3300 | 10800 |
+| `browser` | 2 (1) | 6Gi (5Gi) | 3Gi | 20Gi | 3300 | 10800 |
 | `compare` | 4 (2) | 20Gi (20Gi) | 1Gi | 16Gi | 14400 | 21600 |
 | `census`, set 1 | 2 (1) | 6Gi (2Gi) | 1Gi | 4Gi | 3600 | 10800 |
 | `census`, set 2 | 2 (1) | 6Gi (1Gi) | 512Mi | 4Gi | 3600 | 10800 |
@@ -55,6 +55,7 @@ The requests ask at most about twice what the whole pod used in the runs at `433
 
 Two floors of the runner hold a pod above twice its use: PostgreSQL and NATS each take 1Gi of ephemeral storage beside the work disk, in every Job; and a census Job asks 2.25 CPU, since the runner takes whole CPUs for the test container and PostgreSQL and starts PostgreSQL and NATS for every Job, though the census uses neither.
 A whole-set `compare` run peaks near 20 GiB, so with less memory its four collect processes end at the memory limit.
+The `browser` shard that holds the timing rows also checks out, installs and builds `main`'s client, so its work disk has room for a second checkout beside the measured 6.8 GiB.
 
 ## How a Job runs
 
@@ -85,7 +86,7 @@ The origin URL goes only to git's transport: `set_origin` in `lib/job.py` writes
 Each step must exit 0; the first that does not ends the run.
 
 1. `install-head`, `contracts`: `bun install --frozen-lockfile`; `bun run build:contracts` in `packages/dispatch`.
-2. `lint`, `harness-metadata` (`e2e/__tests__/zero-wait-probes.test.ts` and `row-map.test.ts`), `typecheck`. Before typecheck, copy the tools' `container-boundaries.e2e.ts` into the checkout, so Dispatch's normal project build checks the added browser rows with their referenced programs.
+2. `lint`, `harness-metadata` (`e2e/__tests__/zero-wait-probes.test.ts` and `row-map.test.ts`), `typecheck`. Before typecheck, copy the tools' `container-boundaries.e2e.ts` and `editor-sample.e2e.ts` into the checkout, so Dispatch's normal project build checks the added browser rows with their referenced programs.
 3. `helper-<file>`: `bun run test:web` on each of the 19 helper files under `web/src/features/conversation/`, one file a step, `textarea-list-newline-kept-task.test.ts`, the central contract's `textarea-list-newline-intent.test.ts` and the deterministic parser-count test `textarea-list-source-reading.test.ts` among them.
 4. `agent-view-<file>`: the same on the five agent-view files.
 5. `merged-composer-<stem>`: the same on the three composer files `conversation/MentionComposer.test.tsx`, `issue-page/IssueComposer.test.tsx` and `issue-page/threads/MessageBox.test.tsx`, one file a step.
@@ -102,13 +103,14 @@ Each step must exit 0; the first that does not ends the run.
 `--shard i/n` runs shard i of n of the browser rows, each shard in a Job of its own; `1/1`, the default, runs every row in one Job, as before shards.
 Every row of `browser-groups.json`, `browser-probe-groups.json` and `browser-controls.json` has one position in one list, those three files in that order and each file in its own order: the order `1/1` runs them in, from position 0.
 Shard i takes the rows at positions i−1, i−1+n, i−1+2n and so on, with one exception: each row of a same-runner group goes to the shard of the group's first row in that list (`shard` in `browser.py`).
-The one same-runner group, `key-response-timing` (`SAME_RUNNER` in `browser.py`, by row label), holds the current client's `outline-key-response`, `alternating-key-response` and `quoted-key-response` and the old clients' `observe-outline-key-response-85c61a7c`, `observe-outline-key-response-e8f39140` and `observe-alternating-key-response-3b38c073`.
-Plan v161 compares the old and current clients' 20-, 40- and 80-topic readings measured on one machine, so these six rows run in one Job under every n.
+The one same-runner group, `key-response-timing` (`SAME_RUNNER` in `browser.py`, by row label), holds the tested client's `outline-key-response-observation`, `outline-key-response-40-enter`, `outline-key-response-40-tab`, `alternating-key-response-enter`, `alternating-key-response-tab` and `quoted-key-response`, `main`'s client's `main-outline-key-response-40-enter`, `main-outline-key-response-40-tab`, `main-alternating-key-response-enter` and `main-alternating-key-response-tab`, the old clients' `observe-outline-key-response-85c61a7c`, `observe-outline-key-response-e8f39140` and `observe-alternating-key-response-3b38c073`, and the slow-key client's `control-slow-key-outline-40-enter` and `control-slow-key-outline-40-tab`.
+Each head reading at 40 is judged against `main`'s reading of the same Job (step 7), and the old clients' readings are read beside them, all measured on one machine, so these fifteen rows run in one Job under every n.
+Each head timing row and its `main` row are next to each other in `browser-probe-groups.json`, so they run back to back: head, main, head, main.
 The run stops before `install-head` when the group names a label that no manifest holds, so a renamed row cannot leave the group unseen.
 The rows are dealt round-robin, not cut into contiguous slices, because the rows of `browser-groups.json` and `browser-probe-groups.json` come first in the list and hold most of the frozen titles: round-robin spreads them over every shard, where slices would leave them all to the first shard.
 The cost is that most shards build most of the control clients.
 
-A shard builds only the control clients that its own control rows run against (step 2), and always the tested tree's client and the server.
+A shard builds only the control clients that its own rows run against (step 2), `main`'s client where one of its rows runs against `dist-main`, and always the tested tree's client and the server.
 Before `install-head`, after the checkout and any merge, it prints `BROWSER_SHARD {"shard": "i/n", "manifest_rows": <rows of the three manifests>, "labels": [...]}`, with the label of each row it selected in run order, and keeps that record as `shard` in `results.json`.
 A shard's verdict, its `BROWSER_RESULT`, `RESULT` and exit, covers its own rows alone.
 The browser check passes when, for one n, each of the n shards `1/n` to `n/n` exits 0, all at the same `--head`, `--tools` and `--merge-with` (so their `TESTED` commit and tree are the same), and the union of their `BROWSER_SHARD` labels is every row of the three manifests at that tools commit, each once.
@@ -117,10 +119,10 @@ Choose n so that one shard's run takes less than half of `--deadline`, so that t
 
 #### Steps
 
-Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of the shard.
+Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of the shard; step 7 judges the key-response readings once the rows have run.
 
 1. `install-head`, `contracts`.
-2. Of eighteen control clients, each that a control row of the shard runs against, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Of nineteen control clients, each that a row of the shard runs against, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
@@ -139,12 +141,15 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    - `pre-intent-contract`: all non-test `textarea-list-*.ts` helper modules from `f3a772b6c0cd2e134b48e6dfd58373627e10c05b`, whose split, lift and later-paragraph paths fail the intent rows.
    - `overbroad-indented-code`: all non-test `textarea-list-*.ts` helper modules from `807dc7b5de8a8a2c993a08cbf612975b9200be82`, with its indented-code read-back replaced by a refusal of every emptied first marker after parser-identified indented code, so Dispatch's reading is never asked.
    - `prior-absorption`: the checkout's current helper modules, with only the validated prior-absorption acceptance disabled.
+   - `slow-key`: the checkout's current helper modules, with 250 ms of busy work, a loop until `performance.now()` has moved 250 ms, at the start of `textareaListKey` and of `textareaListNewline` in `textarea-list-keys.ts`: each `export function <name>(` becomes an exported `<name>` that spins and then calls the original, renamed `<name>AfterSpin`.
 
    Full-helper controls enumerate the helper filenames at their pinned commit, remove current-only modules for the build, and restore both original bytes and original absence afterward, including when staging or building fails.
    Historical-only modules do not remain in the current client, and a missing historical dependency never falls back to a current implementation.
-   Each replacement passage must occur exactly once in its selected source: the pinned newline module for `overbroad-indented-code`, and the current intent checker for `prior-absorption`.
+   Each replacement passage must occur exactly once in its selected source: the pinned newline module for `overbroad-indented-code`, the current intent checker for `prior-absorption`, and each of the two declarations in the current `textarea-list-keys.ts` for `slow-key`.
    Each historical control commit is fetched by its SHA (`fetch-control-<name>`).
-   Then `helper-restored` (`git diff --exit-code` of every helper module), `web-build` and `harness-server` (the dispatch-e2e server).
+   Then `helper-restored` (`git diff --exit-code` of every helper module).
+   Where a row of the shard runs against `dist-main`, `main`'s whole client: `checkout-main`, a checkout of `--base` (`JOB_BASE`, the tip of `main` the run merges with) under `/work/tmp/checkouts/main`, `install-main`, `contracts-main` and `web-build-main`, its whole web build moved to `web/dist-main` of the checkout under test, not a helper swap; the run prints `MAIN_CLIENT {"commit", "dist"}` and keeps it as `main_client` in `results.json`.
+   Then `web-build` and `harness-server` (the dispatch-e2e server).
 3. `initdb`, `pg-start`: a PostgreSQL of the run's own at `127.0.0.1:5433`, its data and socket under `$RUNNER_TEMP/pg`, with `pg_textsearch` preloaded, from `/usr/lib/postgresql/18/bin`.
 4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs; `new-item-marker.e2e.ts`, which checks later blocks after padded markers and outer-quote padding; and `container-boundaries.e2e.ts`, which checks nested markers, literal quote tabs, Enter before a tab-padded empty sublist, and plain moves without added blank lines. Its Tab rows move an empty item before a fence, a quote, indented code, a heading, HTML, a table, a thematic break or a list from 2. Its Shift+Tab rows cover the five lift shapes and preserve tab bytes on nonempty adopted lines whose columns do not change, with and without an outer quote. Empty moved marker lines instead get one space, with empty nested descendants included; an unmoved tab ending at the content column keeps its bytes and its child when words follow. The HTML rows check the block's exact value and item owner after typing at a marker moved by Tab or Shift+Tab. The newline rows check outside-block refusals at the end of words and at a line end inside a continued paragraph, and their inside-block and no-later-block move controls.
    A line whose column, marker and words do not change keeps its bytes, even when an empty sibling enters a different item; the nested-adopted row checks this without converting its tabs.
@@ -168,24 +173,32 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    The N-chain rows require `- a` / blank / `  1.<TAB>` / `     - ` / `     - kid` and caret 26 before `kid`; v43 gives them no `typedItems`, since words typed at that caret join `kid`.
    Home and ArrowLeft then take the caret to the end of the new empty item's line, where typed `Zed` must read as an item beside `kid` under the chain item `1.`, before the same Undo steps.
    The tested client must pass all seventeen of these rows.
-   Six separate outline key-response rows cover Enter and Tab at 20, 40 and 80 topics: the two 40-topic titles say `within 200 ms`, and the four 20/80-topic titles say `observation`.
+   Six outline key-response rows cover Enter and Tab at 20, 40 and 80 topics: the two 40-topic titles say `within 200 ms`, and the four 20/80-topic titles say `observation`.
    Each warms both keys on two-topic inputs, then presses its key ten times, each time on a fresh outline of `- Topic i` / `  - ` pairs, followed by `- Last a <fresh UUID>` for Enter or `- Last b <fresh UUID>` for Tab.
    The 40-topic input has exactly 81 lines.
    Two more rows, `outline key response on alternating chains within 200 ms: 40 copies, Enter` and `…, Tab`, time the alternating outline the same ten times: `- a`, then 40 copies of the lines `  - - ` and `  b`, then `- Last a <fresh UUID>` for Enter or `- Last b <fresh UUID>` for Tab, 82 lines.
    They warm both keys on two-copy inputs ending in `- Last warm` and `- Last warm2`.
    On either outline, Enter at the end must add `\n- `; Tab must indent only the final `- Last b` line by two spaces.
    Both must keep focus, put both selection ends at the new end and permit one native Undo to restore the original text.
-   A window-capture listener starts the page's `performance.now()` clock on that trusted keydown, before React handles it; the matching textarea input schedules one animation-frame reading of the actual text, selection and focus.
-   The `OUTLINE_KEY_TIMING` JSON record of each press holds `workload` (`topic`, `alternating`, `quoted - -` or `quoted 1. 1.`), `count` (its topics or copies), `lines` (the measured input's actual line count, which each row requires to be 41, 81 or 161 topic lines, 82 alternating lines, or 3K+2 quoted lines), `key`, the event/frame times, elapsed milliseconds and the actual field state.
-   After its ten presses each row prints one `OUTLINE_KEY_P90` record with `workload`, `count`, `key`, all ten `times` and `ninth`, the ninth time in order: the 90th percentile of the ten, the statistic of LINUX-2406's R2 for the answer to a press (table v41 line 46, plan v244).
-   Each press asserts the measured state and native Undo; only the current client's two 40-topic rows and its two alternating rows require `ninth` at most 200 ms.
-   The 20/80-topic readings are reporting evidence, not extra latency limits.
+   Four rows time `main`'s client on the same inputs, with the same warm-up and ten presses: `outline key response on main's client: 40 topics, Enter` and `…, Tab`, and `outline key response on alternating chains on main's client: 40 copies, Enter` and `…, Tab`.
+   There Enter is the browser's own newline, which must add `\n`, and Tab is `main`'s own list Tab (`textareaListKey` of its `textarea-list-tab.ts`), which must indent the final line by two spaces; the caret, focus and Undo checks are the same.
+   A window-capture listener starts the page's `performance.now()` clock on that trusted keydown, before React handles it; the key's effect ends the measure: the textarea's `input`, where the client takes the key as an edit, or its `focusout`, where Tab leaves the box, whichever comes first, then one animation-frame reading of the actual text, selection and focus.
+   The reading records which of the two ended it (`effect`), and each row asserts the path its client takes: `input` for both keys on both clients, so a client whose Tab left the box fails the row with `focusout` in its record.
+   The `OUTLINE_KEY_TIMING` JSON record of each press holds `workload` (`topic`, `alternating`, `quoted - -` or `quoted 1. 1.`), `count` (its topics or copies), `lines` (the measured input's actual line count, which each row requires to be 41, 81 or 161 topic lines, 82 alternating lines, or 3K+2 quoted lines), `key`, `effect`, the keydown, effect and frame times (`startedAt`, `effectAt`, `finishedAt`), elapsed milliseconds and the actual field state.
+   After its ten presses each row prints one `OUTLINE_KEY_P90` record with `workload`, `count`, `key`, all ten `times` and `ninth`, the ninth-fastest of the ten: their 90th percentile, the statistic for the answer to a press.
+   Each press asserts the measured state and native Undo; only the tested client's two 40-topic rows and its two alternating rows require `ninth` at most 200 ms, and step 7 judges those four readings against `main`'s.
+   The 20/80-topic readings and `main`'s readings are reporting evidence, not extra latency limits.
    Sixteen `outline key response on quoted chains, observation: <inner>, <K> copies, <key>` rows time ten presses each of `- a`, then K copies of `  - - ` (trailing space kept), `    > <inner>` and `  b`, then `- Last <fresh UUID>`, with `<inner>` `- -` or `1. 1.`, K 3, 6, 12 and 24, and Enter and Tab.
    They use the same exact post-key text, caret, focus and trusted-event checks, then require one native Undo to restore the original text and keep focus.
    They set no latency limit.
    Timing includes neither seeding nor Playwright transport, and the rows add no sleep or timing-unit test. Each timing row takes Playwright's `test.slow()`, three times the 60 s budget, since ten presses of an old client's slowest key take about 30 s.
    The browser Job runs each row alone with one worker and no retries. The web tests assert the current reader's deterministic count bound; no old-client count control runs in this Job, and old-client timing rows are observations.
-5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json` and the seven of `browser-probe-groups.json`: `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`), `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`, excluding the timing titles), `outline-key-response` (that spec's six current-client topic timing titles), `alternating-key-response` (its two current-client alternating timing titles) and `quoted-key-response` (its sixteen quoted-chain observation titles).
+   `editor-sample.e2e.ts` checks the comparison's headless editor against the real one, on the cases of `zz-compare/browser-sample.json` (`zz-compare/README.md`, "The browser sample"), which every row reads from the tools checkout through `DISPATCH_EDITOR_SAMPLE`.
+   Each case is a test of its own, titled `headless editor sample <part>/4: <case id> [<classes>]`: it creates a spec of the case's text (its placeholder seed where the headless editor had one, whose placeholders it then empties in one transaction Undo does not take back), opens it, and waits until the real editor's document holds the headless document's nodes and text before the key.
+   It puts the editor's selection at the headless run's positions, as a `TextSelection` through the page's editor handle (`window.__dispatchEditorHandles`), asserts that selection and the focus, presses the case's key (Enter, Tab or Shift+Tab), waits for the stored text to change where the real document changed and then to stay the same for 750 ms, and asserts that the Markdown the server stores (`GET /api/v1/artifacts/{id}/text`) equals the headless Go rendering.
+   Each test attaches the case, the headless readings, the real editor's `getMarkdown()` before and after the key and the stored Markdown before and after it.
+   `PROBES` also names the sample's sha256 as `browser-sample.json`.
+5. Rows that must pass: the 30 groups of `browser-groups.json` and the 18 of `browser-probe-groups.json`, each against the tested tree's client but the four `main-*` rows, which name `dist-main`: `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`), `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`, excluding the timing titles), `outline-key-response-observation` (that spec's four 20/80-topic observation titles), `outline-key-response-40-enter`, `main-outline-key-response-40-enter`, `outline-key-response-40-tab`, `main-outline-key-response-40-tab`, `alternating-key-response-enter`, `main-alternating-key-response-enter`, `alternating-key-response-tab` and `main-alternating-key-response-tab` (one timing title each, in that order), `quoted-key-response` (its sixteen quoted-chain observation titles) and `editor-sample-1` to `editor-sample-4` (`e2e/editor-sample.e2e.ts`, each the sample's titles of its part, which `zz-compare/browser-sample.ts` writes into the manifest).
    In `new-item-marker-cases`, the eight padded bullet/numbered indented-code rows require the original value, focus and caret: a word at the proposed empty marker would change the code's reading under R7.
    The other 43 rows retain their move, block and native-undo assertions.
 6. The control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail. The marker-padding client must still continue a bullet list but must fail the Enter-code, Tab-code and Enter-quote block-preservation assertions. The new-item-marker client must keep task-item code but must fail the rows the file names for it, among them bullet-item code, numbered-item fences, outer-quote padding, Tab at a tab-padded nested marker, Tab over a lazy literal quote tab, Enter before a tab-padded empty sublist, Tab moving an empty item before its first fence or quote without adding a blank (`control-container-boundary-fence-blank`, `control-container-boundary-quote-blank`), each of Shift+Tab's five lift shapes (`control-lift-*`), which the old helper fails by adding one, both typed-HTML empty-marker rows, the empty-quote tab row, which it fails by keeping the tab, and Shift+Tab on the inner item of an indented line of two markers, which it fails by adding a blank line before the emptied outer item.
@@ -212,8 +225,10 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    Each row gets a fresh page and the same two-key warm-up, ten presses on fresh inputs, page-clock measurement, value/caret/focus/Undo assertions and `OUTLINE_KEY_P90` record as its current-client counterpart, but no latency limit.
    `observe-outline-key-response-85c61a7c` uses `dist-pre-reader-operation` (`85c61a7c9833495eb41e67d04e479c1321df1c30`); `observe-outline-key-response-e8f39140` uses `dist-pre-raw-baseline` (`e8f39140b364326075a801a3c4406358cf9fbea8`).
    `observe-alternating-key-response-3b38c073` selects only the two `outline key response on alternating chains, baseline observation: 40 copies, <key>` titles with `dist-pre-chain-lift` (`3b38c0733bad81450ac7569ea781d99db5e4c17a`), `expect` 0 and both titles frozen: the alternating rows' warm-up, fresh input, measurement and assertions, but no latency limit.
-   The shard that holds the same-runner group `key-response-timing` therefore records, in one Job on one runner, the six topic readings of each of those two old clients, the two alternating readings of `3b38c073`, and the current client's six topic and two alternating readings, with a latency limit only on the current client's four readings at 40.
-   Row labels and client bindings identify each log's head; no environment flag can disable the current client's 200 ms assertions.
+   The shard that holds the same-runner group `key-response-timing` therefore records, in one Job on one runner, the six topic readings of each of those two old clients, the two alternating readings of `3b38c073`, the tested client's six topic and two alternating readings, `main`'s four readings at 40 and the slow-key client's two topic readings at 40, with a latency limit only on the tested and slow-key clients' readings at 40.
+   Row labels and client bindings identify each log's head; no environment flag can disable the tested client's 200 ms assertions.
+   `control-slow-key-outline-40-enter` and `control-slow-key-outline-40-tab` run the tested client's `outline key response within 200 ms: 40 topics, <key>` rows against `dist-slow-key`, with `expect` 1: each must fail on its 200 ms assertion, and step 7 must give its reading the verdict `fail`, not `void` or `pass`, against `main`'s unchanged client.
+   `control-editor-sample-planted-word` runs the sample's one planted case against the tested client (`dist`), with `expect` 1: a changed case of an unchanged seed whose expected Markdown has its first `Alpha` replaced by `Planted`, so the stored Markdown must fail its last assertion.
    The 27 `control-intent-*` rows use `dist-pre-intent-contract` and each select one exact title with an end-anchored grep.
    Each must fail on an assertion, not a timeout or setup error.
    The corresponding positive rows compare exact text and caret, focus, trusted keys, nested raw block ownership and values, typed `Zed`, and native Undo.
@@ -229,7 +244,14 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row of th
    Both rows use the existing trusted-key, exact-text, focus, collapsed-selection, typed-ownership and native-Undo checks; the browser Job must observe their outcomes.
    Two `control-intent-o2-hard-break-carrier` and `control-intent-o7-closing-fence` rows select those exact titles against the already-built `dist-pre-intent-contract`, with expected assertion failures rather than setup errors.
    The historical split has no empty-link carrier, and its empty-root-item removal adds no closing fence; these source differences motivate the controls, not a claim that their browser failures have been observed.
-   The container group freezes 197 non-timing titles; its six topic timings, two alternating timings, sixteen quoted-chain observations and eight old-client observations keep their own identities and thresholds.
+   The container group freezes 197 non-timing titles; its six topic timings, two alternating timings, sixteen quoted-chain observations, four `main` timings and eight old-client observations keep their own identities and thresholds.
+7. The key-response verdict, once the rows have run, in the shard that holds a row on `dist-main` (`key_response` in `browser.py`).
+   It reads the `OUTLINE_KEY_P90` records from the Playwright reports of the shard's `key-response-timing` rows, takes the ninth-fastest of each record's ten times, and prints, per workload and key at 40 (topic and alternating, Enter and Tab), one line: `KEY_RESPONSE <workload> 40 <key>: head <ms>, main <ms>, ratio <head/main>, reference: <ms or none>, verdict: <verdict>`, and one more for each slow-key reading (topic, Enter and Tab), marked `(control, must be fail)`.
+   The verdict is `pass` where the head's ninth-fastest is at most 200 ms; otherwise `void` where `main`'s ninth-fastest is more than 1.25 times its reference, a runner too slow to judge the head on, and `fail` where it is not; `missing` where either reading is missing.
+   A head reading at most 200 ms passes on a slow runner too.
+   The reference of a workload and key is the median of `main`'s ninth-fastest over the runs `key-response-reference.json` names for it, each run as `{"run": <run id>, "ninth": <ms>}`; while it names none, the line says `reference: none` and the verdict stands on the 200 ms bound alone.
+   The run checks that file before `install-head` and stops where it is not one entry per workload and key with such runs.
+   A head verdict other than `pass`, or a slow-key verdict other than `fail`, fails the run; each verdict goes to `results.json` as `key_response`.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.
@@ -238,7 +260,7 @@ A row that must pass holds on exit 0 when Playwright's JSON report holds exactly
 A title in a start line, log, error or source excerpt does not count: its JSON test outcome must be `expected`, its expected status `passed`, and every recorded result `passed`.
 Every row that must pass, the control rows with `expect` 0 included, carries its `titles` in its manifest, frozen from the specs' identities; a row without them does not hold, and the verdict never reads the expected titles from the tests that ran, so a deleted or renamed test stays a missing title.
 A row that must fail holds on exit 1 with at least one test failed, each failed test's report naming an assertion's error, and no test interrupted or unrun.
-The run prints one `ROW <label> exit=… expect=… held=…` line per row of its shard and `BROWSER_RESULT {"failed": [groups], "wrong_controls": [rows]}`, and fails when either list is not empty.
+The run prints one `ROW <label> exit=… expect=… held=…` line per row of its shard and `BROWSER_RESULT {"failed": [groups], "wrong_controls": [rows], "key_response": [verdicts]}`, and fails when any of the three lists is not empty.
 After each row that does not hold, it prints `ROW_ERRORS <label> [...]`: each failed test with each error's spec line and the start of its message, colour codes removed, so that a run cut off by its deadline still keeps the cause of each failure.
 
 ### compare
@@ -252,8 +274,9 @@ Each step must answer as stated; the first that does not ends the run.
 5. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, every generated Enter at its exact offset. It counts the actual form 1–4, named refusal X1–X4 or browser-owned Enter from copied-helper instrumentation, and compares every copied output, text and caret with the real exported key. Any unlisted result, exception, coverage error or shadow mismatch fails; exit 0 requires the full set. `--texts <regexp>` is bounded feedback only and exits 3 on a clean partial run, never full qualification.
    The same census over sets 1 and 2 runs in the census check ([census](#census)), in Jobs of its own that can run at the same time as this one.
 6. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
-7. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
-8. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
+7. `fixtures-oracle`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures-oracle.ts /work/src` in `packages/proof-editor`; exit 0. The controls reject held keys when the editor moved without a read-back witness, catch key/helper/listener throws, and require one native command to reproduce each changed key or typing rewrite. Correct held keys, ordinary browser input and one-command edits must still pass.
+8. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
+9. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
 
 | Name | Stem | Commit | Texts | The proof requires |
 | --- | --- | --- | --- | --- |
@@ -303,7 +326,7 @@ Six shards of set 1 and two of set 2 take about 3,300 s and 1,650 s each, under 
 
 - `--out`: the runner's copy of the Job's log, with every line above, ending `LEGION_REMOTE_TEST_EXIT=<code>`.
 - The runner stores `/work/out` as the run's `artifacts.tar.gz`; its log names the object and its sha256. It holds:
-  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `shard` (the `BROWSER_SHARD` record), `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each built client's entry bundle) and `probes` (each probe's sha256) for `browser`, `controls` and `comparison` for `compare`, `census` (the set and slice that ran clean) for `census`;
+  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `shard` (the `BROWSER_SHARD` record), `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each built client's entry bundle), `probes` (each probe's sha256, and the browser sample's), `main_client` (the `MAIN_CLIENT` record, where the shard built it) and `key_response` (step 7's verdicts, each with its client, workload, count, key, both readings, ratio, reference, verdict and the verdict it must be) for `browser`, `controls` and `comparison` for `compare`, `census` (the set and slice that ran clean) for `census`;
   - `logs/<step>.log`, and `logs/postgres.log` for `browser`;
   - `web/contracts-dist/`, `web/web-dist/` for `web`;
   - `browser/test-results/<row>/` for `browser`: Playwright's output, traces of failed tests among it;
@@ -480,7 +503,7 @@ These scripts keep its steps and controls, fetch every commit by SHA from GitHub
 | browser: the web job's client archive, `harness-server` | `web-build-<control>`, `helper-restored`, `web-build`, `harness-server` |
 | browser: `initdb`, `pg-start` | the same |
 | browser: the probe file written from the payload | `browser-probes/tester-r17-probe.e2e.ts`, byte for byte |
-| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by the line verdict plus the exact frozen-title JSON check; `kept-task-cases`, `marker-padding-cases`, `new-item-marker-cases`, `container-boundary-cases`, `outline-key-response`, `alternating-key-response` and `quoted-key-response` added (`browser-probe-groups.json`) |
+| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by the line verdict plus the exact frozen-title JSON check; `kept-task-cases`, `marker-padding-cases`, `new-item-marker-cases`, `container-boundary-cases`, the key-response rows of the tested client and `main`'s client, `quoted-key-response` and `editor-sample-1` to `editor-sample-4` added (`browser-probe-groups.json`) |
 | browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict`, those that must pass also by their frozen titles, plus the marker-padding, new-item-marker and container-boundary control rows |
 | compare: `checkout-control*`, `install-control*`, `control*-expected-failure`, `control*-proof` for 4dfd60d8, 10a030c2, 50d32843 and 16fbb6d4 | the same steps, texts and proofs (`lib/compare_proofs.py`), the typed comparisons read at the key's caret |
 | — | compare: `fixtures`, and the kept-task control at d464bd56 |

@@ -1,0 +1,6 @@
+[
+  {"workload": "topic", "count": 40, "key": "Enter", "runs": []},
+  {"workload": "topic", "count": 40, "key": "Tab", "runs": []},
+  {"workload": "alternating", "count": 40, "key": "Enter", "runs": []},
+  {"workload": "alternating", "count": 40, "key": "Tab", "runs": []}
+]

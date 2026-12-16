@@ -1396,16 +1396,25 @@ const quotedOutline = (inner: QuotedInner): OutlineWorkload => ({
   lines: (copies) => copies * 3 + 2,
 });
 
+/** The text the list keys write for `key` at the end of an outline. */
 function outlineAfter(before: string, key: OutlineKey): string {
   if (key === "Enter") return before + "\n- ";
   const last = before.lastIndexOf("\n") + 1;
   return before.slice(0, last) + "  " + before.slice(last);
 }
 
-async function warmOutline(field: Locator, workload: OutlineWorkload) {
+/** The text `main`'s client writes there: its Enter is the browser's own newline, and its Tab
+ *  indents the last item as the list keys do (`textareaListKey` of its `textarea-list-tab.ts`). */
+function mainAfter(before: string, key: OutlineKey): string {
+  return key === "Enter" ? before + "\n" : outlineAfter(before, key);
+}
+
+type AfterKey = (before: string, key: OutlineKey) => string;
+
+async function warmOutline(field: Locator, workload: OutlineWorkload, afterKey: AfterKey = outlineAfter) {
   for (const [key, salt] of [["Enter", "warm"], ["Tab", "warm2"]] as const) {
     const before = workload.text(2, salt);
-    const after = outlineAfter(before, key);
+    const after = afterKey(before, key);
     await field.fill(before);
     await caret(field, before.length);
     await field.press(key);
@@ -1415,11 +1424,18 @@ async function warmOutline(field: Locator, workload: OutlineWorkload) {
   }
 }
 
-async function measureOutlineKey(field: Locator, workload: OutlineWorkload, count: number, key: OutlineKey, salt = key === "Enter" ? "a" : "b") {
+async function measureOutlineKey(
+  field: Locator,
+  workload: OutlineWorkload,
+  count: number,
+  key: OutlineKey,
+  salt = key === "Enter" ? "a" : "b",
+  afterKey: AfterKey = outlineAfter,
+) {
   const before = workload.text(count, salt);
   const lines = before.split("\n").length;
   expect(lines).toBe(workload.lines(count));
-  const after = outlineAfter(before, key);
+  const after = afterKey(before, key);
   await field.fill(before);
   await caret(field, before.length);
   await expect(field).toHaveValue(before);
@@ -1427,8 +1443,9 @@ async function measureOutlineKey(field: Locator, workload: OutlineWorkload, coun
   expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([before.length, before.length]);
   const measurement = await field.evaluateHandle((element: HTMLTextAreaElement, key) => {
     const { promise, resolve } = Promise.withResolvers<{
+      effect: "input" | "focusout";
       startedAt: number;
-      inputAt: number;
+      effectAt: number;
       finishedAt: number;
       elapsedMs: number;
       trusted: boolean;
@@ -1444,47 +1461,54 @@ async function measureOutlineKey(field: Locator, workload: OutlineWorkload, coun
       trusted = event.isTrusted;
       window.removeEventListener("keydown", onKeyDown, true);
     };
-    const onInput = (event: Event) => {
+    // The key's effect ends at whichever comes first: the textarea's input, where a client takes
+    // the key as an edit, or its focus leaving, where Tab moves on.
+    const finish = (effect: "input" | "focusout") => (event: Event) => {
       if (event.target !== element || startedAt === undefined) return;
       const keyAt = startedAt;
-      const inputAt = performance.now();
+      const effectAt = performance.now();
       window.removeEventListener("input", onInput, true);
+      window.removeEventListener("focusout", onFocusOut, true);
       requestAnimationFrame(() => {
         const actual = element.value;
         const selection = [element.selectionStart, element.selectionEnd];
         const focused = element.ownerDocument.activeElement === element;
         const finishedAt = performance.now();
-        resolve({ startedAt: keyAt, inputAt, finishedAt, elapsedMs: finishedAt - keyAt, trusted, actual, selection, focused });
+        resolve({ effect, startedAt: keyAt, effectAt, finishedAt, elapsedMs: finishedAt - keyAt, trusted, actual, selection, focused });
       });
     };
+    const onInput = finish("input");
+    const onFocusOut = finish("focusout");
     // Window capture precedes React's delegated key handler; the frame observes its final caret.
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("input", onInput, true);
+    window.addEventListener("focusout", onFocusOut, true);
     return { result: promise };
   }, key);
   await field.press(key);
-  expect(await field.inputValue()).toBe(after);
-  await expect(field).toBeFocused();
-  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([after.length, after.length]);
   const reading = await measurement.evaluate(({ result }) => result);
   await measurement.dispose();
   console.log("OUTLINE_KEY_TIMING " + JSON.stringify({ workload: workload.name, count, lines, key, ...reading }));
   expect(reading.trusted).toBe(true);
+  // Each client this spec times takes both keys as an edit of the text.
+  expect(reading.effect).toBe("input");
   expect(reading.actual).toBe(after);
   expect(reading.selection).toEqual([after.length, after.length]);
   expect(reading.focused).toBe(true);
+  expect(await field.inputValue()).toBe(after);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([after.length, after.length]);
   await field.press("ControlOrMeta+z");
   await expect(field).toHaveValue(before);
   return reading;
 }
 
-/** The answer to `key` at the 90th percentile, the statistic of LINUX-2406's R2 (table v41 line
- *  46): ten presses, each on a fresh text of `workload`'s shape at `count`, and the ninth time in
- *  order. All ten times are logged with it. */
-async function measureOutlineKeyTen(field: Locator, workload: OutlineWorkload, count: number, key: OutlineKey) {
+/** The answer to `key` at the 90th percentile: ten presses, each on a fresh text of `workload`'s
+ *  shape at `count`, and the ninth time in order. All ten times are logged with it. */
+async function measureOutlineKeyTen(field: Locator, workload: OutlineWorkload, count: number, key: OutlineKey, afterKey: AfterKey = outlineAfter) {
   const times: number[] = [];
   for (let press = 0; press < 10; press++) {
-    const reading = await measureOutlineKey(field, workload, count, key, `${key === "Enter" ? "a" : "b"} ${crypto.randomUUID()}`);
+    const reading = await measureOutlineKey(field, workload, count, key, `${key === "Enter" ? "a" : "b"} ${crypto.randomUUID()}`, afterKey);
     times.push(reading.elapsedMs);
   }
   const ninth = [...times].sort((a, b) => a - b)[8];
@@ -1539,6 +1563,28 @@ for (const key of ["Enter", "Tab"] as const) {
     const { field } = await openBox(page, world, "comment");
     await warmOutline(field, alternatingOutline);
     await measureOutlineKeyTen(field, alternatingOutline, 40, key);
+  });
+}
+
+// The same presses on `main`'s client, which the browser check serves beside the tested one: no
+// limit here, since `browser.py` judges each head reading against these.
+for (const key of ["Enter", "Tab"] as const) {
+  // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
+  test(`outline key response on main's client: 40 topics, ${key}`, async ({ page }) => {
+    test.slow();
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await warmOutline(field, topicOutline, mainAfter);
+    await measureOutlineKeyTen(field, topicOutline, 40, key, mainAfter);
+  });
+
+  // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
+  test(`outline key response on alternating chains on main's client: 40 copies, ${key}`, async ({ page }) => {
+    test.slow();
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await warmOutline(field, alternatingOutline, mainAfter);
+    await measureOutlineKeyTen(field, alternatingOutline, 40, key, mainAfter);
   });
 }
 

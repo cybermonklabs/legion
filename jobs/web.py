@@ -43,8 +43,8 @@ def body(job):
     job.run('contracts', ['bun', 'run', 'build:contracts'], dispatch)
     job.run('lint', ['bun', 'run', 'lint'], dispatch)
     job.run('harness-metadata', ['bun', 'run', 'test:harness', 'e2e/__tests__/zero-wait-probes.test.ts', 'e2e/__tests__/row-map.test.ts'], dispatch)
-    shutil.copy2(Path(__file__).resolve().parent / 'browser-probes/container-boundaries.e2e.ts',
-                 dispatch / 'e2e/container-boundaries.e2e.ts')
+    for probe in ['container-boundaries.e2e.ts', 'editor-sample.e2e.ts']:
+        shutil.copy2(Path(__file__).resolve().parent / 'browser-probes' / probe, dispatch / 'e2e' / probe)
     job.run('typecheck', ['bun', 'run', 'typecheck'], dispatch)
     for name in HELPER_FILES:
         job.run('helper-' + name, ['bun', 'run', 'test:web', 'web/src/features/conversation/' + name + '.test.ts'], dispatch)
