@@ -512,22 +512,21 @@ copy time it prints is that job's own.
 The file store the browser suite uploads through: the server runs with
 DISPATCH_FILE_STORE_BUCKET set (e2e/run-server.sh reads
 DISPATCH_E2E_FILE_STORE_ENDPOINT), so every upload and download the dashboard makes goes
-through the store, as production's does. CI ran it as a `docker run` of this
-repository's copy of the SeaweedFS image; a job inside a container can neither start a
-container nor reach one, so that image's `weed` binary is baked into this job's image
-(.github/docker/browser.Dockerfile). A real-stack group target names it as its service,
+through the store, as production's does. A real-stack group target names it as its service,
 `//bazel/seaweedfs:server` (`bazel/go/services.bzl`'s `seaweedfs`): svcinit starts one store
 for that test alone, assigns and holds its master, filer, volume server, S3 gateway and gRPC
 ports, health-checks the S3 gateway before the test runs and stops the store after it. It gives
 the test `TESTS3_ENDPOINT`, `TESTS3_MASTER`, `TESTS3_FILER` and `TESTS3_LOG`; the group passes the
-master and filer to `one-collection.sh` and the S3 endpoint to the harness. The stub static server
-binds port 0 and prints the port it got, which Playwright's `webServer.wait` reads.
+master and filer to `one-collection.sh` and the S3 endpoint to the harness. The `weed` is
+SeaweedFS 3.97, from the release archive MODULE.bazel pins for each CPU type, and
+`bazel/seaweedfs/weed_server.sh` sets its flags. The stub static server binds port 0 and prints
+the port it got, which Playwright's `webServer.wait` reads.
 The store's data directory and log are the service's own, under the test's private directory.
 
-The three flags after `-dir` are the image's, not weed's own defaults, and they come
-with the binary because its entrypoint does not: that image's /entrypoint.sh adds
-`-volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024` to every
-`server` it runs, and copying the binary out left them behind. `-volume.max=0` is the
+The three flags after `-s3`, `-volume.max=0 -master.volumePreallocate
+-master.volumeSizeLimitMB=1024`, are the SeaweedFS image's, not weed's own defaults: that image's
+/entrypoint.sh adds them to every `server` it runs, and a binary run without the entrypoint leaves
+them behind. `-volume.max=0` is the
 one that bites. Without it a volume server takes 8 volumes and no more, the master
 grows seven for the first bucket it is asked about, and every later bucket is refused
 with `topo failed to pick 1 from 0 node candidates` and
@@ -536,7 +535,7 @@ per stack, so the readiness wait's own bucket worked and ten upload rows of run
 42409479235 failed on 502s from the Dispatch server's PutObject, every one of them for
 a stack's own bucket.
 
-The two flags after those, `-master.raftHashicorp -master.raftBootstrap`, are this job's own.
+The two flags after those, `-master.raftHashicorp -master.raftBootstrap`, are this repository's own.
 A one-node master on weed's default raft elects itself only after about 19 s: the log of
 run 45048924209's shard 4 has "Starting RaftServer" at 17:33:08.6 and "is the leader" at
 17:33:27.5, and the S3 gateway answers only after that, so the readiness wait below took
@@ -548,18 +547,18 @@ default raft, 10.5 to 13 s with these two flags, leader at 1.4 s. Neither flag c
 what the store keeps or serves: the data directory is new in every run, so there is no
 earlier raft state to resume.
 
-So, for whoever moves the seaweedfs row of .github/ci-images.yaml to a new version:
-read that image's /entrypoint.sh again and reconcile the three image flags with its `server`
-case, because they are the script's and this job runs the binary without it. The row
-pins a digest, so the entrypoint cannot change under this job between bumps, which is
-what makes the rule a read at bump time rather than a check on every run. Read it with
-`crane export ghcr.io/cybermonklabs/legion/ci@<the row's digest> - | tar -xO entrypoint.sh`.
+So, for whoever moves MODULE.bazel's SeaweedFS archives to a new version: read the `server` case of
+that version's image entrypoint again and reconcile the three image flags with it, because they are
+the entrypoint's and svcinit runs the binary without it.
 
 ## The file store's stop
 
 svcinit stops the store when the group's test ends, as it stops every service it started
 (`bazel/seaweedfs/BUILD.bazel`); the group's cleanup only reads it first, with the no-growth
-check. Why a SIGTERM stop of SeaweedFS 3.97 can take up to 30 s:
+check. svcinit sends SIGTERM and, after rules_itest's default shutdown timeout of 1 s, SIGKILL,
+so a group's log ends with "did not exit within 1s, sending SIGKILL": the graceful stop below
+holds no test, and the data directory it would have kept goes with the test's private directory.
+Why a SIGTERM stop of SeaweedFS 3.97 can take up to 30 s:
 
 A SIGTERM asks for SeaweedFS 3.97's graceful stop, and that stop can outlast any bound a leg can
 spare. `weed server`'s interrupt hooks run one after another (weed/util/grace), and the volume
@@ -592,7 +591,7 @@ with the store's log printed -- which is what a job in a container has in place 
 
 One collection is grown before anything is written, so that no write the run makes grows a
 collection: packages/envoy/internal/tests3/one-collection.sh says why a write must not, and it
-is the one implementation of the rule, which the Go tests' SeaweedFS container (tests3.Start)
+is the one implementation of the rule, which the Go tests' SeaweedFS server (tests3.Start)
 runs too. The preparation script runs its `prepare` before the first write and its `check`
 after the readiness object; the group's cleanup runs `check` again over its prepared store.
 `scripts/e2e/dispatch-github-verified.sh`, which starts its own store, runs the same script with
