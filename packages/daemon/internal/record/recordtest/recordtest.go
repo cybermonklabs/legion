@@ -76,9 +76,9 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     a task its owner stopped before its first act (workflow's stop of a waiting task); and done
 //     at its merge for verifying and done. A task it puts at a place takes its branch as its first
 //     start gives it (record.Store.AssignTaskBranch). A plan of several tasks is the test's, its
-//     tasks standing where the test put them with SeedTaskAt, but for verifying and done, where
-//     each task that is not done or left is moved to done, the task that merges at its merge, and
-//     each open run of the generation is ended.
+//     tasks standing where the test put them, but for verifying and done, where each task that is
+//     not done or left is moved to done, the task that merges at its merge, and each open run of
+//     the generation is ended.
 //   - A wait on the children holds the start of one task of the plan, its owner
 //     (record.ChildrenWait.Owner), which only a read of the store names (TaskOf). The one task of a
 //     plan of one is the owner of the wait the issue carries where the issue names none, and stands
@@ -383,7 +383,7 @@ func placeTasks(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 			return issue, err
 		}
 	}
-	_, err = endOpenRuns(ctx, tx, records, issue, record.StepPlace{}, record.TaskID{})
+	_, err = endOpenRuns(ctx, tx, records, issue, record.StepPlace{})
 	return issue, err
 }
 
@@ -430,64 +430,6 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 			return fmt.Errorf("the line %v of task %s holds no place of %s", line, task.Task, s.from)
 		}
 	}
-	return putTask(ctx, tx, records, issue, task, steps, merges, place, s, record.TaskID{})
-}
-
-// SeedTaskAt puts task, a task of the plan the test wrote first at issue's generation, at place in
-// tx, through records, as its moves leave it there: running at a place of its line, or waiting at
-// no act for the zero place, with the branch its first start gives it and its runs as its walk left
-// them (SeedAt's), its own other open runs ended and every other task's left as they stand. It is
-// the one write of a task the daemon reaches in two, the version that gives it waiting
-// (record.Store.PutPlan, which refuses any other standing) and the move of its start, so a test of
-// a plan of several tasks puts each task it needs at a place with it. It writes no standing of the
-// issue: the caller then writes the issue where its tasks put it (SeedAt, or the workflow's one
-// writer). It refuses, naming why, a plan the generation does not hold, a task it does not hold, a
-// place the task's line does not hold, and a key that is no issue key, whose task has no runs.
-func SeedTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task string, place record.TaskPlace) error {
-	failed := func(why string) error {
-		return fmt.Errorf("seed task %s of %s at generation %d at %q %d: %s", task, issue.Key, issue.Generation, place.Kind, place.Position, why)
-	}
-	if !claim.IsIssueKey(issue.Key) {
-		return failed("the key is no issue key, and its task has no runs")
-	}
-	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return failed(err.Error())
-	}
-	if stored == nil {
-		return failed("the generation holds no plan: write it first (record.Store.PutPlan)")
-	}
-	row, ok := stored.TaskOf(task)
-	if !ok {
-		return failed("the plan holds no such task")
-	}
-	steps := stored.Steps[task]
-	merging, _ := stored.MergingTask()
-	merges := task == merging
-	s := standing{state: record.TaskRunning, run: openRun}
-	switch place.Kind {
-	case "":
-		s = standing{state: record.TaskWaiting, run: noRun}
-	case record.PlaceStep:
-		if place.Position < 1 || place.Position > len(steps) {
-			return failed(fmt.Sprintf("the task has %d steps", len(steps)))
-		}
-	case record.PlaceRetro, record.PlaceMerge:
-		if !merges || place.Position != 0 {
-			return failed("only the task that merges walks the retro and the merge, at no position")
-		}
-	default:
-		return failed("no line holds such a place")
-	}
-	return putTask(ctx, tx, records, issue, row, steps, merges, place, s, row.ID)
-}
-
-// putTask puts task, a task of issue's plan whose steps are steps, at place as s says, with its
-// runs (placeRuns): the open runs it ends are of only where only names a task, and of the whole
-// generation for the zero TaskID.
-func putTask(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.PlanTask, steps []record.PlanStep, merges bool,
-	place record.TaskPlace, s standing, only record.TaskID,
-) error {
 	if task.Place == place && task.State == s.state && task.HoldReason == s.reason {
 		// A task that already stands there is left as it stands, but for each open run of the
 		// generation that s keeps none of: a wait on the children that holds the start of the place
@@ -496,7 +438,7 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, issue record.
 		if s.run == openRun {
 			keep = place.StepPlace(task.Task)
 		}
-		_, err := endOpenRuns(ctx, tx, records, issue, keep, only)
+		_, err := endOpenRuns(ctx, tx, records, issue, keep)
 		return err
 	}
 	moved := s.state
@@ -528,16 +470,15 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, issue record.
 			return err
 		}
 	}
-	return placeRuns(ctx, tx, records, issue, task.ID, steps, merges, place, s, only)
+	return placeRuns(ctx, tx, records, issue, task.ID, steps, merges, place, s)
 }
 
 // placeRuns writes the runs of task, the task of issue whose steps are steps, standing at place as s
-// says (SeedAt): each open run of the generation ended, of only where only names a task, but the
-// open run of place where s keeps one, an ended run of each place before place and of every place
-// for a done task, an ended run of place for a stop, and an open run of place where s opens one and
-// none stands.
+// says (SeedAt): each open run of the generation ended but the open run of place where s keeps one,
+// an ended run of each place before place and of every place for a done task, an ended run of
+// place for a stop, and an open run of place where s opens one and none stands.
 func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.TaskID, steps []record.PlanStep, merges bool,
-	place record.TaskPlace, s standing, only record.TaskID,
+	place record.TaskPlace, s standing,
 ) error {
 	if !claim.IsIssueKey(issue.Key) {
 		return nil
@@ -550,7 +491,7 @@ func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	if s.run == openRun {
 		keep = place.StepPlace(task.String())
 	}
-	kept, err := endOpenRuns(ctx, tx, records, issue, keep, only)
+	kept, err := endOpenRuns(ctx, tx, records, issue, keep)
 	if err != nil {
 		return err
 	}
@@ -578,17 +519,16 @@ func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	return nil
 }
 
-// endOpenRuns ends each open run of issue's generation, of only where only names a task (the zero
-// TaskID names none), but one at keep (the zero StepPlace keeps none), and answers whether it kept
-// one.
-func endOpenRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, keep record.StepPlace, only record.TaskID) (bool, error) {
+// endOpenRuns ends each open run of issue's generation but one at keep (the zero StepPlace keeps
+// none), and answers whether it kept one.
+func endOpenRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, keep record.StepPlace) (bool, error) {
 	open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return false, err
 	}
 	kept := false
 	for _, run := range open {
-		if run.Ref.Generation() != issue.Generation || only != (record.TaskID{}) && run.Ref.Task() != only {
+		if run.Ref.Generation() != issue.Generation {
 			continue
 		}
 		if keep != (record.StepPlace{}) && run.Ref.Place() == keep {

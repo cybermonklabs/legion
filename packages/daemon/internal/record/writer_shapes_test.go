@@ -213,64 +213,60 @@ func TestMoveTaskRefusesARunningTaskAtNoAct(t *testing.T) {
 	})
 }
 
-// SeedTaskAt is the one write of a task of a plan of several at a place, which the daemon reaches
-// with the version that gives it waiting and the move of its start: the task runs at the place,
-// with its branch, an ended run of each earlier place and an open run of its own, and the seed of
-// one task ends no open run of another. It refuses a task the plan does not hold, a step the task
-// does not have and the retro of a task that does not merge, naming why.
-func TestSeedTaskAtPutsOneTaskOfSeveralWhereItsMovesLeaveIt(t *testing.T) {
+// recordtest.PutPlan writes a plan of several tasks with each where the test says, by the writes
+// that take a task there: a task running at a later step with its branch and its counts, a task
+// held at its step for its reason, and a task its owner stopped before its first step, for its
+// reason. It refuses, naming the task, a standing those writes cannot leave: a step the task does
+// not have, and a running task at no act.
+func TestPutPlanPutsEachTaskWhereTheDaemonsWritesLeaveIt(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
-	issue := issueFixture(planIssue)
-	v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
-	tasks = append(tasks, PlanTask{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Build the gadget.",
-		State: TaskWaiting})
-	steps = append(steps,
-		PlanStep{Issue: planIssue, Generation: issue.Generation, Task: "b", Position: 1, Role: planStepOne, Type: "implementation"},
-		PlanStep{Issue: planIssue, Generation: issue.Generation, Task: "b", Position: 2, Role: "reviewer", Type: "review"})
 	records := NewStore()
+	plan := func(version int) (PlanVersion, []PlanStep) {
+		v, _, steps := ownersPlan(planIssue, 1, version, planOwner, planGivenAt)
+		for _, task := range []string{"b", "c"} {
+			steps = append(steps,
+				PlanStep{Issue: planIssue, Generation: 1, Task: task, Position: 1, Role: planStepOne, Type: "implementation"},
+				PlanStep{Issue: planIssue, Generation: 1, Task: task, Position: 2, Role: "reviewer", Type: "review"})
+		}
+		return v, steps
+	}
+	task := func(id string) PlanTask {
+		return PlanTask{Issue: planIssue, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Build " + id + "."}
+	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
-		putPlan(t, tx, v, tasks, steps)
-		must(t, recordtest.SeedTaskAt(ctx, tx, records, issue, "b", TaskPlace{Kind: PlaceStep, Position: 2}))
-		must(t, recordtest.SeedTaskAt(ctx, tx, records, issue, "a", TaskPlace{Kind: PlaceStep, Position: 1}))
-
-		stored := readPlan(t, tx, planIssue, issue.Generation)
-		for task, want := range map[string]TaskPlace{"a": {Kind: PlaceStep, Position: 1}, "b": {Kind: PlaceStep, Position: 2}} {
-			row, _ := stored.TaskOf(task)
-			if row.State != TaskRunning || row.Place != want || row.Branch == "" {
-				t.Fatalf("task %s stands %s at %+v on branch %q, want running at %+v on a branch of its own", task, row.State, row.Place, row.Branch, want)
-			}
-		}
-		open, err := records.OpenRuns(ctx, tx, []string{planIssue})
-		must(t, err)
-		var places []StepPlace
-		for _, run := range open {
-			places = append(places, run.Ref.Place())
-		}
-		if len(places) != 2 || !slices.Contains(places, StepPlace{Task: "a", Kind: PlaceStep, Place: 1}) ||
-			!slices.Contains(places, StepPlace{Task: "b", Kind: PlaceStep, Place: 2}) {
-			t.Fatalf("the open runs are at %+v, want a's step 1 and b's step 2", places)
-		}
-		earlier, found, err := records.LatestRun(ctx, tx, planIssue, StepPlace{Task: "b", Kind: PlaceStep, Place: 1})
-		must(t, err)
-		if !found || earlier.Mark != RunEnded {
-			t.Fatalf("b's step 1 has the run %+v (found %t), want an ended one", earlier, found)
-		}
-
-		for _, refused := range []struct {
-			task  string
-			place TaskPlace
-			why   string
-		}{
-			{"c", TaskPlace{Kind: PlaceStep, Position: 1}, "no such task"},
-			{"a", TaskPlace{Kind: PlaceStep, Position: 3}, "has 2 steps"},
-			{"b", TaskPlace{Kind: PlaceRetro}, "only the task that merges"},
-		} {
-			err := recordtest.SeedTaskAt(ctx, tx, records, issue, refused.task, refused.place)
-			if err == nil || !strings.Contains(err.Error(), refused.why) {
-				t.Fatalf("SeedTaskAt of task %s at %+v = %v, want it refused: %s", refused.task, refused.place, err, refused.why)
+		v, steps := plan(1)
+		a, b, c := task("a"), task("b"), task("c")
+		a.State, a.Place, a.Branch, a.Counts = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}, "legion/LEGION-208", ReturnCounts{Pass: 2, Rounds: 1}
+		b.State, b.Place, b.HoldReason = TaskHeld, TaskPlace{Kind: PlaceStep, Position: 1}, HoldEscalated
+		c.State, c.StoppedReason = TaskStopped, "the owner stopped it"
+		tasks := []PlanTask{a, b, c}
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+		stored := readPlan(t, tx, planIssue, 1)
+		for _, want := range tasks {
+			got, _ := stored.TaskOf(want.Task)
+			if got.ID != want.ID || got.State != want.State || got.Place != want.Place || got.Branch != want.Branch || got.Counts.Pass != want.Counts.Pass ||
+				got.HoldReason != want.HoldReason || got.StoppedReason != want.StoppedReason {
+				t.Fatalf("task %s stands as %+v, want %+v", want.Task, got, want)
 			}
 		}
 	})
+	for _, tc := range []struct {
+		name  string
+		place TaskPlace
+		why   string
+	}{
+		{"a step the task does not have", TaskPlace{Kind: PlaceStep, Position: 3}, "no such step"},
+		{"a running task at no act", TaskPlace{}, "(Place)"},
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			v, steps := plan(1)
+			b := task("b")
+			b.State, b.Place = TaskRunning, tc.place
+			err := recordtest.PutPlan(ctx, tx, records, v, []PlanTask{b}, steps)
+			if err == nil || !strings.Contains(err.Error(), "task b") || !strings.Contains(err.Error(), tc.why) {
+				t.Fatalf("PutPlan of %s = %v, want it refused naming task b and %s", tc.name, err, tc.why)
+			}
+		})
+	}
 }
