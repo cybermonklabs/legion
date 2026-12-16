@@ -1571,16 +1571,8 @@
       "uncached_seconds": 53.4,
       "uncached_runs": ["49384048764"]
     },
-    "//packages/envoy/internal/cipher/proxyrules:airlock_model": {
-      "uncached_seconds": 15.6,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/internal/cipher/proxyrules:formal_model_airlock": {
       "uncached_seconds": 192.5,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test": {
-      "uncached_seconds": 0,
       "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/internal/cipher/secrets/secretstest:secretstest_test": {

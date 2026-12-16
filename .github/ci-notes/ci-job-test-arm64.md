@@ -14,7 +14,7 @@ A validated empty part runs no tests and passes; the result reader itself refuse
 `restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `go-envoy-infra`, on which the 1.2 GB infra restore runs only for a part that holds a test of the infra module; and `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
-The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
+The arm64 legs restore go-daemon, then go-envoy-test, before tests can write them; they restore no elan home, since the Lean model's target takes the declared Lean toolchain ([the elan home](ci-caches.md#the-elan-home)).
 All legs use setup-bazel's shared repository cache and S3 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 

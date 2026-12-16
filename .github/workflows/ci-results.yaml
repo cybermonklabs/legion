@@ -160,8 +160,8 @@ jobs:
   # `ci-results / formal-models` on a push run and `formal-models` on a scheduled run, and Dispatch
   # reads that name as the job of each result it writes, from the report of artifact
   # spec-report--formal-models--${{ github.run_attempt }}. It runs on ubuntu-24.04-arm: the runner
-  # ci-caches.yaml fills the elan home for, and the runner ci.yaml's formal-models job
-  # (ci-job-formal-models.yaml) runs the same checks on, where each model's limit was measured.
+  # ci-caches.yaml fills the elan home for, and the runner of ci.yaml's test-arm64 legs, where each
+  # model's Bazel target runs the same checks and where each model's limit was measured.
   formal-models:
     runs-on: ubuntu-24.04-arm
     # Twice the time the job took, rounded up to the next 10 minutes (at most 360, GitHub's cap):
@@ -243,8 +243,7 @@ jobs:
         if: steps.select.outputs.lean == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here, in ci-job-formal-models.yaml's elan-cache step and in ci-caches.yaml's
-        # elan job.
+        # add its key here and in ci-caches.yaml's elan job.
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}

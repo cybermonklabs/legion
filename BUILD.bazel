@@ -1237,10 +1237,11 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, the envoy-go step target
-# (//.github/ci/jobs:envoy-go_steps), whose install action reads it, and fixturegit's pin of jj,
-# which every test that runs the pinned jj reads.
+# The paths the model manifest names, for its test (tools/models/internal/manifest) and the airlock
+# model's run (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock), the tool list the
+# harnesses of .github/scripts read, the envoy-go step target (//.github/ci/jobs:envoy-go_steps),
+# whose install action reads it, and fixturegit's pin of jj, which every test that runs the pinned
+# jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1248,6 +1249,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

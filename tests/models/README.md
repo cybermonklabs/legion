@@ -171,6 +171,7 @@ Use the same installation prerequisites as for `tools` below.
 Before timing the model's checks, `run` calls `lake --version` in the model's directory.
 Elan installs the version in the model's `lean-toolchain` file if necessary.
 The command and its time appear on standard error, not in the model's checker or wall time.
+The Bazel target of a Lean model's leg (`//packages/envoy/internal/cipher/proxyrules:formal_model_airlock`) puts `lake` and `lean` of the toolchain `MODULE.bazel` declares on `PATH`, and `go` with the declared module tree, so the leg installs and downloads nothing and runs in the sandbox with the network denied.
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.

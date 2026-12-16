@@ -818,15 +818,17 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-Two restores read the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
-run, and ci-results.yaml's job formal-models, where a program check names a Lean model. Both
-restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+One restore reads the elan home: ci-results.yaml's job formal-models, where a program check names
+a Lean model and runs the models command outside Bazel. The test-arm64 legs of ci.yaml read none:
+the Lean model's target there (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock)
+takes lean and lake from the toolchain MODULE.bazel declares (@lean_linux_amd64,
+@lean_linux_arm64), so no leg installs elan or restores this entry. The airlock's `lean-toolchain`
+names the only Lean toolchain, so the restore and ci-caches.yaml's elan job hash that file. If a
+second model needs another Lean toolchain, add its key to the restore and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use.
+The elan job runs on ubuntu-24.04-arm, the runner its reader uses.
 
 ## The fuzz corpus family
 
