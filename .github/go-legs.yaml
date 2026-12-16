@@ -264,6 +264,7 @@ packages/envoy:
       - internal/oidc/oidctest
       - internal/contracts
       - internal/dispatch/openapifiles
+      - internal/dispatch/toolspec
       - internal/testtmp
       - going
       - internal/cmdtest
