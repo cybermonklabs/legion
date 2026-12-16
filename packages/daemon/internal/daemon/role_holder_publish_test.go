@@ -538,11 +538,14 @@ func TestTheWorkflowsBootQueuesTheRolePublicationOfALiveClaim(t *testing.T) {
 
 // An end whose claim write failed with an error the daemon owes (here a broken connection,
 // fault.ClaimWrite) is not lost: the claim's next decision makes the write, and that
-// write queues the issue's publication in its own transaction (store's putClaim), so the ended
-// session leaves Dispatch's set at the repair, with no restart and no other claim's change. Until
-// then the store holds the claim live, so nothing is queued, and nothing should be: a publication
-// would read the session as holding its role. Each end is driven from an idle claim through its
-// machine over the real store: a stop and a suspension.
+// write queues the issue's publication in its own transaction (store's putClaim) where it changes
+// who holds the role, so Dispatch's set follows the repair, with no restart and no other claim's
+// change. Until then the store holds the claim live, so nothing is queued. A stop retires the claim,
+// which holds its role no longer: the repair publishes no holder. The daemon's end leaves the claim
+// queued with its session, which still holds its role (Main's ruling of 2026-12-16): the repair
+// changes no holder, so it queues nothing, and a publication of the issue names the queued tester
+// as the holder Dispatch already has. Each end is driven from an idle claim through its machine
+// over the real store.
 func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 	t.Parallel()
 	for _, end := range []struct {
@@ -598,9 +601,24 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 			if stored := rig.stored(claim.RoleTester); stored != end.state {
 				t.Fatalf("the repair left the row %s, want %s", stored, end.state)
 			}
+			if end.state == supervise.StateQueued {
+				if got := published(); len(got) != 0 {
+					t.Fatalf("after the repair of the end the lane published %+v, want nothing: the queued tester still holds its role", got)
+				}
+				if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, owedIssue, time.Now().UTC())
+					return err
+				}); err != nil {
+					t.Fatalf("queue a publication of %s: %v", owedIssue, err)
+				}
+				if got := published(); !reflect.DeepEqual(got, live) {
+					t.Fatalf("a publication after the end published %+v, want %+v: the queued tester holds its role", got, live)
+				}
+				return
+			}
 			ended := []roleHoldersPublished{{Issue: owedIssue, Holders: []dispatch.RoleHolder{}}}
 			if got := published(); !reflect.DeepEqual(got, ended) {
-				t.Fatalf("after the repair landed the lane published %+v, want %+v: the ended tester holds no role", got, ended)
+				t.Fatalf("after the repair landed the lane published %+v, want %+v: the stopped tester holds no role", got, ended)
 			}
 		})
 	}

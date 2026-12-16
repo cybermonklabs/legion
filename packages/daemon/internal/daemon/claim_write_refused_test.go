@@ -238,7 +238,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				}
 			}
 			notice := record.Notice{Reason: reason}
-			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
+			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "the refused state was queued",
 				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
 			if tc.sqlstate != "" {
 				says = append(says, "The SQLSTATE is "+tc.sqlstate)
@@ -359,7 +359,7 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 		string(record.OutboxKindControllerNotice), string(record.ClaimWriteRefusedNotice)).Scan(&reason); err != nil {
 		t.Fatalf("read the controller notice's reason: %v", err)
 	}
-	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "was suspended"} {
+	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "the refused state was queued"} {
 		if !strings.Contains(reason, words) {
 			t.Errorf("the controller notice's reason does not say %q:\n%s", words, reason)
 		}
