@@ -379,8 +379,9 @@ test("an entry of one run of two hundred thousand characters reads its text", ()
 });
 
 // The view of kept rows reads its entries again as the document changes: a burst of edits, as
-// remote edits arrive one frame after another, gives one reading once it settles, and a watch that
-// stopped gives none. The clock is the test's, so the window is moved past, not waited out.
+// remote edits arrive one frame after another, gives one reading once it settles. The stop clears
+// a wait already started and removes the subscription, so a change after it gives none. The clock
+// is the test's, so the window is moved past, not waited out.
 test("a burst of changes to the document gives one call once it settles, and none after it stops", () => {
   jest.useFakeTimers();
   try {
@@ -400,6 +401,10 @@ test("a burst of changes to the document gives one call once it settles, and non
 
     typeInto(doc, " four");
     stop();
+    jest.advanceTimersByTime(DOCUMENT_SETTLE_MS * 2);
+    expect(calls).toBe(1);
+
+    typeInto(doc, " after the stop");
     jest.advanceTimersByTime(DOCUMENT_SETTLE_MS * 2);
     expect(calls).toBe(1);
   } finally {
