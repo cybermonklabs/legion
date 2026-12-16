@@ -107,7 +107,7 @@ function resultShown(
 export const RESULT_SHOWN_SCRIPT = `window.__resultShown = (results, visible) => (${resultShown.toString()})(results, visible, ${JSON.stringify(PANE_HEAD)});`;
 
 export type Mode = "gate" | "profile";
-/** `insertion`: the insertion probe (`INSERTION_PROBE_SCRIPT`) watches every press, in either
+/** `insertion`: the insertion probe (`insertionProbeScript`) watches every press, in either
  *  mode; `off`: the page gets no probe of the recorder but profile mode's. */
 export type ProbeSetting = "off" | "insertion";
 /** `production`: owners as large as production's largest; `small`: a seed for loop runs, which no
@@ -620,29 +620,38 @@ export interface InsertionProbe {
   stop(moment: number | null): InsertionProbeRecord | null;
 }
 
+/** The build a run times: the candidate, which carries the application's tags (or, in the
+ *  eligibility control, the same markup without them), or the frozen base, `main`. */
+export type BuildSide = "candidate" | "base";
+
 /**
  * Installs the insertion probe in `page` as `__insertionProbe`. Serialized into the page, so it
- * names nothing outside itself and its arguments: `kinds`, the shared holder list, `shown` and
- * `demanded`, the shared in-view and demand rules, and `head` and `headTimed`, the pane's head and
- * the one part of it the application times (`PANE_HEAD`, `PANE_HEAD_TIMED`).
+ * names nothing outside itself and its arguments: `kinds`, the shared holder list, `side`, the
+ * build the page runs, `shown` and `demanded`, the shared in-view and demand rules, and `head`
+ * and `headTimed`, the pane's head and the one part of it the application times (`PANE_HEAD`,
+ * `PANE_HEAD_TIMED`).
  *
  * Its `MutationObserver` runs in the microtask after each insertion, before the frame that first
- * paints what was put in, and gives each element inside the result that a kind names and that
- * carries no `elementtiming` the press's identifier, so Chromium reports that first paint and
- * another tag is never displaced. In the pane's head it tags only Approve and what it holds, as
- * the application does, whether or not the head is part of the result yet. It notes when each
- * tagged element inside the result was put in, observes element paints and nothing else, and reads
- * the view at each mark of the page.
+ * paints what was put in, and gives each element inside the result that a kind names on `side`'s
+ * build and that carries no `elementtiming` the press's identifier, so Chromium reports that first
+ * paint and another tag is never displaced. Each kind's other build's selector names elements this
+ * build does not time (`main`'s Send button holds its words; the candidate's holds a text box that
+ * does), so it is not read. In the pane's head it tags only Approve and what it holds, as the
+ * application does, whether or not the head is part of the result yet. It notes when each tagged
+ * element inside the result was put in, observes element paints and nothing else, and reads the
+ * view at each mark of the page.
  */
 function installInsertionProbe(
   page: Window & typeof globalThis,
   kinds: readonly InboxOpenHolderKind[],
+  side: BuildSide,
   shown: (element: Element) => boolean,
   demanded: (element: Element) => boolean,
   head: string,
   headTimed: string
 ): void {
-  const watched = `${kinds.flatMap(({ base, candidate }) => [candidate, base]).join(", ")}, [elementtiming]`;
+  const named = kinds.map((kind) => ({ part: kind.part, selector: kind[side] }));
+  const watched = `${named.map(({ selector }) => selector).join(", ")}, [elementtiming]`;
   const numbers = new WeakMap<Element, number>();
   let numbered = 0;
   const numberOf = (element: Element): number => {
@@ -681,10 +690,8 @@ function installInsertionProbe(
         if (!element.hasAttribute("elementtiming")) {
           written += 1;
           element.setAttribute("elementtiming", `${prefix}${written}`);
-          for (const { base, candidate, part } of kinds) {
-            if (element.matches(candidate) || element.matches(base)) {
-              tagged[part] = (tagged[part] ?? 0) + 1;
-            }
+          for (const { part, selector } of named) {
+            if (element.matches(selector)) tagged[part] = (tagged[part] ?? 0) + 1;
           }
         }
         if (at !== undefined) insertions.push({ at, element: numberOf(element) });
@@ -794,10 +801,12 @@ function installInsertionProbe(
   Object.assign(page, { __insertionProbe: probe });
 }
 
-/** The source text that installs the insertion probe in a page (`installInsertionProbe`) with the
- *  shared holder list, the shared in-view and demand rules and the pane's head, for an init
- *  script. */
-export const INSERTION_PROBE_SCRIPT = `(${installInsertionProbe.toString()})(window, ${JSON.stringify(INBOX_OPEN_HOLDER_KINDS)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()}, ${JSON.stringify(PANE_HEAD)}, ${JSON.stringify(PANE_HEAD_TIMED)});`;
+/** The source text that installs the insertion probe in a page of the build `side` runs
+ *  (`installInsertionProbe`) with the shared holder list, the shared in-view and demand rules and
+ *  the pane's head, for an init script. */
+export function insertionProbeScript(side: BuildSide): string {
+  return `(${installInsertionProbe.toString()})(window, ${JSON.stringify(INBOX_OPEN_HOLDER_KINDS)}, ${JSON.stringify(side)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()}, ${JSON.stringify(PANE_HEAD)}, ${JSON.stringify(PANE_HEAD_TIMED)});`;
+}
 
 /** A press's end by its insertion probe's record: the end the shared end rule gives (page clock),
  *  or why there is none: the elements in view at the decision with no valid entry and why, the

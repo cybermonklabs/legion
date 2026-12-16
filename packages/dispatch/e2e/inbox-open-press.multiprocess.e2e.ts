@@ -47,12 +47,12 @@
  * and the time each JSON body took to read and parse.
  *
  * `INBOX_OPEN_PRESS_PROBE=insertion`, in either mode, adds the insertion probe and no profiler or
- * trace (`INSERTION_PROBE_SCRIPT`, `inbox-open-press-record.ts`): from before each press until a
- * second after its mark, it tags each untagged element the shared holder list names
- * (`INBOX_OPEN_HOLDER_KINDS`) as it is put into the result, and records the insertions, the
- * element paints, and the demanded elements in view at the page's mark with that mark's moment,
- * from which the report computes the press's end with the shared end rule on either build. The
- * base's gates and the eligibility control run it; the candidate's gates do not.
+ * trace (`insertionProbeScript`, `inbox-open-press-record.ts`): from before each press until a
+ * second after its mark, it tags each untagged element the shared holder list names on the run's
+ * build (`INBOX_OPEN_HOLDER_KINDS`, `TIMING_SIDE`) as it is put into the result, and records the
+ * insertions, the element paints, and the demanded elements in view at the page's mark with that
+ * mark's moment, from which the report computes the press's end with the shared end rule on either
+ * build. The base's gates and the eligibility control run it; the candidate's gates do not.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -72,14 +72,15 @@ import {
   type AskThreadSeen,
   BOUND_MS,
   type BoundEvidence,
+  type BuildSide,
   COMMENT_READ,
   DRAWN_THREAD_SCRIPT,
   deferredResponseBody,
   drainResponseBodies,
-  INSERTION_PROBE_SCRIPT,
   type InsertionProbe,
   type InsertionProbeRecord,
   insertionProbePrefix,
+  insertionProbeScript,
   LAYOUT_NAMES,
   LAYOUTS,
   type Layout,
@@ -152,6 +153,19 @@ if (!["gate", "profile"].includes(mode))
 if (!["off", "insertion"].includes(probeSetting)) {
   throw new Error(`INBOX_OPEN_PRESS_PROBE ${probeSetting} is not off or insertion`);
 }
+/** The build the insertion probe reads, as the launch path names the run's side (`TIMING_SIDE`,
+ *  `timing-job-launch.sh`), which the run's placement records: it tags that build's elements
+ *  alone. */
+const probeSide = ((): BuildSide | null => {
+  if (probeSetting !== "insertion") return null;
+  const side = process.env.TIMING_SIDE;
+  if (side !== "candidate" && side !== "base") {
+    throw new Error(
+      `INBOX_OPEN_PRESS_PROBE=insertion needs TIMING_SIDE candidate or base, not ${side ?? "none"}: the probe tags the elements of that build`
+    );
+  }
+  return side;
+})();
 if (!["production", "small"].includes(seedSize)) {
   throw new Error(`INBOX_OPEN_PRESS_SEED ${seedSize} is not production or small`);
 }
@@ -507,8 +521,9 @@ async function openSession(
   await signIn(context, "alice");
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
   await context.addInitScript({ content: RESULT_SHOWN_SCRIPT });
-  if (probeSetting === "insertion")
-    await context.addInitScript({ content: INSERTION_PROBE_SCRIPT });
+  if (probeSide !== null) {
+    await context.addInitScript({ content: insertionProbeScript(probeSide) });
+  }
   await context.addInitScript(instrument, mode === "profile");
   const page = await context.newPage();
   const session: Session = {

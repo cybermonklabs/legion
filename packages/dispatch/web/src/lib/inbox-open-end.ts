@@ -47,7 +47,14 @@ export interface InboxOpenHolderKind {
 }
 
 export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
-  { base: INBOX_OPEN_PAINTED_HOLDERS, candidate: INBOX_OPEN_PAINTED_HOLDERS, part: "markdown" },
+  {
+    // The painter tags its holders only inside a body it paints timed, the block root that carries
+    // `data-inbox-open-body`; `main` draws the same words in its body's block root, and a
+    // decision's question in the decision block's own content.
+    base: `:is(div.dispatch-markdown, [data-proof-block-content]) :is(${INBOX_OPEN_PAINTED_HOLDERS})`,
+    candidate: `.dispatch-markdown[data-inbox-open-body] :is(${INBOX_OPEN_PAINTED_HOLDERS})`,
+    part: "markdown",
+  },
   {
     // The base draws an option's words in its row's flex item, which the candidate makes its box.
     base: "label > input + span, li[data-selected] > span + span",
@@ -69,13 +76,14 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     // On `main` a byline's name is inline words in its link, so the box that times them is the
     // nearest block box around them: its host (a turn head's flex item, the clamp of AskHeader's
     // "Asked by" or of a reply quote), the byline itself where a flex row lays it out, or its link
-    // or the asker's clamp where the byline is a flex row. A build that draws the owner's name box
-    // times that box instead, so none of these is named where it holds one, and a probe on the
-    // candidate covers exactly what the application times.
+    // or the asker's clamp where the byline is a flex row. The session's live link beside the name
+    // (`↗`, the one link there with a label of its own) holds none of its words. A build that
+    // draws the owner's name box times that box instead, so none of these is named where it holds
+    // one, and a probe on the candidate covers exactly what the application times.
     base:
       ":has(> [data-agent-name]):not(:has([data-inbox-open-text])), " +
       "[data-agent-name]:not(:has([data-inbox-open-text])), " +
-      "[data-agent-name] > a:not(:has([data-inbox-open-text])), " +
+      "[data-agent-name] > a:not([aria-label]):not(:has([data-inbox-open-text])), " +
       "[data-agent-name] [data-ask-asker-name]:not(:has([data-inbox-open-text]))",
     candidate: "[data-agent-name] [data-inbox-open-text]",
     part: "byline",

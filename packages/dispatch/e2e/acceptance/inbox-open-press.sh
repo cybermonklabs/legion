@@ -31,7 +31,9 @@
 # (DISPATCH_E2E_PG_DIAG, e2e/harness-postgres.ts), whatever the run's outcome; no gate reads them.
 # PROBE=insertion, in either mode, adds the recorder's insertion probe and nothing else, and the
 # report then takes each press's time from it (the base's gates and the eligibility control);
-# the candidate's gates run with it off, the default.
+# the candidate's gates run with it off, the default. It tags the elements of the build that
+# TIMING_SIDE names (candidate or base), which timing-job-launch.sh exports, and refuses to run
+# without it.
 #
 # production runs the reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments after `--`,
 # as packages/dispatch/README.md ("Expert-path timing report") runs it, keeps its record in

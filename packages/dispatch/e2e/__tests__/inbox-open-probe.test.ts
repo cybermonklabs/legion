@@ -26,9 +26,10 @@ import {
   inboxOpenDemanded,
 } from "../../web/src/lib/inbox-open-end";
 import {
-  INSERTION_PROBE_SCRIPT,
+  type BuildSide,
   type InsertionProbeRecord,
   insertionProbeEnd,
+  insertionProbeScript,
   pressResultSelector,
 } from "../inbox-open-press-record";
 
@@ -56,9 +57,9 @@ interface FakeEntry {
   readonly intersectionRect: { readonly width: number; readonly height: number };
 }
 
-/** A page with the probe installed, a fake `PerformanceObserver` whose observers the test hands
- *  entries, and every option each observer asked for. */
-function probedPage(html: string) {
+/** A page of the build `side` with the probe installed, a fake `PerformanceObserver` whose
+ *  observers the test hands entries, and every option each observer asked for. */
+function probedPage(html: string, side: BuildSide) {
   const page = new Window();
   page.document.body.innerHTML = html;
   const observers: {
@@ -81,9 +82,9 @@ function probedPage(html: string) {
     }
   }
   Object.defineProperty(page, "PerformanceObserver", { configurable: true, value: FakeObserver });
-  new Function("window", "document", INSERTION_PROBE_SCRIPT)(page, page.document);
+  new Function("window", "document", insertionProbeScript(side))(page, page.document);
   const installed: unknown = Reflect.get(page, "__insertionProbe");
-  if (installed === undefined) throw new Error("INSERTION_PROBE_SCRIPT installed no probe");
+  if (installed === undefined) throw new Error("insertionProbeScript installed no probe");
   const probe = installed as InstalledProbe;
   const get = (selector: string): PageElement => {
     const found = page.document.querySelector(selector);
@@ -127,13 +128,14 @@ function placeAt(element: PageElement, top: number): void {
 
 test("the probe tags at insertion, inside the result, only the untagged elements the shared list names", async () => {
   const { get, page, probe, settle } = probedPage(
-    `<section data-inbox-thread="thread-1"><p id="before">Drawn before the press</p></section>`
+    `<section data-inbox-thread="thread-1"><div class="dispatch-markdown"><p id="before">Drawn before the press</p></div></section>`,
+    "base"
   );
   try {
     probe.arm(RESULT, PREFIX);
     get(RESULT).insertAdjacentHTML(
       "beforeend",
-      `<div><p id="fresh">Fresh words</p><p id="owned" elementtiming="inbox-open:4:thread-1:«r1»">The application's words</p><div id="plain">Unnamed words</div></div>`
+      `<div class="dispatch-markdown"><p id="fresh">Fresh words</p><p id="owned" elementtiming="inbox-open:4:thread-1:«r1»">The application's words</p><div id="plain">Unnamed words</div></div><p id="loose">Words outside any body</p>`
     );
     page.document.body.insertAdjacentHTML("beforeend", `<p id="outside">Outside the result</p>`);
     await settle();
@@ -141,6 +143,7 @@ test("the probe tags at insertion, inside the result, only the untagged elements
     expect(get("#fresh").getAttribute("elementtiming")).toBe(`${PREFIX}1`);
     expect(get("#owned").getAttribute("elementtiming")).toBe("inbox-open:4:thread-1:«r1»");
     expect(get("#plain").hasAttribute("elementtiming")).toBe(false);
+    expect(get("#loose").hasAttribute("elementtiming")).toBe(false);
     expect(get("#before").hasAttribute("elementtiming")).toBe(false);
     expect(get("#outside").hasAttribute("elementtiming")).toBe(false);
 
@@ -158,7 +161,8 @@ test("the probe tags at insertion, inside the result, only the untagged elements
 
 test("the probe observes element paints alone and makes no profile, trace or user-timing mark", async () => {
   const { asked, get, page, probe, settle } = probedPage(
-    `<section data-inbox-thread="thread-1"></section>`
+    `<section data-inbox-thread="thread-1"></section>`,
+    "base"
   );
   const made: string[] = [];
   for (const name of ["mark", "measure"] as const) {
@@ -175,7 +179,10 @@ test("the probe observes element paints alone and makes no profile, trace or use
   }
   try {
     probe.arm(RESULT, PREFIX);
-    get(RESULT).insertAdjacentHTML("beforeend", "<p>Words</p>");
+    get(RESULT).insertAdjacentHTML(
+      "beforeend",
+      `<div class="dispatch-markdown"><p>Words</p></div>`
+    );
     await settle();
     probe.decide(page.performance.now());
     probe.stop(null);
@@ -189,13 +196,14 @@ test("the probe observes element paints alone and makes no profile, trace or use
 
 test("the probe records each insertion, the demanded elements in view at the mark and the mark's moment, and its record ends the open at the latest in-view paint", async () => {
   const { get, page, paint, probe, settle } = probedPage(
-    `<section data-inbox-thread="thread-1"></section>`
+    `<section data-inbox-thread="thread-1"></section>`,
+    "base"
   );
   try {
     probe.arm(RESULT, PREFIX);
     get(RESULT).insertAdjacentHTML(
       "beforeend",
-      `<p id="first">First words</p><p id="owned" elementtiming="inbox-open:4:thread-1:«r2»">The application's words</p><p id="empty"></p><p id="below">Below the fold</p>`
+      `<div class="dispatch-markdown"><p id="first">First words</p><p id="owned" elementtiming="inbox-open:4:thread-1:«r2»">The application's words</p><p id="empty"></p><p id="below">Below the fold</p></div>`
     );
     await settle();
     placeAt(get("#first"), 0);
@@ -287,10 +295,12 @@ const CANDIDATE_MARKUP: Readonly<Record<string, string>> = {
   picture: `<p><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png"><span class="inline-block" data-inbox-open-text=""><span>shot.png</span></span></a></p>`,
 };
 
-/** What the probe tags of `html` put into the result, and its record. */
-async function taggedIn(html: string) {
+/** What the probe tags of `html` put into the result of a page of the build `side`, and its
+ *  record. */
+async function taggedIn(html: string, side: BuildSide) {
   const { get, page, probe, settle } = probedPage(
-    `<section data-inbox-thread="thread-1"></section>`
+    `<section data-inbox-thread="thread-1"></section>`,
+    side
   );
   try {
     probe.arm(RESULT, PREFIX);
@@ -314,7 +324,7 @@ test("each entry of the shared list tags the element that holds its part's words
     INBOX_OPEN_HOLDER_KINDS.map(({ part }) => part).sort()
   );
   for (const [part, { html, words }] of Object.entries(MAIN_MARKUP)) {
-    const found = await taggedIn(html);
+    const found = await taggedIn(html, "base");
     expect(found.record?.tagged[part] ?? 0, part).toBeGreaterThan(0);
     expect(
       found.words.some((text) => text.includes(words)),
@@ -330,7 +340,7 @@ test("each React owner's entry tags the candidate's untagged text box, and never
       .sort()
   );
   for (const [part, html] of Object.entries(CANDIDATE_MARKUP)) {
-    const untagged = await taggedIn(html);
+    const untagged = await taggedIn(html, "candidate");
     expect(untagged.record?.tagged[part] ?? 0, part).toBeGreaterThan(0);
     expect(untagged.textBoxes, part).toEqual([expect.stringMatching(/^inbox-open-probe:/)]);
 
@@ -338,7 +348,8 @@ test("each React owner's entry tags the candidate's untagged text box, and never
       html.replace(
         'data-inbox-open-text=""',
         'data-inbox-open-text="" elementtiming="inbox-open:4:thread-1:«r9»"'
-      )
+      ),
+      "candidate"
     );
     expect(owned.textBoxes, part).toEqual(["inbox-open:4:thread-1:«r9»"]);
   }
@@ -389,10 +400,16 @@ const CONTROL_BYLINE_HOSTS: Readonly<Record<string, string>> = {
   "a reply quote": `<span class="flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs gap-1"><span class="min-w-0 truncate ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED}" id="host"><span class="${CUT_LINE_WORDS}">Replying to </span>${CUT_BYLINE}<span ${BYLINE_TAIL_ATTRIBUTE}=""></span> </span><span class="min-w-0 flex-1">— The quoted words</span></span>`,
 };
 
-/** The page after `html` is put into the result with the probe armed, with its record. */
-async function probedHost(html: string, read: (get: (selector: string) => PageElement) => void) {
+/** The page of the build `side` after `html` is put into the result with the probe armed, with
+ *  its record. */
+async function probedHost(
+  html: string,
+  side: BuildSide,
+  read: (get: (selector: string) => PageElement) => void
+) {
   const { get, page, probe, settle } = probedPage(
-    `<section data-inbox-thread="thread-1"></section>`
+    `<section data-inbox-thread="thread-1"></section>`,
+    side
   );
   try {
     probe.arm(RESULT, PREFIX);
@@ -407,7 +424,7 @@ async function probedHost(html: string, read: (get: (selector: string) => PageEl
 
 test("on the base's markup the probe tags each byline's host, the nearest block box of the name, whose inline link is never demanded", async () => {
   for (const [host, html] of Object.entries(MAIN_BYLINE_HOSTS)) {
-    const record = await probedHost(html, (get) => {
+    const record = await probedHost(html, "base", (get) => {
       const box = get("#host");
       expect(box.getAttribute("elementtiming") ?? "", host).toStartWith(PREFIX);
       expect(demanded(box), host).toBe(true);
@@ -422,7 +439,7 @@ test("on the eligibility control's markup the probe leaves each byline's host un
   // tagged, so a failure names every host at once.
   const tagged: Record<string, string[]> = {};
   for (const [host, html] of Object.entries(CONTROL_BYLINE_HOSTS)) {
-    await probedHost(html, (get) => {
+    await probedHost(html, "candidate", (get) => {
       const box = get("#host");
       tagged[host] = [box, ...box.querySelectorAll("*")]
         .filter((element) => element.getAttribute("elementtiming")?.startsWith(PREFIX) === true)
@@ -462,11 +479,12 @@ interface DecisionSeen {
   readonly tagOf: (selector: string) => string | null;
 }
 
-/** The demanded elements in view at a mark of the decision `ask-1`'s press, read by `target`, by
- *  their tags, once `draw` has drawn the page with the probe armed, letting the page's observers
- *  run between its steps by `settle` and reading the page's clock by `now`, and every element of
- *  it is in the window. */
+/** The demanded elements in view at a mark of the decision `ask-1`'s press on a page of the build
+ *  `side`, read by `target`, by their tags, once `draw` has drawn the page with the probe armed,
+ *  letting the page's observers run between its steps by `settle` and reading the page's clock by
+ *  `now`, and every element of it is in the window. */
 async function decisionInView(
+  side: BuildSide,
   draw: (
     get: (selector: string) => PageElement,
     settle: () => Promise<void>,
@@ -475,7 +493,7 @@ async function decisionInView(
   html = `<section id="inbox-pane"><div data-inbox-pane-scroller=""></div></section>`,
   target = DECISION_RESULT
 ): Promise<DecisionSeen> {
-  const { get, page, probe, settle } = probedPage(html);
+  const { get, page, probe, settle } = probedPage(html, side);
   try {
     probe.arm(target, PREFIX);
     await draw(get, settle, () => page.performance.now());
@@ -503,7 +521,7 @@ async function decisionInView(
 }
 
 test("on the base's markup the probe times a decision's question, the editor's content beside its card, and no other decision's", async () => {
-  const seen = await decisionInView((get) => {
+  const seen = await decisionInView("base", (get) => {
     const pane = get("[data-inbox-pane-scroller]");
     pane.insertAdjacentHTML(
       "beforeend",
@@ -528,7 +546,7 @@ test("on the base's markup the probe times a decision's question, the editor's c
 });
 
 test("on the eligibility control's markup the probe times the question the application times, in its early form, and not the editor's copy in the document", async () => {
-  const seen = await decisionInView((get) => {
+  const seen = await decisionInView("candidate", (get) => {
     get("[data-inbox-pane-scroller]").insertAdjacentHTML(
       "beforeend",
       `<div data-inbox-pane-body="" data-inbox-pane-early=""><section aria-label="Decision" data-inbox-decision="ask-1"><div><header><strong>Decision</strong></header><div class="mt-2" data-ask-question="" data-inbox-open-body=""><div class="dispatch-markdown" data-inbox-open-body=""><p id="early-question">Which reading ships first?</p></div></div></div><div><article data-ask-card="ask-1"><fieldset><label class="flex" data-inbox-open-body=""><input name="ask-1" type="radio"><span class="min-w-0" data-inbox-open-text="" id="option" style="display: block"><span class="font-medium">The list</span></span></label></fieldset></article></div></section></div><div data-inbox-pane-body="">${baseShell("b1", "Which reading ships first?")}</div>`
@@ -543,7 +561,7 @@ test("on the eligibility control's markup the probe times the question the appli
 });
 
 test("on the base's markup a decision's card that comes after its block was drawn brings the block's question into the press, with the question's own insertion", async () => {
-  const seen = await decisionInView(async (get, settle) => {
+  const seen = await decisionInView("base", async (get, settle) => {
     get("[data-inbox-pane-scroller]").insertAdjacentHTML(
       "beforeend",
       baseShell("b1", "Which reading ships first?") + baseShell("b2", "Which reading ships second?")
@@ -579,6 +597,7 @@ test("on the base's markup a decision's card that comes after its block was draw
 test("a decision block that already held its card when the press was armed is not read again, so a repeated press's kept question stays untagged", async () => {
   for (const target of [DECISION_RESULT, pressResultSelector("ask-1", "ask", "b1")]) {
     const seen = await decisionInView(
+      "base",
       (get) => {
         get('[data-ask-card="ask-1"] fieldset').insertAdjacentHTML(
           "beforeend",
@@ -604,22 +623,26 @@ test("a decision block that already held its card when the press was armed is no
 const approvalHead = (approve: string) =>
   `<header><ul data-inbox-approval-lines=""><li data-inbox-approval-line="" id="line"><span class="text-xs">Review</span><span data-inbox-approval-state="approved">Approved</span></li></ul><ul><li data-request-document="doc-1" id="document"><span class="font-medium">spec.md</span> <span>v2</span></li></ul>${approve}</header>`;
 
+/** Each build's Approve: `main`'s holds its words itself (`ApprovalRequestReview.tsx`); the
+ *  candidate's holds them in a text box the application tagged. */
+const APPROVE: Readonly<Record<BuildSide, string>> = {
+  base: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button">Approve</button>`,
+  candidate: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button"><span class="block" data-inbox-open-text="" elementtiming="inbox-open:4:ask-1:approve" id="approve-words">Approve</span></button>`,
+};
+
+/** An approval's question as each build draws its body: the candidate's is a timed body. */
+const approvalQuestion = (side: BuildSide) =>
+  `<div data-inbox-approval-question="ask-1"><div class="dispatch-markdown"${side === "candidate" ? ' data-inbox-open-body=""' : ""}><p id="question">Approve spec.md?</p></div></div>`;
+
+const BUILDS: readonly BuildSide[] = ["base", "candidate"];
+
 test("in the pane's head the probe tags Approve alone, on the base's markup and on the candidate's, and leaves the head's list items untagged", async () => {
-  // `main`'s Approve holds its words itself (`ApprovalRequestReview.tsx`); the candidate's holds
-  // them in a text box the application tagged.
-  const builds = {
-    base: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button">Approve</button>`,
-    candidate: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button"><span class="block" data-inbox-open-text="" elementtiming="inbox-open:4:ask-1:approve" id="approve-words">Approve</span></button>`,
-  };
-  for (const [build, approve] of Object.entries(builds)) {
-    const seen = await decisionInView(async (get, settle) => {
+  for (const build of BUILDS) {
+    const seen = await decisionInView(build, async (get, settle) => {
       // The head is drawn before the question it serves.
-      get("#inbox-pane").insertAdjacentHTML("afterbegin", approvalHead(approve));
+      get("#inbox-pane").insertAdjacentHTML("afterbegin", approvalHead(APPROVE[build]));
       await settle();
-      get("[data-inbox-pane-scroller]").insertAdjacentHTML(
-        "beforeend",
-        `<div data-inbox-approval-question="ask-1"><div class="dispatch-markdown"><p id="question">Approve spec.md?</p></div></div>`
-      );
+      get("[data-inbox-pane-scroller]").insertAdjacentHTML("beforeend", approvalQuestion(build));
     });
 
     expect(seen.tagOf("#line"), build).toBeNull();
@@ -647,6 +670,7 @@ test("in the pane's head the probe tags Approve alone, on the base's markup and 
 test("on the base's markup a decision's block named by its own id holds its question in the press from the block's insertion, before the card comes", async () => {
   const beforeCard = { at: 0, tag: null as string | null };
   const seen = await decisionInView(
+    "base",
     async (get, settle, now) => {
       get("[data-inbox-pane-scroller]").insertAdjacentHTML(
         "beforeend",
@@ -689,20 +713,13 @@ test("on the base's markup a decision's block named by its own id holds its ques
 });
 
 test("in the pane's head a request document that comes after the question has settled stays untagged, and Approve keeps its tag", async () => {
-  const builds = {
-    base: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button">Approve</button>`,
-    candidate: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button"><span class="block" data-inbox-open-text="" elementtiming="inbox-open:4:ask-1:approve" id="approve-words">Approve</span></button>`,
-  };
-  for (const [build, approve] of Object.entries(builds)) {
-    const seen = await decisionInView(async (get, settle) => {
+  for (const build of BUILDS) {
+    const seen = await decisionInView(build, async (get, settle) => {
       get("#inbox-pane").insertAdjacentHTML(
         "afterbegin",
-        `<header><ul data-request-documents="" id="documents"></ul>${approve}</header>`
+        `<header><ul data-request-documents="" id="documents"></ul>${APPROVE[build]}</header>`
       );
-      get("[data-inbox-pane-scroller]").insertAdjacentHTML(
-        "beforeend",
-        `<div data-inbox-approval-question="ask-1"><div class="dispatch-markdown"><p id="question">Approve spec.md?</p></div></div>`
-      );
+      get("[data-inbox-pane-scroller]").insertAdjacentHTML("beforeend", approvalQuestion(build));
       await settle();
       // `ApprovalRequestReview`'s request documents can come after the question, once the head
       // is a piece of the result.
@@ -718,4 +735,130 @@ test("in the pane's head a request document that comes after the question has se
     if (build === "base") expect(seen.tagOf("#approve") ?? "", build).toStartWith(PREFIX);
     else expect(seen.tagOf("#approve-words"), build).toBe("inbox-open:4:ask-1:approve");
   }
+});
+
+/**
+ * Parts of a result beside an element the application times, as each build draws them: the
+ * candidate with the application's `elementtiming` removed, as the eligibility control draws it,
+ * and `main`. In each, `timed` is every element the probe may tag there (the application's text
+ * box or painted holder, or `main`'s counterpart) and `untimed` the elements beside it that no
+ * build times.
+ */
+const BESIDE: Readonly<
+  Record<
+    string,
+    Readonly<
+      Record<BuildSide, { html: string; timed: readonly string[]; untimed: readonly string[] }>
+    >
+  >
+> = {
+  "the turn-head line": {
+    base: {
+      html: `<div data-inbox-thread-turn="root-1"><p class="mb-1 flex flex-wrap text-xs" id="head">alice on CORE-1 · <time>2 months ago</time></p><div class="dispatch-markdown max-w-none"><p id="words">It is too small.</p></div></div>`,
+      timed: ["#words"],
+      untimed: ["#head"],
+    },
+    candidate: {
+      html: `<div data-inbox-thread-turn="root-1"><p class="mb-1 flex flex-wrap text-xs" id="head">alice on CORE-1 · <time>2 months ago</time></p><div class="dispatch-markdown max-w-none" data-inbox-open-body=""><p id="words">It is too small.</p></div></div>`,
+      timed: ["#words"],
+      untimed: ["#head"],
+    },
+  },
+  "the composer hint": {
+    base: {
+      html: `<form><fieldset class="flex flex-col"><textarea aria-label="Reply"></textarea><p class="text-xs" id="hint">Type a message first.</p><button class="rounded" id="send" type="submit">Send</button></fieldset></form>`,
+      timed: ["#send"],
+      untimed: ["#hint"],
+    },
+    candidate: {
+      html: `<form><fieldset class="flex flex-col"><textarea aria-label="Reply"></textarea><p class="text-xs" id="hint">Type a message first.</p><button class="rounded" id="send" type="submit"><span class="block" data-inbox-open-text="" id="send-words">Send</span></button></fieldset></form>`,
+      timed: ["#send-words"],
+      untimed: ["#hint"],
+    },
+  },
+  // `main`'s Send holds its words itself, so there the button is the counterpart.
+  "the Send button": {
+    base: {
+      html: `<form><fieldset><textarea aria-label="Reply"></textarea><button id="send" type="submit">Send</button></fieldset></form>`,
+      timed: ["#send"],
+      untimed: [],
+    },
+    candidate: {
+      html: `<form><fieldset><textarea aria-label="Reply"></textarea><button id="send" type="submit"><span class="block" data-inbox-open-text="" id="send-words">Send</span></button></fieldset></form>`,
+      timed: ["#send-words"],
+      untimed: ["#send"],
+    },
+  },
+  "an option li": {
+    base: {
+      html: `<ul><li class="flex min-h-11" data-selected="true" id="row"><span aria-label="Selected" role="img">✓</span><span class="min-w-0" id="words"><span class="font-medium">Ship</span></span></li></ul>`,
+      timed: ["#words"],
+      untimed: ["#row"],
+    },
+    candidate: {
+      html: `<ul><li class="flex min-h-11" data-selected="true" id="row"><span aria-label="Selected" role="img">✓</span><span class="min-w-0" data-inbox-open-text="" id="words"><span class="font-medium">Ship</span></span></li></ul>`,
+      timed: ["#words"],
+      untimed: ["#row"],
+    },
+  },
+  // AskHeader's asker, a control around the name, with the session's live link beside it.
+  "the byline arrow link": {
+    base: {
+      html: `<span class="flex min-w-0" id="host"><span class="min-w-0" data-agent-name="planner" data-agent-state="running" id="byline"><span class="mr-1 inline-block h-2 w-2" role="img"></span><button type="button"><span class="min-w-4 line-clamp-1" data-ask-asker-name="" id="asker">Planner</span></button><a aria-label="Open live conversation with Planner" class="ml-1 px-1" href="/agents/planner" id="arrow"><span aria-hidden="true">↗</span></a></span></span>`,
+      timed: ["#host", "#byline", "#asker"],
+      untimed: ["#arrow"],
+    },
+    candidate: {
+      html: `<span class="flex min-w-0" id="host"><span class="min-w-0" data-agent-name="planner" data-agent-state="running" id="byline"><span class="mr-1 inline-block h-2 w-2" role="img"></span><button type="button"><span class="min-w-4 line-clamp-1" data-ask-asker-name="" id="asker"><span class="inline-block" data-inbox-open-text="" id="name">Planner</span></span></button><a aria-label="Open live conversation with Planner" class="ml-1 px-1" href="/agents/planner" id="arrow"><span aria-hidden="true">↗</span></a></span></span>`,
+      timed: ["#name"],
+      untimed: ["#arrow", "#host", "#byline", "#asker"],
+    },
+  },
+  // `main` draws the deleted line inline in its turn's body box, which is there the counterpart.
+  "the deleted line's outer div": {
+    base: {
+      html: `<div data-inbox-thread-turn="reply-2"><div class="text-primary" id="outer"><span class="italic" data-post-deleted="">Deleted by alice · <time>2 months ago</time></span></div></div>`,
+      timed: ["#outer"],
+      untimed: [],
+    },
+    candidate: {
+      html: `<div data-inbox-thread-turn="reply-2"><div data-inbox-open-body="" id="outer"><div class="italic" data-inbox-open-text="" data-post-deleted="" id="words">Deleted by alice · <time>2 months ago</time></div></div></div>`,
+      timed: ["#words"],
+      untimed: ["#outer"],
+    },
+  },
+};
+
+test("on each build's markup the probe tags only the elements that build times, never the line, hint, button, row, link or box beside them", async () => {
+  const failures: string[] = [];
+  for (const [part, builds] of Object.entries(BESIDE)) {
+    for (const side of BUILDS) {
+      const { html, timed, untimed } = builds[side];
+      const { get, page, probe, settle } = probedPage(
+        `<section data-inbox-thread="thread-1"></section>`,
+        side
+      );
+      try {
+        probe.arm(RESULT, PREFIX);
+        get(RESULT).insertAdjacentHTML("beforeend", html);
+        await settle();
+        const tagged = [...page.document.querySelectorAll(`[elementtiming^="${PREFIX}"]`)].map(
+          (element) => (element.id === "" ? element.localName : `#${element.id}`)
+        );
+        if (tagged.join(" ") !== timed.join(" ")) {
+          failures.push(
+            `${part}, ${side}: tagged ${tagged.join(" ") || "nothing"}, not ${timed.join(" ")}`
+          );
+        }
+        for (const selector of untimed) {
+          if (get(selector).hasAttribute("elementtiming")) {
+            failures.push(`${part}, ${side}: ${selector} is tagged`);
+          }
+        }
+      } finally {
+        await page.happyDOM.abort();
+      }
+    }
+  }
+  expect(failures).toEqual([]);
 });
