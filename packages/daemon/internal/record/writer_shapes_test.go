@@ -198,20 +198,25 @@ func TestPutStandingRefusesAPhaseWithoutTheIssuesOwnStateItStandsOn(t *testing.T
 	}
 }
 
-// A task runs at a place of its line: its start moves it to its first step, and a later move to
-// another place of it. MoveTask refuses a running task at no act, naming the place, and takes the
-// same task to running at its first step.
-func TestMoveTaskRefusesARunningTaskAtNoAct(t *testing.T) {
-	st := migratedStore(t)
+// A start is StartTask's, and a task runs at a place of its line: MoveTask refuses to take a waiting
+// task to running, naming its state, and refuses a running task at no act, naming the place; it
+// takes the task StartTask started at its first step to its second.
+func TestMoveTaskRefusesAStartAndARunningTaskAtNoAct(t *testing.T) {
 	ctx := context.Background()
-	inTx(t, st, func(tx pgx.Tx) {
-		v, tasks, steps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+	records := NewStore()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		v, tasks, steps := startPlan(1)
 		putPlan(t, tx, v, tasks, steps)
-		err := NewStore().MoveTask(ctx, tx, tasks[0].ID, TaskPlace{}, TaskRunning)
-		if err == nil || !strings.Contains(err.Error(), "(Place)") {
-			t.Fatalf("MoveTask of a running task to no act = %v, want it refused naming the place", err)
+		if err := records.MoveTask(ctx, tx, tasks[0].ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning); err == nil ||
+			!strings.Contains(err.Error(), "(State)") {
+			t.Fatalf("MoveTask of the waiting task a to running = %v, want it refused naming its state", err)
 		}
-		must(t, NewStore().MoveTask(ctx, tx, tasks[0].ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		_, err := records.StartTask(ctx, tx, tasks[0].ID, TaskPlace{Kind: PlaceStep, Position: 1}, planGivenAt)
+		must(t, err)
+		if err := records.MoveTask(ctx, tx, tasks[0].ID, TaskPlace{}, TaskRunning); err == nil || !strings.Contains(err.Error(), "(Place)") {
+			t.Fatalf("MoveTask of the running task a to no act = %v, want it refused naming the place", err)
+		}
+		must(t, records.MoveTask(ctx, tx, tasks[0].ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
 	})
 }
 
