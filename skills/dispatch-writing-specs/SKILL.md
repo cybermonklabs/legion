@@ -114,15 +114,15 @@ When a change touches it, rewrite in the outline the parts the change touches, t
 ## Approval
 
 - Request approval of the spec and `verification.md` (`--include-verification`) after each ask block is answered or waived and each claim checked.
-  Request renewed approval for a new or changed requirement or a weaker check, never for a version number alone.
+  Request renewed approval for a new or changed requirement or check, a stronger check as well as a weaker one, never for a version number alone.
   An unrun check never delays the request.
 
 - After approval, version only a change to an outcome, its limits, the scope, what a check shows, cost, risk or a person's decision, all at once.
   Put other fixes, such as order, staging or test procedure, in the plan or a comment.
   An exact undo can restore approval.
-  A new or changed requirement or a weaker check needs the person's decision; a stronger check needs none.
+  A new or changed requirement or check needs the person's decision, a stronger check as well as a weaker one.
   Any other version still makes the approval stale, and a Legion design gate that records the document then holds each issue's first phase and each merger that has not started until approval returns.
-  So, until the design gate stops holding work, request approval for such a version too, and say that it changes no requirement and weakens no check.
+  So make such a version only when it cannot wait, and say in its request that it changes no requirement and no check.
 
 ## The plan
 
