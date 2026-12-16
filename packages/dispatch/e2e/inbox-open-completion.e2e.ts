@@ -1106,7 +1106,7 @@ function expectCellsNotCounted(evidence: OpenEvidence, what: string): void {
 }
 
 // SLOW(>=2s): an anchored thread whose root holds a wide table and a long code line, opened once.
-test("table cells outside their table's sideways scroller at scroll 0, and their paragraphs, are not in view and not counted, and a code block, which an Inbox body wraps rather than scrolls, is read by its own box: in view and counted", async ({
+test("table cells outside their table's sideways scroller at scroll 0, and their paragraphs, are not in view and not counted, and a code block, which wraps once its thread is placed in the document, is read by its own box: in view and counted", async ({
   page,
 }) => {
   const quote = "the first anchor stands here";
@@ -1133,9 +1133,13 @@ test("table cells outside their table's sideways scroller at scroll 0, and their
   );
   const judged = expectElementEnd(opened, "the open of A");
   expectCellsNotCounted(opened, "cells right of the scroller at scroll 0");
+  // The code block wraps inside the document's editor, which a placed thread stands in; in the
+  // early stage, before placement, it scrolls sideways, so it is read once placed.
+  const placed = `[data-inbox-placed="${a.root}"] ${turnOf(a.root)}`;
+  await expect(inboxPane(page).locator(placed)).toBeVisible();
   expect(
-    await codeOverflows(page, turnOf(a.root)),
-    "the code block wraps its long line in the Inbox"
+    await codeOverflows(page, placed),
+    "the code block wraps its long line once the thread is placed in its document"
   ).toBe(false);
   expectCounted(judged, "code", "the open of A");
   expectWholeHolders(judged, "code", "the open of A");
