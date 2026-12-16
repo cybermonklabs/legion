@@ -1032,7 +1032,7 @@
       "text": [
         "dispatch doc-edit was not called: 1 problem",
         "- artifact plan.md and ref dispatch://DSP-1/artifact/spec name two documents; --ref dispatch://DSP-1/artifact/spec alone names spec, and --issue DSP-1 --artifact plan.md names plan.md",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --summary, --summary-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --delete-count, --summary, --summary-file, --help, --dry-run",
         "- Example: dispatch doc-edit --issue DSP-1 --artifact spec --ops-json '[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}]' --precondition-json '{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}'"
       ]
     },
@@ -1054,7 +1054,7 @@
       "text": [
         "dispatch doc-edit was not called: 1 problem",
         "- dispatch doc-edit acts on the live document, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: drop its @v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --summary, --summary-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --delete-count, --summary, --summary-file, --help, --dry-run",
         "- Example: dispatch doc-edit --issue DSP-1 --artifact spec --ops-json '[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}]' --precondition-json '{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}'"
       ]
     },
@@ -1245,7 +1245,7 @@
       "text": [
         "dispatch edit-ask was not called: 1 problem",
         "- dispatch://DSP-1/artifact/spec/ask/01234567-0000-4000-8000-000000000001 names an ask through its document, which Dispatch does not address; name it dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
-        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --help, --dry-run",
+        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
         "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'Release 4.2 ships Friday. Tuesday'\\''s plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days.' --option 'Hold to Monday: 4.2 ships three days late, with the column drop reviewed.' --option 'Ship Friday: On time; a wrong drop signs out 1,240 users.'"
       ]
     },
@@ -1261,7 +1261,7 @@
       "text": [
         "dispatch edit-ask was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
-        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --help, --dry-run",
+        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
         "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'Release 4.2 ships Friday. Tuesday'\\''s plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days.' --option 'Hold to Monday: 4.2 ships three days late, with the column drop reviewed.' --option 'Ship Friday: On time; a wrong drop signs out 1,240 users.'"
       ]
     },

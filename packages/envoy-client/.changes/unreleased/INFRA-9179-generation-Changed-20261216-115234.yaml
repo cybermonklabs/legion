@@ -1,11 +1,16 @@
 kind: Changed
 body: |-
+  `dispatch doc-read` (plain and `--blocks`) and `dispatch doc-edit`'s result print
+  `Delete count: <n>`, the document's count of deletes, on the line under `Document token:`.
   `dispatch doc-edit`, `dispatch artifact --force` over a document the name holds, and
-  `dispatch edit-ask` of an ask held in a document's block read that document's text first and send
-  its `delete_count` with the write, so Dispatch refuses a write over a document deleted and restored
-  since. `artifact --force` reads the owner's documents list for a Markdown upload to find the
-  document, and a repair of a document outside the Proof schema sends the count its refusal names.
-  `edit-ask` reads the ask before it rewords it.
+  `dispatch edit-ask` of an ask held in a document's block send the count the content was made at
+  with the write: the one `--delete-count` names, or `delete_count` beside `document` in
+  `--precondition-json` (doc-edit and artifact), unchanged and with no read; without one, the
+  command reads the document's text first and sends that read's count. Dispatch refuses a write
+  made at another count than the document's own, so an edit made from a read before a delete and
+  a restore gets `409 DOCUMENT_DELETED_SINCE_READ`. `artifact --force` reads the owner's documents
+  list for a Markdown upload to find the document, and a repair of a document outside the Proof
+  schema sends the count its refusal names. `edit-ask` reads the ask before it rewords it.
 time: 2026-12-16T11:52:34.710359822Z
 custom:
     Issue: INFRA-9179

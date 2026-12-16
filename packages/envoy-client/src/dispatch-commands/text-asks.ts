@@ -39,6 +39,19 @@ export async function deleteCountOf(read: Promise<LiveText>): Promise<number | u
   }
 }
 
+/** The lines a read or a write of a document prints to name the document as it read or wrote it:
+ *  its token, and on the line under it the count of deletes, which a write made from that read
+ *  names beside the token; each only where Dispatch answered it. */
+export function documentTrailer(
+  token: string | undefined,
+  deleteCount: number | undefined
+): string[] {
+  return [
+    ...(token === undefined ? [] : [`Document token: ${token}`]),
+    ...(deleteCount === undefined ? [] : [`Delete count: ${deleteCount}`]),
+  ];
+}
+
 /**
  * The asks of `text`, one per ask block in document order: its `asks` member, or, where it sends
  * none, the attributes that carried them on each line that opens an ask block, as a Dispatch of the

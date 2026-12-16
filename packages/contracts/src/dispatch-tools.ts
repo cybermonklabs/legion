@@ -235,8 +235,38 @@ function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
           "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
         )
         .optional(),
+      delete_count: guardDeleteCount(z),
     })
     .describe("Optional optimistic-concurrency guard; select exactly one of document or blocks.")
+    .optional();
+}
+
+/** The count of deletes a guard names beside its token: the one the read that printed the token
+ *  printed with it, which the write sends as the count its content was made at. */
+function guardDeleteCount<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
+  return z
+    .number({ int: true, min: 0 })
+    .describe(
+      "The delete count the read that printed the token printed beside it (`Delete count: <n>`); the same as delete_count."
+    )
+    .optional();
+}
+
+/** The count of deletes a write of a document's content names as the one its content was made
+ *  at. Dispatch refuses a write made at another count than the document's own (409
+ *  DOCUMENT_DELETED_SINCE_READ), so it is the count of the read the content came from. A tool
+ *  whose write takes a precondition takes the count there too (`inPrecondition`). */
+function deleteCountArgument<E extends SchemaNode<E>>(
+  z: SchemaApi<E>,
+  inPrecondition: boolean
+): E {
+  return z
+    .number({ int: true, min: 0 })
+    .describe(
+      "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at" +
+        (inPrecondition ? "; it may also go in precondition beside document" : "") +
+        ". Without it the command reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
+    )
     .optional();
 }
 
@@ -278,6 +308,7 @@ function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E
         .describe(
           "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
         ),
+      delete_count: guardDeleteCount(z),
     })
     .describe(
       "The token of the version this upload replaces, which an upload over a document, a file or a picture the owner already holds names; a first upload under a name replaces nothing and names none."
@@ -2013,6 +2044,7 @@ export const dispatchToolSpecs = [
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),
+      delete_count: deleteCountArgument(z, false),
     }),
     validation: {
       check: (value) => {
@@ -2566,7 +2598,7 @@ export const dispatchToolSpecs = [
       "Optionally require the state just read: precondition selects exactly one of a document token from dispatch doc-read, or block {id, token} values from dispatch doc-read --blocks. A block guard must include the block each op names or whose text it matches, and for a move the block it moves; Dispatch resolves quote targets and rejects an uncovered batch rather than applying it, naming each block it lacks. A guarded removal is refused when it takes a block that neither the guard names nor a named block contains, such as the nested lists of a list item a find's marker selects: it is refused with PRECONDITION_FAILED and nothing is written, and the refusal's unguarded_blocks, and a line of it, name each such block with the token it carries now. A list or quote a removal empties of blocks the guard covers is taken. A typed block a replace's with of blocks rewrites in place under its own id the guard need not name: the result's unguarded_blocks, and a line of the result, name each such block the guard left out with the token it carried before the edit, and naming it in the guard refuses the edit with PRECONDITION_FAILED if it changed. Use a document token for insert or move, which depend on document order. Prefer block tokens when the covered content blocks are independent sections. Tokens include inline marks, so a fresh human comment also makes a stale edit fail. A PRECONDITION_FAILED carrying unguarded_blocks is answered by comparing each block's token there with the token your own read listed for it, never by sending the token it names: where they match, add the block to precondition.blocks at the token you read and send the edit again; where they differ, or your read listed no token for it, another writer changed or added that block since your read, so read the document again before you remove it. Any other PRECONDITION_FAILED means re-read. " +
       `${WRITE_REFUSAL_RETRY} ` +
       CHECK_WRITE_RULES +
-      "The result carries the document token this edit produced, so a chain of guarded edits passes each result's token as the next edit's precondition with no dispatch doc-read between them. " +
+      "The result carries the document token this edit produced and the delete count it was made at, so a chain of guarded edits passes each result's token and delete count as the next edit's precondition with no dispatch doc-read between them. " +
       "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
       "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with a PRECONDITION_FAILED that carries no unguarded_blocks; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
       "Several paragraphs, or a list, go in one replace, since with writes the blocks its markdown names; blocks beside a block go in one insert, since two inserts at one anchor come out reversed. The result prints the markdown of each block the edit wrote, so read that rather than the document again. " +
@@ -2656,6 +2688,7 @@ export const dispatchToolSpecs = [
           `Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires. ${WRITE_RECIPIENTS_RULE}`
         ),
       precondition: preconditionArgument(z),
+      delete_count: deleteCountArgument(z, true),
       summary: z.string().describe("Optional named-version summary.").optional(),
     }),
     validation: documentEditValidation,
@@ -2667,7 +2700,7 @@ export const dispatchToolSpecs = [
       "Read a live document or a named document version, or the text of an uploaded file at its latest or named version. " +
       "Do not use it for issue status, asks, or events; " +
       "use dispatch read instead. Supply ref, issue, or project plus artifact; issue plus an omitted artifact reads the primary document. " +
-      "A live read returns its document token for an optional dispatch doc-edit precondition. With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, a typed block's serves and needs under it, and under a table each row by the index delete_row takes and each cell by its row and the column delete_column takes; block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
+      "A live read returns its document token for an optional dispatch doc-edit precondition, and on the line under it `Delete count: <n>`, the document's count of deletes, which a write made from this read names as its delete_count (a Dispatch older than the count prints none). With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, a typed block's serves and needs under it, and under a table each row by the index delete_row takes and each cell by its row and the column delete_column takes; block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
       "A live read's markdown holds no ask block's state or answer, so it uploads back unchanged; beside its document token it prints one `Answered <block id> by <answerer> at <time>: <answer>` line per answered ask block (with the options chosen) and one `Resolved <block id>` line per resolved ask block, each block id JSON-quoted, read from the server's asks. The approval line's content sha256 names the approved version's stored bytes, which differ from a live read's text where they still hold ask attributes; a version read prints those stored bytes and no Answered or Resolved line. " +
       "After the markdown it prints every open thread anchored on the document in full: an open ask with its id and question and each reply's author, time and text, and a comment thread with its root's id, author, time, quote and text and each reply's author, time and text, in order; a resolved thread, and an ask that is answered or resolved, is not printed. " +
       "A picture (an uploaded PNG, JPEG, GIF or WebP of at most 3,750,000 bytes, 5 MB once base64-encoded) comes back as an image you see, with its name, type, size and version, every time you ask, including one a read already showed this session; " +
@@ -3352,6 +3385,7 @@ export const dispatchToolSpecs = [
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),
+      delete_count: deleteCountArgument(z, true),
       summary: z.string().describe("Optional version summary.").optional(),
     }),
     validation: {

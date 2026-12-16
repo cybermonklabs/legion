@@ -23,6 +23,7 @@ import {
   type DispatchToolResult,
   type DryRunContext,
   type DryRunVerdict,
+  givenDeleteCount,
   numberArg,
   optionalBoolean,
   optionalNumber,
@@ -57,7 +58,7 @@ import {
   storedTextCheckFailed,
   uploadedFile,
 } from "./stored-text";
-import { deleteCountOf, liveTextAsks, settledAskLines } from "./text-asks";
+import { deleteCountOf, documentTrailer, liveTextAsks, settledAskLines } from "./text-asks";
 import {
   artifactNameExistsProblem,
   artifactUnderName,
@@ -95,7 +96,12 @@ async function listDocumentBlocks(
   client: DispatchClient,
   artifact: Artifact,
   read: AsOfRead = {}
-): Promise<{ text: string; token: string | undefined; version: number | null }> {
+): Promise<{
+  text: string;
+  token: string | undefined;
+  deleteCount: number | undefined;
+  version: number | null;
+}> {
   const live = await liveBlocks(client, artifact, read);
   const { bytes, blocks } = live;
   const decoder = new TextDecoder();
@@ -154,7 +160,12 @@ async function listDocumentBlocks(
     }
     holders.push(block);
   }
-  return { text: lines.join("\n"), token: live.token, version: live.version };
+  return {
+    text: lines.join("\n"),
+    token: live.token,
+    deleteCount: live.deleteCount,
+    version: live.version,
+  };
 }
 
 /**
@@ -190,12 +201,13 @@ function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string
 /** `dispatch doc-edit`: apply one batch of block operations to a live document. */
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;
+  const given = givenDeleteCount(input.tool, args);
   const resolved = await resolveDocument(documentOwner(), optionalString(args, "artifact"));
   const ops = args.ops as EditOp[];
   const summary = optionalString(args, "summary");
   const precondition = optionalPrecondition<EditPrecondition>(args);
   await refuseRemovingOpenDecisionBlocks(client, input.tool, resolved, ops);
-  const deleteCount = await deleteCountOf(client.docRead(resolved.artifact.id));
+  const deleteCount = given ?? (await deleteCountOf(client.docRead(resolved.artifact.id)));
   const edited = await client
     .docEdit(resolved.artifact.id, {
       ops,
@@ -290,10 +302,11 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       : [
           `Block guard: this edit rewrote in place ${guardedBlockList(unguarded, "typed block")}; compare ${unguarded.length === 1 ? "its token with the one" : "their tokens with the ones"} you read.`,
         ];
-  // The token of the document this edit produced, rendered as dispatch_doc_read renders it:
-  // the next guarded edit passes it as `precondition.document` with no read in between. A
-  // Dispatch server predating it returns none, and the result reads as it always did.
-  const tokenTrailer = edited.token === undefined ? [] : [`Document token: ${edited.token}`];
+  // The token of the document this edit produced, rendered as dispatch_doc_read renders it, and
+  // the count of deletes the edit was made at: the next guarded edit passes both with no read in
+  // between. A Dispatch server predating the token returns none, and an older one answers no
+  // count, and the result reads as it always did.
+  const tokenTrailer = documentTrailer(edited.token, deleteCount);
   return withWriteRecipients(
     {
       text: [
@@ -360,10 +373,10 @@ export async function docReadCommand(
       );
     }
     const listed = await listDocumentBlocks(client, resolved.artifact, cut);
-    // The token and the version come from the one answer the blocks came from, so the
-    // trailer names the document this listing was read from and nothing else.
+    // The token, the count and the version come from the one answer the blocks came from, so
+    // the trailer names the document this listing was read from and nothing else.
     const trailer = [
-      ...(listed.token === undefined ? [] : [`Document token: ${listed.token}`]),
+      ...documentTrailer(listed.token, listed.deleteCount),
       `Document version: ${listed.version === null ? "none yet" : listed.version}`,
       ...retired,
     ];
@@ -435,9 +448,12 @@ export async function docReadCommand(
   // stored bytes, which are the record a person approved, and names none.
   const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
-    ...("token" in document && document.token !== undefined
-      ? [`Document token: ${document.token}`]
-      : []),
+    ...documentTrailer(
+      "token" in document ? document.token : undefined,
+      "delete_count" in document && typeof document.delete_count === "number"
+        ? document.delete_count
+        : undefined
+    ),
     ...settled,
     ...("sha256" in document && document.sha256 !== undefined
       ? [`Content: sha256:${document.sha256}`]
@@ -610,6 +626,7 @@ const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
 /** `dispatch artifact`: upload a document, a picture or a file to an issue or a project. */
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, issue, newClient } = context;
+  const given = givenDeleteCount(input.tool, args);
   const summary = optionalString(args, "summary");
   const name = stringArg(args, "name");
   const content = optionalString(args, "content");
@@ -711,7 +728,8 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // answer it with --force, which writes nothing for a create that stores nothing, so it goes
   // through and reads the server's own answer.
   const held =
-    (path !== undefined || !blank) && (!force || uploadIsDocument(args, input.cwd))
+    (path !== undefined || !blank) &&
+    (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
       ? artifactUnderName(
           artifactOwner.kind === "project"
             ? // unlinked, as every other read of a project's own documents is: without it the
@@ -741,11 +759,12 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       ),
     ]);
   }
-  // Only a document's text is judged by its count: a file or a picture the name holds, which a
-  // Markdown upload makes a document seeded from its text, is not, and neither is a name the
-  // owner holds nothing under, whose upload makes a new document.
+  // A count the caller names is the one of the read its content was made at, and is sent as it
+  // is. Else only a document's text is judged by its count: a file or a picture the name holds,
+  // which a Markdown upload makes a document seeded from its text, is not, and neither is a name
+  // the owner holds nothing under, whose upload makes a new document.
   const deleteCount =
-    held?.kind === "doc" ? await deleteCountOf(client.docRead(held.id)) : undefined;
+    given ?? (held?.kind === "doc" ? await deleteCountOf(client.docRead(held.id)) : undefined);
   const carried = deleteCount === undefined ? options : { ...options, delete_count: deleteCount };
   // A call with a path uploads that file, one with content stores that text, and one with
   // neither makes an empty document the writer fills in afterwards with dispatch doc-edit. A

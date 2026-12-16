@@ -5,9 +5,18 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
+import { parseCommand } from "../dispatch-command";
 import type { ExecFn } from "../dispatch-cwd";
 import { DispatchGatewayError } from "../dispatch-http";
+import { ToolInputError } from "../tool-input-errors";
 import { executeDispatchTool } from "./whoami-stand-in";
+
+/** The file reads a parse of the command line makes: none here. */
+const NO_FILES = {
+  readText: (path: string): string => {
+    throw new Error(`unexpected read ${path}`);
+  },
+};
 
 // Dispatch refuses a write of caller content made at another count of the document's deletes than
 // the document holds (409 DOCUMENT_DELETED_SINCE_READ), and reads a write that names no count as
@@ -71,6 +80,13 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
   versions: [{ number: 1 }],
 });
 
+/** The JSON writes of a document's content the commands below make. */
+const CONTENT_WRITES: Readonly<Record<string, true>> = {
+  "POST /api/v1/artifacts/doc-spec/edits": true,
+  "POST /api/v1/issues/DSP-42/artifacts": true,
+  [`PATCH /api/v1/asks/${BLOCK_ASK}`]: true,
+};
+
 interface Sent {
   readonly request: string;
   readonly init: RequestInit;
@@ -85,11 +101,13 @@ interface Sent {
  */
 function dispatch(
   count: number | undefined,
-  text: (request: string) => Response | undefined = () => undefined
+  text: (request: string) => Response | undefined = () => undefined,
+  { fenced = false }: { readonly fenced?: boolean } = {}
 ) {
   const sent: Sent[] = [];
   const fetchImpl = async (url: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
-    const request = `${init.method ?? "GET"} ${new URL(String(url)).pathname}`;
+    const target = new URL(String(url));
+    const request = `${init.method ?? "GET"} ${target.pathname}`;
     sent.push({ request, init });
     if (TEXT_READS[request] === true) {
       return (
@@ -99,8 +117,25 @@ function dispatch(
           version: 1,
           token: "sha256:live",
           ...(count === undefined ? {} : { delete_count: count }),
+          ...(target.searchParams.get("blocks") === "true" ? { blocks: [] } : {}),
         })
       );
+    }
+    // A fenced document holds each JSON write of its content to its count, a write naming none
+    // read as made at 0, as Dispatch does.
+    if (fenced && CONTENT_WRITES[request] === true) {
+      const body: unknown = JSON.parse(String(init.body));
+      const named =
+        typeof body === "object" && body !== null && "delete_count" in body ? body.delete_count : 0;
+      if (named !== count) {
+        return json(
+          {
+            code: "DOCUMENT_DELETED_SINCE_READ",
+            error: "the document was deleted since the content was read",
+          },
+          409
+        );
+      }
     }
     switch (request) {
       case "GET /api/v1/issues/DSP-42":
@@ -109,6 +144,9 @@ function dispatch(
           primary_artifact_id: "doc-spec",
           artifacts: [{ id: "doc-spec", slug: "spec", name: "spec.md", primary: true }],
         });
+      case "GET /api/v1/issues/DSP-42/comments":
+      case "GET /api/v1/issues/DSP-42/asks":
+        return json([]);
       case "GET /api/v1/issues/DSP-42/artifacts":
         return json([
           listed("doc-spec", "spec", "spec.md", "doc"),
@@ -124,7 +162,12 @@ function dispatch(
         return json({ markdown: Buffer.from(file, "base64").toString("utf8") });
       }
       case "POST /api/v1/artifacts/doc-spec/edits":
-        return json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 }));
+        return json(
+          routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+            applied: 1,
+            token: "sha256:after-edit",
+          })
+        );
       case "POST /api/v1/issues/DSP-42/artifacts":
         return json(
           routeAnswer("POST /api/v1/issues/{key}/artifacts", {
@@ -429,5 +472,172 @@ describe("a command that writes a document's content names the count of deletes 
       `PATCH /api/v1/asks/${BLOCK_ASK}`,
     ]);
     expect(bodyOf(sent, `PATCH /api/v1/asks/${BLOCK_ASK}`).delete_count).toBe(3);
+  });
+});
+
+// The token a write names comes from the caller's own earlier read, and so must the count: a read
+// made just before the write answers a later count, and a write made before a delete and a restore
+// would pass both checks.
+describe("a command that names the count its content was made at", () => {
+  const EARLIER = { document: "sha256:earlier" };
+  const refusal = (promise: Promise<unknown>) =>
+    promise.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+  const STALE = { code: "DOCUMENT_DELETED_SINCE_READ", status: 409 };
+
+  test("doc-edit with the earlier token and count sends that count, reads no text, and reports the refusal", async () => {
+    // Deleted and restored since the caller read it at count 0: its text read answers 1 now.
+    const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
+
+    const refused = await refusal(
+      run(
+        "dispatch_doc_edit",
+        { ...DOC_EDIT.args, precondition: EARLIER, delete_count: 0 },
+        fetchImpl
+      )
+    );
+
+    expect(refused).toMatchObject(STALE);
+    expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
+    expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 0 });
+  });
+
+  test("doc-edit's count inside --precondition-json is sent as the flag's is, outside the precondition", async () => {
+    const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
+
+    const refused = await refusal(
+      run(
+        "dispatch_doc_edit",
+        { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 } },
+        fetchImpl
+      )
+    );
+
+    expect(refused).toMatchObject(STALE);
+    expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
+    const body = bodyOf(sent, DOC_EDIT.write);
+    expect(body.precondition).toEqual(EARLIER);
+    expect(body.delete_count).toBe(0);
+  });
+
+  test("doc-edit naming no count reads the text first and sends the read's count", async () => {
+    const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
+
+    await run("dispatch_doc_edit", { ...DOC_EDIT.args, precondition: EARLIER }, fetchImpl);
+
+    expect(sent.map((one) => one.request)).toEqual([
+      ...DOC_EDIT.before,
+      DOC_EDIT.read,
+      DOC_EDIT.write,
+    ]);
+    expect(bodyOf(sent, DOC_EDIT.write).delete_count).toBe(1);
+  });
+
+  test.each([
+    {
+      command: "artifact --force",
+      tool: "dispatch_artifact",
+      args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
+      reads: ["POST /api/v1/markdown/round-trip"],
+      write: "POST /api/v1/issues/DSP-42/artifacts",
+    },
+    {
+      command: "artifact --force with the count in --precondition-json",
+      tool: "dispatch_artifact",
+      args: {
+        issue: "DSP-42",
+        name: "plan.md",
+        content: "# Plan\n",
+        force: true,
+        precondition: { ...EARLIER, delete_count: 0 },
+      },
+      reads: ["POST /api/v1/markdown/round-trip"],
+      write: "POST /api/v1/issues/DSP-42/artifacts",
+    },
+    {
+      command: "edit-ask",
+      tool: "dispatch_edit_ask",
+      args: { ask: BLOCK_ASK, question: "Which window, now?" },
+      reads: [],
+      write: `PATCH /api/v1/asks/${BLOCK_ASK}`,
+    },
+  ])("$command with the earlier count sends it and reads nothing for it", async (row) => {
+    const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
+    const named = "precondition" in row.args ? row.args : { ...row.args, delete_count: 0 };
+
+    const refused = await refusal(run(row.tool, named, fetchImpl));
+
+    expect(refused).toMatchObject(STALE);
+    expect(sent.map((one) => one.request)).toEqual([...row.reads, row.write]);
+    expect(bodyOf(sent, row.write).delete_count).toBe(0);
+  });
+
+  test("a count in --precondition-json that differs from --delete-count is refused before any request", async () => {
+    const { sent, fetchImpl } = dispatch(1);
+
+    const refused = await refusal(
+      run(
+        "dispatch_doc_edit",
+        { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 }, delete_count: 1 },
+        fetchImpl
+      )
+    );
+
+    expect(refused).toBeInstanceOf(ToolInputError);
+    expect(sent).toEqual([]);
+  });
+
+  test.each([-1, 1.5])("a count of %p is refused before any request", async (count) => {
+    const { sent, fetchImpl } = dispatch(1);
+
+    const refused = await refusal(
+      run("dispatch_doc_edit", { ...DOC_EDIT.args, delete_count: count }, fetchImpl)
+    );
+
+    expect(refused).toBeInstanceOf(ToolInputError);
+    expect(sent).toEqual([]);
+  });
+
+  // The parse takes any number; the tool's schema refuses one that is no count of 0 or more before
+  // any request (the row above).
+  test("--delete-count is the count, and text that is no number is refused", () => {
+    const edit = ["doc-edit", "--issue", "DSP-42", "--artifact", "spec", "--ops-json", "[]"];
+    expect(parseCommand([...edit, "--delete-count", "0"], NO_FILES)).toMatchObject({
+      kind: "call",
+      args: { delete_count: 0 },
+    });
+    expect(parseCommand([...edit, "--delete-count", "x"], NO_FILES)).toMatchObject({
+      kind: "refused",
+    });
+  });
+
+  test.each([
+    ["doc-read", { issue: "DSP-42", artifact: "spec" }],
+    ["doc-read --blocks", { issue: "DSP-42", artifact: "spec", blocks: true }],
+  ])("%s prints the delete count under the document token", async (_command, args) => {
+    const { fetchImpl } = dispatch(3);
+
+    const read = await run("dispatch_doc_read", args, fetchImpl);
+
+    expect(read.text).toContain("Document token: sha256:live\nDelete count: 3");
+  });
+
+  test("doc-read prints no delete count where the read answers none", async () => {
+    const { fetchImpl } = dispatch(undefined);
+
+    const read = await run("dispatch_doc_read", { issue: "DSP-42", artifact: "spec" }, fetchImpl);
+
+    expect(read.text).toContain("Document token: sha256:live");
+    expect(read.text).not.toContain("Delete count:");
+  });
+
+  test("doc-edit's result prints the count it was made at under its document token", async () => {
+    const { fetchImpl } = dispatch(3);
+
+    const edited = await run("dispatch_doc_edit", DOC_EDIT.args, fetchImpl);
+
+    expect(edited.text).toContain("Document token: sha256:after-edit\nDelete count: 3");
   });
 });

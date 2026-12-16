@@ -26,6 +26,7 @@ import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
+  givenDeleteCount,
   optionalBoolean,
   optionalString,
   type ReadingContext,
@@ -428,11 +429,15 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
+  const given = givenDeleteCount(input.tool, args);
   const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
   // An ask held in a document's block is reworded in that document's text, so the edit names the
-  // count of deletes its own read of that text answered. An ask of no block writes no document.
-  const block = (read ?? (await client.getAsk(id))).ask.block_artifact?.id;
-  const deleteCount = block === undefined ? undefined : await deleteCountOf(client.docRead(block));
+  // count of deletes of the read the caller's wording was made at, else of its own read of that
+  // text. An ask of no block writes no document.
+  const block =
+    given === undefined ? (read ?? (await client.getAsk(id))).ask.block_artifact?.id : undefined;
+  const deleteCount =
+    given ?? (block === undefined ? undefined : await deleteCountOf(client.docRead(block)));
   const ask = await client.editAsk(id, {
     ...(question === undefined ? {} : { question }),
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
