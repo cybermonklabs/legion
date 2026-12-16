@@ -6224,19 +6224,19 @@ The daemon starts each role again, in the same session, on a new pod. %s`,
 func pushedWorkMessage(moved repositoryMove) string {
 	switch {
 	case moved == (repositoryMove{}):
-		return "Each role must read its issue branch at origin to see the work that it pushed."
+		return "Each role must read its task's branch at origin to see the work that it pushed."
 	case moved.unread():
 		return fmt.Sprintf("Work that each role pushed before the pod went "+
-			"is on the issue branch of the repository `%[1]s`. "+
+			"is on its task's branch in the repository `%[1]s`. "+
 			"The daemon could not read the repository that this issue's record holds now. "+
 			"It does not know which repository is origin in the new pod. "+
-			"To see that work, each role must read the issue branch of the repository `%[1]s`.",
+			"To see that work, each role must read its task's branch in the repository `%[1]s`.",
 			moved.from)
 	}
 	return fmt.Sprintf("Work that each role pushed before the pod went "+
-		"is on the issue branch of the repository `%[1]s`. "+
+		"is on its task's branch in the repository `%[1]s`. "+
 		"In the new pod, origin is the repository `%[2]s`. "+
-		"To see that work, each role must read the issue branch of the repository `%[1]s`.",
+		"To see that work, each role must read its task's branch in the repository `%[1]s`.",
 		moved.from, moved.to)
 }
 
@@ -6276,8 +6276,8 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 					"The next pod of this issue mounts the volume. "+
 					"If that pod makes a workspace of a different repository, "+
 					"read that work at `%[2]s` in that pod. "+
-					"Put that work on the issue branch in the new workspace. "+
-					"Then push the issue branch.",
+					"Put that work on the branch of the working copy that held it in the new workspace. "+
+					"Then push that branch.",
 					moved.from, old, unpushed)
 			}
 			return fmt.Sprintf("This issue moved from the repository `%[1]s` "+
@@ -6289,8 +6289,8 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 				"Every role works in that new workspace. "+
 				"No role works in the workspace of `%[1]s` again. "+
 				"To keep that work, read it at `%[3]s` in the next pod. "+
-				"Put that work on the issue branch in the new workspace. "+
-				"Then push the issue branch.",
+				"Put that work on the branch of the working copy that held it in the new workspace. "+
+				"Then push that branch.",
 				moved.from, moved.to, old, unpushed)
 		}
 	}
