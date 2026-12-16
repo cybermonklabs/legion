@@ -585,9 +585,12 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Logf("compared %d GET reads of routes that name a document, %d of them answered as a missing target refused for its input", compared, residuals)
 }
 
-// documentIDSpellings are the spellings of one document id a path may carry, each of which Postgres
-// reads as that id: the canonical one first, then upper case and a hyphen after every four digits
-// (hyphenatedEveryFour), which Go's uuid parser does not read.
+// documentIDSpellings are the spellings of one document id a path may carry: the canonical one
+// first, then upper case and a hyphen after every four digits (hyphenatedEveryFour), which Postgres
+// reads as that id and Go's uuid parser does not, braces and 32 hex digits, which both read, and a
+// urn:uuid: prefix, which Go's parser reads and Postgres does not. The prefix layer rewrites every
+// spelling Go's parser reads to the canonical one (canonicalizeUUIDPath), and the document check
+// reads the rest as Postgres reads them (postgresUUID).
 var documentIDSpellings = []struct {
 	name  string
 	spell func(string) string
@@ -595,6 +598,9 @@ var documentIDSpellings = []struct {
 	{"its canonical spelling", func(id string) string { return id }},
 	{"upper case", strings.ToUpper},
 	{"a hyphen after every four digits", hyphenatedEveryFour},
+	{"braces", func(id string) string { return "{" + id + "}" }},
+	{"32 hex digits", func(id string) string { return strings.ReplaceAll(id, "-", "") }},
+	{"a urn:uuid: prefix", func(id string) string { return "urn:uuid:" + id }},
 }
 
 // TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne: each write of the table that names a
