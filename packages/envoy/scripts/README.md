@@ -323,13 +323,16 @@ through the same helpers, `lib/listener-rig.sh`.
 A run takes 2 to 10 minutes, mostly waiting: the refusal case waits up to 330 s for the grant probe,
 and in an agent pod, where the probe came early, the whole run took 2.5 minutes. No CI job runs it.
 
+## dev-postgres.sh
+
+`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`, and refuses a running one whose server reports that setting as anything but `off`;
+it prints the commands to preserve its databases and move them to a container with the setting.
+
 ## dev-broker.sh
 
 `dev-broker.sh` starts the local broker stack.
 See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
-`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`, and refuses a running one whose server reports that setting as anything but `off`;
-it prints the commands to preserve its databases and move them to a container with the setting.
 The broker script waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
@@ -991,7 +994,10 @@ place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.a
 `stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.1 and 2.15.3: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
-across both steps, so no purge runs between them there);
+across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
+start with its system account made and its Raft send queue started, before it stores the account
+the queue's goroutine reads, which reports `sendq.registered` with the account it registered its
+client with; a hold at the first until the second starts a member whose Raft messages go nowhere);
 `hooks.go` says where each one is. A server's shutdown, and its lame duck, report `server.shutdown`
 before they stop anything and `server.down` once the shutdown has waited for its goroutines: the
 hook releases every hold on that server at the first and parks none of its goroutines until the
@@ -1018,10 +1024,9 @@ events and replaces a skip-only package's `ok` with `FAIL`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 `forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
-The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
+The refusal harness and the three server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
-The Legion package's two regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting` wait for an acknowledged message that the durable has not counted.
+The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
@@ -1923,8 +1928,8 @@ command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 fo
 one, and for any run while a `group_<name>` function of the file is one the list does not name),
 and the loop that runs every group, each alone, is
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy-go-checks` job
-of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
+CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
+`.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
 shards.
 
 ## Measuring search on a copy of the corpus
@@ -1943,11 +1948,13 @@ It downloads the dump under `DISPATCH_CORPUS_DIR` (default `$TMPDIR` or `/tmp`) 
 it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER` (default
 `dispatch-corpus-pg`), `DISPATCH_CORPUS_PORT` (default `55433`, on `127.0.0.1`) and
 `DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
-holds the database, it prints the URL and restores nothing; `docker rm -f -v <container>` deletes the
-copy and its data volume.
+runs with compression off and holds the database, it prints the URL and restores nothing;
+`docker rm -f -v <container>` deletes the copy and its data volume.
 A stopped corpus container created without `pg_textsearch.compress_segments=off` is not started.
+A running one is refused before the download where its server reports `pg_textsearch.compress_segments`
+as anything but `off`, answers that read with an error, which the refusal prints, or does not answer it.
 Choose another `DISPATCH_CORPUS_CONTAINER` and port to restore a new copy without deleting the old one.
-`corpus-copy.test.sh` checks both paths with stand-in storage and Docker commands.
+`corpus-copy.test.sh` checks each of these paths with stand-in storage and Docker commands.
 CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
 
 `corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,
@@ -2040,6 +2047,46 @@ its cache of the build by before it builds.
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
+
+## dispatch-build-prepare.sh and the two-build scenarios
+
+Each two-build target prepares the earlier Dispatch build it reads itself, in a directory of its
+own, so no test has to run before another and none shares a directory with another:
+
+```bash
+packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
+packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
+packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
+```
+
+`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
+release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
+pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
+prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
+into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
+colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
+`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
+such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
+and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
+and run from the checkout, never a runfiles copy.
+
+`dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
+the steps with id `builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s
+`dispatch-builds` fill (through `dispatch-build-prepare.sh resolve`) all read it, so the fill keys
+each entry by the commit the targets look for.
+
+`dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
+`dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
+runs the scenario's inner test binary (the package's `go_test` compiled with the scenario's build
+tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over one named test, which
+`require-one-go-test-pass.sh` then requires to have passed alone, from the test2json events it
+writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds four:
+`dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
+`dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
+
+The runner resolves the declared `.bazelversion` runfile to the checkout and verifies that it is
+the git root. The targets run outside the sandbox and are external: their git history is not a
+Bazel input. A copied runfile without a checkout is an error, not a substitute for that history.
 
 ## build-released-scalar-client.sh
 

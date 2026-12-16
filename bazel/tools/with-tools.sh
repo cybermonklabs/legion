@@ -36,10 +36,11 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
 done
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
-  # The checkout this test reads: runfiles link its files, .bazelrc among them. The same
+  # The checkout this test reads: runfiles link its files, .bazelversion among them. The same
   # publisher a workflow step runs as `bazel run //bazel/tools:publish_bun_checkout` publishes
   # missing members and verifies an existing install before the test runs.
-  root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
+  pins=$(readlink -e "$runfiles/_main/.bazelversion") || { echo "with-tools.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
+  root=$(dirname "$pins")
   bash "${LEGION_BUN_CHECKOUT_TOOL:?bun_checkout names its publisher in LEGION_BUN_CHECKOUT_TOOL}" \
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi

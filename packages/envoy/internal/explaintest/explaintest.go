@@ -67,33 +67,33 @@ var indexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Index Sca
 // index in, the output list a plan explained with VERBOSE prints of it (nil without VERBOSE), and
 // its children.
 type planNode struct {
-	NodeType                  string            `json:"Node Type"`
-	RelationName              string            `json:"Relation Name"`
-	IndexName                 string            `json:"Index Name"`
-	IndexCond                 *string           `json:"Index Cond"`
-	Filter                    string            `json:"Filter"`
-	RecheckCond               string            `json:"Recheck Cond"`
-	JoinType                  string            `json:"Join Type"`
-	HashCond                  string            `json:"Hash Cond"`
-	MergeCond                 string            `json:"Merge Cond"`
-	JoinFilter                string            `json:"Join Filter"`
-	SubplanName               string            `json:"Subplan Name"`
-	ParentRelationship        string            `json:"Parent Relationship"`
-	ActualLoops               float64           `json:"Actual Loops"`
-	ActualRows                float64           `json:"Actual Rows"`
-	HeapFetches               float64           `json:"Heap Fetches"`
-	RowsRemovedByFilter       float64           `json:"Rows Removed by Filter"`
-	RowsRemovedByJoinFilter   float64           `json:"Rows Removed by Join Filter"`
-	RowsRemovedByIndexRecheck float64           `json:"Rows Removed by Index Recheck"`
-	SharedHitBlocks           float64           `json:"Shared Hit Blocks"`
-	SharedReadBlocks          float64           `json:"Shared Read Blocks"`
-	CTEName                   string            `json:"CTE Name"`
-	FunctionName              string            `json:"Function Name"`
-	Alias                     string            `json:"Alias"`
-	Command                   string            `json:"Command"`
-	OrderBy                   string            `json:"Order By"`
-	Output                    []string          `json:"Output"`
-	Plans                     []json.RawMessage `json:"Plans"`
+	NodeType                  string     `json:"Node Type"`
+	RelationName              string     `json:"Relation Name"`
+	IndexName                 string     `json:"Index Name"`
+	IndexCond                 *string    `json:"Index Cond"`
+	Filter                    string     `json:"Filter"`
+	RecheckCond               string     `json:"Recheck Cond"`
+	JoinType                  string     `json:"Join Type"`
+	HashCond                  string     `json:"Hash Cond"`
+	MergeCond                 string     `json:"Merge Cond"`
+	JoinFilter                string     `json:"Join Filter"`
+	SubplanName               string     `json:"Subplan Name"`
+	ParentRelationship        string     `json:"Parent Relationship"`
+	ActualLoops               float64    `json:"Actual Loops"`
+	ActualRows                float64    `json:"Actual Rows"`
+	HeapFetches               float64    `json:"Heap Fetches"`
+	RowsRemovedByFilter       float64    `json:"Rows Removed by Filter"`
+	RowsRemovedByJoinFilter   float64    `json:"Rows Removed by Join Filter"`
+	RowsRemovedByIndexRecheck float64    `json:"Rows Removed by Index Recheck"`
+	SharedHitBlocks           float64    `json:"Shared Hit Blocks"`
+	SharedReadBlocks          float64    `json:"Shared Read Blocks"`
+	CTEName                   string     `json:"CTE Name"`
+	FunctionName              string     `json:"Function Name"`
+	Alias                     string     `json:"Alias"`
+	Command                   string     `json:"Command"`
+	OrderBy                   string     `json:"Order By"`
+	Output                    []string   `json:"Output"`
+	Plans                     []planNode `json:"Plans"`
 
 	// subplan is the subplan this node runs under, which the walk carries down from the node
 	// that began it (nodesUnder), and so is no field of the plan's own JSON.
@@ -147,19 +147,19 @@ func OnePlan(t testing.TB, raw []byte) json.RawMessage {
 // filter over this one walk, so the tree is descended in one place rather than once per check.
 func planNodes(t testing.TB, planJSON json.RawMessage) []planNode {
 	t.Helper()
-	return nodesUnder(t, planJSON, "", -1, nil)
+	var root planNode
+	if err := json.Unmarshal(planJSON, &root); err != nil {
+		t.Fatalf("decode plan node: %v", err)
+	}
+	return nodesUnder(root, "", -1, nil)
 }
 
 // nodesUnder is that walk of one node and the tree below it, appended to nodes, the walk so far,
 // whose node at position parent the node is directly under (-1 for the root): a node whose
 // parent relationship is SubPlan begins a subplan, and every node under it belongs to that one,
-// since a plan under a subplan runs as often as the subplan does.
-func nodesUnder(t testing.TB, planJSON json.RawMessage, subplan string, parent int, nodes []planNode) []planNode {
-	t.Helper()
-	var node planNode
-	if err := json.Unmarshal(planJSON, &node); err != nil {
-		t.Fatalf("decode plan node: %v", err)
-	}
+// since a plan under a subplan runs as often as the subplan does. planNodes decodes the tree once,
+// whole: a node decoded apart decodes every byte of its subtree again at each level above it.
+func nodesUnder(node planNode, subplan string, parent int, nodes []planNode) []planNode {
 	if node.ParentRelationship == "SubPlan" {
 		subplan = node.SubplanName
 		if subplan == "" {
@@ -169,9 +169,11 @@ func nodesUnder(t testing.TB, planJSON json.RawMessage, subplan string, parent i
 	node.subplan = subplan
 	node.parent = parent
 	position := len(nodes)
+	children := node.Plans
+	node.Plans = nil
 	nodes = append(nodes, node)
-	for _, child := range node.Plans {
-		nodes = nodesUnder(t, child, subplan, position, nodes)
+	for _, child := range children {
+		nodes = nodesUnder(child, subplan, position, nodes)
 	}
 	return nodes
 }

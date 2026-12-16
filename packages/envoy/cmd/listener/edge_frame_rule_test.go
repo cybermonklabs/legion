@@ -24,6 +24,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -66,6 +67,11 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	// The routes are put back on the real clock, which the relay rig holds: a session here holds
+	// its relay subject through a socket that answers no connection probe, so a send to it reads
+	// connected only once the probe's second has passed (connectionProbeTimeout), which only the
+	// clock ends.
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	withPublishRoute(t, rig.deps)
 	stand := newRepositoryStandIn(t, []string{scopeProject}, edgeRepositoryFixture())
 	clock := &edgeClock{}

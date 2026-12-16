@@ -51,7 +51,7 @@ A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` 
 `@legion/test-fixtures/fake-clock`. The wait takes no duration and ends at the row's deadline,
 read in real time while the fake clock stands still. `package.json`'s `"//"` note gives the
 readings each guard was sized on, and names the rows that keep a guard of their own: those of the
-files the envoy-session-stall job runs with a bare `bun test <file>`, the files whose
+files a Bazel target of the `test-arm64` leg runs with a bare `bun test <file>`, the files whose
 `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard
 they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
@@ -396,29 +396,43 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
 `LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
 target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
-`:bun_test_newer_subject_delivery`), which the `envoy-session-stall` job's step "Run the reached
-session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
-the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
+`:bun_test_newer_subject_delivery`), which the `test-arm64` leg runs, with the one guard of that
+command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload.
+`bun run test` is not that
 command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
 its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory containing `natsd`,
-`fixturebuckets` and `listener` as regular files. Build them from this checkout in `packages/envoy`:
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
+start, each built from this checkout as a regular file named as `go build` names it, but
+`./cmd/cipher`, which is `agent-secrets`: `natsd`, `fixturebuckets` and `listener` for the Envoy
+stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-proxy-stands` and
+`agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
+suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
+that lacks what it starts or holds it as no regular file. Build them from this checkout in
+`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`:
 
 ```bash
-go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+  ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
+  ./cmd/spec-check ./internal/testnats/cmd/calloutd
+go build -o <dir>/agent-secrets ./cmd/cipher
 ```
 
-The `envoy-session-stall` job builds them once before its Bazel step, which passes the directory
-to each target it runs (`--test_env=LEGION_ENVOY_STACK_BIN`). Each stack provisions its own natsd
-and builds nothing. A start refuses a relative directory or a binary that is not a regular file.
-Run the stall commands above with `LEGION_ENVOY_STACK_BIN=<dir>` to use the same setup.
-Without it, each stack builds its own binaries in its scratch directory, which can take longer
-under load than the guard allows.
+A CI leg whose part holds a test that inherits the variable builds
+`//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
+the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
+declares that bundle as data. The commands the TypeScript stack helpers start are `STACK_COMMANDS`
+in `test/envoy-stack.ts`: a helper asked for a command the list does not name fails at once, set
+or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory itself, for `natsd`,
+`fixturebuckets` and `listener`), and `//packages/envoy-client:stack_commands_bundle` fails when
+the bundle lacks a command the list names or holds one it does not. Without the variable, each
+stack builds its own binaries in its scratch directory, which can take longer under load than the
+guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
-a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
+a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
+else one it builds with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
 answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
@@ -457,8 +471,8 @@ The launcher's default is trusted `X-Dispatch-User` header identity.
 Use its `readDatabase` method to read the isolated database without exposing its DSN.
 `binary` runs an existing Dispatch binary instead of building this checkout, for a negative control; the launcher still owns its database, port, readiness and cleanup.
 
-CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
-both a PostgreSQL and a Go.
+CI runs each as its own Bazel target (`//packages/envoy-client:bun_test_<lane>`) in `ci.yaml`'s
+`test-arm64` leg, which has both a PostgreSQL service and a Go.
 
 The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
 Its driver and candidate checkouts are pinned separately.
@@ -940,10 +954,11 @@ that an Envoy that is on takes no inbound messages: `Envoy's inbound messages ar
 section for it, says nothing.
 `askgateSetting(file)` resolves to the session file's top-level `askgate` section, read now, on
 its own, so a section that does not parse never fails the Dispatch or Envoy read:
-`{"askgate":{"enabled":false}}` turns AskGate off (`{ enabled: false, error: null }`); no file, no
-section or `enabled: true` leaves it on. A section that does not parse, or a file that cannot be
-read or is not JSON, leaves it on with an `error` naming the file and `askgate.enabled` and ending
-`AskGate stays on`. A checkout's `.envoy/envoy.json` cannot set it.
+`{"askgate":{"enabled":true}}` turns AskGate on (`{ enabled: true, error: null }`); no file, no
+section or `enabled: false` leaves it off, since each review sends the session's context to a
+model. A section that does not parse, or a file that cannot be read or is not JSON, leaves it off
+with an `error` naming the file and `askgate.enabled` and ending `AskGate stays off`. A checkout's
+`.envoy/envoy.json` cannot set it.
 `askNudgeSetting(file)` reads the session file's top-level `askNudge` section independently, with the same validation rules.
 `{"askNudge":{"enabled":false}}` turns pi-envoy's run-end self-check off.
 A missing file or section leaves it on.
@@ -1008,8 +1023,9 @@ The body is encoded once
 for the whole call, a multipart form under a boundary of its own, since a retry whose bytes differ
 from the first attempt's is a different request to Dispatch and its key is refused.
 A transport
-failure, any 5xx, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT` (`retriesUnderKey`, the rule
-the page shares from `@legion/contracts`) are asked again under that key, `DISPATCH_WRITE_RETRY`'s
+failure, any 5xx but `503 CHECK_STATES_UNSETTLED`, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT`
+(`retriesUnderKey`, the rule the page shares from `@legion/contracts`) are asked again under that
+key, `DISPATCH_WRITE_RETRY`'s
 pace: at most five attempts, 1, 2, 4 and 8 s apart, a longer `Retry-After` waited instead, and no
 attempt started more than 30 s after the first.
 An attempt that goes 20 s without progress before
@@ -1084,7 +1100,15 @@ A final refusal is one of these:
 - a fresh answer that has a 4xx status `storedStatus` keeps
   (not 401, 408 or 429), and has none of the keyed layer's own codes `KEY_IN_FLIGHT`,
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
-  that answer for the key.
+  that answer for the key;
+- a fresh `503 CHECK_STATES_UNSETTLED` (`isStoredKeyAnswer`): a test handoff whose wait for the
+  check states its issue's results changed ran out, which records nothing. Dispatch keeps it for
+  the key on every route, as it keeps another 5xx only of a run that keeps its failure
+  (`storedAnswer` in `request_keys.go`), so it is not asked again, and a repeat under the key,
+  such as the poll after an attempt cut off for silence, is answered it again, replayed, rather
+  than writing the handoff once the states settle later.
+  `dispatch handoff-write` prints it as `CHECK_STATES_UNSETTLED: …` and exits 1; a second
+  `dispatch handoff-write` mints a new key and records the handoff once the states are published.
 
 An echoed 401 settles nothing either: the keyed layer releases the key on it, and it can come
 after the handler committed, so the write may have landed (`uncommitted-401`).
@@ -1156,7 +1180,8 @@ except read-only computations declared `NoRequestKey`, such as delivery rank.
 The deploy order below says when the client may rely on that.
 A keyed retry therefore always sends the same key and encoded body again, without probing `/healthz` or keeping
 process or session memory of a server capability. A transport failure, a silence cut, a gateway or
-Dispatch 5xx, a 408, a 429 and `409 KEY_IN_FLIGHT` each retry within the write's pacing and
+Dispatch 5xx (but `503 CHECK_STATES_UNSETTLED`, which Dispatch keeps for the key), a 408, a 429 and
+`409 KEY_IN_FLIGHT` each retry within the write's pacing and
 deadline. `dispatch-keyed-resend.test.ts` uses a Bun stand-in that stores one comment for a retry
 under its key while `/healthz` is unavailable. `dispatch-keyed-resend-live.test.ts` starts a real
 Dispatch whose first caller lookup answers 503 before it stores anything, then proves the client's
@@ -1255,8 +1280,11 @@ can follow an earlier commit of the write. Each is unsettled the same way, with 
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
 write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
-before any handler runs (`tokenNotChecked`); its message says to check whether it took effect
-before retrying it, with no words of a key. A body lost so names the request and the status
+before any handler runs (`tokenNotChecked`), and its `503 CHECK_STATES_UNSETTLED`, a test
+handoff's definite refusal that recorded nothing and that the keyed layer stores as a key's answer
+(`isStoredKeyAnswer`), which is thrown as the `DispatchServiceError` it is. The unsettled write's
+message says to check whether it took effect before retrying it, with no words of a key. A body
+lost so names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
@@ -1566,7 +1594,9 @@ the broker's words, unless an attempt of a keyed write may have landed: then tha
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
 never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
-and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, or
+and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE` and
+its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite refusal that recorded nothing, which
+the command prints as the refusal it is, or
 where it got no answer after it went out or its answer's body broke off after the status came,
 but for the caller's own stop in flight and a transport failure that reached no server, which are
 thrown as they are (`#send`, above). Dispatch's answer of no route does not repeat it, and the
@@ -2029,9 +2059,11 @@ command's deadline; and once more after Dispatch answers that the token it prese
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
-other than its `503 BROKER_UNAVAILABLE`: it
+other than its `503 BROKER_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`: it
 exits 1 with the message of a `DispatchWriteUnsettledError` of one attempt and no key (`#send`),
-which says so and to check whether it took effect before retrying it. On a 2xx answer it exits 0
+which says so and to check whether it took effect before retrying it. A test handoff it sends that
+Dispatch answers `503 CHECK_STATES_UNSETTLED` met Dispatch's definite refusal, which recorded
+nothing: it exits 1 printing the refusal, with none of those words. On a 2xx answer it exits 0
 and prints Dispatch's JSON, indented as every command prints it;
 any other 2xx body as it came, byte for byte, with nothing added and nothing else on standard
 output: a bodiless 204 as nothing, a body typed JSON that is empty or does not parse, and stored

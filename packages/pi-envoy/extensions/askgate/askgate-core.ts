@@ -191,8 +191,8 @@
 // so its literal `dispatch` write gets an argv-only marker, which block mode needs, with no review
 // and no entry. A failed URL lookup leaves it none.
 //
-// The switch is not here: the session's envoy.json turns AskGate off (`askgate.enabled`, read in
-// envoy.ts), and with it off nothing is bound. The mode, read for each gated call: OMP_ASKGATE when
+// The switch is not here: the session's envoy.json turns AskGate on (`askgate.enabled: true`, read
+// in envoy.ts), and with it off, the default, nothing is bound. The mode, read for each gated call: OMP_ASKGATE when
 // it is `warn` or `block`; any other value is ignored, and the first gated call shows one notice that
 // names it and the switch. Else the session's latest `experiments` entry (the experiments
 // extension's record): its `askgate_block` arm off is `warn`, and anything else is `block`. `warn`
@@ -210,8 +210,8 @@
 // entry — and raced from handler entry. The Dispatch decision record is no part of that room: it
 // runs after the handler has returned. A ceiling that leaves under 10 s, and an
 // OMP_ASKGATE_TIMEOUT_MS that is no positive integer, throw when the gate binds: the entry then
-// refuses each write the gate would review (`loadFailureGate`), since only `askgate.enabled:
-// false` turns AskGate off. A deadline under 30 s binds, and logs one warning that names the
+// refuses each write the gate would review (`loadFailureGate`), since only the switch turns
+// AskGate off. A deadline under 30 s binds, and logs one warning that names the
 // ceiling, the deadline and the key to raise: at the default ceiling the deadline is 25 s, which a
 // review of a long session often exceeds, and a review that times out lets the write post.
 //
@@ -2554,7 +2554,7 @@ function renderUnreadable({ file }: UnreadableCommand, mode: Mode): string {
 /**
  * The gate of a session where AskGate did not load: a host module that did not import, an
  * OMP_ASKGATE_TIMEOUT_MS that is no positive integer, or a handler ceiling too short for a
- * verdict. Only `askgate.enabled: false` turns AskGate off, so none is an off switch: each literal
+ * verdict. Only the switch turns AskGate off, so none is an off switch: each literal
  * write of the main agent the gate would review (`scopedCommand`, `scopedDevice`) is refused in
  * both modes, naming the error and the switch, and recorded as `load-failed`. It mints no marker
  * and records no mode, so every other gated write of a process that acts as the session, a

@@ -77,6 +77,179 @@ PY
 check "every file that darwin can build is covered, including all three header forms" \
   "$(is "$covered" "beta.go blocked.go indented.go legacy.go lib.go marked.go noprobe.go only.go probe.go")"
 
+echo "case: the first set leaves out a tag the module names only as !tag"
+root=$(fixture widest-first)
+mkdir -p "$root/.github/scripts" "$root/mod"
+cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
+printf 'module example.com/widest\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package mod\n' > "$root/mod/mod.go"
+printf '//go:build !no_a\n\npackage mod\n\nfunc A() {}\n' > "$root/mod/a.go"
+printf '//go:build x\n\npackage mod\n' > "$root/mod/x.go"
+printf '//go:build !x\n\npackage mod\n' > "$root/mod/notx.go"
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
+check "no_a is in no set, so a.go needs no set of its own" "$(is "$sets" $'-tags=x\n-tags=')"
+printf '//go:build !(!t || !w)\n\npackage mod\n' > "$root/mod/t.go"
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
+check "t and w, each written after a !, stay in the first set, since go list shows that leaving either out loses t.go" \
+  "$(is "$sets" $'-tags=t,w,x\n-tags=t,w')"
+
+echo "case: files that need different tags left out share one set where one set builds them all"
+root=$(fixture folded)
+mkdir -p "$root/.github/scripts" "$root/mod/lib" "$root/mod/user"
+cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
+printf 'module example.com/folded\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package lib\n' > "$root/mod/lib/lib.go"
+printf '//go:build !no_a\n\npackage lib\n\nfunc A() {}\n' > "$root/mod/lib/a.go"
+printf '//go:build no_a\n\npackage lib\n' > "$root/mod/lib/a_on.go"
+printf '//go:build !no_b\n\npackage lib\n\nfunc B() {}\n' > "$root/mod/lib/b.go"
+printf '//go:build no_b\n\npackage lib\n' > "$root/mod/lib/b_on.go"
+printf '//go:build !no_c\n\npackage user\n\nfunc C() {}\n' > "$root/mod/user/c.go"
+printf '//go:build no_c\n\npackage user\n' > "$root/mod/user/c_on.go"
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
+check "one set past the first leaves out every tag a file needs left out" \
+  "$(is "$sets" $'-tags=no_a,no_b,no_c\n-tags=')"
+
+echo "case: a file whose choice would drop a file only a later set builds adds a set of its own"
+root=$(fixture unfolded)
+mkdir -p "$root/.github/scripts" "$root/mod"
+cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
+printf 'module example.com/unfolded\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package mod\n' > "$root/mod/mod.go"
+printf '//go:build !a\n\npackage mod\n\nfunc NotA() {}\n' > "$root/mod/x.go"
+printf '//go:build a && !b\n\npackage mod\n\nfunc ANotB() {}\n' > "$root/mod/y.go"
+printf '//go:build b\n\npackage mod\n' > "$root/mod/z.go"
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
+check "the set without a keeps x.go, and y.go takes a set with a and without b" \
+  "$(is "$sets" $'-tags=a,b\n-tags=b\n-tags=a')"
+
+echo "case: folding tries a later satisfying choice when the first would lose coverage"
+root=$(fixture alternate-fold)
+mkdir -p "$root/.github/scripts" "$root/mod"
+cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
+printf 'module example.com/alternate\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package mod\n' > "$root/mod/mod.go"
+printf '//go:build !a\n\npackage mod\n' > "$root/mod/x.go"
+printf '//go:build !b && (a || c)\n\npackage mod\n' > "$root/mod/y.go"
+printf '//go:build b\n\npackage mod\n' > "$root/mod/yb.go"
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
+check "the choice with only c builds both files without an extra vet" \
+  "$(is "$sets" $'-tags=a,b,c\n-tags=c')"
+
+echo "case: folding keeps the first eligible later set in deterministic order"
+root=$(fixture first-fold)
+mkdir -p "$root/.github/scripts" "$root/mod"
+cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
+printf 'module example.com/first\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package mod\n' > "$root/mod/base.go"
+printf '//go:build !a && b\n\npackage mod\n' > "$root/mod/x.go"
+printf '//go:build a && !b\n\npackage mod\n' > "$root/mod/y.go"
+printf '//go:build !c\n\npackage mod\n' > "$root/mod/z.go"
+printf '//go:build c\n\npackage mod\n' > "$root/mod/zc.go"
+for seed in 1 98765; do
+  sets=$(cd "$root" && PYTHONHASHSEED=$seed GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
+  check "the first later set takes z.go with hash seed $seed" \
+    "$(is "$sets" $'-tags=a,b,c\n-tags=b\n-tags=a,c')"
+done
+
+echo "case: repeated replacements preserve incidentally covered files not yet visited"
+root=$(fixture incidental)
+mkdir -p "$root/.github/scripts" "$root/mod"
+cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
+printf 'module example.com/incidental\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package mod\n' > "$root/mod/mod.go"
+printf '//go:build !a\n\npackage mod\n' > "$root/mod/a.go"
+printf '//go:build a && !b\n\npackage mod\n' > "$root/mod/b.go"
+printf '//go:build !c\n\npackage mod\n' > "$root/mod/c.go"
+printf '//go:build !d\n\npackage mod\n' > "$root/mod/d.go"
+printf '//go:build !e\n\npackage mod\n' > "$root/mod/e.go"
+printf '//go:build !a && c\n\npackage mod\n' > "$root/mod/z.go"
+printf '//go:build b && d && e\n\npackage mod\n' > "$root/mod/pos.go"
+coverage=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from go_build_tags import _cover, _module_files, tags_flag
+module = Path(sys.argv[2])
+sets, covered = _cover(module, "darwin", "arm64", _module_files(module))
+print("\n".join(tags_flag(tags) for tags in sets))
+print(" ".join(sorted(Path(path).name for path in covered)))
+PY
+)
+check "the first later set can change twice without dropping z.go" \
+  "$(is "$coverage" $'-tags=a,b,c,d,e\n-tags=b,c\n-tags=a,d,e\na.go b.go c.go d.go e.go mod.go pos.go z.go')"
+
+echo "case: a file shared by two later sets remains covered after one stops building it"
+root=$(fixture elsewhere)
+mkdir -p "$root/.github/scripts" "$root/mod"
+cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
+printf 'module example.com/elsewhere\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package mod\n' > "$root/mod/mod.go"
+printf '//go:build !a\n\npackage mod\n' > "$root/mod/a.go"
+printf '//go:build a && !b\n\npackage mod\n' > "$root/mod/b.go"
+printf '//go:build !c\n\npackage mod\n' > "$root/mod/d.go"
+printf '//go:build a && !c && !d\n\npackage mod\n' > "$root/mod/e.go"
+printf '//go:build (!a || !b) && c\n\npackage mod\n' > "$root/mod/z.go"
+printf '//go:build b && d\n\npackage mod\n' > "$root/mod/pos.go"
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
+check "z.go becomes unique to the second later set and prevents its replacement" \
+  "$(is "$sets" $'-tags=a,b,c,d\n-tags=b,d\n-tags=a,c,d\n-tags=a,b')"
+
+echo "case: compiled_files preserves production files only a test tag set builds"
+root=$(fixture compiled-files)
+mkdir -p "$root/mod"
+printf 'module example.com/compiled\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package mod\n' > "$root/mod/mod.go"
+printf '//go:build !a\n\npackage mod\n' > "$root/mod/a_test.go"
+printf '//go:build !b\n\npackage mod\n' > "$root/mod/b_test.go"
+printf '//go:build !a && b\n\npackage mod\n' > "$root/mod/zz.go"
+printf '//go:build a && b\n\npackage mod\n' > "$root/mod/c_test.go"
+covered=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from go_build_tags import compiled_files
+module = Path(sys.argv[2])
+covered = compiled_files(module, "darwin", "arm64", [module])
+print(" ".join(sorted(Path(path).name for path in covered)))
+(module / "late_test.go").write_text("package mod\n")
+covered = compiled_files(module, "darwin", "arm64", [module])
+print(" ".join(sorted(Path(path).name for path in covered)))
+PY
+)
+check "folding test tag sets retains zz.go, and a later scan sees a new test file" \
+  "$(is "$covered" $'a_test.go b_test.go c_test.go mod.go zz.go\na_test.go b_test.go c_test.go late_test.go mod.go zz.go')"
+
+echo "case: incompatible tag sets do not repeat Go listings while trying later choices"
+root=$(fixture listing-cost)
+mkdir -p "$root/mod"
+printf 'module example.com/listingcost\n\ngo 1.21\n' > "$root/mod/go.mod"
+printf 'package mod\n' > "$root/mod/mod.go"
+printf '//go:build !a\n\npackage mod\n' > "$root/mod/a.go"
+printf '//go:build a && !b\n\npackage mod\n' > "$root/mod/b.go"
+printf '//go:build a && b && !c\n\npackage mod\n' > "$root/mod/c.go"
+printf '//go:build a && b && c && !d\n\npackage mod\n' > "$root/mod/d.go"
+printf '//go:build a && b && c && d && !e\n\npackage mod\n' > "$root/mod/e.go"
+printf '//go:build e\n\npackage mod\n' > "$root/mod/pos.go"
+cost=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import go_build_tags
+real_go = go_build_tags.go
+calls = 0
+def counting_go(module, args, **env):
+    global calls
+    if args[0] == "list":
+        calls += 1
+    return real_go(module, args, **env)
+go_build_tags.go = counting_go
+sets = go_build_tags.tag_sets(Path(sys.argv[2]), "darwin", "arm64")
+print(len(sets), calls <= 32)
+PY
+)
+check "six required sets need no more listings than the 32 possible tag choices" \
+  "$(is "$cost" '6 True')"
+
 # vet_fixture <root>: a module at <root>/deep/module beside the two scripts the darwin vet runs, and
 # <root>/step.sh, the script of the go_vet_darwin step of bazel/go/defs.bzl for that directory.
 vet_fixture() {

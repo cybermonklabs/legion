@@ -104,7 +104,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
 		logs := &logtest.Buffer{}
 		r.bound("askOwedReads", held, func() error {
-			z.askOwedReads(logging.NewWithWriter("test", logs), now)
+			z.askOwedReads(t.Context(), logging.NewWithWriter("test", logs), now)
 			return loggedError(logs, "checks read request not written")
 		})
 		if ask := z.reads[h.key()]; ask.asks != 0 || ask.nextAt != now+readAskRetry.Milliseconds() {
@@ -116,7 +116,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		r := newBoundRig(t)
 		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("dropRequest", held, func() error {
-			r.store().dropRequest(h.key(), 1)
+			r.store().dropRequest(t.Context(), h.key(), 1)
 			return loggedError(r.logs, "checks verify request not deleted")
 		})
 	})
@@ -149,7 +149,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
 		logs := &logtest.Buffer{}
 		r.bound("ask", held, func() error {
-			z.ask(logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
+			z.ask(t.Context(), logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
 			return loggedError(logs, "checks verify request not written")
 		})
 		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
@@ -168,7 +168,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
 		logs := &logtest.Buffer{}
 		r.bound("askEpisodeRequest", held, func() error {
-			z.ask(logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
+			z.ask(t.Context(), logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
 			return loggedError(logs, "checks verify request not read")
 		})
 		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {

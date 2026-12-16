@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two peers' updates reach the room's persistence in whatever order their read loops hand them
@@ -100,11 +101,7 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 	if _, err := alpha.Send(typeParagraph(alpha.Doc, "alpha")); err != nil {
 		t.Fatalf("send the first peer's keystroke: %v", err)
 	}
-	select {
-	case <-held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the room did not apply the first peer's update")
-	}
+	testwait.Receive(t, "the room to apply the first peer's update", held)
 	if _, err := beta.Send(typeParagraph(beta.Doc, "beta")); err != nil {
 		t.Fatalf("send the second peer's keystroke: %v", err)
 	}

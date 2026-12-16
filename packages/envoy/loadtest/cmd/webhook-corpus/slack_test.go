@@ -1,8 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/fixtures/github/recorded/** TestTheGeneratedSlackMentionIsDerivedAndSigned reads the corpus sharedReadCorpus generates with the committed GitHub payloads
-//ci:reads packages/envoy/scripts/fixtures/slack/** TestTheGeneratedSlackMentionIsDerivedAndSigned and TestTheSlackMentionRequiresItsDocumentedFields derive app_mention from the unchanged published callback
-
 import (
 	"bytes"
 	"encoding/json"

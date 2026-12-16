@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -31,7 +32,9 @@ import (
 // server allows (the shared one allows 483). Four is the runner's own count, the one the race
 // step's measurements were taken at.
 //
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins:
+// daemon_test's Bazel target passes -test.parallel=8 (BUILD.bazel), since its tests mostly wait
+// on processes and clocks, and the group targets keep four.
 const daemonTestParallelism = 4
 
 // processDSN is LEGION_TEST_PG_DSN as this test process started with it, after the guard: the
@@ -43,7 +46,7 @@ var processDSN string
 // a workspace, remote or credential not their own (fixtureenv.MustGuard), keeping the three the
 // kept-decision property test reads: LEGION_KEPT_PROPERTY_SEED, which replays one run, and
 // LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI's pull-request
-// lane reduces the runs (.github/workflows/ci-job-daemon-go.yaml) and leaves the steps at the
+// legs reduce the runs (the test jobs of .github/workflows/ci.yaml) and leave the steps at the
 // test's own default; the guard keeps all three, so a developer may set any of them by hand. It
 // keeps the news record's model test's four the same way (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
 // LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
@@ -110,11 +113,56 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(testpg.Main("legion_daemon_test", func() int {
+	status := testpg.Main("legion_daemon_test", func() int {
 		return testbuild.Main(func() int {
 			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
 		})
-	}))
+	})
+	if evidence := os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE"); status == 0 && evidence != "" {
+		if err := checkStepModelsEvidence(evidence); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			status = 1
+		}
+	}
+	os.Exit(status)
+}
+
+// checkStepModelsEvidence keeps a skipped chain or an empty -test.run match from passing its
+// target: only the whole chain writes a nonempty passed.txt. Other test targets set no evidence
+// directory and retain their ordinary exit status.
+func checkStepModelsEvidence(directory string) error {
+	path := filepath.Join(directory, "passed.txt")
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("TestMain: %s: %w", path, err)
+	}
+	if info.Size() == 0 {
+		return fmt.Errorf("TestMain: %s is empty: the step-models chain did not pass", path)
+	}
+	return nil
+}
+
+func TestStepModelsEvidenceRequiresANonemptyPassFile(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"missing", "empty", "passed"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			if state != "missing" {
+				var contents []byte
+				if state == "passed" {
+					contents = []byte("the chain passed\n")
+				}
+				if err := os.WriteFile(filepath.Join(directory, "passed.txt"), contents, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkStepModelsEvidence(directory)
+			if (err == nil) != (state == "passed") {
+				t.Fatalf("checkStepModelsEvidence(%s) = %v", state, err)
+			}
+		})
+	}
 }
 
 // Every test of this package calls t.Parallel() as its first statement or says why not

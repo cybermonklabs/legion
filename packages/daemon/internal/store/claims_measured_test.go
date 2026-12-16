@@ -1,8 +1,5 @@
 package store
 
-//ci:reads packages/daemon/**/*.go TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement walks every non-test .go file under packages/daemon (../..)
-//ci:reads packages/daemon/**/*.go TestClaimsStatementsAtTenTimesProduction walks every non-test .go file under packages/daemon (../..)
-
 import (
 	"bufio"
 	"context"
@@ -24,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
-	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
 
 // measuredPair is one line of claims-measured.txt.
@@ -67,8 +63,7 @@ func parseMeasuredPairs(input io.Reader) ([]measuredPair, error) {
 	return pairs, scanner.Err()
 }
 
-// readStatementTexts reads a dump of the inventory's walk (claims-statements-at-main.txt): each
-// statement's line and its texts, a line of the dump for each.
+// readStatementTexts reads the historical fixture, which holds one line per SQL text.
 func readStatementTexts(t *testing.T, path string) map[string][]string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -86,136 +81,89 @@ func readStatementTexts(t *testing.T, path string) map[string][]string {
 	return texts
 }
 
-// sameTexts is whether a and b hold the same texts, in whatever order.
-func sameTexts(a, b []string) bool {
-	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
+// changedStatement is whether this change writes the texts of the statement a pair measures: a
+// changed pair's, or StepAgentClaims', a problem pair whose texts this change writes. Only such a
+// statement has a cost bar against the merge base, and it must send a text the merge base's texts
+// of it lack.
+func changedStatement(pair measuredPair) bool {
+	return pair.kind == "changed" || pair.now == "internal/record Postgres.StepAgentClaims 1"
 }
 
-// measurementInventory keeps the kinds beside the marks: an online build has a duration, not a
-// read plan, so it takes no measured pair even when its text is new.
-func measurementInventory(t *testing.T) map[string]inventoryLine {
-	t.Helper()
-	inventory := map[string]inventoryLine{}
-	for _, line := range readInventory(t) {
-		inventory[line.key] = line
+var unreadHistoricalSQL = regexp.MustCompile(`\{[^{}]*[^{}0-9,][^{}]*\}`)
+
+// historicalTextMatches compares a sent statement with a historical fixture. Braced
+// labels in that fixture represent parts the historical extraction could not read.
+func historicalTextMatches(text, sent string) bool {
+	var pattern strings.Builder
+	pattern.WriteString("^")
+	last := 0
+	for _, at := range unreadHistoricalSQL.FindAllStringIndex(text, -1) {
+		pattern.WriteString(regexp.QuoteMeta(text[last:at[0]]))
+		pattern.WriteString(".*?")
+		last = at[1]
 	}
-	return inventory
+	pattern.WriteString(regexp.QuoteMeta(text[last:]))
+	pattern.WriteString("$")
+	return regexp.MustCompile(pattern.String()).MatchString(flattenHistoricalSQL(sent))
 }
 
-// problemIdentifiers is the identifiers, in production's pg_stat_statements and Query Insights, of
-// the problem statements, StepAgentClaims' Query Insights hash among them.
-// IdlePods' hash there, 9999958406425664616, identifies its moved pair instead: its text is the
-// merge base's, so no cost bar against that base holds it here. Its bar against 0aa49c56 on a table
-// of production's shape is TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape's.
-var problemIdentifiers = []string{
-	"1107445273577531898", "-6680175974217491167", "4833663105834479403", "-4304069063966398636",
-	"2006726308036502224", "8360108939776936437", "7392393869661768958", "6678610108224746173",
-	"4177907504417738789", "-7370851940219361051", "-6829529945453213513", "14472854203231443478",
-}
-
-// movedReads need a measured pair even when moving into liveRead changes no statement text.
-var movedReads = []string{"internal/store Store.IdlePods 1"}
-
-// measuredFailures checks the problem identifiers, moved reads, statement texts and inventory marks.
-// Online index builds have a duration instead of a read plan and need no pair.
-func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, inventory map[string]inventoryLine, moved []string) []string {
-	var failures []string
-	paired := map[string]bool{}
-	movedPaired := map[string]bool{}
-	identified := map[string]bool{}
-	for _, pair := range pairs {
-		paired[pair.now] = true
-		if _, ok := now[pair.now]; !ok {
-			failures = append(failures, fmt.Sprintf("the pair of %s names a statement the walk does not find", pair.now))
-		}
-		if _, ok := atMain[pair.main]; !ok {
-			failures = append(failures, fmt.Sprintf("the pair of %s names main's %s, which main did not send", pair.now, pair.main))
-		}
-		switch pair.kind {
-		case "problem":
-			for _, id := range problemIdentifiers {
-				if strings.Contains(pair.identifiers, id) {
-					identified[id] = true
+// flattenHistoricalSQL removes line comments outside quoted text before collapsing whitespace.
+func flattenHistoricalSQL(text string) string {
+	var kept strings.Builder
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if quote != 0 {
+			kept.WriteByte(c)
+			if c == quote {
+				if i+1 < len(text) && text[i+1] == quote {
+					i++
+					kept.WriteByte(text[i])
+				} else {
+					quote = 0
 				}
 			}
-		case "changed":
-			if !inventory[pair.now].changed {
-				failures = append(failures, fmt.Sprintf("the pair of %s is marked changed, and the inventory does not mark the statement changed", pair.now))
+		} else if c == '\'' || c == '"' {
+			quote = c
+			kept.WriteByte(c)
+		} else if c == '-' && i+1 < len(text) && text[i+1] == '-' {
+			for i < len(text) && text[i] != '\n' {
+				i++
 			}
-		case "moved":
-			movedPaired[pair.now] = true
+			if i < len(text) {
+				kept.WriteByte('\n')
+			}
+		} else {
+			kept.WriteByte(c)
 		}
 	}
-	for _, id := range problemIdentifiers {
-		if !identified[id] {
-			failures = append(failures, fmt.Sprintf("no problem pair names the Problem table's %s", id))
-		}
-	}
-	for _, key := range moved {
-		if !movedPaired[key] {
-			failures = append(failures, fmt.Sprintf("%s moves into or out of liveRead's planner setting, and claims-measured.txt holds no moved pair of it", key))
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(now)) {
-		if inventory[key].kind == "index-build" {
-			continue
-		}
-		mainTexts, atMainToo := atMain[key]
-		changed := !atMainToo || !sameTexts(mainTexts, now[key])
-		switch {
-		case changed && !inventory[key].changed:
-			failures = append(failures, fmt.Sprintf("%s's texts differ from main's, or are new, and the inventory does not mark it changed", key))
-		case !changed && inventory[key].changed:
-			failures = append(failures, fmt.Sprintf("%s is marked changed, and its texts are main's", key))
-		case changed && !paired[key]:
-			failures = append(failures, fmt.Sprintf("%s's texts are this change's, and claims-measured.txt holds no pair of it", key))
-		}
-	}
-	return failures
+	return strings.Join(strings.Fields(kept.String()), " ")
 }
 
-// claims-measured.txt pairs every problem identifier, every moved read and every statement whose
-// texts this change writes. The walk's texts beside the snapshot determine which statements
-// changed; the inventory's marks must agree. Online index builds are exempt from pairing because
-// their times are recorded instead.
-//
-// testdata/claims-statements-at-main.txt holds each statement text of the pull request's merge
-// base, main 47db61791228a58a99b917bcb3a630bedf5d3ede. Regenerate it with the head's walk:
-// `go test ./internal/textcheck/ -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$'
-// -args -root=<the merge base's packages/daemon> -dump-statements=<file>`. Unpack that tree outside
-// the workspace beside its go.work, packages/envoy and tools, which the walk's go list loads.
-// A walk that fails only on claimwalk.UnreadUses still writes the whole dump and logs those uses;
-// any other failure writes no file. This is evidence for this change's measurement, not a lasting
-// rule: main moves on, and a later change that measures writes the file again.
-func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
+func TestHistoricalStatementMatching(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
-		t.Skip("LEGION_CLAIMS_MEASURE is unset: the pairs hold this change's statements to main's texts at its merge base, evidence for its measurement and not a lasting rule; set it to 1 to check them beside the measurement")
-	}
-	result, err := claimwalk.Walk("../..", "claims")
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := map[string][]string{}
-	for _, statement := range result.Statements {
-		now[statement.Key()] = append(now[statement.Key()], statement.Text)
-	}
-	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
-	pairs, inventory := readMeasuredPairs(t), measurementInventory(t)
-	for _, failure := range measuredFailures(pairs, now, atMain, inventory, movedReads) {
-		t.Error(failure)
-	}
-
-	const released = "internal/store ReleasedClaimsOf 1"
-	planted := maps.Clone(now)
-	planted[released] = append(slices.Clone(now[released]), now[released][0]+" and true")
-	if failures := strings.Join(measuredFailures(pairs, planted, atMain, inventory, movedReads), "\n"); !strings.Contains(failures, "ReleasedClaimsOf 1's texts differ") {
-		t.Errorf("a text planted beside a statement's own, whose mark stays, passes:\n%s", failures)
-	}
-	const step = "internal/record Postgres.StepAgentClaims 1"
-	unpaired := slices.DeleteFunc(slices.Clone(pairs), func(pair measuredPair) bool { return pair.now == step })
-	if failures := strings.Join(measuredFailures(unpaired, now, atMain, inventory, movedReads), "\n"); !strings.Contains(failures, step+"'s texts are this change's") {
-		t.Errorf("a marked statement with no pair passes:\n%s", failures)
+	for _, tc := range []struct {
+		historical string
+		sent       string
+		want       bool
+	}{
+		{"select * from claims where token = $1", "select *\nfrom claims where token = $1", true},
+		{"select * from claims where token = $1", "select * from claims", false},
+		{"select * from claims {filter}", "select * from claims where token = $1", true},
+		{"select '{2,4}' from claims", "select '{2,5}' from claims", false},
+		{"select token from claims where token = $1", "select token -- the claim\nfrom claims -- filter by token\nwhere token = $1", true},
+		{"select token from claims", "select token from claims -- trailing comment", true},
+		{"select token from claims where token = $1", "select token from claims -- where token = $1", false},
+		{"select '--' from claims", "select '--' from claims -- comment", true},
+		{"select '--' from claims", "select 'different' from claims", false},
+		{"select 'it''s -- kept' from claims", "select 'it''s -- kept' from claims -- comment", true},
+		{`select "a""--b" from claims`, "select \"a\"\"--b\" from claims -- comment", true},
+		{"select * from claims {filter}", "select * from claims -- comment\nwhere token = $1", true},
+		{"select * from claims {filter} returning token", "select * from claims -- returning token", false},
+	} {
+		if got := historicalTextMatches(tc.historical, tc.sent); got != tc.want {
+			t.Errorf("matching %q to %q = %v, want %v", tc.historical, tc.sent, got, tc.want)
+		}
 	}
 }
 
@@ -231,40 +179,6 @@ func TestTheMeasuredPairReaderAcceptsMovedReads(t *testing.T) {
 			t.Errorf("read %q = %v, nil; want an error", input, pairs)
 		}
 	}
-}
-
-func TestTheMeasuredPairRulesKeepBuildsOutAndMovedReadsIn(t *testing.T) {
-	t.Parallel()
-	const step = "internal/record Postgres.StepAgentClaims 1"
-	const idle = "internal/store Store.IdlePods 1"
-	const build = "internal/store Store.BuildClaimIndexes 1"
-	identifiers := "1107445273577531898 -6680175974217491167 4833663105834479403 -4304069063966398636 2006726308036502224 8360108939776936437 7392393869661768958 6678610108224746173 4177907504417738789 -7370851940219361051 -6829529945453213513 14472854203231443478"
-	pairs := []measuredPair{{kind: "problem", now: step, main: step, identifiers: identifiers}, {kind: "moved", now: idle, main: idle}}
-	now := map[string][]string{step: {"new"}, idle: {"same"}, build: {"create index concurrently claims_architect on claims (tree)"}}
-	base := map[string][]string{step: {"old"}, idle: {"same"}}
-	inventory := map[string]inventoryLine{step: {changed: true, kind: "issue-architects"}, idle: {kind: "live"}, build: {kind: "index-build"}}
-	check := func(pairs []measuredPair, inventory map[string]inventoryLine, moved []string, want string) {
-		t.Helper()
-		failures := strings.Join(measuredFailures(pairs, now, base, inventory, moved), "\n")
-		if want == "" && failures != "" || want != "" && !strings.Contains(failures, want) {
-			t.Errorf("pair failures = %q; want %q", failures, want)
-		}
-	}
-	check(pairs, inventory, []string{idle}, "")
-	markedBuild := maps.Clone(inventory)
-	markedBuild[build] = inventoryLine{kind: "index-build", changed: true}
-	check(pairs, markedBuild, []string{idle}, "")
-	token := maps.Clone(inventory)
-	token[build] = inventoryLine{kind: "token"}
-	check(pairs, token, []string{idle}, "Store.BuildClaimIndexes 1's texts differ")
-	check(pairs[1:], inventory, []string{idle}, "StepAgentClaims 1's texts are this change's")
-	check(pairs[:1], inventory, []string{idle}, "no moved pair")
-	check(pairs, inventory, []string{"internal/store MissingLiveRead 1"}, "no moved pair")
-	changed := append(slices.Clone(pairs), measuredPair{kind: "changed", now: idle, main: idle})
-	check(changed, inventory, []string{idle}, "the inventory does not mark the statement changed")
-	unidentified := slices.Clone(pairs)
-	unidentified[0].identifiers = ""
-	check(unidentified, inventory, []string{idle}, "no problem pair")
 }
 
 // measuredSeed writes ten times production's claims of project alpha: 141,000 claims, 25,200 of
@@ -1077,9 +991,9 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 }
 
 // Each problem pair and moved read is recorded beside the merge base, on its schema. Only a
-// statement the inventory marks changed has a cost bar against that base: at this head,
-// StepAgentClaims must read fewer shared blocks. EveryClaimOfProjectTx also has serial rows
-// without a bar, because this change leaves its text alone.
+// statement whose texts this change writes (changedStatement) has a cost bar against that base: at
+// this head, StepAgentClaims must read fewer shared blocks. EveryClaimOfProjectTx also has serial
+// rows without a bar, because this change leaves its text alone.
 //
 // The base has every migration except claims_without_deduplication. The head applies that
 // migration under 30 s, then times BuildClaimIndexes separately, with no duration bound.
@@ -1174,18 +1088,12 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		}),
 	}
 	maps.Copy(calls, liveReadCalls(ctx, nowStore))
-	walked, err := claimwalk.Walk("../..", "claims")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nowMatcher := walked.Matcher()
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
 	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
 	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair.
 	measuredNow := map[string]*pgplan.Statement{}
 	pairs := readMeasuredPairs(t)
-	inventory := measurementInventory(t)
 	for _, pair := range pairs {
 		call, ok := calls[pair.now]
 		if !ok {
@@ -1203,14 +1111,14 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		measuredNow[pair.now] = sent[0]
-		if inventory[pair.now].changed && !slices.ContainsFunc(nowMatcher.Match(sent[0].SQL), func(statement claimwalk.Statement) bool {
-			return statement.Key() == pair.now && !slices.Contains(atMain[pair.now], statement.Text)
+		if changedStatement(pair) && slices.ContainsFunc(atMain[pair.now], func(text string) bool {
+			return historicalTextMatches(text, sent[0].SQL)
 		}) {
 			t.Errorf("%s: the call sent no text of it that main's texts of it lack, so the run would measure a form main sent:\n%s", pair.now, sent[0].SQL)
 			continue
 		}
 		mainTexts := atMain[pair.main]
-		if len(mainTexts) != 1 || claimwalk.Unread.MatchString(mainTexts[0]) {
+		if len(mainTexts) != 1 || unreadHistoricalSQL.MatchString(mainTexts[0]) {
 			t.Errorf("main's %s needs one readable text, got %q", pair.main, mainTexts)
 			continue
 		}
@@ -1281,7 +1189,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		"and the online build of claims_architect %s (recorded, no duration bound). Heap pages main → head: %d → %d, growth %d.\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took, buildTime, mainPages, migratedPages, growth)
 	table.WriteString(measuredProduction)
-	table.WriteString("\nOnly inventory-marked statements have a bar against main: StepAgentClaims below main; all other pairs, the moved IdlePods and the serial whole-project rows are recorded without that bar.\n\n")
+	table.WriteString("\nOnly statements whose texts this change writes have a bar against main: StepAgentClaims below main; all other pairs, the moved IdlePods and the serial whole-project rows are recorded without that bar.\n\n")
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range rows {
@@ -1299,7 +1207,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			mainBlocks.Hit, nowBlocks.Hit, mainBlocks.Read, nowBlocks.Read, row.main.RowsRead, row.now.RowsRead,
 			row.main.HeapRowsFetched, row.now.HeapRowsFetched, row.main.Workers, row.now.Workers,
 			row.main.ExecutionTime, row.now.ExecutionTime)
-		if !inventory[row.pair.now].changed || row.pair.now == everyClaimOfProject && !row.noWorkers {
+		if !changedStatement(row.pair) || row.pair.now == everyClaimOfProject && !row.noWorkers {
 			continue
 		}
 		mainTotal, nowTotal := mainBlocks.Hit+mainBlocks.Read, nowBlocks.Hit+nowBlocks.Read

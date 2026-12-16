@@ -17,12 +17,10 @@ import (
 type claimIndex struct {
 	name string
 	// build is the index's create index concurrently if not exists, and drop its drop index
-	// concurrently if exists, each a constant, so the claims walk reads it (internal/textcheck).
+	// concurrently if exists.
 	build, drop string
 	// method, key, predicate and options are the parts of the index's definition as the catalog
-	// gives them back (readClaimIndex). None names a relation: a constant that held
-	// pg_get_indexdef's whole text would name claims and reach no send, which the claims walk
-	// refuses.
+	// gives them back (readClaimIndex).
 	method, key, predicate, options string
 }
 
@@ -59,8 +57,7 @@ var ErrClaimIndexNameTaken = errors.New("store: another relation holds the name 
 
 // claimIndexRead reads the relation named $2 in the schema of the table $1 names: its description
 // (pg_describe_object); for an index, its table, whether that table is $1's, whether it is valid,
-// and the parts of its definition, each column of its key as pg_get_indexdef gives it. It names
-// neither relation, so the claims walk reads no relation of claims in it.
+// and the parts of its definition, each column of its key as pg_get_indexdef gives it.
 const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0), c.relkind = 'i',
 	coalesce(i.indrelid::regclass::text, ''), coalesce(i.indrelid = t.oid, false),
 	coalesce(i.indisvalid and i.indisready and i.indislive, false), coalesce(a.amname::text, ''),

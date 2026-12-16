@@ -2,9 +2,9 @@
 # statement now, by its key in claims-statements.txt; the merge base's statement of the same
 # answer, by its key in claims-statements-at-main.txt; and the production identifiers.
 # A problem pair records a read from the production measurements. A changed pair records a
-# statement whose texts the inventory marks changed. A moved pair records a read moved into
-# or out of liveRead's planner setting. Only statements the inventory marks changed have a
-# bound against the merge base; every other pair records both forms without that bound.
+# statement whose texts this change wrote. A moved pair records a read moved into or out of
+# liveRead's planner setting. Only statements whose texts this change wrote have a bound against
+# the merge base (changedStatement); every other pair records both forms without that bound.
 problem	internal/record Postgres.SessionClaimsTree 1	internal/record Postgres.SessionClaimsTree 1	pg_stat_statements 1107445273577531898
 problem	internal/record Postgres.ArchitectIssueOfSession 1	internal/record Postgres.ArchitectIssueOfSession 1	pg_stat_statements 1107445273577531898
 problem	internal/store Store.EveryClaimOfProjectTx 1	internal/store Store.EveryClaimOfProjectTx 1	pg_stat_statements -6680175974217491167, Query Insights 4833663105834479403

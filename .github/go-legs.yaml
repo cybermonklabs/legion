@@ -120,7 +120,9 @@ packages/envoy:
       - internal/ciphertoken/ciphertokentest
       - internal/holdrecord/holdrecordtest
       - internal/cipher/api/unreadablekeysettest
-    # Dispatch's commands and the lighter half of its packages.
+    # Dispatch's commands and the lighter half of its packages. cmd/dispatch's merge bot runtime
+    # proof runs the dispatch command under Bun, which this leg alone installs
+    # (.github/ci-notes/ci-job-envoy-go.md#why-leg-3-installs-bun-and-the-workspace).
     3:
       - internal/dispatch/legion                # 28 s (run 46168591394, its tests beside each other on the module's clock)
       - cmd/dispatch                            # 316 s
@@ -150,6 +152,8 @@ packages/envoy:
       - internal/dispatch/outbox/copyrule       # 2 s
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
+      - internal/dispatch/githubauthority
+      - internal/dispatch/githuboauth
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks
       - internal/dispatch/legion/legiontest
@@ -278,6 +282,7 @@ packages/envoy:
       - internal/topology
       - envoybus
       - awsbody
+      - cicase
       - internal/oauthrefusal
       - internal/pgmigrate/pgmigratetest
       - internal/ratelimit
@@ -365,6 +370,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
+      - internal/measurebounds/census           # the census CLI; it has no tests
       # The fresh consumer names' protocol and its Postgres store (whose rows need the job's
       # Postgres service), with no measured time yet. internal/forcedorder, their forced-order
       # rows' helper, builds only under -tags odatrace, so `go list ./...` prints no package for it
@@ -415,9 +421,9 @@ packages/envoy:
       - internal/dispatch/store: 1
     6:
       - internal/dispatch/store: 2
-  # envoy-go-race-api (.github/workflows/ci-job-envoy-go-race-api.yaml, job
-  # envoy-go-race-api-legs): one package, internal/dispatch/api, in three legs, a group of its
-  # tests each. The whole package took
+  # envoy-go-race-api, the record of the legs the deleted envoy-go-race-api job ran: one package,
+  # internal/dispatch/api, in three legs, a group of its tests each, now a Bazel target each.
+  # The whole package took
   # 999-1,043 s alone at main 3ebc542c, its 2,900 tests 8 at a time (run 45782644966), and the
   # groups are dealt from that run to model 357 s each.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
@@ -449,6 +455,7 @@ packages/envoy:
   elsewhere:
     internal/integration: envoy-go-natslive
     internal/topology/realhub: envoy-go-alone
+    internal/measurebounds: envoy-go-alone
     internal/textcheck: text-checks
     internal/dispatch/architecture/notes: envoy-go-build
     internal/runnerlog: envoy-go-build

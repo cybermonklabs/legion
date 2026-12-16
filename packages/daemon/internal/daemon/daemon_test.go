@@ -1016,7 +1016,14 @@ func TestRunServesTheStateOfItsOwnBoot(t *testing.T) {
 	}
 
 	d.stop()
-	if _, err := d.client.Get(d.base + "/healthz"); err == nil {
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, d.base+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response, err := d.client.Do(request); err == nil {
+		response.Body.Close()
 		t.Error("the API still answers after run returned")
 	}
 }
@@ -1088,7 +1095,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, held); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, held, phase.Held); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, suspend)
@@ -1310,7 +1317,8 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	due := now.Add(30 * time.Second)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, runningRoot(issue, phase.Implementing))
+		_, err := seedIssueAt(ctx, tx, records, runningRoot(issue, phase.Implementing), phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("record the running root: %v", err)
 	}
@@ -1406,10 +1414,11 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
-	// ctx, where it is set, is the context of every request (request): the idle rig's
-	// (idleRigRequestContext), which ends idleRigRequestSpare before the test binary's deadline,
-	// or when the test ends, rather than at a timeout of the client's own (idleWakeRig.boot).
-	// Where it is unset, a request is bounded by the client's Timeout alone.
+	// ctx, where it is set, is the context of every request (request): replyContext's, which the
+	// test's cleanup cancels, for a daemon startDaemonLoggingFor boots and for the idle rig's
+	// (idleWakeRig.boot), rather than a timeout of the client's own. Where it is unset, as in a
+	// daemon a test builds by hand around a client of its own, a request is bounded by that client
+	// alone.
 	ctx context.Context
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
@@ -1485,12 +1494,19 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	ctx, cancel := context.WithCancel(context.Background())
 	// One transport for every request, so the test can close its own connections before it asks
 	// the daemon to stop: net/http gives an idle connection five seconds before a Shutdown may
-	// close it, and a connection this client dialled is this client's to clean up.
+	// close it, and a connection this client dialled is this client's to clean up. The client sets
+	// no timeout of its own: each request waits for its reply under replies (replyContext), which
+	// ends replySpare before the test binary's deadline and is cancelled after the daemon's stop,
+	// or under a bound of its caller's own. How long a reply takes is no subject of the tests that
+	// share this client.
+	replies, cancelReplies := replyContext(t)
+	t.Cleanup(cancelReplies)
 	transport := &http.Transport{}
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
-		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		client: &http.Client{Transport: transport},
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
+		ctx:    replies,
 	}
 	serving := make(chan struct{})
 	held := o.beforeServingLatched
@@ -1595,24 +1611,49 @@ func (d *daemon) stop() {
 	}
 }
 
-// replyContext is the context one request or read a test makes of a server it started (a scratch
-// Dispatch, a database) waits for its reply under: until idleRigRequestSpare (15 s,
-// idle_rig_listener_test.go) before the test binary's deadline, at no span of its own, and with
-// no end under -timeout 0. That is after every testwait wait has given up at its 30 s margin, so
-// the last question of a poll that gives up is still answered, and the poll fails with its own
+// replySpare is how long before the test binary's deadline a reply waited for under replyContext
+// stops being waited for: half of testwait's largest margin, 30 s. Eventually, Until, Context and
+// a wait bounded by Remaining give up testwait's margin, 30 s, before the deadline, and a poll
+// among them asks its question once more as it does, so a question that is a request must still
+// be answered then: a request that ended with the waits would fail its test as a request error
+// from inside the wait, and the wait's own failure, which names what it waited for, would never be
+// written. Receive gives up the smaller of 30 s and a quarter of -timeout before the deadline, so
+// a reply ends after every testwait wait has given up only when the test binary's -timeout is more
+// than 60 s. Ending 15 s before the deadline still leaves the failure and the cleanups time to run
+// before Go's alarm.
+const replySpare = 15 * time.Second
+
+// replyContext is the context one request or read a test makes of a server it started (a daemon,
+// an Envoy listener, a scratch Dispatch, a database) waits for its reply under: until replySpare
+// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. That
+// is after a poll has given up at testwait's margin, 30 s before the deadline, under any -timeout,
+// so the last question of a poll that gives up is still answered, and the poll fails with its own
 // line. How long a reply takes is no subject of the tests that send them; a reply that never comes
 // still fails the test by name before Go's alarm. It reads only t's deadline and fails nothing
-// itself, so a goroutine other than the test's may call it. The reply's body is read under it
-// too, so the caller cancels it once the body is read.
+// itself, so a goroutine other than the test's may call it. The reply's body is read under it too,
+// so the caller cancels it once the body is read; a context a rig keeps for every request it sends
+// (daemon.ctx, idleRigListener.ctx) is cancelled by the test's cleanup instead.
 func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
 	if deadline, bounded := t.Deadline(); bounded {
-		return context.WithDeadline(context.Background(), deadline.Add(-idleRigRequestSpare))
+		return context.WithDeadline(context.Background(), deadline.Add(-replySpare))
 	}
 	return context.WithCancel(context.Background())
 }
 
-// request sends one request; a nil body sends none. It returns the status and the body.
+// request sends one request under d.ctx, or under no context of its own where that is unset; a
+// nil body sends none. It returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
+	d.t.Helper()
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return d.requestUnder(ctx, method, path, body, operator)
+}
+
+// requestUnder is request under ctx, for a caller whose request carries a bound of its own: the
+// reply, its body included, is waited for until ctx ends.
+func (d *daemon) requestUnder(ctx context.Context, method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -1621,10 +1662,6 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 			d.t.Fatalf("encode the request: %v", err)
 		}
 		reader = bytes.NewReader(encoded)
-	}
-	ctx := d.ctx
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, d.base+path, reader)
 	if err != nil {
@@ -1659,7 +1696,14 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	if err != nil {
 		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
 	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	replies, cancel := replyContext(d.t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("build the turn's report of %s: %w", token, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := d.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("post the turn's report of %s: %w", token, err)
 	}
@@ -1698,7 +1742,7 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			d := &daemon{client: server.Client(), base: server.URL}
+			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
 			if (err == nil) != tc.ok {
 				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
@@ -1740,7 +1784,55 @@ func (d *daemon) claims() []api.OperatorClaim {
 // claim is the operator's view of one claim.
 func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	d.t.Helper()
-	return listedClaim(d.t, d.claims(), token)
+	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims?token="+url.QueryEscape(string(token)), nil, true)
+	if status != http.StatusOK {
+		d.t.Fatalf("read claim %s = %d; body %s", token, status, body)
+	}
+	var list api.OperatorClaims
+	if err := json.Unmarshal(body, &list); err != nil {
+		d.t.Fatalf("decode claim %s: %v; body %s", token, err, body)
+	}
+	return listedClaim(d.t, list.Claims, token)
+}
+
+func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
+	t.Parallel()
+	const token claim.Token = "legion-legion-legion-3-reviewer"
+	claims := []api.OperatorClaim{
+		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
+		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+	}
+	for _, single := range []bool{true, false} {
+		t.Run(strconv.FormatBool(single), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				wantQuery := ""
+				listed := claims
+				if single {
+					wantQuery = "token=" + string(token)
+					listed = claims[:1]
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/operator/claims" ||
+					r.URL.RawQuery != wantQuery || r.Header.Get("Authorization") != "Bearer "+testOperatorToken {
+					t.Errorf("claims request = %s %s, want GET /legion/v1/operator/claims?%s with operator authorization", r.Method, r.URL, wantQuery)
+					http.Error(w, "unexpected claims request", http.StatusBadRequest)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(api.OperatorClaims{Claims: listed}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			d := &daemon{t: t, client: server.Client(), base: server.URL}
+			if single {
+				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
+					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
+				}
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
+				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			}
+		})
+	}
 }
 
 // listedClaim is one token's claim in a listing already read. A token the daemon does not list is
@@ -2718,17 +2810,21 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // every issue with a recent claim (daemon.queueRoleHoldersPublish) and each boot ready and each
 // change of a claim's role holder queues again (roleHoldersChanged, the store's putClaim); the
 // read of a gate's own document, which the boot's catch-up makes for every root it reads
-// (bindGateRequest through dispatch.Client.Approval); and the list of projects, which a launch of
+// (bindGateRequest through dispatch.Client.Approval); the read of an issue's event log after
+// its cursor, which the boot's catch-up of check states makes for every issue the record holds
+// that is not done and does not linger (catchUpCheckStates through dispatch.Client.EventsPage),
+// answered as a log holding nothing past any cursor; and the list of projects, which a launch of
 // the controller reads for its project's default repository (repositoryRoles.projectRepository),
 // answered with the project alone and no `default_repo`, so the controller reads no role file or
-// skill of GitHub. It reports whether it answered r. A board
-// that leaves one of these to its own default arm fails the test with an unexpected request,
-// which is what this helper exists to stop: none of them belongs to a test here. A gate's
-// document is read too before each start the design gate holds and by the boot's gate seed of each
-// closed step (the outbox's designGateStandsInDispatch and seedGate), where a document nobody was
-// asked to approve holds the start, and a version below the gate's resets it: a board whose test
-// seeds a gate row it runs a member or a merger on shows that document's approval ahead of this
-// helper (shownApprovals).
+// skill of GitHub. The board that keeps an issue's event log (liveDispatch's logEvents) answers
+// that read itself before it asks this helper. It reports
+// whether it answered r. A board that leaves one of these to its own default arm fails the test
+// with an unexpected request, which is what this helper exists to stop: none of them belongs to a
+// test here. A gate's document is read too before each start the design gate holds and by the
+// boot's gate seed of each closed step (the outbox's designGateStandsInDispatch and seedGate),
+// where a document nobody was asked to approve holds the start, and a version below the gate's
+// resets it: a board whose test seeds a gate row it runs a member or a merger on shows that
+// document's approval ahead of this helper (shownApprovals).
 // role_holder_publish_test.go and TestRoleHoldersLandInScratchDispatch are the tests of the
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
@@ -2768,6 +2864,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		// slug or the role — register_gate's document check — meets the zero value and fails,
 		// which is the board telling it to model the document rather than guess at one.
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
+	case strings.HasPrefix(r.URL.Path, "/api/v1/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
+		// Only the read from a cursor, which every boot makes; the outbox's newest-first read of a
+		// log names no cursor and stays the caller's own default arm's. A board that asks this
+		// helper keeps no state event, so the log holds nothing after any cursor.
+		body = []any{}
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
 	default:

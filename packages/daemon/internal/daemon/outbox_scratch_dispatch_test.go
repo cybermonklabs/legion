@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -261,10 +263,11 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	}
 
 	// Dispatch writes the line once its handler has returned, which can be just after the answer
-	// reached the client.
+	// reached the client, and a loaded machine can make that later still: the wait ends at the line,
+	// with its share of the test binary's deadline (testwait.Remaining) as its one bound.
 	path := "/api/v2/issues/" + issue
 	var line string
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		line = accessLogLine(served.String(), http.MethodGet, path)
 		return line != ""
 	}) {
@@ -482,12 +485,14 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 // event carries, and whether Dispatch says that body is only the first part of the message's.
 func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
 	if err != nil {
 		t.Fatalf("create the events request: %v", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	response, err := scratchDispatchClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET the issue's events: %v", err)
 	}
@@ -547,12 +552,12 @@ type scratchDispatchOptions struct {
 	// natsURL is the NATS server the server publishes its events on; empty runs it with NATS off.
 	natsURL string
 	// root is the checkout whose packages/envoy the server runs in and whose
-	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
-	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: unless binary is set, testbuild.EnvoyBinary builds the checkout
-	// testbuild.RootEnv names, else the one holding the working directory.
+	// packages/dispatch/web/dist it serves; empty takes testbuild.RootEnv, then falls back to four
+	// directories above the working directory, this checkout when go test runs in its package.
+	// Without binary, testbuild.EnvoyBinary supplies it from Bazel runfiles, the named prebuilt
+	// directory, or the checkout testbuild.RootEnv names.
 	root string
-	// binary is the executable of an archived checkout, or empty to build for this process.
+	// binary is an archived executable; empty takes testbuild.EnvoyBinary's.
 	binary string
 	// log, when set, receives the server's output as well.
 	log io.Writer
@@ -614,13 +619,15 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
 // Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
-// binary. A server of this process's build (options.binary empty) gets a file copy of the database
-// that build's first boot migrated (scratchDispatchClone), so it serves without migrating. An
-// archived checkout's binary migrates a schema of another build, so its server gets an empty
-// database (testdb.PlainDatabase) and migrates it at its first start.
+// binary. With no options.binary, it takes a file copy of the database this process's build first
+// migrated (scratchDispatchClone), so it serves without migrating; an archived binary gets an
+// empty database (testdb.PlainDatabase) and migrates it at its first start.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	root := options.root
+	if root == "" {
+		root = os.Getenv(testbuild.RootEnv)
+	}
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
 	}
@@ -766,18 +773,27 @@ func (d *scratchDispatch) start() {
 	}
 }
 
-// scratchAppKey is the private key of a scratch server's App, made for the run, as the base64 of
-// its PEM (DISPATCH_APP_PEM_B64). The server signs every App call with it, and a GitHub stand-in
-// checks no signature.
+// scratchAppKey is the private key of a scratch server's App, made once for the run
+// (scratchAppKeyOnce), as the base64 of its PEM (DISPATCH_APP_PEM_B64). The server signs every App
+// call with it, and a GitHub stand-in checks no signature, so every scratch server of the run holds
+// the one key.
 func scratchAppKey(t *testing.T) string {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := scratchAppKeyOnce()
 	if err != nil {
 		t.Fatalf("make the scratch Dispatch App's key: %v", err)
 	}
-	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return base64.StdEncoding.EncodeToString(block)
+	return key
 }
+
+var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return base64.StdEncoding.EncodeToString(block), nil
+})
 
 // ownPort is a loopback port the kernel chooses, held until t ends by a TCP socket that each start
 // makes listen. The socket binds the port by number, because a socket bound by number keeps its
@@ -847,12 +863,17 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 	return file
 }
 
-// stop interrupts the running server and waits for it to exit, killing it after ten seconds, and
-// reports a failed exit or a kill as a test error; then it clears SO_REUSEADDR and takes the socket
-// out of listening (ownPort), unless the socket is closed already (below). It answers whether it
-// reported no error, which the template's boot reads (scratchDispatchTemplate.build). It returns
-// true at once when d.command is nil: before a start set it, after a start whose server exited
-// before it was ready, and after a stop.
+// stop interrupts the running server and waits for it to exit, and reports a failed exit as a test
+// error; then it clears SO_REUSEADDR and takes the socket out of listening (ownPort), unless the
+// socket is closed already (below). It answers whether it reported no error, which the template's
+// boot reads (scratchDispatchTemplate.build). How long the server takes to stop is no subject of
+// these tests, and Dispatch's own stop may take up to its stopGrace (30 s,
+// packages/envoy/cmd/dispatch's shutdown.go), so the wait sets no span of its own: it ends on the
+// exit, or at replyContext's end, replySpare before the test binary's deadline, where it kills the
+// server, so no Dispatch outlives its test. It reports with Errorf and never stops the goroutine it
+// runs on, since a seam's act calls it on one of the daemon's (stepRecordsRig.onSignOffStatusWrite).
+// It returns true at once when d.command is nil: before a start set it, after a start whose server
+// exited before it was ready, and after a stop.
 func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
 		return true
@@ -861,16 +882,18 @@ func (d *scratchDispatch) stop() bool {
 	d.command = nil
 	clean := true
 	_ = command.Process.Signal(os.Interrupt)
+	giveUp, cancel := replyContext(d.t)
+	defer cancel()
 	select {
 	case err := <-d.exited:
 		if err != nil {
 			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
 			clean = false
 		}
-	case <-time.After(10 * time.Second):
+	case <-giveUp.Done():
 		_ = command.Process.Kill()
 		<-d.exited
-		d.t.Error("scratch Dispatch did not stop after SIGINT")
+		d.t.Errorf("scratch Dispatch did not exit after SIGINT by %s before the test binary's deadline, and was killed:\n%s", replySpare, d.output.String())
 		clean = false
 	}
 	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
@@ -892,20 +915,21 @@ func (d *scratchDispatch) stop() bool {
 // is one Legion runs, whose status Dispatch hands to the Legion daemon.
 func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
-	client := &http.Client{Timeout: 10 * time.Second}
+	replies, cancel := replyContext(t)
+	defer cancel()
 	request := func(path string, body any) *http.Response {
 		t.Helper()
 		encoded, err := json.Marshal(body)
 		if err != nil {
 			t.Fatalf("encode %s: %v", path, err)
 		}
-		req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(encoded))
+		req, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+path, bytes.NewReader(encoded))
 		if err != nil {
 			t.Fatalf("create %s request: %v", path, err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Dispatch-User", "smoke")
-		response, err := client.Do(req)
+		response, err := scratchDispatchClient.Do(req)
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)
 		}
