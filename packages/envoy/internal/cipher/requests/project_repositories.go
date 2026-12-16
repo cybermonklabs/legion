@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/requests/project_repositories.go
 // What a GitHub profile in the project form (policy.RepositoriesProject) holds a request's target
 // to: the repositories the issues of each project the requesting credential names resolve to, as
 // Dispatch answers it now. Create, an approval and every release read it on the pool, before any
@@ -23,8 +22,6 @@ type ProjectRepositoriesReader interface {
 	Repositories(ctx context.Context, project string) ([]string, error)
 }
 
-// projectRepositories is what Dispatch answered for one call: the projects the requesting
-// credential names (namedProjects) and the union of the repositories their issues resolve to.
 type projectRepositories struct {
 	projects     []string
 	repositories []string
@@ -57,16 +54,10 @@ func (m *Machine) readProjectRepositories(ctx context.Context, e enrollmentRow, 
 	return read, nil
 }
 
-// projectForm reports whether served is a GitHub profile whose repositories are the project form.
 func projectForm(served policy.Secret) bool {
 	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.GitHub.ProjectRepositories()
 }
 
-// holds is nil where each of entries, account/name repositories of name's target, is one p's
-// projects' issues resolve to, compared without regard to case as GitHub compares repository
-// names; and otherwise the refusal: ErrProjectAccessUnavailable for no answer (a nil p),
-// ErrTargetRefused for a credential that names no project and for an entry outside the union,
-// naming the entries outside it and the projects.
 func (p *projectRepositories) holds(name string, entries []string) error {
 	if p == nil {
 		return fmt.Errorf("%w: %s: the repositories of the requesting credential's projects were not read", ErrProjectAccessUnavailable, name)
@@ -75,6 +66,8 @@ func (p *projectRepositories) holds(name string, entries []string) error {
 		return fmt.Errorf("%w: %s takes only repositories the issues of the requesting credential's projects resolve to, and this credential names no project", ErrTargetRefused, name)
 	}
 	var outside []string
+	// GitHub matches a repository's name without regard to case, so Dispatch's spelling and the
+	// target's may differ.
 	for _, entry := range entries {
 		if !slices.ContainsFunc(p.repositories, func(r string) bool { return strings.EqualFold(r, entry) }) {
 			outside = append(outside, entry)

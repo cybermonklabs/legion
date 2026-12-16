@@ -482,7 +482,6 @@ func leaseScope(read bool, role AppRole, owner string, repositories []string) sc
 		repositories: strings.Join(repositoryNames(repositories), " ")}
 }
 
-// repositoryNames is names as a lease names them: each trimmed and lowercased, sorted, each once.
 func repositoryNames(names []string) []string {
 	named := make([]string, 0, len(names))
 	for _, name := range names {

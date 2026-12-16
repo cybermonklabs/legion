@@ -174,11 +174,11 @@ func claimNamed(ctx context.Context, claims ClaimRepositories, issue string, rol
 	return append(named, recorded...), nil
 }
 
-// namedKey is named as one comparable value: each repository lowercased, as GitHub compares a
-// repository's two halves, sorted, each once, joined by single spaces.
 func namedKey(named []ghrepo.Repository) string {
 	keys := make([]string, 0, len(named))
 	for _, repo := range named {
+		// GitHub matches a repository's owner and name without regard to case, so two spellings
+		// of one repository share one bundle.
 		keys = append(keys, strings.ToLower(repo.String()))
 	}
 	slices.Sort(keys)
@@ -367,7 +367,6 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 	}
 }
 
-// projectRepositories is project's answer, and none for a nil project.
 func projectRepositories(project func() []ghrepo.Repository) []ghrepo.Repository {
 	if project == nil {
 		return nil
