@@ -485,7 +485,6 @@ function dateRow(uuid: string, parentUuid: string | null) {
   })
 }
 
-/** One slot of a millisecond. */
 const slot = 1 / SLOTS_PER_MS
 
 /** Enough rows nothing draws to take every slot of a millisecond, each linked to the one before,

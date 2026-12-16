@@ -1488,8 +1488,8 @@ test("The older Codex host's step reads Dispatch's log only once the page record
   const probe = `http://127.0.0.1:41867/api/v1/agents/${session}/stream/history?before=probe`;
   const line = (status: number) =>
     `level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/stream/history path=/api/v1/agents/${session}/stream/history caller_kind=user status=${status} elapsed_ms=2002`;
-  // The control Job's log: the probe the reload abandoned, which Dispatch logged 200, and the
-  // reloaded page's probe, answered 409.
+  // A probe a reload abandoned, which Dispatch logged 200, and the reloaded page's probe, answered
+  // 409.
   const log = [line(200), line(409)].join("\n");
   // A page whose record of its one probe gains, at each of the step's reads of what it owes, the
   // next of `arrivals`: the probe's answer, then its console error.
@@ -1520,7 +1520,7 @@ test("The older Codex host's step reads Dispatch's log only once the page record
   };
   const signal = new AbortController().signal;
   // The log line is there before the page records the probe's answer and, after it, its console
-  // error, as in the control Job: the step reads the log once both are recorded.
+  // error: the step reads the log once both are recorded.
   const early = page(["answer", "console error"]);
   expect(await settledOldPluginRefusals(async () => log, true, early.record, 5000, signal)).toEqual(
     { refused: [], owed: [] }

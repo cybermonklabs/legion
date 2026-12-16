@@ -571,11 +571,12 @@ export interface TimelineStep {
  * file order whatever the times - and past the last slot of that millisecond the next whole place;
  * only a report of the row after the follower read it draws the slot, and the row's identity then
  * keeps it. So such a row moves no row after it, but for one past the last slot of a millisecond,
- * which moves every later row a millisecond up. A kept place that is no whole millisecond is a
- * slot: the row stands there and the chain stays. Every whole place is a whole millisecond, since
- * every time it rises from is (`Date.parse`, the mod's `Date.now()`), and every slot is not. The
- * first whole place stands after the millisecond of the slots before it. So the reader, which takes
- * the same steps over the same rows, keeps the follower's chain row for row.
+ * which takes a whole place as a row that takes one does, so later rows rise from it. A kept place
+ * that is no whole millisecond is a slot: the row stands there and the chain stays. Every whole
+ * place is a whole millisecond, since every time it rises from is (`Date.parse`, the mod's
+ * `Date.now()`), and every slot is not. The first whole place stands after the millisecond of the
+ * slots before it. So the reader, which takes the same steps over the same rows, keeps the
+ * follower's chain row for row.
  */
 export function timelineStep(
   chain: TimelineChain,
