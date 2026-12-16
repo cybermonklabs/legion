@@ -110,9 +110,9 @@ bun_test(
 # Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through a NATS
 # server of the target's own (the nats service, which gives LEGION_TEST_NATS_URL): cards and a
 # person's Send, the session surface's frames, a live stop, and a session's tmux place, which runs
-# the binary in a tmux of its own. That tmux is the runner image's own program on PATH, as bash and
-# git are, so no tool declares it. session-surface-omp.test.ts needs a process where no file mocked
-# the `nats` package before it, as envoy.test.ts does; this lane holds no such file.
+# the binary in a tmux of its own: the declared tmux tool, first on PATH, which the session also
+# runs from inside its pane. session-surface-omp.test.ts needs a process where no file mocked the
+# `nats` package before it, as envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
     timeout = "long",
@@ -122,7 +122,10 @@ bun_test(
     script = "test:delivery-omp",
     services = ["nats"],
     tags = ["x86_64"],
-    tools = ["omp"],
+    tools = [
+        "omp",
+        "tmux",
+    ],
 )
 
 # Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
