@@ -53,9 +53,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -224,6 +226,10 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
+	// SafeDeleteHooks are the switches a test turns a check of a document's safe delete off with
+	// (cmd/dispatch builds one under DISPATCH_TEST_HOOKS=1 and hands the document service the same
+	// one). Nil, production's, reads every check on.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
@@ -509,6 +515,8 @@ type DepsInput struct {
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
+	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
 	// sets a short one.
@@ -652,6 +660,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
+		SafeDeleteHooks:          input.SafeDeleteHooks,
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
@@ -1431,12 +1440,14 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
-// own calls narrower (resultsCaller, deriveCIResults).
+// request: transaction tracking, as trackTransactions marks it, every call to GitHub the row makes
+// tagged as the API's (GitHubCaller), as TagGitHubCalls tags it, and whether the request is an
+// earlier page's (webcaps.WithRequest), which the document service reads where it refuses such a
+// page's text. The results read tags its own calls narrower (resultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)))
+		ctx := githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)
+		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
 
@@ -1559,9 +1570,10 @@ func (credentialExpired) CloseCode() (int, string) {
 // signInStillResolves answers whether the browser credential a document socket was admitted with
 // still resolves: the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion.
 // whileCallerResolves asks this on that socket's every heartbeat. The document service admits a
-// socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
-// asks the API's Identity the same question; cmd/dispatch hands the API and the document service
-// one Identity, so the two read one credential the same way. It reads no Authorization header. A
+// socket by that credential and nothing else (docs.Service.resolveSocketCaller, Identity.Login:
+// this mount names no caller in the request's context), and this asks the API's Identity the same
+// question; cmd/dispatch hands the API and the document service one Identity, so the two read one
+// credential the same way. It reads no Authorization header. A
 // bearer or a broker-issued token sent beside the cookie admitted nothing, so it keeps nothing open
 // either: resolved here, it would hold the socket open for the token's whole life after the cookie
 // ended, a read-only token's included, which may read a document through the API's reads and

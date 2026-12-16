@@ -204,6 +204,8 @@ packages/envoy:
       - internal/dispatch/retry
       - internal/dispatch/api/apitest
       - internal/dispatch/api/apicode
+      - internal/dispatch/webcaps
+      - internal/dispatch/safedeletehooks
       - internal/dispatch/docs/docspeer
       - internal/dispatch/docs/docstest
       - internal/dispatch/docs/docstest/newerversion

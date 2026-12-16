@@ -18,9 +18,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -224,15 +222,16 @@ func socketRoom(r *http.Request) string {
 	return path.Base(r.URL.Path)
 }
 
-// ServeHTTP serves the Hocuspocus-framed document websocket endpoint. A caller that does not
-// resolve is refused 401, except a person whose lapsed confirmation the sign-in issuer could not
-// renew (identity.ErrSignInUnavailable), who is still signed in and is refused 503
-// SIGNIN_UNAVAILABLE as every other route refuses them (identity.WriteError). A socket's admission
-// resolves the caller and reads the document's issue once each, here, and hands both to ygo's
-// authorization of the same request (authorize) on the connection's state; a warm room's schema
-// verdict is the one its commit note recorded (residentVerdict), so admitting a socket to a
-// warm room walks no rooms and renders nothing, and a cold one renders its document once
-// (admitDocument).
+// ServeHTTP serves the Hocuspocus-framed document websocket endpoint. Its caller is the one the
+// request's context names, else the person its sign-in cookie names (resolveSocketCaller). A
+// caller that does not resolve is refused 401, except a person whose lapsed confirmation the
+// sign-in issuer could not renew (identity.ErrSignInUnavailable), who is still signed in and is
+// refused 503 SIGNIN_UNAVAILABLE as every other route refuses them (identity.WriteError). A
+// socket's admission resolves the caller and reads the document's issue once each, here, and hands
+// both to ygo's authorization of the same request (authorize) on the connection's state; a warm
+// room's schema verdict is the one its commit note recorded (residentVerdict), so admitting a
+// socket to a warm room walks no rooms and renders nothing, and a cold one renders its document
+// once (admitDocument).
 //
 // A socket is held to the document's count of deletes once the document is found live, before it
 // takes any place (admitDeleteFence): a page that sends a count (the query's delete_count) below
@@ -280,7 +279,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
 	}
 	room := socketRoom(r)
-	actor, err := s.requestActor(r)
+	caller, err := s.resolveSocketCaller(r)
 	if err != nil {
 		if errors.Is(err, identity.ErrSignInUnavailable) {
 			identity.WriteError(w, err)
@@ -348,7 +347,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// completes comes in (socket_end.go).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
+	connection := &connectionState{actor: caller.Actor, readOnly: caller.ReadOnly, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.releaseRoom(room)
@@ -587,9 +586,9 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 // it closed:
 // ServeHTTP's hold on the state (holdForAdmission) is where a close made while the socket loaded
 // its document is recorded (setRoomIssueOpen), so such a socket is admitted read-only, as one
-// opened after the close is. A closed issue, or a page the live fleet does not admit, admits the
-// socket read-only; a request no admission read the issue for is refused, as is a socket to a
-// failed room.
+// opened after the close is. A closed issue, a read-only caller (SocketCaller.ReadOnly), or a page
+// the live fleet does not admit, admits the socket read-only; a request no admission read the issue
+// for is refused, as is a socket to a failed room.
 //
 // It decides the admission ServeHTTP put on the socket's context and records it with the service,
 // so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
@@ -621,7 +620,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
-	admission.writable = open && fleet.admits(admission.page, admission.documentSince)
+	admission.writable = open && !connection.readOnly && fleet.admits(admission.page, admission.documentSince)
 	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
@@ -660,21 +659,4 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 		admission = connection.admission
 	}
 	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
-}
-
-// requestActor is the person a document connection is: the identity service's answer, and nothing
-// else. The socket once took the shared agent token too, with the session named in a header the
-// caller wrote; that was a second, weaker door into Dispatch, and only the browser - a same-origin
-// cookie - ever connected through it (INFRA-264). The cookie proved the login, so the person is
-// Proven, as the API's cookie caller is.
-func (s *Service) requestActor(r *http.Request) (model.Actor, error) {
-	if s.identity == nil {
-		return model.Actor{}, errors.New("document identity required")
-	}
-	login, err := s.identity.Login(r)
-	if err != nil {
-		return model.Actor{}, err
-	}
-	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	return model.Actor{Kind: "user", ID: login, Proven: true}, nil
 }

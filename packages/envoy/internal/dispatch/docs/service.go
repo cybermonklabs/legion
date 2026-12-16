@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -44,11 +45,21 @@ var (
 	ErrIssueClosed = errors.New("issue is closed")
 	// ErrServiceUnavailable reports a room that could not load or persist durably.
 	ErrServiceUnavailable = errors.New("document service unavailable")
+	// ErrEarlierPageRefused refuses a write of text from an earlier page (webcaps.EarlierPage) to a
+	// document deleted since that page could have read it: the page's code cannot see the delete,
+	// so its text can predate it. Nothing is written, and the page keeps what it sent. The page
+	// reads EarlierPageRefusedMessage.
+	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
 	// errRoomReloading refuses a transaction the writer slot of a room a close has reserved
 	// because its stored history was replaced under it (reserveRoomCloseLocked, openLiveWrite):
 	// the caller's retry meets the reloaded room.
 	errRoomReloading = fmt.Errorf("%w: the document's room is reloading", ErrServiceUnavailable)
 )
+
+// EarlierPageRefusedMessage is what an earlier page reads, beside EARLIER_PAGE_REFUSED, when its
+// write of text, or its document socket, is refused for a document deleted since
+// (ErrEarlierPageRefused).
+const EarlierPageRefusedMessage = "This page was built before a document could be deleted and restored, and this document has been deleted since: nothing was written. Reload the page; what you typed stays in this browser."
 
 const maxSettleFailures = 3
 
@@ -107,6 +118,10 @@ type Deps struct {
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
+	// SafeDeleteHooks are the switches a test turns a check of a document's safe delete off with,
+	// or slows the store with; cmd/dispatch hands the API the same one. Nil, production's, reads
+	// every check on and no delay.
+	SafeDeleteHooks *safedeletehooks.Switches
 	// TaskProgressMaintenance is how often the task progress reconciliation runs a round after its
 	// boot round (RunTaskProgressReconciliation), in place of taskProgressMaintenance's minute;
 	// zero is that minute. The service reads it only with TestHooks, as the task progress worker's
@@ -710,6 +725,9 @@ type Service struct {
 	warmingAppends atomic.Bool
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
+	// safeDeleteHooks is Deps.SafeDeleteHooks: nil, production's, reads every check of a
+	// document's safe delete on and no store delay.
+	safeDeleteHooks *safedeletehooks.Switches
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
 	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
 	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
@@ -1225,6 +1243,7 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		safeDeleteHooks:   deps.SafeDeleteHooks,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)

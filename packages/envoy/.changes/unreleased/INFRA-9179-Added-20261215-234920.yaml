@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch declares two refusal codes, which `/api/v1` and `/api/v2` answer under the same names and
+  the `/api/v2` OpenAPI document lists: `409 EARLIER_PAGE_REFUSED`, the refusal of a write of
+  document text from a page of a build before the `document-delete` capability to a document
+  deleted since, which writes nothing and tells the page to reload while its typing stays in the
+  browser; and `503 TRANSACTION_TIMEOUT`, a write whose transaction ran past the bound of one server
+  transaction and wrote nothing.
+time: 2026-12-15T23:49:20.454759517Z
+custom:
+    Issue: INFRA-9179

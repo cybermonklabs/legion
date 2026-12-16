@@ -408,6 +408,12 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.IssueClosed, err.Error())
 		return
 	}
+	// An earlier page's write of text to a document deleted since: the page keeps what it sent and
+	// shows these words, whatever the route wrapped the refusal in.
+	if errors.Is(err, docs.ErrEarlierPageRefused) {
+		writeError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
+		return
+	}
 	// A write the document service refused under the document owner's lock because the document
 	// is retired (docs.RetiredDocumentError): a write api did not test the row for itself - a
 	// comment's mark, an ask block, a named version, a rebuild - is refused as an edit or an upload

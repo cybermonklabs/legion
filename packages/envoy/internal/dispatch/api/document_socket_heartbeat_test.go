@@ -326,10 +326,10 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 	return at
 }
 
-// The document socket admits its caller by the sign-in cookie alone (docs.Service.requestActor),
-// so its heartbeat re-checks that cookie and nothing the request carries beside it
-// (signInStillResolves). A token sent beside the cookie admitted nothing, and the broker holding
-// it live must not keep the socket open once the cookie's session has ended: not a read-only
+// The document socket admits its caller by the sign-in cookie alone
+// (docs.Service.resolveSocketCaller), so its heartbeat re-checks that cookie and nothing the request
+// carries beside it (signInStillResolves). A token sent beside the cookie admitted nothing, and the
+// broker holding it live must not keep the socket open once the cookie's session has ended: not a read-only
 // token, which may read a document through the API's reads and never through this socket, and
 // not a token that writes, which is its session's credential and still not what opened this
 // socket. The socket stays open while the cookie resolves, with the token beside it, and closes

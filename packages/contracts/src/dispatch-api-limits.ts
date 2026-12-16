@@ -507,6 +507,21 @@ export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
  *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated
  *  into Go as `contracts.LiveSocketWebBuildParam`. */
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
+/** The request header a page puts on every request it makes, beside `DISPATCH_WEB_BUILD_HEADER`:
+ *  what its code can do, as tokens separated by commas, each trimmed of spaces and matched exactly,
+ *  where every value of a repeated header counts. A page that names its build and not
+ *  `WEB_CAPABILITY_DOCUMENT_DELETE` is an earlier page, which Dispatch keeps from a document's
+ *  delete and restore. It grants no authority. Generated into Go as
+ *  `contracts.DispatchWebCapabilitiesHeader`. */
+export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
+/** The query parameter a page's websockets, the live socket and the document socket, name its
+ *  capabilities in, the value `DISPATCH_WEB_CAPABILITIES_HEADER` carries, since a browser sets no
+ *  header on a websocket. Generated into Go as `contracts.WebCapabilitiesParam`. */
+export const WEB_CAPABILITIES_PARAM = "web_capabilities";
+/** The capability of a page that keeps what was typed through a document's delete and restore: it
+ *  saves its input before it tears its editor down, and draws a deleted document and its restore.
+ *  Generated into Go as `contracts.WebCapabilityDocumentDelete`. */
+export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";
 
 /** The request header that marks a direct session message from the live view. */
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";

@@ -150,6 +150,10 @@ var (
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
 	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
 	RestoreWithheld = Condition{"restore withheld"}
+	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
+	// and not the document-delete capability, to a document whose count of deletes is above 0: the
+	// page cannot see the delete, so its text can predate it.
+	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -359,6 +363,10 @@ var (
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
 	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
+	// TransactionPastBound is a write whose transaction ran past the bound of one server
+	// transaction, waiting on a lock another writer held or on its own statements, so it rolled
+	// back and wrote nothing.
+	TransactionPastBound = Condition{"transaction past its bound"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.

@@ -738,6 +738,16 @@ const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
 
+// DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
+// every request, and WebCapabilitiesParam the query parameter its websockets name it in: tokens
+// separated by commas, each trimmed of spaces and matched exactly, every value counted. A page that
+// names its build and not WebCapabilityDocumentDelete is an earlier page (internal/dispatch/webcaps).
+// Generated from DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITIES_PARAM and
+// WEB_CAPABILITY_DOCUMENT_DELETE in packages/contracts so the server and the pages name them once.
+const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
+const WebCapabilitiesParam = "web_capabilities"
+const WebCapabilityDocumentDelete = "document-delete"
+
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
 const DispatchTimingHeader = "Dispatch-Timing"
