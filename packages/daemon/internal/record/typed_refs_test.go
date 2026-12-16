@@ -229,10 +229,11 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 	})
 }
 
-// The store's task operations take a task with no run, at no act. Requiring a StepRef for a task
-// operation would refuse these tasks before their first run. The first counted start must issue
+// The store's task operations take a task with no run: a task its start moved to its first step
+// before that step's run starts, and one stopped before it ever started. Requiring a StepRef for a
+// task operation would refuse these tasks before their first run. The first counted start must issue
 // attempt 1, not a pre-run sentinel or attempt 0. The workflow's TestTaskOperationsBeforeTheFirstRun
-// holds the same rule on the engine's path, at a step whose run has not started.
+// holds the same rule on the engine's path.
 func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -242,7 +243,7 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		issue := issueFixture(planIssue)
 		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		version, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
-		tasks[0].State = record.TaskRunning
+		tasks[0].State, tasks[0].Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1,
 			BlockText: "A task stopped before its first run.", State: record.TaskWaiting})
 		putPlanThenMoveTasks(t, tx, version, tasks, steps)
@@ -265,15 +266,25 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		}
 		noRuns()
 		must(t, records.HoldTask(ctx, tx, a, record.HoldEscalated))
-		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place.Started() {
-			t.Fatalf("the pre-run hold reads %+v, want held at no act", held)
+		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place != tasks[0].Place {
+			t.Fatalf("the pre-run hold reads %+v, want held at its first step", held)
 		}
-		// A release at no act, where no act ran, leaves the task waiting there for its first act:
-		// no act is no place a task runs at.
+		must(t, records.ReleaseTask(ctx, tx, a))
+		if released := taskOf(t, tx, issue.Key, issue.Generation, "a"); released.State != record.TaskRunning || released.Place != tasks[0].Place ||
+			released.HoldReason != "" || released.HoldOriginUnknown {
+			t.Fatalf("the pre-run release reads %+v, want running at its first step with no hold reason", released)
+		}
+		// A task held at no act is a row an older release left, with no origin of its hold the record
+		// knows: no write of this release holds a task there, since none runs there. A release of it
+		// leaves it waiting there for its first act, as a task never held waits.
+		if _, err := tx.Exec(ctx, `update plan_tasks set state = 'held', running_kind = '', position = 0, hold_origin_unknown = true
+			where issue = $1 and generation = $2 and task = 'a'`, issue.Key, int64(issue.Generation)); err != nil {
+			t.Fatal(err)
+		}
 		must(t, records.ReleaseTask(ctx, tx, a))
 		if released := taskOf(t, tx, issue.Key, issue.Generation, "a"); released.State != record.TaskWaiting || released.Place.Started() ||
 			released.HoldReason != "" || released.HoldOriginUnknown {
-			t.Fatalf("the pre-run release reads %+v, want waiting at no act with no hold reason", released)
+			t.Fatalf("the release of a task an older release held at no act reads %+v, want waiting at no act with no hold reason", released)
 		}
 		if got, err := records.PullRequestOfTask(ctx, tx, a); err != nil || got == nil || got.Number != pr.Number {
 			t.Fatalf("PullRequestOfTask before a run = %+v, %v; want #%d", got, err, pr.Number)
