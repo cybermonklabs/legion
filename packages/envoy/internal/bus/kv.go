@@ -699,10 +699,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	// leaves any later reconnect attempt behind a close the epoch sees. A connection no client owns
 	// follows nothing, as before.
 	owner := clientOwning(conn)
-	var early earlyWatch
-	if owner != nil {
-		early = earlyWatchOf(owner, conn)
-	}
+	early := earlyWatch{}
 	if ctx.Done() != nil {
 		var zero T
 		if err := awaitConnectedFor(ctx, conn); err != nil {
@@ -716,9 +713,6 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 		owner.besideWatchBeginsForTest()
 		// A connection no client serves with gets the zero watch, which follows none.
 		watch, _ := watchOwnedConnection(conn)
-		if watch.conn == conn && early.epoch != nil {
-			watch.epoch = early.epoch
-		}
 		return watch
 	}, call)
 	return value, answered, onHandle(err, conn)
@@ -796,7 +790,7 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	conn := client.Connection()
 	// Taken before the admission, as BoundedOn takes them.
-	early := earlyWatchOf(client, conn)
+	early := earlyWatch{}
 	if ctx.Done() != nil && conn != nil {
 		if err := client.connForRequest(ctx); err != nil {
 			var zero T
@@ -806,9 +800,6 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 	return boundedBeside(ctx, client.log, early, func() connWatch {
 		client.besideWatchBeginsForTest()
 		watch := client.watchConnection()
-		if watch.conn == conn && conn != nil {
-			watch.epoch = early.epoch
-		}
 		return watch
 	}, call)
 }
@@ -1137,7 +1128,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		if held {
 			return zero, namedJetStreamCall(client.lostOrClosed(nil, true))
 		}
-		watch = client.downStartWatch(watch)
+		watch = connWatch{}
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
