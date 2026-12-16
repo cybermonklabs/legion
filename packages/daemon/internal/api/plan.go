@@ -259,10 +259,16 @@ func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, ge
 		return intake.HeldPlan{}, nil, false
 	}
 	if passed := comparison.PassedOver; passed != nil {
-		// The workflow passes this plan over too and compares no task, unless the issue starts
-		// its work before the fact; then the fact names the version this read saw. Its blocks are
-		// not read: a legacy task's unknown grammar must not keep an earlier owner's plan from
-		// being replaced.
+		// The workflow passes this plan over too and compares no task, unless the tree changes
+		// before the fact so that it no longer does. Its blocks are not read: a legacy task's
+		// unknown grammar must not keep an earlier owner's plan from being replaced. So where
+		// given is a later version of its document, the one relation that compares tasks, the
+		// fact holds no version, and such a workflow refuses it (intake.HeldPlanChanged) rather
+		// than compare tasks without their part, parent and owner; any other relation is taken
+		// or refused without them, and the fact names the version this read saw.
+		if passed.ArtifactID == given.ArtifactID && passed.Version < given.Version {
+			return intake.HeldPlan{}, nil, true
+		}
 		return intake.HeldPlan{ArtifactID: passed.ArtifactID, Version: passed.Version}, nil, true
 	}
 	stored := comparison.Stored

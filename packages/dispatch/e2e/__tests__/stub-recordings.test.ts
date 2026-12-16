@@ -643,7 +643,7 @@ describe("every committed recording answers what the generated contract declares
     expect(githubValidators.error({ code: "SOMETHING_ELSE", error: "refused" })).toBe(false);
   });
 
-  test("a claim's reason word, an attribution move's reason and a retraction's reason carry no tree, and a written claim reason still does", () => {
+  test("a claim's reason word, a check state's reason code, an attribution move's reason and a retraction's reason carry no tree, and a written claim reason still does", () => {
     const claimed = { id: 1, payload: { reason: "takeover" }, type: "issue.claimed" };
     expect(isWordsReason(claimed, "payload.reason")).toBe(true);
     expect(
@@ -653,6 +653,15 @@ describe("every committed recording answers what the generated contract declares
       )
     ).toBe(false);
     expect(isWordsReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+    const checked = { id: 3, payload: { reason: "no_result" }, type: "check.state_changed" };
+    expect(isWordsReason(checked, "payload.reason")).toBe(true);
+    expect(
+      isWordsReason(
+        { ...checked, payload: { reason: "a reason no build writes" } },
+        "payload.reason"
+      )
+    ).toBe(false);
+    expect(isWordsReason({ ...checked, type: "comment.created" }, "payload.reason")).toBe(false);
     const moved = {
       id: 2,
       payload: { reason: "the external link https://github.com/acme/site/pull/1 on CORE-1" },
