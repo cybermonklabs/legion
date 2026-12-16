@@ -741,6 +741,7 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
     "K-api-move-strong api-while-held",
     {
       lost: ["word KLAST"],
+      duplicated: ["fragment K within KKEPTLAST", "fragment LAST within KKEPTLAST"],
       placement: {
         document: [
           "Intro",
@@ -773,6 +774,7 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
     "K-api-move-strong page-before-api",
     {
       lost: ["word KLAST"],
+      duplicated: ["fragment K within KKEPTLAST", "fragment LAST within KKEPTLAST"],
       placement: {
         document: [
           "Intro",

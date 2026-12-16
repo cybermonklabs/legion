@@ -187,6 +187,23 @@ export function measuredLosses(record: WitnessRecord): string[] {
   return [...(by.values().next().value ?? [])].sort();
 }
 
+/** The duplicates every surface of `record` shows, each `<kind> <text> within <text>`; refused
+ *  where surfaces differ. */
+export function measuredDuplicates(record: WitnessRecord): string[] {
+  const judgement = record.judgement;
+  if (judgement === null || judgement.verdict === "not producible") {
+    throw new Error("the record has no content judgement");
+  }
+  const by = new Map<string, string[]>();
+  for (const surface of judgement.surfaces) by.set(surface, []);
+  for (const { kind, surface, text, within } of judgement.duplicated) {
+    by.get(surface)?.push(`${kind} ${text} within ${within}`);
+  }
+  const sets = [...by.values()].map((each) => [...each].sort().join("\n"));
+  if (new Set(sets).size !== 1) throw new Error("the surfaces show different duplicates");
+  return [...(by.values().next().value ?? [])].sort();
+}
+
 /** Every recorded tree of `record`: the stored final one, each page's before and after its
  *  reload, each reader's, and after a rollback the stored one and each page's then. */
 function recordedTrees(record: WitnessRecord): [string, DocumentJSON][] {
@@ -239,8 +256,10 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
     const refused = record.order.events.some(
       ({ what }) => what === "the server refused the API write"
     );
+    const duplicated = measuredDuplicates(record);
     const result: MeasuredResult = {
       lost: measuredLosses(record),
+      ...(duplicated.length > 0 ? { duplicated } : {}),
       placement: measuredPlacement(tree, head),
       ...(refused ? { refused: true as const } : {}),
     };

@@ -231,6 +231,9 @@ export interface RowExpectation {
    *  (`WitnessCase.asAtMain`); otherwise the measured result's (`WitnessCase.atMergeBase`,
    *  `WitnessCase.whenOld`). */
   readonly namedLosses?: readonly string[];
+  /** For a measured result: each duplicate the judge reads on every surface, as
+   *  `MeasuredResult.duplicated` names it; no other duplicate stands. */
+  readonly duplicated?: readonly string[];
   /** Whether the row requires the server to refuse its API write with
    *  `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as `main`'s does. */
   readonly refused?: true;
@@ -308,6 +311,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   const asMeasured = (result: MeasuredResult) => ({
     namedLosses: result.lost,
     placement: result.placement,
+    ...(result.duplicated === undefined ? {} : { duplicated: result.duplicated }),
     ...(result.refused ? { refused: true as const } : {}),
   });
   const promoters = witnessCase.steps
@@ -327,6 +331,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
         lost: main.lost,
         why: `${why}; ${main.record}`,
         ...(measured === undefined ? {} : { placement: measured.placement }),
+        ...(measured?.duplicated === undefined ? {} : { duplicated: measured.duplicated }),
         ...(measured?.refused ? { refused: true as const } : {}),
       };
     }
@@ -381,6 +386,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
         lost: main.lost,
         why: main.record,
         ...(measured === undefined ? {} : { placement: measured.placement }),
+        ...(measured?.duplicated === undefined ? {} : { duplicated: measured.duplicated }),
         ...(measured?.refused ? { refused: true as const } : {}),
       };
     }
@@ -450,6 +456,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
         "R5's fourth limit: a process of the previous release makes the API's move by " +
         "rewriting the items in place, as main's does",
       ...(measured === undefined ? {} : { namedLosses: measured.lost }),
+      ...(measured?.duplicated === undefined ? {} : { duplicated: measured.duplicated }),
       ...(refused ? { refused: true as const } : {}),
     };
   }
@@ -513,8 +520,21 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   if (JSON.stringify(lost) !== JSON.stringify(wanted)) {
     failures.push(`lost ${JSON.stringify(lost)}, wanted ${JSON.stringify(wanted)}`);
   }
-  // The doubled-header limit deliberately duplicates A; its exact placement is checked next.
-  if (want.class !== "doubled header" && read.duplicated.length > 0) {
+  // The doubled-header limit deliberately duplicates A; its exact placement is checked next. A
+  // measured result names main's own duplicates, and every surface must show exactly those.
+  if (want.duplicated !== undefined) {
+    const named = read.duplicated
+      .map(({ kind, surface, text, within }) => `${surface}: ${kind} ${text} within ${within}`)
+      .sort();
+    const wantedDuplicates = read.surfaces
+      .flatMap((surface) => want.duplicated?.map((each) => `${surface}: ${each}`) ?? [])
+      .sort();
+    if (JSON.stringify(named) !== JSON.stringify(wantedDuplicates)) {
+      failures.push(
+        `duplicated ${JSON.stringify(named)}, wanted ${JSON.stringify(wantedDuplicates)}`
+      );
+    }
+  } else if (want.class !== "doubled header" && read.duplicated.length > 0) {
     failures.push(`duplicated: ${JSON.stringify(read.duplicated)}`);
   }
   // A measured result's placement says which words stand, a deleted one that comes back included.

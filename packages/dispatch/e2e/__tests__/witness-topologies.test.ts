@@ -747,3 +747,33 @@ test("the witness inventory runs every structural order in its applicable topolo
     rollback: 154,
   });
 });
+
+test("a measured result with duplicates holds every surface to exactly those duplicates", () => {
+  // Main's rewrite in place puts KEPT inside KLAST, so the judge reads K and LAST as fragments.
+  const strong = named("K-api-move-strong");
+  const wanted = rowExpectation({
+    ...plan(strong.id, "api-while-held", "default"),
+    mergeBase: true,
+  });
+  expect(wanted.duplicated).toEqual([
+    "fragment K within KKEPTLAST",
+    "fragment LAST within KKEPTLAST",
+  ]);
+  const seed = fixture("witness-K-strong-run").pm_json;
+  const moved = (klast: string): DocumentJSON => {
+    const [intro, list] = seed.content ?? [];
+    const [first, target, last] = list?.content ?? [];
+    const paragraph = last?.content?.[0];
+    if (intro === undefined || list === undefined || first === undefined || target === undefined) {
+      throw new Error("the strong-run seed changed");
+    }
+    if (last === undefined || paragraph === undefined) throw new Error("the seed has no KLAST");
+    const renamed = {
+      ...last,
+      content: [{ ...paragraph, content: [{ type: "text", text: klast }] }],
+    };
+    return { ...seed, content: [intro, { ...list, content: [first, renamed, target] }] };
+  };
+  expect(resultFailures(wanted, judged(strong, moved("KKEPTLAST")))).toEqual([]);
+  expect(resultFailures(wanted, judged(strong, moved("KLASTKEPT")))).not.toEqual([]);
+});

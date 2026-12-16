@@ -369,6 +369,9 @@ export interface ResultAtMain {
  *  and where the text stands (`placementOf`). */
 export interface MeasuredResult {
   readonly lost: readonly string[];
+  /** Each run of a fixture word every surface shows inside other text, `<kind> <text> within
+   *  <text>` as the judge names it, where main's result has any. */
+  readonly duplicated?: readonly string[];
   readonly placement: PlacementExpectation;
   /** Whether the server refuses the API's write, as `ResultAtMain.refused` says. */
   readonly refused?: true;

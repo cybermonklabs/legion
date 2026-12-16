@@ -1130,7 +1130,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
 - `lost as at main`: exactly #8471's recorded word losses, on every judged surface, with the placement measured at the merge base, including
   `K-markdown-replace page-before-api`, where item 2 reads `KTARGET` and `KEPT` is lost;
   for a case #8471 did not record, exactly the losses and the whole document measured at the merge base (`atMergeBase` in `witness/cases.ts`), as in `K-api-move-list` and `K-api-move-list-adjacent`;
-  for every other case and order, exactly the losses, the target's text, marks, boxes and list or table, the whole document around a list item, and main's refusal of the API's write where it refused, that `witness/merge-base-results.ts` holds, which `bun e2e/witness/measure-merge-base.ts <merge-base records dir>...` reads from the merge base's records, single-build and cross-build alike, refusing a case and order whose records disagree;
+  for every other case and order, exactly the losses, the target's text, marks, boxes and list or table, the whole document around a list item, the runs of fixture words the judge reads inside other text (in `K-api-move-strong`, `K` and `LAST` within `KKEPTLAST`), and main's refusal of the API's write where it refused, that `witness/merge-base-results.ts` holds, which `bun e2e/witness/measure-merge-base.ts <merge-base records dir>...` reads from the merge base's records, single-build and cross-build alike, refusing a case and order whose records disagree;
   the marker-only producer's `page-before-api` rows, whose first read holds no typed word, are among them: `KEPT` lost;
   a case this release leaves as `main` gives it (`keepsMainResult`), such as `K-api-move-list-delete-second`, asserts that measured result at the head too;
 
@@ -1140,9 +1140,10 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
   `K-markdown-replace-delete-item` and the body-row/list-item deletes beside typing elsewhere;
 
 - `recorded only`: a single-writer control, whose stored document and Markdown `compare-controls.ts` holds to the head's instead, and every row of a class the structural driver does not run, records its verdict and passes.
-  Where main leaves an after step nothing to act on, as in `K-tab-undo` and `K-tab-redo`, whose Undo takes out a carried `KEPT` that main never carried, the record keeps the step with why (`notMade`), and the run is judged without it.
-  Where main's server refuses the parked API write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as in `K-api-move-delete-item page-before-api`, whose page deletes the item that main's move rewrites, the order events keep the refusal, and the row records the document as the page left it.
-  Any other harness error still fails the row.
+
+Where main leaves an after step nothing to act on, as in `K-tab-undo` and `K-tab-redo`, whose Undo takes out a carried `KEPT` that main never carried, the record keeps the step with why (`notMade`), and the run is judged without it.
+Where main's server refuses the parked API write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as in `K-api-move-delete-item page-before-api`, whose page deletes the item that main's move rewrites, the row requires that refusal and then the document as the page left it.
+Any other harness error still fails the row.
 
 Build the merge base's server and dashboard, but run this checkout's harness and tests:
 
