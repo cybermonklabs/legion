@@ -651,11 +651,13 @@ go_test_part(
     services = [],
 )
 
-# MODULES, outside the sandbox: their go list -deps runs the host go in the checkout
-# (testcheckout) and reads the modules agent-secrets and the broker import from the runner's module
-# cache, and their builds for another GOOS, GOARCH or store tag name an environment, which cmdtest
-# builds with that go rather than take from ENVOY_TEST_BINARIES, which this part therefore does not
-# set (env). They read no database, so it starts none of cipher_test's servers.
+# MODULES: their go list -deps of agent-secrets and the broker, and their builds for another GOOS,
+# GOARCH or store tag, run the declared go with its module proxy in the tree of the files declared
+# here (source_tree, testcheckout): the two commands' sources (commands_go_srcs) and the workspace
+# and module files (the go tool's //:go_work). A build that names an environment is one cmdtest
+# makes with that go rather than takes from ENVOY_TEST_BINARIES, which this part therefore does
+# not set (env). They read no database, so it starts none of cipher_test's servers. A file it does
+# not declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
 # keep
 go_test_part(
     name = "cipher_modules_test",
@@ -664,20 +666,17 @@ go_test_part(
         "-test.run",
         anchored(MODULES),
     ],
-    data = [
-        ":commands_go_srcs",
-        "//:go_work",
-    ],
+    data = [":commands_go_srcs"],
     env = {},
     services = [],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
     ],
-    tools = ["go"],
 )
 
-# The commands cipher_modules_test lists and builds with the host go (this package and
+# The commands cipher_modules_test lists and builds with the declared go (this package and
 # cmd/cipherd), as their sources (bazel/go:srcs.bzl).
 # keep
 go_srcs(

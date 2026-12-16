@@ -1536,15 +1536,12 @@ go_srcs(
     ],
 )
 
-# The listener alone, for the tests of infra/gcp and infra/host/heldportwrapper,
-# which build it with the host go.
+# The listener alone, for pack_envoy_binaries and gcp_natslive_test (infra/gcp), which build it with
+# the host go.
 # keep
 go_srcs(
     name = "listener_go_srcs",
-    visibility = [
-        "//packages/envoy/infra/gcp:__pkg__",
-        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-    ],
+    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
     deps = ["//packages/envoy/cmd/listener"],
 )
 

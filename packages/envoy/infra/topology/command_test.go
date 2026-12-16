@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -54,10 +53,11 @@ type commandHub struct {
 	admin                                        nats.JetStreamContext
 }
 
-// calloutBinary builds from the Envoy module's root, including under Bazel runfiles.
+// calloutBinary is calloutd: the build Bazel declares (cmdtest's ENVOY_TEST_BINARIES), else a go
+// build from the Envoy module's root, which cmdtest names from the test's own package (Dir).
 func calloutBinary(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: testcheckout.In(t, "../.."), Target: "./internal/testnats/cmd/calloutd"})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: filepath.Join("..", ".."), Target: "./internal/testnats/cmd/calloutd"})
 }
 
 // writeFile writes a credential readable only by this test and returns its path.
