@@ -327,12 +327,15 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const read = journalRead
     transcript = undefined
     journalRead = undefined
-    if (!control.stopped) {
-      for (const row of read?.rows ?? []) placement.publish(row)
-      placement.releaseHeld()
+    try {
+      if (!control.stopped) {
+        for (const row of read?.rows ?? []) placement.publish(row)
+        placement.releaseHeld()
+      }
+    } finally {
+      placement.reset()
+      owner?.stop()
     }
-    placement.reset()
-    owner?.stop()
   }
 
   const follow = (): void => {
@@ -686,9 +689,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         placement.endStep()
       }
       if (event.kind === "turn-start" || event.kind === "turn-complete") placement.endStep()
-      if (event.kind === "append") placement.reported(event.uuid)
-      if (event.kind === "append" && event.door === "response") {
-        placement.anchorResponse(event.uuid)
+      if (event.kind === "append") {
+        placement.reported(event.uuid)
+        if (event.door === "response") placement.anchorResponse(event.uuid)
       }
       const runtimeDelivery =
         paneCard !== undefined ||

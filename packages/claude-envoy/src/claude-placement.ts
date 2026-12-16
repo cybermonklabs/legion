@@ -96,8 +96,8 @@ export class ClaudePlacement {
    *  place once it does. */
   readonly #unplacedNotes = new Map<string, ClaudeRowIdentity>()
   /** The rows the mod appended that wait for the follower to place them, by the row's uuid, the
-   *  oldest first. */
-  readonly #held = new Map<string, ProjectedRow[]>()
+   *  oldest first, each with the number it was reported under (`reported`). */
+  readonly #held = new Map<string, { readonly reportedAt: number; readonly rows: ProjectedRow[] }>()
   /** The place kept for each row the follower read that took none of its own, by its uuid: its
    *  slot, or past the last slot of the millisecond the next whole place (`timelineStep`). */
   readonly #slots = new Map<string, number>()
@@ -113,7 +113,6 @@ export class ClaudePlacement {
   #stepAnchor: StepAnchor | undefined
   /** The byte after the last line the follower read before it went live, once it has. */
   #caughtUpThrough: number | undefined
-  /** The order the mod reported the rows of the conversation in, by uuid (`reported`). */
   readonly #reportOrder = new Map<string, number>()
   #reports = 0
 
@@ -166,11 +165,14 @@ export class ClaudePlacement {
   }
 
   /** The mod reported the row `uuid` of the conversation, which Claude Code writes after every row
-   *  reported before it. */
-  reported(uuid: string): void {
-    if (this.#reportOrder.has(uuid)) return
-    rememberBoundedEntry(this.#reportOrder, uuid, this.#reports, AGENT_STREAM_SEEN_ROWS_MAX)
+   *  reported before it. Answers the number the row was reported under. */
+  reported(uuid: string): number {
+    const known = this.#reportOrder.get(uuid)
+    if (known !== undefined) return known
+    const reportedAt = this.#reports
     this.#reports += 1
+    rememberBoundedEntry(this.#reportOrder, uuid, reportedAt, AGENT_STREAM_SEEN_ROWS_MAX)
+    return reportedAt
   }
 
   /**
@@ -242,14 +244,13 @@ export class ClaudePlacement {
     if (position !== undefined) return this.#send(row, position)
     const waiting = this.#held.get(anchor)
     if (waiting !== undefined) {
-      waiting.push(row)
+      waiting.rows.push(row)
       return undefined
     }
-    this.#held.set(anchor, [row])
-    const [oldest] = this.#held
-    if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX && oldest !== undefined) {
-      this.#held.delete(oldest[0])
-      this.#releaseUnplaced(oldest[0], oldest[1])
+    this.#held.set(anchor, { reportedAt: this.reported(anchor), rows: [row] })
+    if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX) {
+      const [oldest] = this.#held.keys()
+      if (oldest !== undefined) this.#releaseUnplaced(oldest)
     }
     return undefined
   }
@@ -286,8 +287,7 @@ export class ClaudePlacement {
 
   /** Publishes every held row at the publisher's own place: no follower will place it. */
   releaseHeld(): void {
-    for (const rows of this.#held.values()) for (const row of rows) this.#send(row)
-    this.#held.clear()
+    for (const uuid of this.#held.keys()) this.#releaseUnplaced(uuid)
   }
 
   /** Forgets every place, anchor, held row and published event: the follower stopped. */
@@ -297,6 +297,7 @@ export class ClaudePlacement {
     this.#anchoredRows.clear()
     this.#unplacedNotes.clear()
     this.#held.clear()
+    this.#reportOrder.clear()
     this.#slots.clear()
     this.#unplacedSteps.clear()
     this.#transcriptRows.clear()
@@ -338,7 +339,7 @@ export class ClaudePlacement {
   #takeHeld(uuid: string): readonly ProjectedRow[] | undefined {
     const waiting = this.#held.get(uuid)
     this.#held.delete(uuid)
-    return waiting
+    return waiting?.rows
   }
 
   #matchPosition(uuid: string, target: string | StepAnchor): void {
@@ -368,17 +369,15 @@ export class ClaudePlacement {
   /** Publishes at the publisher's own place every held row reported before the one reported
    *  `reportedAt`, whose line the follower has read: Claude Code is expected never to write them. */
   #releaseReportedBefore(reportedAt: number): void {
-    for (const [uuid, rows] of this.#held) {
-      if ((this.#reportOrder.get(uuid) ?? -1) >= reportedAt) continue
-      this.#held.delete(uuid)
-      this.#releaseUnplaced(uuid, rows)
+    for (const [uuid, held] of this.#held) {
+      if (held.reportedAt < reportedAt) this.#releaseUnplaced(uuid)
     }
   }
 
-  /** Publishes the rows held for `uuid` at the publisher's own place while the follower still
-   *  runs. Should it read the row's line after all, the place it gives the row moves them there. */
-  #releaseUnplaced(uuid: string, rows: readonly ProjectedRow[]): void {
-    for (const row of rows) {
+  /** Publishes the rows held for `uuid` at the publisher's own place. Should the follower read the
+   *  row's line after all, the place it gives the row moves them there. */
+  #releaseUnplaced(uuid: string): void {
+    for (const row of this.#takeHeld(uuid) ?? []) {
       if (!this.#send(row)) continue
       const key = agentStreamKey(row[1])
       if (key !== null) this.#matchPosition(uuid, key)

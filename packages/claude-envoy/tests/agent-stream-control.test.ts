@@ -4035,10 +4035,9 @@ test("a follower that cannot find the transcript sends the rows waiting for it a
   }
 })
 
-// The tester's stopped-note probe: a plugin appends its note as the turn starts, the live view's
-// Stop cuts the answer while it streams, and Claude Code writes the note only then, with the cut
-// answer's rows, which can reach the file after the turn's end. The note waits for its line
-// however the turn ended, and goes out once, at the follower's place.
+// A plugin appends its note as the turn starts, a Stop cuts the answer while it streams and ends
+// the turn, and only then does Claude Code write the note, with the cut answer's rows. The note
+// waits for its line however the turn ended, and goes out once, at the follower's place.
 test("a note reported as its turn starts and written only at the turn's Stop goes out once, at the follower's place", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
