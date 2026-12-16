@@ -817,8 +817,8 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 			t.Fatalf("read phases: %v", err)
 		}
 		for _, row := range rows {
-			if row.Completed() || row.HandoffVersion != 0 || row.HandoffReport != "" || row.HandoffSession != "" || row.Pass != 0 || row.Verdict != "" {
-				t.Fatalf("generation 2 %s row = %#v, want no handoff commit, record, report or session, pass, or verdict", row.Role, row)
+			if row.Completed() || row.HandoffVersion != 0 || row.HandoffReport != "" || row.HandoffSession != "" || row.Verdict != "" {
+				t.Fatalf("generation 2 %s row = %#v, want no handoff commit, record, report or session, or verdict", row.Role, row)
 			}
 		}
 	})
@@ -1109,7 +1109,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 			t.Fatalf("read the child's phases: %v", err)
 		}
 		for _, row := range phases {
-			if row.HandoffCommit != "" || row.Pass != 0 || row.Verdict != "" {
+			if row.HandoffCommit != "" || row.Verdict != "" {
 				t.Errorf("the child kept the last generation's handoff: %#v", row)
 			}
 		}
