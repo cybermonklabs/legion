@@ -1216,6 +1216,9 @@ func TestNoFrameIsHandedOverBeforeItsStartsReadIsRecorded(t *testing.T) {
 	heldSyncWith(t, files, "the sync of the read's record", func() bool {
 		return slices.ContainsFunc(r.journal(), func(record JournalRecord) bool { return record.Kind == JournalTranscriptRead })
 	})
+	if r.journalHolds(JournalHandover, uuid) != nil {
+		t.Fatalf("the journal holds the Send's handover before the read's record is durable: %v", journalKinds(r.journal()))
+	}
 	appendRows(r, mintedRow(t, typed, "", issued.Add(time.Second), textBlock(words)))
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(uuid) != 0 }) {
 		t.Fatalf("Claude Code read the Send before the read's record was durable:\n%s\nthe journal holds %v", r.recorded(), journalKinds(r.journal()))
