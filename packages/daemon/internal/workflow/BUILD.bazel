@@ -314,6 +314,7 @@ go_test(
         "news_only_task_test.go",
         "next_change_branch_start_test.go",
         "next_change_first_task_test.go",
+        "next_change_guard_test.go",
         "next_change_merge_followed_test.go",
         "next_change_open_runs_test.go",
         "next_change_pull_request_test.go",

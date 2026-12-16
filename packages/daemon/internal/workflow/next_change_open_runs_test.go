@@ -92,6 +92,9 @@ func TestADefectsNextChangeWaitsForTheOpenRetroBesideTheMerge(t *testing.T) {
 			mustTake(t, "the retro agent's report_defect", r.apply("retro-defect", intake.DefectReport{Issue: key, Role: claim.RoleImplementer,
 				By: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Text: openRunsDefect, Head: headOne}))
 		}},
+		{name: "a read of the checks that fails", record: func(t *testing.T, r *retroRig) {
+			r.readChecks("read-failing:"+key, key, 1, failing("c-after", "merge-42"))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -188,9 +191,11 @@ func seedTasksWaitingOnInputs(t *testing.T, rig *waitRig) {
 // fails records the failed check as a reason and judges the close (judgeCloseNoting), which asks
 // the start:
 //   - with a run of generation 2 open, on a task the plan in force no longer holds, the reason
-//     starts no change; the fact's settle then ends that run (its generation is over) and the start
-//     judged again at that end (changeAfterRunEnds) starts the change. Its control: a guard that
-//     reads only the runs of the current generation, under which the change starts at the read.
+//     starts no change at the read; the same fact's settle then ends that run (its generation is
+//     over) and the start judged again at that end (changeAfterRunEnds) starts the change, so the
+//     fact ends with the change started and no run open. The hold at the read itself is not seen
+//     from outside the fact on this path; TestTheNextChangesGuardReadsEachConditionOnEveryPath
+//     sees it on the production check's path, where the older run stays open.
 //   - with no run open, and the plan's other tasks waiting on their inputs (one at no act, one that
 //     passed its step and waits for the attestation of its input), the reason starts the change at
 //     once. Its control: a guard that also holds the change for a task that is not done, under
@@ -200,12 +205,11 @@ func seedTasksWaitingOnInputs(t *testing.T, rig *waitRig) {
 func TestANextChangeWaitsForAnOpenRunOfAnyGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		seed  func(t *testing.T, rig *waitRig)
-		holds bool
+		name string
+		seed func(t *testing.T, rig *waitRig)
 	}{
-		{name: "an open run of an older generation whose task the plan no longer holds", seed: seedGoneTasksRun, holds: true},
-		{name: "no open run, the other tasks waiting on their inputs", seed: seedTasksWaitingOnInputs, holds: false},
+		{name: "an open run of an older generation whose task the plan no longer holds", seed: seedGoneTasksRun},
+		{name: "no open run, the other tasks waiting on their inputs", seed: seedTasksWaitingOnInputs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -221,11 +225,6 @@ func TestANextChangeWaitsForAnOpenRunOfAnyGeneration(t *testing.T) {
 			}
 			tc.seed(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
-			atReason := rig.issue(waitRoot)
-			if held := atReason.Generation == waitGeneration && atReason.NextChange == 0; held != tc.holds {
-				t.Fatalf("%s at the failed check stands at generation %d with next change %d: held %t, want held %t", waitRoot,
-					atReason.Generation, atReason.NextChange, held, tc.holds)
-			}
 			rig.started(waitRoot, changeGeneration, 1)
 			if open := openRunsNow(t, rig.pool, waitRoot); len(open) != 0 {
 				t.Fatalf("the open runs of %s after the fact = %+v, want none", waitRoot, open)

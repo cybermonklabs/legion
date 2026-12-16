@@ -664,9 +664,9 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // them. No task holds the change: a task that waits on its inputs, or on a declared wait, has no
 // open run. The fact's settle asks this function again when it ends a run of the issue, in any
 // phase (changeAfterRunEnds), so the change starts at the end of the last open run with no other
-// event. An
-// issue out of the workflow starts no change (InWorkflow: a status a person or the controller parks
-// or closes with, or the phase done), as the proved guard's outOfWorkflow reads it.
+// event. An issue out of the workflow starts no change (InWorkflow: a status a person or the
+// controller parks or closes with, or the phase done). The guard is the engine's alone: the workflow
+// core holds no rule of it (INFRA-3570, Main's decision of 2026-12-16).
 //
 // In a tree that lingers the reason is recorded and no change starts: it waits until the tree runs
 // again (D10). An issue whose change is already open is refused by StartNextChange's one guard,
