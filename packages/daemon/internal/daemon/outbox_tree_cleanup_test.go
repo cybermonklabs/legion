@@ -556,10 +556,10 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 		waits, closeUnmoved      bool
 	}{
 		{name: "a claim that may still run in the old tree", tree: rootKey, state: "ready", op: "end_session", waits: true},
-		{name: "a claim that runs nothing in the old tree", tree: rootKey, state: "suspended", op: "end_session"},
+		{name: "a claim that runs nothing in the old tree", tree: rootKey, state: "queued", op: "end_session"},
 		{name: "a claim its new tree re-pointed", tree: childKey, state: "ready", op: "end_session"},
 		{name: "a machine in a third tree", machineTree: thirdTree, op: "end_session"},
-		{name: "a machine already suspended in the old tree", machineTree: rootKey, op: "end_session", closeUnmoved: true},
+		{name: "a machine whose session the old tree's close ended", machineTree: rootKey, op: "end_session", closeUnmoved: true},
 		{name: "a close with no claim", op: "tree_close"},
 		{name: "no claim", op: "end_session"},
 	} {
