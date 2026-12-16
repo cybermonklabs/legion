@@ -217,6 +217,27 @@ test("a packet built without the cut is named by packetViolations", async () => 
   expect(inThread[0]).toContain("2026-11-11T00:00:00");
 });
 
+test("a thread whose text no message header dates is refused, since it cannot be held to the cut", async () => {
+  // A source ctx renders as text with no `[time] author` header, such as a document.
+  const undated: RunCtx = async (args, options) =>
+    args.includes("--thread") && args.at(-1) === "slack:C1/1"
+      ? resolved("The renewal was signed on 2026-11-11, after the cut.")
+      : ctxStub(args, options);
+  const packet = await buildPacket(EVENT, [OPEN_V1, CLOSED_V2], packetDeps({ ctx: undated }), {
+    root: directories("packets"),
+    cut: true,
+  });
+  expect(await packetViolations(packet.dir, CUT)).toContain(
+    "thread-0.md: text with no dated message header, so it cannot be held to the cut"
+  );
+  // Control: the same packet with every thread dated at or before the cut has no violation.
+  const dated = await buildPacket(EVENT, [OPEN_V1, CLOSED_V2], packetDeps(), {
+    root: directories("packets"),
+    cut: true,
+  });
+  expect(await packetViolations(dated.dir, CUT)).toEqual([]);
+});
+
 test("the GitHub state is replayed to the cut", async () => {
   const at = (cut: boolean) =>
     buildPacket(EVENT, [OPEN_V1, CLOSED_V2], packetDeps(), { root: directories("packets"), cut });

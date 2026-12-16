@@ -373,10 +373,23 @@ export async function packetViolations(dir: string, cut: string): Promise<string
   for (const name of (await readdir(dir)).sort()) {
     const text = await readFile(join(dir, name), "utf8");
     if (/^thread-\d+\.md$/.test(name)) {
-      for (const line of text.split("\n")) {
+      // Text before the first message header has no date, so nothing shows it was written by the
+      // cut: a source ctx renders without headers would otherwise pass unseen.
+      let dated = false;
+      for (const line of text.split("\n").slice(1)) {
         const header = renderHeader(line);
-        if (header !== null && later(header.ts)) {
-          violations.push(`${name}: a message of ${header.ts} by ${header.author}, after the cut`);
+        if (header !== null) {
+          dated = true;
+          if (later(header.ts)) {
+            violations.push(
+              `${name}: a message of ${header.ts} by ${header.author}, after the cut`
+            );
+          }
+        } else if (!dated && line.trim() !== "") {
+          violations.push(
+            `${name}: text with no dated message header, so it cannot be held to the cut`
+          );
+          break;
         }
       }
     } else if (/^github-.+\.json$/.test(name)) {
