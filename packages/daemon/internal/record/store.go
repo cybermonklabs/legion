@@ -660,8 +660,9 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 
 // refuseStanding is why PutStanding refuses to write issue at standing, naming the field, and nil
 // where workflow's derivedStanding can answer that standing: a hold at held alone, and held always
-// with one (TaskStanding); awaiting_children on the issue's wait on its children; verifying on its
-// own state verifying; and every phase but admitted, awaiting_person, verifying and done on its
+// with one (TaskStanding); awaiting_children on the issue's wait on its children; awaiting_person on
+// the root's wait on a person (Issue.Awaiting); verifying on its own state verifying; and every
+// phase but admitted, awaiting_person, verifying and done on its
 // generation's task rows, since a run with no plan rows stands where its own states put it over
 // today's walk at no act, which is done on its own state done alone.
 func refuseStanding(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) error {
@@ -676,6 +677,8 @@ func refuseStanding(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseC
 		return refused("held stands on a hold, and the standing names none", "PhaseCopy.Hold")
 	case at == phase.AwaitingChildren && !issue.WaitsOnChildren():
 		return refused("awaiting_children stands on the issue's wait on its children, and the issue holds none", "Issue.ChildrenWait")
+	case at == phase.AwaitingPerson && issue.Awaiting == nil:
+		return refused("awaiting_person stands on the root's wait on a person, and the issue holds none", "Issue.Awaiting")
 	case at == phase.Verifying && issue.OwnState != IssueVerifying:
 		return refused("verifying stands on the issue's own state verifying, and the issue's own state is "+string(issue.OwnState), "Issue.OwnState")
 	case at == phase.Admitted, at == phase.AwaitingPerson, at == phase.Verifying, at == phase.Done && issue.OwnState == IssueDone:

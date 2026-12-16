@@ -165,10 +165,11 @@ func TestPutStandingRefusesAHoldTheStandingDoesNotHold(t *testing.T) {
 	}
 }
 
-// Two phases stand on a state of the issue's own that the copy alone does not carry
-// (workflow's derivedStanding): awaiting_children on its wait on its children, and verifying on
-// its own state verifying, with or without task rows, and done with no task rows on its own state
-// done. PutStanding refuses each without that state, naming the field it lacks.
+// Three phases stand on a state of the issue's own that the copy alone does not carry
+// (workflow's derivedStanding): awaiting_children on its wait on its children, awaiting_person on
+// its wait on a person (Issue.Awaiting, which changes with that phase), and verifying on its own
+// state verifying, with or without task rows, and done with no task rows on its own state done.
+// PutStanding refuses each without that state, naming the field it lacks.
 func TestPutStandingRefusesAPhaseWithoutTheIssuesOwnStateItStandsOn(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -178,6 +179,7 @@ func TestPutStandingRefusesAPhaseWithoutTheIssuesOwnStateItStandsOn(t *testing.T
 		field string
 	}{
 		{"awaiting_children with no wait on the children", phase.AwaitingChildren, true, "(Issue.ChildrenWait)"},
+		{"awaiting_person with no wait on a person", phase.AwaitingPerson, false, "(Issue.Awaiting)"},
 		{"verifying with no own state", phase.Verifying, true, "(Issue.OwnState)"},
 		{"verifying with no own state and no task rows", phase.Verifying, false, "(Issue.OwnState)"},
 		{"done with no own state and no task rows", phase.Done, false, "(Issue.OwnState)"},
