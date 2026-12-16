@@ -366,6 +366,15 @@ from_bep "$work/bep-unreported" 1 unreported
 check "exits 2 naming the leg and the label, read from ordinary/bep.json alone" \
   "$(is "$status:$(contains "$(cat "$work/err")" "UNKNOWN: bazel-bep-test-x86_64-1's ordinary/bep.json holds no test result for 1 label(s) of its part: //never/reported:x_test")" 2:true)"
 
+echo "case: a cut build-event file of a started leg is refused, naming it, not raised"
+mkdir -p "$work/bep-cut"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-cut/"
+selected "$work/bep-cut"
+printf '{"id":{"testResult":{"label":"//pac' >> "$work/bep-cut/bazel-bep-test-x86_64-1/ordinary/bep.json"
+from_bep "$work/bep-cut" 1 cut
+check "exits 2 naming the leg's unreadable file, with no traceback" \
+  "$(is "$status:$(contains "$(cat "$work/err")" "UNKNOWN: bazel-bep-test-x86_64-1's ordinary/bep.json cannot be read"):$(contains "$(cat "$work/err")" Traceback)" 2:true:false)"
+
 echo "case: an artifact of a leg the run did not start, another run's manifest, and no --run are refused"
 mkdir -p "$work/bep-foreign"
 cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-foreign/"

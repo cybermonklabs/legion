@@ -95,7 +95,32 @@ class Leg:
             return why
         if self.empty:
             return None
-        return self.unreported_why(bep_results(path.joinpath(*ORDINARY_BEP)) if results is None else results)
+        if results is None:
+            try:
+                results = bep_results(path.joinpath(*ORDINARY_BEP))
+            except (OSError, UnicodeError, ValueError) as error:
+                return unreadable_why(self.artifact, error)
+        return self.unreported_why(results)
+
+
+def unreadable_why(artifact, error, run="ordinary"):
+    """The UNKNOWN reason for a leg whose <run>/bep.json cannot be read: a cut last event, as a
+    cancelled leg's evidence step can keep, is not the record of a run."""
+    return f"{artifact}'s {run}/bep.json cannot be read ({error}), so what it ran is unknown"
+
+
+def unowed(legs, held):
+    """The artifacts of `held` that no leg of `legs` owes, sorted: an artifact of a leg the run's
+    manifest does not say its route started. ci.yaml's one leg upload names each artifact after a
+    started leg, so such an artifact means the manifest and the evidence disagree, and every
+    reader refuses it rather than reading it or passing it over."""
+    return sorted(set(held) - {leg.artifact for leg in legs})
+
+
+def unowed_why(artifact):
+    """The UNKNOWN reason for an artifact `unowed` names."""
+    return (f"{artifact} is no leg the run's selection says its route started: the manifest and the "
+            f"evidence disagree")
 
 
 def bep_results(path):

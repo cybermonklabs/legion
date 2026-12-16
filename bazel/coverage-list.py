@@ -1411,9 +1411,8 @@ def bep_legs(directory, units, started):
     not that run's. What each started leg owes is the caller's one decision (Leg.short_of)."""
     prefixes = {f"bazel-bep-{job}-": job for job in units}
     held = {path.name for path in Path(directory).glob("bazel-bep-*") if path.is_dir()}
-    for name in sorted(held - {leg.artifact for leg in started}):
-        raise Failed(f"UNKNOWN: {name} is no leg the run's selection says its route started, so {directory} "
-                     f"holds another run's artifacts")
+    for name in leg_selection.unowed(started, held):
+        raise Failed(f"UNKNOWN: {leg_selection.unowed_why(name)}")
     for leg in started:
         found = [job for prefix, job in prefixes.items()
                  if leg.artifact.startswith(prefix) and leg.artifact[len(prefix):].isdigit()]
@@ -1459,7 +1458,13 @@ def from_bep(directory, run_id, checkout, units_file):
     for where, leg in bep_legs(directory, units, started):
         path = Path(directory) / leg.artifact
         ordinary, fresh = path / "ordinary" / "bep.json", path / "fresh" / "bep.json"
-        read = read_bep(ordinary) if ordinary.is_file() else None
+        reads = {}
+        for run, bep in (("ordinary", ordinary), ("fresh", fresh)):
+            try:
+                reads[run] = read_bep(bep) if bep.is_file() else None
+            except (OSError, UnicodeError, ValueError) as error:
+                raise Failed(f"UNKNOWN: {leg_selection.unreadable_why(leg.artifact, error, run)}") from error
+        read, ran_fresh = reads["ordinary"], reads["fresh"]
         # The one decision every reader of the run's evidence makes (leg_selection.Leg.short_of):
         # the artifact, its ordinary/bep.json or empty-part record, a result there for each label.
         why = leg.short_of(directory, None if read is None else read[1])
@@ -1467,8 +1472,8 @@ def from_bep(directory, run_id, checkout, units_file):
             raise Failed(f"UNKNOWN: {why}")
         if read is not None:
             legs.append((where, *read))
-        if fresh.is_file():
-            legs.append((where, *read_bep(fresh)))
+        if ran_fresh is not None:
+            legs.append((where, *ran_fresh))
     if not legs:
         raise Failed(f"{directory} holds no bazel-bep-*/ordinary/bep.json")
     labels = sorted({label for _, _, ran in legs for label in ran})

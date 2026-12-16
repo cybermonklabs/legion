@@ -405,11 +405,10 @@ ARTIFACT = "go-test-events-{}"
 GO_TARGETS = "go-targets.txt"
 # The runs of a test leg whose Go ledger .github/scripts/ci-leg.sh keeps under
 # <run>/go-test-events/ of the leg's artifact: its ordinary run, and on a scheduled run of main the
-# daily pair's fresh run; and the record its validate step leaves for a validated empty part,
-# which runs neither.
+# daily pair's fresh run. A leg of no test runs neither; its empty-part record is what
+# leg_selection.Leg.short_of holds it to.
 LEG_RUNS = ("ordinary", "fresh")
 LEG_EVENTS = "go-test-events"
-EMPTY_PART = "empty-part"
 # What gh run download prints when the run has no artifact of the name asked for (gh 2.98.0).
 NO_ARTIFACT = "no artifact matches any of the names or patterns provided"
 # The module's directory in the checkout: a row's cwd is relative to GITHUB_WORKSPACE, the
@@ -1556,29 +1555,23 @@ def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str
         if older:
             print(f"::warning::{older}", file=sys.stderr)
         owed = {leg.artifact: leg for leg in started}
-        for name in sorted(set(owed) | held):
+        for name in leg_selection.unowed(started, held):
+            why = leg_selection.unowed_why(name)
+            rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
+            failed.append(f"{name}: UNKNOWN: {why}")
+        for name, leg in sorted(owed.items()):
             artifact = into / name
-            leg = owed.get(name)
-            if leg is not None:
-                # The one decision every reader of the run's evidence makes (leg_selection): the
-                # artifact, its ordinary/bep.json or empty-part record, and a result for each label.
-                why = leg.short_of(into)
-                if why is not None:
-                    rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
-                    failed.append(f"{name}: UNKNOWN: {why}")
-                    continue
-                if leg.empty:
-                    rows.append([name, "-"] + ["-"] * 5 + ["no test: a validated empty part"])
-                    continue
-            ran = [leg_run for leg_run in LEG_RUNS if (artifact / leg_run).is_dir()]
-            if not ran:
-                if (artifact / EMPTY_PART).is_file():
-                    rows.append([artifact.name, "-"] + ["-"] * 5 + ["no test: a validated empty part"])
-                else:
-                    why = f"no {' or '.join(LEG_RUNS)} run and no {EMPTY_PART} record"
-                    rows.append([artifact.name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
-                    failed.append(f"{artifact.name}: UNKNOWN: {why}")
+            # The one decision every reader of the run's evidence makes (leg_selection): the
+            # artifact, its ordinary/bep.json or empty-part record, and a result for each label.
+            why = leg.short_of(into)
+            if why is not None:
+                rows.append([name, "-"] + ["-"] * 5 + [f"UNKNOWN: {why}"])
+                failed.append(f"{name}: UNKNOWN: {why}")
                 continue
+            if leg.empty:
+                rows.append([name, "-"] + ["-"] * 5 + ["no test: a validated empty part"])
+                continue
+            ran = [leg_run for leg_run in LEG_RUNS if (artifact / leg_run).is_dir()]
             for leg_run in ran:
                 events = artifact / leg_run / LEG_EVENTS
                 evidence = bazel_cache_evidence(events, ledger=True)
@@ -1885,7 +1878,9 @@ def coverage_command(args: argparse.Namespace) -> int:
     if graph:
         table(f"coverage: test legs of run {args.run}",
               ("artifact", "run", "go_targets", "executed", "reused", "events_files", "bad_lines", "verdict"), legs)
-    return finish("coverage", entries, failed, legs=graph)
+    # A leg row, read or UNKNOWN, is a judgment; a graph run whose manifest owed no leg and that
+    # held no Go job judged nothing, and fails as such.
+    return finish("coverage", entries, failed, legs=bool(legs))
 
 
 # -------------------------------------------------------------------------- invocation matching

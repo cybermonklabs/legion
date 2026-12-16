@@ -2843,6 +2843,41 @@ cancelled_why="the run's selection says its route started this leg, and the run 
 check "coverage exits 1 naming each started leg as partial, not judging the run on its native jobs" \
   "$(is "$status:$(contains "$err" "bazel-bep-test-arm64-1: UNKNOWN: $cancelled_why bazel-bep-test-arm64-1"):$(contains "$err" "bazel-bep-test-arm64-2: UNKNOWN: $cancelled_why bazel-bep-test-arm64-2"):$(contains "$err" 'holds none of the Go jobs')" 1:true:true:false)"
 
+echo "case G6: a graph run with nothing to judge fails, and so do an unowed artifact and a cut ordinary file"
+# A named dispatch of a native job starts no test job (started: []), and a manifest from before
+# started whose legs kept no artifact owes none: with no Go job held either, the run judged nothing.
+for owed in none older; do
+  graph_variant="$work/graph-go-nothing-$owed"
+  cp -R "$graph_go" "$graph_variant"
+  rm -r -- "$graph_variant"/artifacts/bazel-bep-*
+  case $owed in
+    none) filter='.started = []' ;;
+    older) filter='del(.started)' ;;
+  esac
+  jq "$filter" "$graph_go/artifacts/ci-targets/selection.json" > "$graph_variant/artifacts/ci-targets/selection.json"
+  jq -cn '{total_count: 1, jobs: [{id: 94100, name: "targets", status: "completed", conclusion: "success",
+    run_attempt: 1, started_at: "2026-12-15T04:55:00Z", completed_at: "2026-12-15T05:00:00Z", steps: []}]}' \
+    > "$graph_variant/jobs-94001-all-p1.json"
+  read_with "$graph_variant" coverage --run 94001 --root "$module"
+  check "a graph run whose manifest owes no leg ($owed) and that holds no Go job fails as having judged nothing" \
+    "$(is "$status:$(contains "$err" 'go_cpu_record.py coverage: the run holds none of the Go jobs')" 1:true)"
+done
+# ci.yaml's one leg upload names each artifact after a started leg: one the manifest does not owe
+# means the manifest and the evidence disagree.
+graph_variant="$work/graph-go-unowed"
+cp -R "$graph_go" "$graph_variant"
+cp -R "$graph_variant/artifacts/bazel-bep-test-arm64-1" "$graph_variant/artifacts/bazel-bep-test-arm64-7"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "an artifact of a leg the manifest does not owe is UNKNOWN, named, and not read" \
+  "$(is "$status|$err" "1|go_cpu_record.py coverage: bazel-bep-test-arm64-7: UNKNOWN: bazel-bep-test-arm64-7 is no leg the run's selection says its route started: the manifest and the evidence disagree")"
+# A cancelled leg's evidence step can keep a file whose last event was cut.
+graph_variant="$work/graph-go-cut-bep"
+cp -R "$graph_go" "$graph_variant"
+printf '{"id":{"testResult":{"label":"//pkg:pla' >> "$graph_variant/artifacts/bazel-bep-test-arm64-1/ordinary/bep.json"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+check "a cut ordinary/bep.json is UNKNOWN, named, with no traceback" \
+  "$(is "$status:$(contains "$err" "bazel-bep-test-arm64-1: UNKNOWN: bazel-bep-test-arm64-1's ordinary/bep.json cannot be read"):$(contains "$err" Traceback)" 1:true:false)"
+
 echo "case Bars1: every requested package ran and ended before time is judged"
 bars_captured="$work/bars-captured"
 mkdir -p "$bars_captured/artifacts/go-test-events-$leg2_job" "$bars_captured/artifacts/go-test-events-$leg5_job"

@@ -109,6 +109,22 @@ class Started(unittest.TestCase):
         (manifest.dir / "bazel-bep-test-arm64-2" / "empty-part").write_text("0" * 64 + "\n")
         self.assertIsNone(empty.short_of(manifest.dir))
 
+    def test_a_cut_ordinary_file_is_named_not_raised(self):
+        manifest = Manifest(started=["test-arm64"], legs=ALL)
+        full = leg_selection.Leg("test-arm64", "1", ["//a:t"])
+        ordinary = manifest.dir / "bazel-bep-test-arm64-1" / "ordinary"
+        ordinary.mkdir(parents=True)
+        (ordinary / "bep.json").write_text('{"id": {"testResult": {"label": "//a:t"}}}\n{"id": {"testResult": {"lab')
+        self.assertIn("bazel-bep-test-arm64-1's ordinary/bep.json cannot be read (", full.short_of(manifest.dir))
+
+    def test_an_artifact_no_started_leg_owes_is_named(self):
+        legs, _ = Manifest(started=["test-x86_64"], legs=ALL).legs()
+        held = {"bazel-bep-test-x86_64-1", "bazel-bep-test-arm64-1", "bazel-bep-test-arm64-9"}
+        self.assertEqual(leg_selection.unowed(legs, held), ["bazel-bep-test-arm64-1", "bazel-bep-test-arm64-9"])
+        self.assertEqual(leg_selection.unowed(legs, {"bazel-bep-test-x86_64-1"}), [])
+        self.assertIn("bazel-bep-test-arm64-9 is no leg the run's selection says its route started",
+                      leg_selection.unowed_why("bazel-bep-test-arm64-9"))
+
 
 class Refusals(unittest.TestCase):
     def refuses(self, manifest, want, run_id=7):

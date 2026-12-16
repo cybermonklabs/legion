@@ -424,6 +424,12 @@ func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
 			"does not say its selection is complete"},
 		"no legs":          {`{"run_id": "100", "complete": true, "started": ["test-arm64"]}`, "holds no legs.<job>.<leg>"},
 		"started, no legs": {`{"run_id": "100", "complete": true, "started": ["test-x86_64"], "legs": {"test-arm64": {"1": {"labels": ["//:x"]}}}}`, "says its route started test-x86_64, for which it holds no leg"},
+		// The three cases leg_selection.py refuses and this reader once read differently.
+		"no labels key": {`{"run_id": "100", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {}}}}`, "leg 1 of test-arm64 holds no labels"},
+		"a job with no leg": {`{"run_id": "100", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {"labels": ["//:x"]}}, "test-browser": {}}}`,
+			"holds no legs.<job>.<leg>"},
+		"an unowed artifact": {`{"run_id": "100", "complete": true, "started": ["test-x86_64"], "legs": {"test-x86_64": {"1": {"labels": ["//:x"]}}, "test-arm64": {"1": {"labels": []}}}}`,
+			"bazel-bep-test-arm64-1 is no leg the run's selection says its route started: the manifest and the evidence disagree"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

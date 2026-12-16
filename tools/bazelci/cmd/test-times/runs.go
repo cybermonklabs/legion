@@ -203,10 +203,13 @@ func (l leg) unreported(results map[string]bool) []string {
 // contract for the two Python readers). A manifest from before `started` existed cannot say, so
 // the jobs that kept an artifact are read as the jobs that started and the reason is returned to
 // be printed. A manifest that is missing, is not that run's, does not say its selection is
-// complete, or holds no legs.<job>.<leg> is an error.
+// complete, holds no legs.<job>.<leg> (or a job with none), or holds a started leg with no
+// labels is an error, as is an artifact under dir that no started leg owes: ci.yaml's one leg
+// upload names each artifact after a started leg, so such an artifact means the manifest and the
+// evidence disagree. These are leg_selection.py's rules.
 func startedLegs(dir, id string) ([]leg, string, error) {
 	type legEntry struct {
-		Labels []string `json:"labels"`
+		Labels *[]string `json:"labels"`
 	}
 	var selection struct {
 		RunID    json.Number                    `json:"run_id"`
@@ -230,6 +233,11 @@ func startedLegs(dir, id string) ([]leg, string, error) {
 	case len(selection.Legs) == 0:
 		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json holds no legs.<job>.<leg>", id)
 	}
+	for _, byLeg := range selection.Legs {
+		if len(byLeg) == 0 {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json holds no legs.<job>.<leg>", id)
+		}
+	}
 	started, older := selection.Started, ""
 	if started == nil {
 		for job, byLeg := range selection.Legs {
@@ -251,10 +259,27 @@ func startedLegs(dir, id string) ([]leg, string, error) {
 			return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json says its route started %s, for which it holds no leg", id, job)
 		}
 		for number, entry := range byLeg {
-			legs = append(legs, leg{artifact: "bazel-bep-" + job + "-" + number, labels: entry.Labels})
+			if entry.Labels == nil {
+				return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json: leg %s of %s holds no labels, so whether it ran a test is unknown", id, number, job)
+			}
+			legs = append(legs, leg{artifact: "bazel-bep-" + job + "-" + number, labels: *entry.Labels})
 		}
 	}
 	slices.SortFunc(legs, func(a, b leg) int { return strings.Compare(a.artifact, b.artifact) })
+	owed := map[string]bool{}
+	for _, l := range legs {
+		owed[l.artifact] = true
+	}
+	held, err := filepath.Glob(filepath.Join(dir, "bazel-bep-*"))
+	if err != nil {
+		return nil, "", err
+	}
+	slices.Sort(held)
+	for _, path := range held {
+		if stat, err := os.Stat(path); err == nil && stat.IsDir() && !owed[filepath.Base(path)] {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: %s is no leg the run's selection says its route started: the manifest and the evidence disagree", id, filepath.Base(path))
+		}
+	}
 	return legs, older, nil
 }
 
