@@ -833,34 +833,53 @@ test("fact 4: a table cell outside its table's sideways scroller gets an entry w
     .toBe(true);
 });
 
-/** The classes fact 5 draws its bylines with. The byline's own come from `byline-classes.ts`, the
- *  module `SessionName.tsx`, `AskHeader.tsx`, `ReplyQuote.tsx` and the turn heads draw them from,
- *  so a change there reaches this fact. Each line's own layout is as its host writes it: the block
- *  header's asked line, its type and colour, and `TruncatedText`'s host; the reply quote's row
- *  and host; and a turn head's line (`ThreadBody.tsx`). */
-const BYLINE = {
+/** Main's byline, as `main`'s `SessionName.tsx` (a running session's mark, and its link inside a
+ *  sentence), `AskHeader.tsx` (the block header's asked line, its type and colour, with
+ *  `TruncatedText.tsx`'s host and `RowMarks.tsx`'s `Dot`), `ReplyQuote.tsx` (the quote's row and
+ *  host) and `ThreadBody.tsx` (a turn head's line) draw it outside `NoTooltips`: each class string
+ *  is copied from that source, with the theme's values written in. They are copied rather than
+ *  imported because the candidate draws with the constants of `byline-classes.ts` and the
+ *  theme: a main form built from those would follow any change to them, and the comparison would
+ *  stay equal. */
+const MAIN_BYLINE = {
+  agent: "min-w-0 [overflow-wrap:anywhere]",
+  askedHost: "truncate min-w-0",
+  askedLine:
+    "flex min-w-0 items-baseline gap-x-2 @max-ask-block-line:order-1 @max-ask-block-line:basis-full",
+  askedText: "text-sm text-ink-muted-strong",
+  dot: "shrink-0",
+  link: "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline",
+  mark: "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success",
+  quoteHost: "min-w-0 truncate",
+  quoteLine:
+    "flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs border-line-strong text-ink-muted gap-1",
+  time: "shrink-0",
+  turnLine: "mb-1 flex flex-wrap items-center gap-x-2 text-xs text-ink-muted-strong",
+} as const;
+
+/** The candidate's byline. Its own classes come from `byline-classes.ts` and the theme, the
+ *  modules the candidate's `SessionName.tsx`, `AskHeader.tsx`, `ReplyQuote.tsx` and the turn
+ *  heads draw it from, so a change there reaches this fact. Each line's own layout is as its host
+ *  writes it, which those modules do not export. */
+const CANDIDATE_BYLINE = {
   agent: AGENT_SPAN_CLASS,
-  askedHost: {
-    base: "truncate min-w-0",
-    cut: `truncate min-w-0 ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED_STRONG}`,
-  },
-  askedLine: "flex min-w-0 items-baseline gap-x-2",
+  askedHost: `truncate min-w-0 ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED_STRONG}`,
+  askedLine:
+    "flex min-w-0 items-baseline gap-x-2 @max-ask-block-line:order-1 @max-ask-block-line:basis-full",
   askedText: `text-sm ${textMutedOnSurfaceMuted}`,
   cutWords: CUT_LINE_WORDS,
-  link: {
-    base: `${LINK_CLASS} ${INLINE_LINK_CLASS}`,
-    cut: `${LINK_CLASS} ${INLINE_LINK_CLASS} ${BYLINE_LINK_GROUP}`,
-    plain: LINK_CLASS,
-  },
+  dot: "shrink-0",
+  link: `${LINK_CLASS} ${INLINE_LINK_CLASS} ${BYLINE_LINK_GROUP}`,
   mark: `${MARK_CLASS} ${liveDotBg}`,
   nameBox: NAME_BOX_CLASS,
-  quoteHost: {
-    base: "min-w-0 truncate",
-    cut: `min-w-0 truncate ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED}`,
-  },
+  /** The link of a control case's no-underline form: a session's link without what a link inside
+   *  a sentence adds. */
+  plainLink: LINK_CLASS,
+  quoteHost: `min-w-0 truncate ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED}`,
   quoteLine: `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs ${secondaryButtonBorder} ${textMutedOnCanvas} gap-1`,
   tail: BYLINE_TAIL_ATTRIBUTE,
   textBox: INBOX_OPEN_TEXT_BOX_ATTRIBUTE,
+  time: "shrink-0",
   turnLine: `mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`,
   words: { plain: LINK_WORDS_CLASS, underlined: `${LINK_WORDS_CLASS} underline` },
   wrappingName: WRAPPING_NAME_CLASS,
@@ -1006,45 +1025,42 @@ async function openAppStage(page: Page): Promise<void> {
 
 /** Runs in the page, so it refers to nothing outside its own body: draws each byline case in each
  *  of its forms on the stage, one row under the other, waits for their paint, and measures them,
- *  each position also relative to the row's own host. */
+ *  each position also relative to the row's own host. Main's form takes its classes from `main`
+ *  alone, the candidate's and the control's from `candidate`. */
 async function drawBylines({
+  candidate,
   cases,
-  classes,
+  main,
 }: {
+  candidate: typeof CANDIDATE_BYLINE;
   cases: readonly BylineCase[];
-  classes: typeof BYLINE;
+  main: typeof MAIN_BYLINE;
 }) {
   const facts = window.__inboxOpenFacts;
   if (facts === undefined) throw new Error("the fact probe is not on the page");
   const stage = facts.byId("stage");
-  const lineClasses = {
-    asked: classes.askedLine,
-    quote: classes.quoteLine,
-    turn: classes.turnLine,
-  };
   const leads = { asked: "Asked by ", quote: "Replying to ", turn: "" };
-  const hostClasses = {
-    asked: classes.askedHost,
-    quote: classes.quoteHost,
-    turn: { base: "", cut: "" },
-  };
+  const classesOf = (form: BylineForm) => (form === "base" ? main : candidate);
 
   const byline = ({ after, attribution, key, line, name, width }: BylineCase, form: BylineForm) => {
     const cut = form !== "base";
+    const own = classesOf(form);
+    const lineClasses = { asked: own.askedLine, quote: own.quoteLine, turn: own.turnLine };
+    const hostClasses = { asked: own.askedHost, quote: own.quoteHost, turn: undefined };
     const row = facts.make(line === "turn" ? "p" : "span", null, "", lineClasses[line]);
     row.id = `fact5-line-${form}-${key}`;
     if (line === "asked") row.setAttribute("data-dispatch-ask-asked", "");
-    const host = facts.make("span", null, "", cut ? hostClasses[line].cut : hostClasses[line].base);
+    const host = facts.make("span", null, "", hostClasses[line]);
     if (line === "asked") host.title = name;
     const lead = leads[line];
-    if (lead !== "") host.append(cut ? facts.make("span", null, lead, classes.cutWords) : lead);
-    const agent = facts.make("span", null, "", classes.agent);
+    if (lead !== "") host.append(cut ? facts.make("span", null, lead, candidate.cutWords) : lead);
+    const agent = facts.make("span", null, "", own.agent);
     agent.setAttribute("data-agent-name", "fact5-session");
     agent.setAttribute("data-agent-state", "running");
-    const mark = facts.make("span", null, "", classes.mark);
+    const mark = facts.make("span", null, "", own.mark);
     mark.setAttribute("role", "img");
     mark.setAttribute("aria-label", "Running");
-    const link = facts.make("a", null, "", cut ? classes.link.cut : classes.link.base);
+    const link = facts.make("a", null, "", own.link);
     link.setAttribute("href", "#fact5-session");
     const text = document.createTextNode(name);
     // Main draws the name as the link's own words. The candidate draws it in a box of its own
@@ -1056,14 +1072,14 @@ async function drawBylines({
         "span",
         form === "candidate" ? `fact5-name-${key}` : null,
         "",
-        line === "turn" ? classes.wrappingName : classes.nameBox
+        line === "turn" ? candidate.wrappingName : candidate.nameBox
       );
-      nameHolder.setAttribute(classes.textBox, "");
+      nameHolder.setAttribute(candidate.textBox, "");
       const shown = facts.make(
         "span",
         null,
         "",
-        form === "control" ? classes.words.plain : classes.words.underlined
+        form === "control" ? candidate.words.plain : candidate.words.underlined
       );
       shown.append(text);
       nameHolder.append(shown);
@@ -1082,7 +1098,7 @@ async function drawBylines({
         return;
       }
       const tail = facts.make("span", null, "");
-      tail.setAttribute(classes.tail, "");
+      tail.setAttribute(candidate.tail, "");
       tail.append(...words);
       parent.append(tail);
       tails.push(tail);
@@ -1097,9 +1113,11 @@ async function drawBylines({
     }
     row.append(host);
     if (line === "asked") {
-      const dot = facts.make("span", null, "·", "shrink-0");
+      const dot = facts.make("span", null, "·", own.dot);
       dot.setAttribute("aria-hidden", "true");
-      row.append(dot, facts.make("span", null, "5 minutes ago", "shrink-0"));
+      const time = facts.make("span", null, "", own.time);
+      time.append(facts.make("time", null, "5 minutes ago"));
+      row.append(dot, time);
     }
     return { afterText, form, host, key, line, mark, nameHolder, row, tails, text, width };
   };
@@ -1113,7 +1131,7 @@ async function drawBylines({
       "div",
       null,
       "",
-      placedByline.line === "asked" ? classes.askedText : undefined
+      placedByline.line === "asked" ? classesOf(placedByline.form).askedText : undefined
     );
     holder.style.cssText = `position: absolute; left: 16px; top: ${16 + index * 40}px; width: ${placedByline.width}px;`;
     holder.append(placedByline.row);
@@ -1252,16 +1270,20 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
   try {
     const page = await context.newPage();
     await openAppStage(page);
-    const built = await page.evaluate(drawBylines, { cases: BYLINE_CASES, classes: BYLINE });
+    const built = await page.evaluate(drawBylines, {
+      candidate: CANDIDATE_BYLINE,
+      cases: BYLINE_CASES,
+      main: MAIN_BYLINE,
+    });
     const controlled = await page.evaluate(
-      async ({ cases, classes, words }) => {
+      async ({ candidate, cases, main, words }) => {
         const facts = window.__inboxOpenFacts;
         if (facts === undefined) throw new Error("the fact probe is not on the page");
         const boxOf = (tag: string, box: string, identifier: string): HTMLElement => {
           const element = facts.make("span", identifier, "", box);
-          element.setAttribute(classes.textBox, "");
+          element.setAttribute(candidate.textBox, "");
           element.append(
-            tag === "a" ? facts.make("span", null, words, classes.words.underlined) : words
+            tag === "a" ? facts.make("span", null, words, candidate.words.underlined) : words
           );
           return element;
         };
@@ -1278,23 +1300,23 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
         facts.step = "controls";
         // The base form is the words drawn in the control itself, as main draws them.
         for (const [index, { box, control: tag, name: label }] of cases.entries()) {
-          const base = controlOf(tag, label, classes.link.base);
-          base.append(words);
-          const candidate = controlOf(tag, label, classes.link.cut);
-          candidate.append(boxOf(tag, box, `fact5-${label}-1`));
-          const forms: [string, number, HTMLElement][] = [
-            ["base", 16, base],
-            ["candidate", 360, candidate],
+          const baseControl = controlOf(tag, label, main.link);
+          baseControl.append(words);
+          const boxedControl = controlOf(tag, label, candidate.link);
+          boxedControl.append(boxOf(tag, box, `fact5-${label}-1`));
+          const forms: [string, number, HTMLElement, string][] = [
+            ["base", 16, baseControl, main.askedText],
+            ["candidate", 360, boxedControl, candidate.askedText],
           ];
           if (tag === "a") {
-            const plain = controlOf(tag, label, classes.link.plain);
+            const plain = controlOf(tag, label, candidate.plainLink);
             const plainBox = facts.make("span", null, "", box);
-            plainBox.append(facts.make("span", null, words, classes.words.plain));
+            plainBox.append(facts.make("span", null, words, candidate.words.plain));
             plain.append(plainBox);
-            forms.push(["control", 704, plain]);
+            forms.push(["control", 704, plain, candidate.askedText]);
           }
-          for (const [form, left, control] of forms) {
-            const holder = facts.make("div", null, "", classes.askedText);
+          for (const [form, left, control, holderClass] of forms) {
+            const holder = facts.make("div", null, "", holderClass);
             holder.id = `fact5-${label}-${form}`;
             holder.style.cssText = `position: absolute; left: ${left}px; top: ${520 + index * 48}px; width: 320px;`;
             holder.append(control);
@@ -1338,7 +1360,12 @@ test("fact 5: a keyed inner text box in a link or a button gets an entry of its 
           },
         };
       },
-      { cases: CONTROL_CASES, classes: BYLINE, words: CONTROL_WORDS }
+      {
+        candidate: CANDIDATE_BYLINE,
+        cases: CONTROL_CASES,
+        main: MAIN_BYLINE,
+        words: CONTROL_WORDS,
+      }
     );
     const ruled = await page.evaluate(unruledClasses);
 
@@ -1935,7 +1962,11 @@ test("fact 5 under a coarse pointer: the candidate's byline lines keep main's he
     const coarse = await page.evaluate(
       () => matchMedia("(width < 80rem) and (any-pointer: coarse)").matches
     );
-    const built = await page.evaluate(drawBylines, { cases: BYLINE_CASES, classes: BYLINE });
+    const built = await page.evaluate(drawBylines, {
+      candidate: CANDIDATE_BYLINE,
+      cases: BYLINE_CASES,
+      main: MAIN_BYLINE,
+    });
     const ruled = await page.evaluate(unruledClasses);
     const chromium = await report(testInfo, browser, "fact-5-coarse", { built, coarse, ruled });
 
