@@ -122,18 +122,22 @@ export interface SplitContext extends NewlineItem {
  *  first (`EmptiedLine`), where the caret ends in the text it writes (`lineCaret`), or in the text
  *  before the key where a later line it stands on can move (`wordsCaret`), the new item's
  *  content column as written (`writtenWidth`), where a sublist whose first marker the new marker
- *  line takes ends (`joinedEnd`) and where the line after the split's line starts where the branch
- *  writes its indent (`placedLine`), since the item's later lines are those after them, the
- *  escapes of the words it moves that no line opening holds (`escapes`), where the split marks
- *  open again on a later line (`reopens`), and the line openings whose escape rule it knows
- *  (`openings`). */
+ *  line takes ends (`joinedEnd`), the place after whose line the item's later lines move where the
+ *  branch itself writes lines past the split's line (`shiftAfter`): that sublist's end, the start
+ *  of the line after the split's line where the branch writes its indent, or the closing delimiter
+ *  of a link whose words go on past the split's line, which the new marker line takes in, whether
+ *  that new marker line holds words at the end of the split item's words, as that link opened
+ *  again (`wordsOnMarker`), the escapes of the words it moves that no line opening holds
+ *  (`escapes`), where the split marks open again on a later line (`reopens`), and the line
+ *  openings whose escape rule it knows (`openings`). */
 export interface SplitForm {
   readonly edits: SourceEdit[];
   readonly lineCaret: number;
   readonly wordsCaret?: number;
   readonly writtenWidth: number;
   readonly joinedEnd?: number;
-  readonly placedLine?: number;
+  readonly shiftAfter?: number;
+  readonly wordsOnMarker?: boolean;
   readonly escapes: readonly SourceEdit[];
   readonly reopens: readonly SourceEdit[];
   readonly intent: SplitIntent;
@@ -197,11 +201,7 @@ export function splitContext(
   let token = nextToken;
   const opening = openingWords(text, found.item, head);
   const box = markerLineBox(text, head, opening !== undefined);
-  let { marks, place } = splitMarks(
-    text,
-    nodes,
-    unitEdge(text, nodes, offset, lineEndAt(text, offset), box !== undefined)
-  );
+  let { marks, place } = splitMarks(text, nodes, unitEdge(text, nodes, offset, box !== undefined));
   let completed = completedBreakRun(text, nodes, place);
   if (completed !== undefined && completed.place !== place) {
     ({ marks, place } = splitMarks(text, nodes, completed.place));

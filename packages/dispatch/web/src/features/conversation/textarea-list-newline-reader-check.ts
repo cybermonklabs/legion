@@ -1,5 +1,5 @@
 import { boxBlocks, isEmptyItemChain, micromarkBlocks } from "./textarea-list-box-reading";
-import { placeAfter, placeBefore, type SourceEdit } from "./textarea-list-edits";
+import { editedText, placeAfter, placeBefore, type SourceEdit } from "./textarea-list-edits";
 import { taskBoxAt } from "./textarea-list-marker";
 import type { Failure, Named, Readings } from "./textarea-list-newline-contract";
 import {
@@ -7,6 +7,7 @@ import {
   type Destination,
   identities,
   keepsTypedBlocks,
+  outline,
   placements,
   type ReadBlock,
 } from "./textarea-list-readback";
@@ -346,18 +347,42 @@ export function rawKeepsAgreed(
 }
 
 /** Check 4: whether a word typed at `caret` in `written` keeps every block `written` holds but
- *  the paragraph it begins (`keepsTypedBlocks`), typed as list typing types it (`listTypingEdit`). Returns
- *  the failure where it changes one. */
-export function typedWord(written: string, caret: number): Failure | undefined {
+ *  the paragraph it begins (`keepsTypedBlocks`), typed as list typing types it (`listTypingEdit`).
+ *  For a removal (`removed`), that paragraph must also stand in `home`, the image in `written` of
+ *  the block the removed item stood in, or in none where it stood in none: the line the marker
+ *  leaves stays in that quote, item or footnote. Returns the failure where it does not. */
+export function typedWord(
+  written: string,
+  caret: number,
+  removed?: { readonly home: ReadBlock | undefined }
+): Failure | undefined {
   const typing = listTypingEdit(written, caret, TYPED_WORD) ?? {
     caret: caret + TYPED_WORD.length,
     end: caret,
     start: caret,
     text: TYPED_WORD,
   };
-  return keepsTypedBlocks(written, typing)
+  if (!keepsTypedBlocks(written, typing)) {
+    return { check: 4, later: false, reason: "a word typed at the caret changes a later block" };
+  }
+  if (removed === undefined) return undefined;
+  const word = typing.start + typing.text.indexOf(TYPED_WORD);
+  const typed = outline(editedText(written, [typing]))?.find(
+    (block) => block.kind === "paragraph" && block.at <= word && word < block.end
+  );
+  // The word is typed past the start of the block that held the removed item, so that block
+  // starts at the same offset in both texts.
+  const stays =
+    typed !== undefined &&
+    typed.holder?.kind === removed.home?.kind &&
+    typed.holder?.at === removed.home?.at;
+  return stays
     ? undefined
-    : { check: 4, later: false, reason: "a word typed at the caret changes a later block" };
+    : {
+        check: 4,
+        later: false,
+        reason: "a word typed at the caret leaves the removed item's holder",
+      };
 }
 
 /** Whether micromark's reading of `plain`, the plain form, still holds indented code open at `at`,
@@ -371,7 +396,8 @@ export function holdsCodeOpen(plain: string, raw: readonly ReadBlock[], at: numb
 }
 
 /** Whether a protected block that stood after the named item, outside it, changes in either
- *  reading of the form, whichever check failed first. The box protects every such block.
+ *  reading of the form, whichever check failed first: its reading, its holder, or its list, where
+ *  it joins the list of an item of another list. The box protects every such block.
  *  micromark's reading protects only blocks of check 3's pre-key agreement (`agreedBefore`). Both views
  *  follow source lineage and intentional moves (`blockImages`, `placements`), so a block a split
  *  moves from inside its item is not later damage. */
@@ -388,6 +414,8 @@ export function changesLaterBlocks(
   const changed = (was: readonly ReadBlock[], now: readonly ReadBlock[], raw: boolean) => {
     const { image } = blockImages(written, now, place);
     const images = new Map<ReadBlock, ReadBlock>();
+    // For each list of the form, the list of the text before the key whose items it holds.
+    const lists = new Map<number, number>();
     const moved = new Map<ReadBlock, Destination>();
     for (const block of was) {
       const named = movedSources.get(block.at);
@@ -400,15 +428,20 @@ export function changesLaterBlocks(
       const { block, holder } = placed;
       const expected = holder === undefined ? undefined : images.get(holder);
       const found = image(block, expected);
+      const later = block.at >= names.item.end && (!raw || agreed.has(block));
       if (
-        block.at >= names.item.end &&
-        (!raw || agreed.has(block)) &&
+        later &&
         (found === undefined ||
           found.reading !== block.reading ||
           found.holder !== expected ||
           (holder !== undefined && expected === undefined))
       ) {
         return true;
+      }
+      if (found?.list !== undefined && block.list !== undefined && !moved.has(block)) {
+        const owner = lists.get(found.list);
+        if (later && owner !== undefined && owner !== block.list) return true;
+        lists.set(found.list, block.list);
       }
       if (found !== undefined) images.set(block, found);
     }

@@ -280,12 +280,21 @@ function differingRange(from: string, to: string): SourceEdit {
   return { end, start, text: to.slice(start, end + to.length - from.length) };
 }
 
+/** The part of the words `data` that the browser wrote into the box, whose text was `before`: all
+ *  of them, or the start of them that it kept where it cut them at the box's `maxLength`, which
+ *  the box then stands at. */
+function writtenPart(field: HTMLTextAreaElement, before: string, data: string): string {
+  const { maxLength, value } = field;
+  const kept = value.length - before.length;
+  return value.length === maxLength && kept > 0 && kept < data.length ? data.slice(0, kept) : data;
+}
+
 /** Where the browser put the dropped words `data` into `before`, the box's text as the drop found
  *  it: the place at which the box now holds `before` with `data` put in there. The text alone
  *  decides where it allows one such place. Where it allows more, as beside words like the dropped
  *  ones, the selection the browser left over the dropped words, or a caret right after them,
  *  decides among them. Undefined where neither finds a place, as where the browser changed the
- *  words or cut them at the box's `maxLength`. */
+ *  words. */
 function droppedAt(field: HTMLTextAreaElement, before: string, data: string): number | undefined {
   const { selectionEnd, selectionStart, value } = field;
   if (value.length !== before.length + data.length) return undefined;
@@ -310,7 +319,8 @@ function droppedAt(field: HTMLTextAreaElement, before: string, data: string): nu
 
 /** The words `data` the browser has already written into the box at `at` of `before`, the box's
  *  text before them, as a composition's end and a drop find them. Where the box holds `before`
- *  with `data` at `at`, and `listTypingEdit` has an edit for `data` there, the box changes what
+ *  with `data` at `at`, or with the part of them the browser kept at the box's `maxLength`
+ *  (`writtenPart`), and `listTypingEdit` has an edit for `data` there, the box changes what
  *  differs between its text and that edit's text (`makeListEdit`), and the caret goes where the
  *  edit puts it: after the words, or back at `at` for blanks alone, which the change takes out
  *  again. The browser has already made its own undo step for the words, so this is a second one,
@@ -327,7 +337,7 @@ function listWrittenWords(
   if (takesNoTyping(field)) return;
   const edit = listTypingEdit(before, at, data);
   if (edit === undefined) return;
-  const written = before.slice(0, at) + data + before.slice(at);
+  const written = before.slice(0, at) + writtenPart(field, before, data) + before.slice(at);
   if (field.value !== written) return;
   const listed = before.slice(0, edit.start) + edit.text + before.slice(edit.end);
   const change = { ...differingRange(written, listed), caret: edit.caret };
@@ -376,7 +386,7 @@ export function listenListTyping(field: HTMLTextAreaElement): () => void {
       // Any other edit but the list's own ends what the browser can redo.
       if (!listCommandRuns) listSteps.get(field)?.redo.splice(0);
       if (drop === undefined || event.inputType !== "insertFromDrop") return;
-      const at = droppedAt(field, drop.value, drop.data);
+      const at = droppedAt(field, drop.value, writtenPart(field, drop.value, drop.data));
       if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data);
     },
     { signal }

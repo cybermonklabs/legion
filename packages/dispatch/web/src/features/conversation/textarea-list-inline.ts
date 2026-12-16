@@ -227,13 +227,13 @@ const ESCAPE_OR_REFERENCE =
 
 /** The start and end of the construct of the words `nodes` around `offset` that the list keys keep
  *  whole, as one unit, and whether it is a code span (`code`): one the Proof editor has no place
- *  inside, a picture, an inline HTML tag, an escape or a character reference, which the editor
- *  holds as the one character it stands for; one whose parts the editor writes as links of their
- *  own, which the box would have to write anew, an autolink written `<address>`, a bare web
- *  address, or a collapsed `[words][]` or shortcut `[words]` reference link, whose words are its
- *  label; and a code span whose split there would change its code (`codeSplitChanges`), where its
- *  part after the split would open the new item's words bare (`bare`) or not. Undefined where
- *  `offset` stands in none, at its edges included. */
+ *  inside, a picture, an inline HTML tag, a footnote reference, an escape or a character
+ *  reference, which the editor holds as the one character it stands for; one whose parts the
+ *  editor writes as links of their own, which the box would have to write anew, an autolink
+ *  written `<address>`, a bare web address, or a collapsed `[words][]` or shortcut `[words]`
+ *  reference link, whose words are its label; and a code span whose split there would change its
+ *  code (`codeSplitChanges`), where its part after the split would open the new item's words bare
+ *  (`bare`) or not. Undefined where `offset` stands in none, at its edges included. */
 function unitAround(
   text: string,
   nodes: readonly Inline[],
@@ -268,6 +268,7 @@ function unitAround(
       node.type === "image" ||
       node.type === "imageReference" ||
       node.type === "html" ||
+      node.type === "footnoteReference" ||
       (node.type === "linkReference" && node.referenceType !== "full") ||
       (node.type === "link" && text[start] !== "[")
     ) {
@@ -279,20 +280,18 @@ function unitAround(
 }
 
 /** Where the caret stands for `offset` in the words `nodes`: inside a construct the list keys
- *  keep whole (`unitAround`), at its nearer edge, its start where both are as near, and at its
- *  start where it is no code span and its end lies past `lineEnd`; anywhere else, at `offset`.
- *  Where `afterBox`, a split there gives the new item a task's box before its words. */
+ *  keep whole (`unitAround`), at its nearer edge, its start where both are as near; anywhere
+ *  else, at `offset`. Where `afterBox`, a split there gives the new item a task's box before its
+ *  words. */
 export function unitEdge(
   text: string,
   nodes: readonly Inline[],
   offset: number,
-  lineEnd = Number.POSITIVE_INFINITY,
   afterBox = false
 ): number {
   const unit = unitAround(text, nodes, offset, !afterBox);
   if (unit === undefined) return offset;
-  const { code, end, start } = unit;
-  if (!code && end > lineEnd) return start;
+  const { end, start } = unit;
   return offset - start <= end - offset ? start : end;
 }
 
@@ -488,9 +487,10 @@ export function completedBreakRun(
 }
 
 /** The hard break written as two or more spaces that ends the line `at` stands on, one of the
- *  inline `nodes`, where `at` stands before those spaces or among them: where its spaces start
- *  and where its line ends. The Proof editor's caret stands before that break there. Undefined
- *  anywhere else, and for a backslash break, whose source stands after `at` in the words. */
+ *  inline `nodes` or of the marks among them, where `at` stands before those spaces or among them:
+ *  where its spaces start and where its line ends. The Proof editor's caret stands before that
+ *  break there. Undefined anywhere else, and for a backslash break, whose source stands after `at`
+ *  in the words. */
 export function trailingBreakAt(
   text: string,
   nodes: readonly Inline[],
@@ -498,7 +498,12 @@ export function trailingBreakAt(
 ): { readonly start: number; readonly end: number } | undefined {
   for (const node of nodes) {
     const start = node.position?.start.offset;
-    if (node.type !== "break" || start === undefined || start > at) continue;
+    if (start === undefined || start > at) continue;
+    if (node.type !== "break") {
+      const inner = "children" in node ? trailingBreakAt(text, node.children, at) : undefined;
+      if (inner !== undefined) return inner;
+      continue;
+    }
     const end = lineEndAt(text, start);
     if (at < end && /^[ \t]+$/.test(text.slice(start, end))) return { end, start };
   }

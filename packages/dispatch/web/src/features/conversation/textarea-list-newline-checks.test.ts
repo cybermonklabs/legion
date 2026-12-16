@@ -295,27 +295,23 @@ for (const [name, text, caret, plan] of [
   });
 }
 
-// Where the key moves a block's lines, or the lines around them, a line that would read otherwise
-// there gets a backslash before the syntax it opens with, its markers or its words, as the
-// editor's writer escapes such a line, and the line keeps its reading: in a paragraph that a split
-// moves into the new item, in a quote of an item it moves, and in the split item's own code
-// after a split at the start of its words. Where the key's text would still change a later block,
-// it changes nothing, as for indented code before the quote.
+// Where the key moves a block's lines, or the lines around them, a line that micromark and the box
+// read as before the key keeps its bytes: a line of markers alone in a paragraph that a split
+// moves into the new item, the marker of a quote's item under the words of an item it moves, and
+// a line of markers alone in the split item's own words after a split at the start of its words.
+// Where the key's text would still change a later block, it changes nothing, as for indented code
+// before the quote.
 for (const [text, caret, written] of [
   [
     "- a\n\n  b\n  b\n      -\n\n  c\n  c\n      -",
     3,
-    { caret: 7, text: "- a\n\n- \n  b\n  b\n      \\-\n\n  c\n  c\n      \\-" },
+    { caret: 7, text: "- a\n\n- \n  b\n  b\n      -\n\n  c\n  c\n      -" },
   ],
-  [
-    "- x\n  - q\n    > - \n    > - b",
-    3,
-    { caret: 6, text: "- x\n- \n  - q\n    > \\- \n    > - b" },
-  ],
+  ["- x\n  - q\n    > - \n    > - b", 3, { caret: 6, text: "- x\n- \n  - q\n    > - \n    > - b" }],
   [
     "- - a\n\n    \tcode\n    -\n      > q\n    2. b",
     4,
-    { caret: 9, text: "- - \n  - a\n\n    \tcode\n    \\-\n      > q\n    2. b" },
+    { caret: 9, text: "- - \n  - a\n\n    \tcode\n    -\n      > q\n    2. b" },
   ],
   [
     "- x\n\n      code\n  - q\n    > - \n    > - b",
@@ -323,7 +319,7 @@ for (const [text, caret, written] of [
     { caret: 3, text: "- x\n\n      code\n  - q\n    > - \n    > - b" },
   ],
 ] as const) {
-  test(`the newline key escapes a moved line that would read otherwise: ${JSON.stringify(text)} at ${caret}`, () => {
+  test(`the newline key keeps the bytes of a moved line that reads as before: ${JSON.stringify(text)} at ${caret}`, () => {
     expect(pressedNewline(text, caret)).toEqual(written);
   });
 }
@@ -426,4 +422,83 @@ test("the newline contract refuses a lift that writes another marker than its pl
     },
   };
   expect(() => checkedNewline(text, plan, 18)).toThrow();
+});
+
+// A new task takes the blanks after the split task's box, which are no words; a footnote reference
+// is one unit, so the caret stands at its nearer edge; a hard break of spaces inside marked words
+// or a link opens the new item, written as a backslash; a tag the split leaves alone on a later
+// line of the words stays an HTML block there. Where no form keeps every later block, the key
+// changes nothing, also where only an escape after a number or a tab after a moved marker made
+// the form differ, and where a removal would join two lists.
+for (const [text, caret, written] of [
+  ["- [ ]   a b", 9, { caret: 18, text: "- [ ]   a\n- [ ]    b" }],
+  [
+    "- P[^m]\n  - [ ] X\n    [^m]: note\n",
+    4,
+    { caret: 6, text: "- P\n- [^m]\n  - [ ] X\n    [^m]: note\n" },
+  ],
+  [
+    "- Alpha\n- **Bravo  \nLazy**\n- Charlie",
+    17,
+    { caret: 24, text: "- Alpha\n- **Bravo**\n- **\\\nLazy**\n- Charlie" },
+  ],
+  [
+    "- Alpha\n- [Bold  \n  text](https://x.y)\n- Charlie",
+    15,
+    { caret: 33, text: "- Alpha\n- [Bold](https://x.y)\n- [\\\n  text](https://x.y)\n- Charlie" },
+  ],
+  ["- a\n<b>t</b> x", 7, { caret: 10, text: "- a\n<b>\n- t</b> x" }],
+  ["1. a\n<i>b</i>", 8, { caret: 12, text: "1. a\n<i>\n2. b</i>" }],
+  ["  *\n        + a\n      1)", 2, { caret: 2, text: "  *\n        + a\n      1)" }],
+  ["9. a\n\n   > -\t\n   > -  b", 4, { caret: 4, text: "9. a\n\n   > -\t\n   > -  b" }],
+  [
+    "> > - a b\n> >   - a b\n> > - Zed\n> > | - |\n     <div>",
+    31,
+    { caret: 31, text: "> > - a b\n> >   - a b\n> > - Zed\n> > | - |\n     <div>" },
+  ],
+  ["- ```\n+ \n- b", 8, { caret: 8, text: "- ```\n+ \n- b" }],
+] as const) {
+  test(`the newline key gives a passing form or changes nothing: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
+// A split may drop only spaces and tabs at its cut: an NBSP there is a word. The box intent writes
+// one space after the box and keeps every mark of the words.
+test("the newline contract refuses a split that drops an NBSP at its cut", () => {
+  const plan = wordsSplit(0, 2, [{ end: 6, start: 5, text: "\n- " }], 8);
+  expect(() => checkedNewline("- one\u00a0two", plan, 6)).toThrow();
+});
+
+test("the newline contract refuses a box intent that drops a mark", () => {
+  const plan: NewlinePlan = {
+    caret: 6,
+    edits: [
+      { end: 7, start: 5, text: " " },
+      { end: 10, start: 8, text: "" },
+    ],
+    intent: { kind: "box", words: 2 },
+  };
+  expect(() => checkedNewline("- [x]**a**", plan, 5)).toThrow();
+});
+
+// A removal leaves the emptied line in the quote, item or footnote the removed item stood in: a word
+// typed there begins a paragraph of that holder. In a footnote's definition the line keeps the four
+// columns the definition takes on its later lines.
+test("the newline key's removal keeps the emptied line in a footnote's definition", () => {
+  expect(pressedNewline("[^1]: - a\n    - ", 16)).toEqual({ caret: 15, text: "[^1]: - a\n\n    " });
+});
+
+test("the newline contract refuses a removal that moves the line out of its quote", () => {
+  const plan: NewlinePlan = {
+    caret: 7,
+    edits: [{ end: 10, start: 6, text: "\n" }],
+    intent: { blankLines: [], item: 8, kind: "remove" },
+  };
+  expect(checkedNewline("> - a\n> - ", plan, 10)).toEqual({
+    caret: 10,
+    end: 10,
+    start: 10,
+    text: "",
+  });
 });

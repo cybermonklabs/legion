@@ -76,11 +76,8 @@ import { lineEndAt, lineStart, lineView, sourceLead } from "./textarea-list-read
  *
  *  A non-code mark cannot open immediately before the remaining whitespace's line break: it opens
  *  again at its next words, after each line's quotes and indent and whitespace
- *  (`wordsAfterLine`). Where nothing but blanks stands between there and the end of the mark's
- *  words, or between its start and the caret, the mark would hold nothing but blanks on one side:
- *  the newline is the browser's own, whose line break leaves no blank line in the mark. With no
- *  words of the mark before the caret but blanks at a later line's start, the editor's caret
- *  stands before the mark (`replan`).
+ *  (`wordsAfterLine`). With no words of the mark before the caret but blanks at a later line's
+ *  start, the editor's caret stands before the mark (`replan`).
  *
  *  Words typed at the caret take the blanks kept as the new marker's padding off the new item's
  *  content column, and each column of a later line of a code span past that column is code: a
@@ -214,7 +211,6 @@ export function splitInWords(
     if (inner !== undefined) backslash = closing.backslash;
   } else if (inner !== undefined && !inner.code) {
     const before = text.slice(inner.wordsStart, place);
-    if (before.trimEnd() === "" || resume === inner.wordsEnd) return undefined;
     // A link keeps every blank before the caret inside its brackets.
     cut = inner.wordsStart + (inner.flanking ? before.trimEnd() : before).length;
     if (loneBackslashEnds(text, nodes, inner.wordsStart, cut)) backslash = "\\";
@@ -286,7 +282,6 @@ export function splitInWords(
   const reopenLater = inner !== undefined && !inner.code && resume === lineEnd;
   if (reopenLater) {
     const reopen = wordsAfterLine(text, lineEnd, /^\s*/);
-    if (reopen >= inner.wordsEnd) return undefined;
     // A link opens again before the blanks, which it holds, and only the marks inside it there.
     const inside = openers.slice(linkOpeners.length);
     if (inside !== "") reopens = [{ end: reopen, start: reopen, text: inside }];

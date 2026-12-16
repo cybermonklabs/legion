@@ -492,26 +492,34 @@ function compose(field: HTMLTextAreaElement, type: string, data = ""): void {
   field.dispatchEvent(Object.assign(new Event(type), { data }));
 }
 
+/** The part of `data` that the browser writes into the box in place of `replaced` characters: all
+ *  of it, or as much of its start as the box's `maxLength` leaves room for. */
+function fitting(field: HTMLTextAreaElement, data: string, replaced: number): string {
+  const { maxLength, value } = field;
+  return maxLength < 0 ? data : data.slice(0, Math.max(0, maxLength - value.length + replaced));
+}
+
 /** An input method's composition of `data` at the selection, as Chrome makes it: its start, the
- *  composition's own input, which cannot be cancelled, `data` in place of the selection, and its
- *  end, which carries `data`. */
+ *  composition's own input, which cannot be cancelled, `data` in place of the selection, cut at
+ *  the box's `maxLength`, and its end, which carries `data`. */
 function composeWords(field: HTMLTextAreaElement, data: string): void {
   compose(field, "compositionstart");
   field.dispatchEvent(
     new InputEvent("beforeinput", { data, inputType: "insertCompositionText", isComposing: true })
   );
-  write(field, data);
+  write(field, fitting(field, data, field.selectionEnd - field.selectionStart));
   compose(field, "compositionend", data);
 }
 
 /** A drop of `data` at `at` of the box's text, as the browser makes it: the drop's `beforeinput`,
  *  which leaves the selection where it was, as Firefox's does, then, where no listener cancelled
- *  it, `data` written at `at` and selected, as Chrome leaves the dropped words, and the drop's
- *  `input`. */
+ *  it, `data` cut at the box's `maxLength`, written at `at` and selected, as Chrome leaves the
+ *  dropped words, and the drop's `input`. */
 function dropWords(field: HTMLTextAreaElement, data: string, at: number): void {
   if (typeInto(field, data, { inputType: "insertFromDrop" })) return;
-  field.setRangeText(data, at, at);
-  field.setSelectionRange(at, at + data.length);
+  const dropped = fitting(field, data, 0);
+  field.setRangeText(dropped, at, at);
+  field.setSelectionRange(at, at + dropped.length);
   field.dispatchEvent(new InputEvent("input", { data, inputType: "insertFromDrop" }));
 }
 
@@ -892,25 +900,27 @@ for (const [state, written] of [
   });
 }
 
-// Words whose rewrite at a line of two markers would pass the box's maxLength do not land, though
-// the words alone would fit: a typed or pasted input is cancelled, as Tab past maxLength changes
-// nothing, and words the browser has already written, by a drop or an input method, are taken
-// back out, so the outer item's line never holds them as the browser wrote them, which Markdown
-// reads as one item.
-for (const [way, made] of [
-  ["insertText", 0],
-  ["keys", 0],
-  ["insertFromPaste", 0],
-  ["insertFromDrop", 1],
-  ["composition", 1],
-] as const) {
-  test(`${way} before the inner marker past the box's maxLength leaves the text as it was`, () => {
-    const field = markedBox("- Alpha\n- |- Bravo");
-    field.maxLength = "- Alpha\n- - Bravo".length + 3;
-    withListTyping(field, (commands) => {
-      WAYS[way](field);
-      expect(commands).toHaveLength(made);
-      expectMarked(field, "- Alpha\n- |- Bravo");
+// Words whose rewrite at a line of two markers would pass the box's maxLength do not land, whether
+// the words alone fit or the browser cuts them there: a typed or pasted input is cancelled, as Tab
+// past maxLength changes nothing, and words the browser has already written, by a drop or an
+// input method, all of them or the part it kept, are taken back out, so the outer item's line
+// never holds them as the browser wrote them, which Markdown reads as one item.
+for (const room of [3, 2]) {
+  for (const [way, made] of [
+    ["insertText", 0],
+    ["keys", 0],
+    ["insertFromPaste", 0],
+    ["insertFromDrop", 1],
+    ["composition", 1],
+  ] as const) {
+    test(`${way} before the inner marker past the box's maxLength with room for ${room} characters leaves the text as it was`, () => {
+      const field = markedBox("- Alpha\n- |- Bravo");
+      field.maxLength = "- Alpha\n- - Bravo".length + room;
+      withListTyping(field, (commands) => {
+        WAYS[way](field);
+        expect(commands).toHaveLength(made);
+        expectMarked(field, "- Alpha\n- |- Bravo");
+      });
     });
-  });
+  }
 }

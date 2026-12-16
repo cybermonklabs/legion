@@ -1,5 +1,6 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
+import { lineColumn } from "./textarea-list-marker";
 import type { Failure, Named } from "./textarea-list-newline-contract";
 import { linesBetween } from "./textarea-list-newline-forms";
 import { boxAlone, previousSibling, taskState } from "./textarea-list-newline-reader-check";
@@ -58,11 +59,24 @@ export function keepsOtherLines(
         ? (before.find((each) => each.holder === item) ?? item)
         : block;
     result ??= editedText(text, edits);
-    const now = sourceLine(result, lineStart(result, place(lead.at))).contentColumn;
-    return now !== sourceLine(text, lineStart(text, lead.at)).contentColumn;
+    const at = place(lead.at);
+    // A tab after an empty item's marker can take up the columns a move adds, so the column the
+    // block starts at shows the move where its line's content column does not.
+    return (
+      lineColumn(result, at) !== lineColumn(text, lead.at) ||
+      sourceLine(result, lineStart(result, at)).contentColumn !==
+        sourceLine(text, lineStart(text, lead.at)).contentColumn
+    );
   };
   const inPrefix = (edit: SourceEdit, line: number) => {
-    if (edit.start < line || edit.end > sourceLine(text, line).contentStart) return false;
+    const content = sourceLine(text, line).contentStart;
+    const backslash = edit.start === edit.end && edit.text === "\\";
+    // The editor's writer escapes an ordered marker's `.` or `)` after its number, as `1\)`.
+    const delimiter =
+      backslash &&
+      /^\d{1,9}$/.test(text.slice(content, edit.start)) &&
+      /[.)]/.test(text[edit.start]);
+    if (edit.start < line || (edit.end > content && !delimiter)) return false;
     const holders = affected.filter(
       (block) => lineStart(text, block.at) <= line && line <= lineStart(text, block.end)
     );
@@ -71,7 +85,6 @@ export function keepsOtherLines(
       undefined
     );
     if (innermost === undefined) return false;
-    const backslash = edit.start === edit.end && edit.text === "\\";
     return backslash || shifts(innermost);
   };
   const blankAfter = text.indexOf("\n", item.at) + 1;
@@ -156,19 +169,25 @@ function sameRuns(a: readonly Run[], b: readonly Run[]): boolean {
 /** A hard break as a run records it (`runs`). */
 const HARD_BREAK = JSON.stringify({ type: "break" });
 
-/** Whether `run` is a blank at a split: a whitespace character, which CommonMark drops at the end
- *  of an item's words or at the start of the next item's, or a hard break; a split next to either
- *  inside marked words writes it outside the mark, since GFM closes no mark after a blank and opens
- *  none before one. */
+/** Whether `run` is a blank at a split: a whitespace character or a hard break, which a split next
+ *  to it inside marked words writes outside the mark, since GFM closes no mark after a blank and
+ *  opens none before one. */
 function blankRun([text]: Run): boolean {
   return /^\s$/u.test(text) || text === HARD_BREAK;
 }
 
+/** Whether a split may drop `run` at its cut: a space or a tab outside code, which CommonMark drops
+ *  at the end of an item's words or at the start of the next item's. Any other whitespace stays,
+ *  and a hard break and a code span's blanks are words of their own. */
+function droppable([text, marks]: Run): boolean {
+  return /^[ \t]$/.test(text) && !marks.split("+").includes("inlineCode");
+}
+
 /** Whether `left` and `rest`, the runs of the words a split leaves in the split item and writes in
  *  the new item, are `whole`, the runs of the paragraph it cut, but for the blanks at the cut
- *  (`blankRun`): there the split may drop whitespace and write the blanks it keeps outside their
- *  marks, in their order, and it keeps every hard break. Every other run keeps its character or
- *  atom and its marks. */
+ *  (`blankRun`): there the split may drop spaces and tabs (`droppable`) and write the blanks it
+ *  keeps outside their marks, in their order. Every other run keeps its character or atom and its
+ *  marks. */
 function keptAcross(whole: readonly Run[], left: readonly Run[], rest: readonly Run[]): boolean {
   const split = [...left, ...rest];
   if (sameRuns(whole, split)) return true;
@@ -189,20 +208,20 @@ function keptAcross(whole: readonly Run[], left: readonly Run[], rest: readonly 
   let at = 0;
   for (const [text] of kept) {
     while (at < lost.length && lost[at][0] !== text) {
-      if (lost[at][0] === HARD_BREAK) return false;
+      if (!droppable(lost[at])) return false;
       at++;
     }
     if (at === lost.length) return false;
     at++;
   }
-  return lost.slice(at).every(([text]) => text !== HARD_BREAK);
+  return lost.slice(at).every(droppable);
 }
 
-/** Whether a split that leaves `html`, an HTML block, on the split item's line and writes `rest`
- *  in the new item keeps `whole`, the runs of the paragraph it cut: the block holds the inline HTML
- *  tag or tags, and the blanks between them, that the paragraph held before the cut, and nothing
- *  else, as the editor's own Markdown stores such a line, and the rest are kept as across a split
- *  (`keptAcross`). */
+/** Whether a split that leaves `html`, an HTML block, on a line of the split item and writes
+ *  `rest` in the new item keeps `whole`, the runs of the paragraph it cut from where that line
+ *  starts: the block holds the inline HTML tag or tags, and the blanks between them, that the
+ *  paragraph held before the cut, and nothing else, as the editor's own Markdown stores such a
+ *  line, and the rest are kept as across a split (`keptAcross`). */
 function keptAfterTag(whole: readonly Run[], html: ReadBlock, rest: readonly Run[]): boolean {
   const { value } = JSON.parse(html.reading) as { readonly value: string };
   let held = "";
@@ -210,7 +229,7 @@ function keptAfterTag(whole: readonly Run[], html: ReadBlock, rest: readonly Run
     const tag = text.startsWith('{"type":') ? (JSON.parse(text) as InlineNode) : undefined;
     if (marks !== "" || (tag?.type !== "html" && !/^[ \t]$/.test(text))) return false;
     held += tag?.value ?? text;
-    if (tag !== undefined && held === value.trimEnd()) {
+    if (tag !== undefined && held.trimStart() === value.trimEnd()) {
       return keptAcross(whole.slice(index + 1), [], rest);
     }
   }
@@ -255,8 +274,9 @@ function listMarks(token: string | undefined): string | undefined {
  *  empty item of a split at the start the split item's own marker, with the bullet the intent
  *  names in place of a list's own (`bullet`). Returns the blocks of `after` check 2 compares,
  *  those the intent names and the block right before each in its holder, which alone are
- *  `priors`, and the blocks of `before` the intent takes away; the failure where the box reads
- *  anything else. */
+ *  `priors`, the blocks of `before` the intent takes away, and the image of the block that holds
+ *  the item a removal takes away (`home`), undefined where none holds it; the failure where the
+ *  box reads anything else. */
 export function boxReadsIntent(
   text: string,
   written: string,
@@ -269,6 +289,7 @@ export function boxReadsIntent(
   | {
       readonly compared: readonly ReadBlock[];
       readonly gone: ReadonlySet<ReadBlock>;
+      readonly home: ReadBlock | undefined;
       readonly priors: ReadonlySet<ReadBlock>;
     }
   | Failure {
@@ -371,6 +392,7 @@ export function boxReadsIntent(
       if (rest !== undefined && rest.kind !== "paragraph") {
         return fail("the new item opens with another block than words", block);
       }
+      const whole = runs(block);
       let restRuns = rest === undefined ? [] : runs(rest);
       if (split.box) {
         const box = restRuns
@@ -378,19 +400,51 @@ export function boxReadsIntent(
           .map(([text, marks]) => `${text}${marks}`)
           .join("");
         if (box !== "[ ]") return fail("the new item has no unchecked box", block);
-        const blank = /^[ \t]$/.test(restRuns[3]?.[0] ?? "") && restRuns[3][1] === "";
-        restRuns = restRuns.slice(blank ? 4 : 3);
+        // The new box takes the blanks that follow the split task's own box, which are no words.
+        const own = /^\[[ \txX]\]$/.test(
+          whole
+            .slice(0, 3)
+            .map(([text]) => text)
+            .join("")
+        );
+        let blanks = 0;
+        while (own && /^[ \t]$/.test(whole[3 + blanks]?.[0] ?? "") && whole[3 + blanks][1] === "") {
+          blanks++;
+        }
+        const separator = whole.slice(3, 3 + blanks);
+        const copied = blanks > 0 && sameRuns(restRuns.slice(3, 3 + blanks), separator);
+        const one = /^[ \t]$/.test(restRuns[3]?.[0] ?? "") && restRuns[3][1] === "";
+        restRuns = restRuns.slice(3 + (copied ? blanks : one ? 1 : 0));
       }
-      const whole = runs(block);
+      // A tag the split leaves alone on a later line of the words, right under the words the split
+      // item keeps, is such an HTML block too.
+      const tagLine = left === undefined ? -1 : written.indexOf("\n", left.end) + 1;
+      const tagged =
+        left?.kind === "paragraph"
+          ? after.find(
+              (each) =>
+                each.kind === "html" &&
+                each.holder === left.holder &&
+                !taken.has(each) &&
+                lineStart(written, each.at) === tagLine
+            )
+          : undefined;
+      const leftRuns = left?.kind === block.kind ? runs(left) : undefined;
+      const afterWords =
+        leftRuns !== undefined &&
+        tagged !== undefined &&
+        sameRuns(whole.slice(0, leftRuns.length), leftRuns) &&
+        keptAfterTag(whole.slice(leftRuns.length), tagged, restRuns);
       const keeps =
         left === undefined
           ? keptAcross(whole, [], restRuns)
           : left.kind === "html" && block.kind === "paragraph"
             ? keptAfterTag(whole, left, restRuns)
-            : left.kind === block.kind && keptAcross(whole, runs(left), restRuns);
+            : leftRuns !== undefined && (keptAcross(whole, leftRuns, restRuns) || afterWords);
       if (!keeps || (left !== undefined && !take(left)) || (rest !== undefined && !take(rest))) {
         return fail("the split paragraph's words are not kept", block);
       }
+      if (afterWords && tagged !== undefined) take(tagged);
       if (left !== undefined) images.set(block, left);
       continue;
     }
@@ -400,9 +454,15 @@ export function boxReadsIntent(
     if (!take(found)) return fail("two blocks stand as one", block);
     const marker = block.kind === "listItem" ? markers.get(block.at) : undefined;
     const reading = marker === undefined ? block.reading : `listItem ${/^\d/.test(marker)}`;
+    // The box intent writes one space after the task's box and changes no other run.
+    const spaced = (whole: readonly Run[]): readonly Run[] => [
+      ...whole.slice(0, 3),
+      [" ", ""],
+      ...whole.slice(3),
+    ];
     const relaxed =
       block === paragraph
-        ? found.kind === block.kind && found.words === block.words
+        ? found.kind === block.kind && sameRuns(runs(found), spaced(runs(block)))
         : block === respelled && found.kind === "paragraph" && found.words === EMPTY_BOX;
     if (found.reading !== reading && !relaxed) return fail("a block reads otherwise", block);
     if (marker !== undefined && tokenAt(written, found.at) !== marker) {
@@ -512,5 +572,6 @@ export function boxReadsIntent(
     if (image !== undefined) compared.add(image);
   }
   const priors = new Set([...compared].filter((block) => !affected.includes(block)));
-  return { compared: [...compared], gone, priors };
+  const home = item.holder === undefined ? undefined : images.get(item.holder);
+  return { compared: [...compared], gone, home, priors };
 }

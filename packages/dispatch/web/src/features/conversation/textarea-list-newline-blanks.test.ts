@@ -1,7 +1,7 @@
 /**
  * The newline key before blanks that go after the new marker: the blanks after the caret in marked
- * words, Unicode whitespace among them, and between plain words; and the key left to the browser
- * where a split mark would keep nothing but blanks on one side.
+ * words, Unicode whitespace among them, and between plain words; and a split link that keeps
+ * nothing but blanks on one side.
  */
 
 import { expect, test } from "bun:test";
@@ -819,18 +819,49 @@ for (const [before, at, after, caret, items, typed] of [
   });
 }
 
-// Where a split of a mark would leave it nothing but blanks on one side, and more than spaces and
-// tabs stand after the caret on its line, the newline key is the browser's own, whose line break
-// leaves no blank line in the mark: blanks before the caret, after it on its line, and after it
-// past the line's end, where the lines after hold nothing but blanks before the mark's words end,
-// so the mark would open again around none. `|` marks the caret.
-for (const before of [
-  "- [\u00a0 |Bold](https://x.y)",
-  "- [Bold| \u00a0](https://x.y)",
-  "- [Bold|\u00a0\n\u00a0](https://x.y)",
-  "- [Bold|\u00a0\n\u00a0\n](https://x.y)",
+// A link's words can hold nothing but blanks, so a split that leaves a link nothing but blanks on
+// one side keeps them inside its brackets, as at any other place in a link: blanks before the
+// caret, after it on its line, and after it past the line's end, where the lines after hold
+// nothing but blanks before the link's words end. `|` marks the caret, before the key and after it.
+for (const [before, after, runs] of [
+  [
+    "- [\u00a0 |Bold](https://x.y)",
+    "- [\u00a0 ](https://x.y)\n- [|Bold](https://x.y)",
+    [
+      [null, [["\u00a0 ", "link https://x.y"]]],
+      [null, [["Bold", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold| \u00a0](https://x.y)",
+    "- [Bold](https://x.y)\n- [| \u00a0](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [[" \u00a0", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold|\u00a0\n\u00a0](https://x.y)",
+    "- [Bold](https://x.y)\n- [|\u00a0\n\u00a0](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["\u00a0\n\u00a0", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold|\u00a0\n\u00a0\n](https://x.y)",
+    "- [Bold](https://x.y)\n- [|\u00a0\n\u00a0\n](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["\u00a0\n\u00a0\n", "link https://x.y"]]],
+    ],
+  ],
 ] as const) {
-  test(`the newline key stays the browser's own where a split mark keeps nothing but blanks on one side: ${JSON.stringify(before)}`, () => {
-    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toBeUndefined();
+  test(`the newline key splits a link that keeps nothing but blanks on one side: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+    expect(itemRuns(after.replace("|", ""))).toEqual(runs);
   });
 }

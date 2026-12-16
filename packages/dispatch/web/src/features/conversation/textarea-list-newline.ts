@@ -109,8 +109,8 @@ function finishSplit(
   const { end, found, head, keptBox, leftLine, lineEnd, oldWidth } = context;
   const { edits } = form;
   const shift = form.writtenWidth - oldWidth;
-  const blankLine = context.atEnd && form.joinedEnd === undefined && form.placedLine === undefined;
-  const after = form.placedLine ?? form.joinedEnd ?? (keptBox ? head.end : lineEnd);
+  const blankLine = context.atEnd && form.shiftAfter === undefined;
+  const after = form.shiftAfter ?? (keptBox ? head.end : lineEnd);
   shiftLaterLines(text, head, end, found.item, shift, found.quotes, edits, blankLine, after);
   const caret = form.wordsCaret === undefined ? form.lineCaret : placeAfter(edits)(form.wordsCaret);
   const { bullet } = leftLine;
@@ -144,8 +144,8 @@ function splitBranch(text: string, context: SplitContext): SplitOutcome {
  *  of its paragraphs, lazy or indented (`newlineItem`), as the Proof editor's Enter does at the
  *  same place, where the editor has no place before the item's words (`itemPlace`), nor in a later
  *  line's quotes and indent, and none in the blanks after them, and where a caret inside a
- *  construct the list keys keep whole stands at its nearer edge, or, but in a code span, before it
- *  where it goes on past the caret's line (`unitEdge`). The item is the one whose words the caret
+ *  construct the list keys keep whole stands at its nearer edge, before it where both are as near
+ *  (`unitEdge`). The item is the one whose words the caret
  *  stands in, an inner item where markers share its marker line (`caretLineItem`). It splits the
  *  item: the next item of its list, with the item's indent and kind of marker, takes what follows
  *  the caret and every later line the item held (`splitContext` and its branches). An empty item,
@@ -159,9 +159,7 @@ function splitBranch(text: string, context: SplitContext): SplitOutcome {
  *  paragraph only: undefined on a line of a heading, a quote, a table or code inside the item, its
  *  marker line included where that block starts there, as `- # Title`, `- > a b`, `- ```js` or
  *  `- | a | b |` (`blockLines`): there the newline is the browser's own, as outside a list.
- *  Undefined too after item 999999999, the largest number CommonMark reads, and where the split of
- *  a mark, with more than spaces and tabs after the caret on its line, would leave the mark
- *  nothing but blanks on one side. */
+ *  Undefined too after item 999999999, the largest number CommonMark reads. */
 function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | undefined {
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
@@ -204,7 +202,6 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     if (plan === undefined || plan === "unchanged") return plan;
     return { ...plan, edits: composeEdits(text, outcome.join, plan.edits) };
   }
-  if (outcome.kind === "plan") return outcome.plan;
   const plan = finishSplit(text, context, outcome.form);
   if (plan === undefined || outcome.ownLine === undefined) return plan;
   const own = finishSplit(text, context, outcome.ownLine);

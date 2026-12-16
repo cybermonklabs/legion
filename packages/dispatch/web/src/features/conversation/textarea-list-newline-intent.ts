@@ -127,7 +127,11 @@ function formFailure(
       ? failure
       : { ...failure, later: true };
   }
-  return typedWord(written, caret);
+  return typedWord(
+    written,
+    caret,
+    names.intent.kind === "remove" && !("check" in read) ? read : undefined
+  );
 }
 
 /** Why the key changes nothing where no form passes, from `failed`, the check each form failed:

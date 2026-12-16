@@ -17,14 +17,14 @@ import type { Inline } from "./textarea-list-reading";
 // it writes anew; the box keeps each of them whole, as one unit, and does not split a code span
 // where a backtick or a space at the edge of a part would change its code, nor one the marker
 // line ends inside, where the editor keeps the line break in the code. A caret inside any of them
-// stands at its nearer edge, before it where both are as near, as in an escape, and before a unit
-// that goes on past the marker line; the key splits there as the editor's Enter does at that
-// edge. After an autolink, a bare web address, or a collapsed or shortcut reference link at the
-// start of the new item's words the words typed there stay outside the link, where the editor's
-// join it: typed into a reference's words they would change its label. The editor keeps no mark
-// on a picture, so its typing before a picture inside marks takes none; the box's typing there,
-// after the marks opened again, takes them, since words typed before the delimiters would leave
-// GFM no mark around the picture and the words after it.
+// stands at its nearer edge, before it where both are as near, as in an escape, also where it goes
+// on past the caret's line; the key splits there as the editor's Enter does at that edge. After an
+// autolink, a bare web address, or a collapsed or shortcut reference link at the start of the new
+// item's words the words typed there stay outside the link, where the editor's join it: typed into
+// a reference's words they would change its label. The editor keeps no mark on a picture, so its
+// typing before a picture inside marks takes none; the box's typing there, after the marks opened
+// again, takes them, since words typed before the delimiters would leave GFM no mark around the
+// picture and the words after it.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- ![alt text](https://example.com/a.png)",
@@ -494,6 +494,110 @@ for (const [before, at, after, caret, items, typed] of [
     [
       [null, [["x {", ""]]],
       [null, [["Zed z", ""]]],
+    ],
+  ],
+  [
+    "- x ![alpha beta gamma\n  d](p) tail",
+    20,
+    "- x ![alpha beta gamma\n  d](p)\n-  tail",
+    33,
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["alpha beta gamma\nd", "image p"],
+        ],
+      ],
+      [null, [["tail", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["alpha beta gamma\nd", "image p"],
+        ],
+      ],
+      [null, [["Zed tail", ""]]],
+    ],
+  ],
+  [
+    "- x ![alpha beta gamma\n  d](p)",
+    22,
+    "- x ![alpha beta gamma\n  d](p)\n- ",
+    33,
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["alpha beta gamma\nd", "image p"],
+        ],
+      ],
+      [null, []],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["alpha beta gamma\nd", "image p"],
+        ],
+      ],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    '- x <span  aaaaaaaaaaaaa\n  b="c">tail',
+    24,
+    '- x <span  aaaaaaaaaaaaa\n  b="c">\n- tail',
+    36,
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ['<span  aaaaaaaaaaaaa\nb="c">', "html"],
+        ],
+      ],
+      [null, [["tail", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ['<span  aaaaaaaaaaaaa\nb="c">', "html"],
+        ],
+      ],
+      [null, [["Zedtail", ""]]],
+    ],
+  ],
+  [
+    "- x [alpha beta gamma\n  d]\n\n[alpha beta gamma d]: http://u",
+    18,
+    "- x [alpha beta gamma\n  d]\n- \n\n[alpha beta gamma d]: http://u",
+    29,
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["alpha beta gamma\nd", "linkReference"],
+        ],
+      ],
+      [null, []],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["alpha beta gamma\nd", "linkReference"],
+        ],
+      ],
+      [null, [["Zed", ""]]],
     ],
   ],
 ] as const) {

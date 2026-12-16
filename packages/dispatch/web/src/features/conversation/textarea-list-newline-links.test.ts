@@ -201,12 +201,13 @@ for (const [before, after, runs] of [
 
 // Every blank at a split inside a link stays inside its brackets, at both edges, ordinary spaces
 // and tabs included: the link closes after the blanks before the caret and opens again before the
-// blanks after it, and the caret ends after the link's opening bracket, before those blanks. A
-// mark inside the link closes before the blanks and opens after them, as it cannot close after a
-// blank or open before one; a mark that goes on past the caret's line opens again there. A line
-// break that the split takes the place of is the split point, not blanks the link keeps, and so
-// are the spaces and tabs CommonMark drops around it. `|` marks the caret, before the key and
-// after it.
+// blanks after it, and the caret ends after the link's opening bracket, before those blanks. So
+// does a link whose words hold nothing but blanks on one side of the caret, as a link's words can,
+// unlike those of a mark GFM's flanking rules bind. A mark inside the link closes before the
+// blanks and opens after them, as it cannot close after a blank or open before one; a mark that
+// goes on past the caret's line opens again there. A line break that the split takes the place of
+// is the split point, not blanks the link keeps, and so are the spaces and tabs CommonMark drops
+// around it. `|` marks the caret, before the key and after it.
 for (const [before, after, runs] of [
   [
     "- Alpha\n- [Bold\u00a0|\n  \u00a0more](https://x.y)\n- Charlie",
@@ -380,6 +381,97 @@ for (const [before, after, runs] of [
           ["more", "link https://x.y+strong"],
         ],
       ],
+    ],
+  ],
+  [
+    "- [ | a](https://x.y)",
+    "- [ ](https://x.y)\n- [| a](https://x.y)",
+    [
+      [null, [[" ", "link https://x.y"]]],
+      [null, [[" a", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [  |a](https://x.y)",
+    "- [  ](https://x.y)\n- [|a](https://x.y)",
+    [
+      [null, [["  ", "link https://x.y"]]],
+      [null, [["a", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [a|  ](https://x.y)",
+    "- [a](https://x.y)\n- [|  ](https://x.y)",
+    [
+      [null, [["a", "link https://x.y"]]],
+      [null, [["  ", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [a | ](https://x.y)",
+    "- [a ](https://x.y)\n- [| ](https://x.y)",
+    [
+      [null, [["a ", "link https://x.y"]]],
+      [null, [[" ", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [\u00a0|\u00a0a](https://x.y) z",
+    "- [\u00a0](https://x.y)\n- [|\u00a0a](https://x.y) z",
+    [
+      [null, [["\u00a0", "link https://x.y"]]],
+      [
+        null,
+        [
+          ["\u00a0a", "link https://x.y"],
+          [" z", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [\u00a0\u00a0|a](https://x.y) z",
+    "- [\u00a0\u00a0](https://x.y)\n- [|a](https://x.y) z",
+    [
+      [null, [["\u00a0\u00a0", "link https://x.y"]]],
+      [
+        null,
+        [
+          ["a", "link https://x.y"],
+          [" z", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- **a** [ |b](https://x.y)",
+    "- **a** [ ](https://x.y)\n- [|b](https://x.y)",
+    [
+      [
+        null,
+        [
+          ["a", "strong"],
+          [" ", ""],
+          [" ", "link https://x.y"],
+        ],
+      ],
+      [null, [["b", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [a| ][r]\n\n[r]: https://x.y",
+    "- [a][r]\n- [| ][r]\n\n[r]: https://x.y",
+    [
+      [null, [["a", "linkReference"]]],
+      [null, [[" ", "linkReference"]]],
+    ],
+  ],
+  [
+    "- [a|\u00a0\n  ](https://x.y)",
+    "- [a](https://x.y)\n- [|\u00a0\n  ](https://x.y)",
+    [
+      [null, [["a", "link https://x.y"]]],
+      [null, [["\u00a0\n", "link https://x.y"]]],
     ],
   ],
 ] as const) {

@@ -1,4 +1,4 @@
-import { sourceLine } from "./textarea-list-box-reading";
+import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
 import { codeSpanAt, newItemCodeSpan } from "./textarea-list-code-span";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { lineColumn, markerAt, taskBoxAt } from "./textarea-list-marker";
@@ -20,9 +20,9 @@ import {
  * openings of the written item (`escapeLineOpenings`), with the rule of each.
  */
 
-/** The kinds of the blocks the box reads in `markdown`, its tables included (`markdownBlocks`),
- *  in document order, through its lists, items and quotes. */
-function blockKinds(markdown: string): string[] {
+/** The kinds of the blocks that `read` reads in `markdown`, in document order, through its lists,
+ *  items and quotes. */
+function blockKinds(markdown: string, read: (markdown: string) => readonly Block[]): string[] {
   const kinds: string[] = [];
   const walk = (nodes: readonly Block[]) => {
     for (const node of nodes) {
@@ -32,7 +32,7 @@ function blockKinds(markdown: string): string[] {
       }
     }
   };
-  walk(markdownBlocks(markdown));
+  walk(read(markdown));
   return kinds;
 }
 
@@ -68,11 +68,11 @@ export function blockSyntaxEscape(
   return escapeChangesBlocks(`${marker}${words}`, marker.length) ? 0 : undefined;
 }
 
-/** Whether a backslash at `at` changes the blocks GFM reads in `markdown`, its tables included
- *  (`blockKinds`). */
-function escapeChangesBlocks(markdown: string, at: number): boolean {
+/** Whether a backslash at `at` changes the blocks that `read` reads in `markdown` (`blockKinds`):
+ *  micromark with the box's extensions, its tables included (`markdownBlocks`), unless named. */
+function escapeChangesBlocks(markdown: string, at: number, read = markdownBlocks): boolean {
   const escaped = `${markdown.slice(0, at)}\\${markdown.slice(at)}`;
-  return blockKinds(markdown).join(" ") !== blockKinds(escaped).join(" ");
+  return blockKinds(markdown, read).join(" ") !== blockKinds(escaped, read).join(" ");
 }
 
 /** Where a backslash goes in the words of `item`, an item of the box's reading inside `quotes`
@@ -300,21 +300,24 @@ function paragraphOpeningWords(
  *  - The line the split leaves (`left`, `leftLineEscape`), its backslash before the caret.
  *  - The item a split at its start leads with the new marker stands under the marker line the
  *    key empties, and the items of the sublists a split moves into the new item stand under the
- *    new marker line, the first of them where the key writes it with no words, or under the new
- *    item's blocks: list markers that open their words, which read as words only where the
- *    item's line interrupts a paragraph, keep a backslash (`interruptingWordsEscape`). That
- *    interruption context also reaches nested items. Where the new empty item goes above the
- *    words on the split item's own line (`aboveWords`), it reaches only the markers that share
- *    that line: each later line keeps the lines above it. A sublist whose first marker goes on
- *    the new item's line (`joinedEnd`) opens with no such words.
+ *    new marker line, the first of them where the key writes it with no words (`wordsOnMarker`),
+ *    or under the new item's blocks: list markers that open their words, which read as words only
+ *    where the item's line interrupts a paragraph, keep a backslash (`interruptingWordsEscape`).
+ *    So do the nested items that share such an item's line, which stand under the same line; one
+ *    on a later line stands under that item's own lines, which move with it, so its markers read
+ *    as before. Where the new empty item goes above the words on the split item's own line
+ *    (`aboveWords`), it reaches only the markers that share that line: each later line keeps the
+ *    lines above it. A sublist whose first marker goes on the new item's line (`joinedEnd`) opens
+ *    with no such words.
  *  - Every other opening of a paragraph line of the item, judged against the whole written item,
  *    since a changed lazy line can alter a later line's interruption state: an opening GFM
  *    already read as block syntax before the key keeps that reading, since the key did not change
- *    it and a backslash would change what micromark read there. Literal marker-only paragraph
- *    lines that the split moves into the new item get a backslash even where micromark reads them
- *    as words, since the box can read empty items there once the line that kept them apart
- *    changes; a new empty item above the split item's words (`aboveWords`) moves none. Their
- *    original text nodes, not code-span bytes, show which markers are literal.
+ *    it and a backslash would change what micromark read there. A literal marker-only paragraph
+ *    line that the split moves into the new item is judged so in the box's reading instead, which
+ *    can read empty items there once the line that kept them apart changes, and which micromark
+ *    reads in the form that puts a blank line before each run of such empty items
+ *    (`checkedNewline`); a new empty item above the split item's words (`aboveWords`) moves none.
+ *    Their original text nodes, not code-span bytes, show which markers are literal.
  *  - Judged in the text as the key writes it, where no edit takes it in, as one that puts a code
  *    span on the new item's first line can (`newItemCodeSpan`), a line of the new item's words
  *    under its first line reads as a table's row only as its delimiter row, under a header row of
@@ -332,7 +335,7 @@ export function escapeLineOpenings(
 ): number {
   const { aboveWords, atEnd, atStart, found, head, leftLine, nodes, paragraph, place, start } =
     context;
-  const { joinedEnd, openings, reopens } = form;
+  const { joinedEnd, openings, reopens, wordsOnMarker } = form;
   let lineCaret = caret;
   const opening = openings.newWords;
   const newWords =
@@ -380,10 +383,14 @@ export function escapeLineOpenings(
   const shifted: { readonly item: Item; readonly underWords: boolean }[] = [];
   const addShifted = (item: Item, underWords: boolean): void => {
     shifted.push({ item, underWords });
+    const line = lineStart(text, item.position?.start.offset ?? 0);
     const visit = (nodes: readonly Block[]): void => {
       for (const block of nodes) {
         if (block.type === "list") {
-          for (const child of block.children) addShifted(child, underWords);
+          for (const child of block.children) {
+            const at = child.position?.start.offset;
+            if (at !== undefined && lineStart(text, at) === line) addShifted(child, underWords);
+          }
         } else if (block.type === "blockquote") {
           visit(block.children);
         }
@@ -398,7 +405,7 @@ export function escapeLineOpenings(
     for (const block of blocks.slice(splitAt + 1)) {
       if (block.type !== "list") continue;
       for (const item of block.children) {
-        const underMarker = atEnd && block === next && item === block.children[0];
+        const underMarker = atEnd && !wordsOnMarker && block === next && item === block.children[0];
         addShifted(item, !underMarker);
       }
     }
@@ -423,14 +430,19 @@ export function escapeLineOpenings(
     if (covered(words) || (leftTag && words === left.words)) continue;
     const at = placeAfter(edits)(words);
     const transferredMarkers = markers && !aboveWords && lineStart(text, words) > splitLine;
+    const read = transferredMarkers ? boxBlocks : markdownBlocks;
     if (
-      !transferredMarkers &&
-      (!escapeChangesBlocks(editedText(text, edits), at) || escapeChangesBlocks(text, words))
+      !escapeChangesBlocks(editedText(text, edits), at, read) ||
+      escapeChangesBlocks(text, words, read)
     ) {
       continue;
     }
-    if (at < lineCaret + leftLine.shift) lineCaret++;
-    edits.push({ end: words, start: words, text: "\\" });
+    // A backslash would turn an inline HTML tag into visible words; an empty inline link before
+    // it keeps the line from opening an HTML block and the tag an atom (`openingSyntaxEdits`).
+    const tag = nodes.some((node) => node.type === "html" && node.position?.start.offset === words);
+    const opener = tag ? "[]()" : "\\";
+    if (at < lineCaret + leftLine.shift) lineCaret += opener.length;
+    edits.push({ end: words, start: words, text: opener });
     edits.sort((a, b) => a.start - b.start);
   }
   let pending = openings.rows.filter(

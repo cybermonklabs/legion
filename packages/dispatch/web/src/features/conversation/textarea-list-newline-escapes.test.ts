@@ -504,3 +504,48 @@ for (const [before, after, items, runs, typed] of [
     expect(itemRuns(typeZed(text, caret))).toEqual(typed);
   });
 }
+
+// A nested item whose line interrupts its parent's words reads the markers that open its own words
+// as words, as `2. z` in `- 2. z` right under `y`. A split that moves the parent whole keeps those
+// words right above the nested item, so the markers still read as words and keep their bytes. A
+// split at the end of the parent's words puts the new marker line, with no words, right above the
+// nested item, where they would read as a list, so a backslash keeps them words there.
+for (const parent of ["-", "*"]) {
+  for (const nested of ["- 2. z", "- 3) z", "* 2. z", "1. 3) z", "- 10. z", "+ 9) z"]) {
+    const words = nested.replace(/^\S+ /, "");
+    test(`the newline key leaves the markers of a nested item under its parent's words as written: ${JSON.stringify(`${parent} y / ${nested}`)}`, () => {
+      const before = `- a\n  ${parent} y\n    ${nested}`;
+      const text = `- a\n- \n  ${parent} y\n    ${nested}`;
+      expect(pressNewline(before, 3)).toEqual({ caret: 6, text });
+      expect(itemRuns(text)).toEqual(plainItems("a", "", "y", words));
+      expect(itemRuns(typeZed(text, 6))).toEqual(plainItems("a", "Zed", "y", words));
+    });
+  }
+}
+
+test("the newline key at the end of a parent's words escapes its nested item's markers", () => {
+  const text = "- a\n  - y\n  - \n    - 2\\. z";
+  expect(pressNewline("- a\n  - y\n    - 2. z", 9)).toEqual({ caret: 14, text });
+  expect(itemRuns(text)).toEqual(plainItems("a", "y", "", "2. z"));
+});
+
+// A line of markers alone that a split moves into the new item, where it goes on a paragraph that
+// moves with it, as `      -` under `a` and `a`, still reads as that paragraph's last line, both
+// in GFM's reading and in the box's, so it keeps its bytes; a split before a later chain gives each
+// chain after it a blank line. `|` marks the caret, before the key and after it.
+for (const [before, after] of [
+  [
+    "- - a\n  - - \n    - -\n  |a\n  a\n      -\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - -\n  a\n  a\n      -\n- end",
+    "- - a\n  - - \n    - -\n- |a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n- end",
+  ],
+  [
+    "- - a\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - -\n  |a\n  a\n      -\n  - - \n    - -\n  a\n  a\n      -\n- end",
+    "- - a\n  - - \n    - -\n  a\n  a\n      -\n\n  - - \n    - -\n- |a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n- end",
+  ],
+] as const) {
+  test(`the newline key leaves a moved line of markers alone that goes on a paragraph as written: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+  });
+}

@@ -11,9 +11,8 @@ import {
   newMarkerColumns,
   quotedBlankLine,
 } from "./textarea-list-marker";
-import { itemDepth, moveItem, shiftLaterLines, shiftLines, writeLine } from "./textarea-list-move";
+import { itemDepth, moveItem, shiftLines, writeLine } from "./textarea-list-move";
 import { rowsOutsideTables } from "./textarea-list-newline-escapes";
-import type { NewlinePlan } from "./textarea-list-newline-intent";
 import type { LineOpenings, SplitContext, SplitForm } from "./textarea-list-newline-split-context";
 import { needsSpaceAt } from "./textarea-list-place";
 import { type Item, type List, lineStart, lineView } from "./textarea-list-reading";
@@ -30,14 +29,12 @@ import { blockEnd } from "./textarea-list-tree";
 
 /** What a branch returns to the dispatcher: a form, with the form that puts the new marker on a
  *  line of its own where the first is a join (`ownLine`); a plan to make at `at` instead, where
- *  the editor's caret stands there (`replan`); the plan of the text that `join` makes, at `at`,
- *  composed with `join` (`join`); or a finished plan (`plan`). Undefined where the newline is the
- *  browser's own. */
+ *  the editor's caret stands there (`replan`); or the plan of the text that `join` makes, at
+ *  `at`, composed with `join` (`join`). Undefined where the newline is the browser's own. */
 export type SplitOutcome =
   | { readonly kind: "form"; readonly form: SplitForm; readonly ownLine?: SplitForm }
   | { readonly kind: "replan"; readonly at: number }
   | { readonly kind: "join"; readonly join: SourceEdit; readonly at: number }
-  | { readonly kind: "plan"; readonly plan: NewlinePlan }
   | undefined;
 
 /** A new empty item goes above the split item, at the start of its words, or above a task's box
@@ -82,7 +79,12 @@ export function splitAboveWords(text: string, context: SplitContext): SplitForm 
   let lineCaret: number;
   let wordsCaret: number | undefined;
   const tokenEnd = head.at + head.token.length;
-  const prefix = ownLine ? text.slice(start, head.at) : lead;
+  // A footnote's label stays on its own line, with the new empty item: the split item's line under
+  // it takes the definition's indent (`lead`), so no second definition starts there.
+  const labeled = sourceLine(text, start).pieces.some(
+    (piece) => piece.role === "footnoteLabel" && piece.end <= head.at
+  );
+  const prefix = ownLine && !labeled ? text.slice(start, head.at) : lead;
   const kept = text.slice(tokenEnd, words);
   const keepsPadding = newMarkerColumns(lead, token, kept).width === oldWidth;
   if (keepsPadding) writtenWidth = oldWidth;
@@ -396,21 +398,37 @@ export function splitAtEnd(text: string, context: SplitContext): SplitOutcome {
     // The mark opens again at its next words, after each line's quotes and indent, and after
     // the Unicode whitespace a flanking mark cannot open before.
     const next = wordsAfterLine(text, lineEnd, inner.flanking ? /^\s*/ : /^\r?/);
+    // Where the mark's words go on past a hard break of spaces that the caret stands before or
+    // among, the editor's new item opens with that break, as outside every mark: the key writes it
+    // as a backslash, which a marker line can hold, and splits right before it.
+    const spaces = next < inner.wordsEnd ? trailingBreakAt(text, context.nodes, place) : undefined;
+    if (spaces !== undefined) {
+      return { at: spaces.start, join: { ...spaces, text: "\\" }, kind: "join" };
+    }
     if (next >= inner.wordsEnd) {
       // Only a link's words go on past the line with nothing but its line break. So the marks
       // close at the end of the words, and the new marker line takes the place of the line break,
       // the blanks around it and the next line's quotes and indent, with the marks open again over
       // one space, right before the link's closing delimiter, which starts at `next`: the link's
-      // words take in its line break, so its `close` takes in that line's quotes and indent.
+      // words take in its line break, so its `close` takes in that line's quotes and indent. The
+      // item's later lines move after that delimiter's line.
       if (/^ {2,}$/.test(text.slice(cut, lineEnd))) return endWordsAt(cut, backslash, next);
       const close = `${text.slice(next, inner.end)}${closers.slice(closing[0].length)}`;
       const line = `${backslash}${close}${newMarker}${emptyBox}${openers} `;
       edits.push({ end: next, start: cut, text: line });
-      const shift = newWidth - oldWidth;
-      shiftLaterLines(text, head, end, found.item, shift, found.quotes, edits, false, next);
       return {
-        kind: "plan",
-        plan: { caret: cut + line.length - 1 + leftLine.shift, edits, intent },
+        form: {
+          edits,
+          escapes: [],
+          intent,
+          lineCaret: cut + line.length - 1,
+          openings: { rows: [] },
+          reopens: [],
+          shiftAfter: next,
+          wordsOnMarker: true,
+          writtenWidth: newWidth,
+        },
+        kind: "form",
       };
     }
     // A link keeps the blanks before the caret that GFM reads as words inside its brackets, past
@@ -453,7 +471,7 @@ export function splitAtEnd(text: string, context: SplitContext): SplitOutcome {
       own.push({ end: at, start: at, text: quotedBlankLine(text, start, head) });
     }
     let newWords: LineOpenings["newWords"];
-    let placedLine: number | undefined;
+    let shiftAfter: number | undefined;
     if (
       reopens.length === 0 &&
       box === undefined &&
@@ -464,7 +482,7 @@ export function splitAtEnd(text: string, context: SplitContext): SplitOutcome {
       const next = text.indexOf("\n", lineEnd) + 1;
       newWords = { at: sourceLine(text, next).contentStart, marker: "" };
       const shift = newWidth - oldWidth;
-      placedLine = placeContinuation(text, head, newWidth, shift, found.quotes, next, own);
+      shiftAfter = placeContinuation(text, head, newWidth, shift, found.quotes, next, own);
     }
     let rows: readonly number[] = [];
     if (table !== undefined && goesOn) {
@@ -477,8 +495,8 @@ export function splitAtEnd(text: string, context: SplitContext): SplitOutcome {
       intent,
       lineCaret: markerLineAt + line.length,
       openings: { newWords, rows },
-      placedLine,
       reopens,
+      shiftAfter,
       writtenWidth: newWidth,
     };
   };
@@ -522,6 +540,7 @@ export function splitAtEnd(text: string, context: SplitContext): SplitOutcome {
       lineCaret: split + closed + newMarker.length,
       openings: { rows: [] },
       reopens,
+      shiftAfter: listEnd,
       writtenWidth: newWidth,
     },
     kind: "form",
