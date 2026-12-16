@@ -6087,17 +6087,18 @@ A pair decides who sees a session, so only an act a credential proved places one
 
 - The trigger `events_session_projects_inserted` (migration `20261215094052`) records, for each event inserted whose actor, or the act of whose actor, names a session a broker-issued token proved, that session in the project of the event's issue, document or project, whichever build inserts the event: the release before this one while a release rolls out, and after a rollback to it, too.
 
-- Each request under a broker-issued token ties its session to the token's person and records each private project of the token's list, before the request does anything else (`api`'s `recordSessionToken`).
+- Each request under a broker-issued token ties its session to the token's person, records every project of the token's list (`session_listed_projects`), and then records each private project of the list as one the session reached, before the request does anything else (`api`'s `recordSessionToken`).
   A token that names a service and no person ties its session to nobody, and an approve-only token records no project.
-  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the projects of its list, private and public, so a session's later requests write nothing.
-  It forgets the public projects on each notification of `dispatch_access_changed`, which a switch to private sends, so a project made private since is recorded at the session's next request.
+  A switch of a project to private records it as reached for every session whose recorded list names it (`record_project_made_private`, migration `20261216085345`), so a project made private after a session's first request is recorded without another request.
+  A list's insert and a switch's trigger take the project's advisory lock, shared and exclusive, so neither misses the other.
+  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the projects of the list it recorded, so a session's later requests send none of these writes.
   A write that fails answers the request 500.
 
 - A record of a project that names a session a credential proved places that session in the project, in the record's own transaction, through its own trigger (migration `20261216042556`).
   The controller binding (`project_controllers`, its `session` and its `published_session`): only the project's own daemon, on a broker token that proves its session and holds `legion-status`, publishes one.
   An issue's role holders (`issue_role_holders`, `issue_role_session_holders`): placed only where the writing daemon's credential proved its session, which the write records for its transaction in `legion.role_holders_proven`.
   A check result and its retraction (`check_results`, `check_result_retractions`): placed only where the row's stored actor is that session and carries the proven mark.
-  A spec check (`spec_check_results`): its session is the results token's own, which the broker issued.
+  A spec check (`spec_check_results`): its session is the results token's own, which the broker issued, or Dispatch's own read of a CI-results run (`dispatch:ci-results-read`).
   The first boot's fill places the stored controller bindings, check results, retractions and spec checks by the same rule; it places no stored role holder, as no row records how it was written.
   Without the pair, a reader of the project that is not an open member, such as a project-scoped credential, is told nothing of the session: the session rule passes a session to such a reader by its pairs, and only where it has none by the projects the listener record lists for it.
   The records that name a session and place nothing are `issue_sessions`, which holds the sessions of unproven acts too; `writing_check_events`, whose session a personal token's `?session=` names (a Rewrite that starts appends `ask.rewriting`, which places its session where a credential proved it); `delivery_pull_requests`, whose sessions are the commits' `Omp-Session:` trailers; a session's own conversation artifact, which belongs to no project; and the delivery and subscription records, which record what was sent to a session rather than work it did.

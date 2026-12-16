@@ -422,46 +422,32 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 const brokerResultsWriterPrefix = "ci-results:"
 
 // sessionRecordsLimit is how many sessions sessionRecords remembers, the least recently seen
-// leaving first. A session it no longer remembers costs its next request one more tie and reach
-// write, each a statement that writes no row a table holds already, so the bound costs a little
-// work and never a wrong record. The sessions that present broker-issued tokens to one process
-// number a few hundred at once (the Legion pods and people's sessions), so 4096 holds every live
-// one several times over; an entry is a session id, a login and a few project keys, so the bound
-// keeps the memory to a few MiB.
+// leaving first. A session it no longer remembers costs its next request its tie, list and reach
+// writes again, each a statement that writes no row a table holds already, so the bound costs a
+// little work and never a wrong record. The sessions that present broker-issued tokens to one
+// process number a few hundred at once (the Legion pods and people's sessions), so 4096 holds every
+// live one several times over; an entry is a session id, a login and a few project keys, so the
+// bound keeps the memory to a few MiB.
 const sessionRecordsLimit = 4096
 
-// sessionRecord is what this process knows of one session: the person of the last tie
-// recordSessionToken wrote ("" before any); the private projects access.RecordListedReach
-// answered it had a pair of, which never goes stale, as no pair is removed; and the public projects
-// it answered, which hold only while forgets stands at publicAt: a switch of one to private is an
-// access change (store.AccessChangedChannel), on which the process forgets them
-// (forgetPublicReach), so the session's next request records it.
+// sessionRecord is what this process has recorded of one session: the person of the last tie
+// recordSessionToken wrote ("" before any), and each project key of a list it recorded
+// (access.RecordListedProjects) and whose private projects it recorded as reached after it. Rows of
+// those tables are never removed, and a switch to private records a listed project as reached
+// itself, so neither goes stale.
 type sessionRecord struct {
-	session  string
-	person   string
-	reached  map[string]struct{}
-	public   map[string]struct{}
-	publicAt uint64
+	session string
+	person  string
+	listed  map[string]struct{}
 }
 
 // sessionRecords is what recordSessionToken knows of at most sessionRecordsLimit sessions a
 // broker-issued token proved (serverSessionsState): a map of the sessions to their places in
-// order, the most recently seen first, and how many access changes the process has heard.
+// order, the most recently seen first.
 type sessionRecords struct {
-	mu      sync.Mutex
-	forgets uint64
-	order   list.List
-	items   map[string]*list.Element
-}
-
-// forgetPublicReach drops every public project the process remembers of its sessions' lists, and
-// keeps their ties and private projects. cmd/dispatch calls it on each notification of
-// store.AccessChangedChannel and after each LISTEN of its shared listener, which catches up one
-// sent while it had no connection (Background.ForgetPublicReach).
-func (s *server) forgetPublicReach() {
-	s.sessionRecords.mu.Lock()
-	s.sessionRecords.forgets++
-	s.sessionRecords.mu.Unlock()
+	mu    sync.Mutex
+	order list.List
+	items map[string]*list.Element
 }
 
 // recordSessionToken records what caller, a verified broker-issued token, says of the session it
@@ -471,18 +457,19 @@ func (s *server) forgetPublicReach() {
 //   - the tie of the session to the token's person (access.TieSession, session_owners), where the
 //     token names a person: a token that names a service and no person - a machine's, a read
 //     entry's, an account entry's naming no person, a job's - ties its session to nobody;
-//   - each private project of the token's list as one the session reached
+//   - every project of the token's list (access.RecordListedProjects, session_listed_projects),
+//     public and private, which a later switch to private records as reached, and then, in a
+//     statement of its own, each private project of the list as one the session reached
 //     (access.RecordListedReach, session_reached_projects), for every such token but an
 //     approve-only one, whose grant drops the session's list.
 //
-// access.SessionContentClause reads both. Each is written where absent, once a session: it writes
-// the tie where the token names a person other than the one this process last tied the session
-// to, and the reach where the list names a project this process knows neither as private nor, since
-// the last access change, as public (sessionRecord), so a session's later requests run no
-// statement. It remembers what a write answered only once every write returned, so a write that
-// failed is made again by the session's next request, and two concurrent first requests of one
-// session may both write. A request whose reach raced with an access change remembers no public
-// project. A server with no store has no database to record them in.
+// access.SessionContentClause reads the tie and the reach. Each is written where absent, once a
+// session: it writes the tie where the token names a person other than the one this process last
+// tied the session to, and the list and the reach where the list names a project this process has
+// not recorded for the session (sessionRecord), so a session's later requests send none of these
+// statements. It remembers what it wrote only once every write returned, so a write that failed is
+// made again by the session's next request, and two concurrent first requests of one session may
+// both write. A server with no store has no database to record them in.
 //
 // A write that fails refuses the request, which every layer answers 500 as a caller that did not
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
@@ -497,31 +484,25 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	session, person := caller.Session, caller.Person
 	records := &s.sessionRecords
 	records.mu.Lock()
-	forgets := records.forgets
 	var tied string
-	var reached, public map[string]struct{}
+	var listed map[string]struct{}
 	if element, held := records.items[session]; held {
 		records.order.MoveToFront(element)
 		record := element.Value.(*sessionRecord)
-		tied, reached = record.person, record.reached
-		if record.publicAt == forgets {
-			public = record.public
-		}
+		tied, listed = record.person, record.listed
 	}
 	tie := person != "" && tied != person
-	reach := false
+	listing := false
 	if !caller.ApproveOnly {
 		for _, project := range caller.Projects {
-			_, private := reached[project]
-			_, known := public[project]
-			if !private && !known {
-				reach = true
+			if _, recorded := listed[project]; !recorded {
+				listing = true
 				break
 			}
 		}
 	}
 	records.mu.Unlock()
-	if !tie && !reach {
+	if !tie && !listing {
 		return nil
 	}
 	pool := s.deps.Store.Pool
@@ -530,10 +511,11 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 		}
 	}
-	var private, listedPublic []string
-	if reach {
-		var err error
-		if private, listedPublic, err = access.RecordListedReach(ctx, pool, session, caller.Projects); err != nil {
+	if listing {
+		if err := access.RecordListedProjects(ctx, pool, session, caller.Projects); err != nil {
+			return fmt.Errorf("record the projects the broker-issued token that proved a session lists: %w", err)
+		}
+		if err := access.RecordListedReach(ctx, pool, session, caller.Projects); err != nil {
 			return fmt.Errorf("record the private projects the broker-issued token that proved a session lists: %w", err)
 		}
 	}
@@ -543,20 +525,13 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tie {
 		record.person = person
 	}
-	if len(private) > 0 && record.reached == nil {
-		record.reached = make(map[string]struct{}, len(private))
-	}
-	for _, project := range private {
-		record.reached[project] = struct{}{}
-	}
-	if len(listedPublic) == 0 || records.forgets != forgets {
-		return nil
-	}
-	if record.public == nil || record.publicAt != forgets {
-		record.public, record.publicAt = make(map[string]struct{}, len(listedPublic)), forgets
-	}
-	for _, project := range listedPublic {
-		record.public[project] = struct{}{}
+	if listing {
+		if record.listed == nil {
+			record.listed = make(map[string]struct{}, len(caller.Projects))
+		}
+		for _, project := range caller.Projects {
+			record.listed[project] = struct{}{}
+		}
 	}
 	return nil
 }

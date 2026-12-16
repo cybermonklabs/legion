@@ -25,7 +25,8 @@ const sessionProjectsFillLockNamespace int32 = 0x53455350
 // the session each stored project record names where a credential proved it, in that record's
 // project: a controller binding (only the project's proven daemon publishes one), a check result
 // or its retraction whose stored actor is that session and carries the proven mark, and a spec
-// check (a results token's session). It places no stored role holder, as no row records whether
+// check (a results token's session, or Dispatch's own read of a CI-results run). It places no
+// stored role holder, as no row records whether
 // a proven daemon wrote it, and no writing check or delivered pull request, whose sessions a
 // request's `?session=` or a commit's author named.
 //

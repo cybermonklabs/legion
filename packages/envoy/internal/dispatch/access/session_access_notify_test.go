@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -72,21 +74,31 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 	}
 	silent("a tie a row already holds")
 
-	reach := func(what string, projects []string, wantPrivate, wantPublic []string) {
+	reach := func(what string, projects []string, want []string) {
 		t.Helper()
-		private, public, err := RecordListedReach(ctx, database.Pool, "ses_token", projects)
-		if err != nil {
+		if err := RecordListedReach(ctx, database.Pool, "ses_token", projects); err != nil {
 			t.Fatalf("record %s: %v", what, err)
 		}
-		if !slices.Equal(private, wantPrivate) || !slices.Equal(public, wantPublic) {
-			t.Fatalf("recording %s answered the private projects %v and the public %v, want %v and %v",
-				what, private, public, wantPrivate, wantPublic)
+		rows, err := database.Pool.Query(ctx, `select project_key from session_reached_projects where session_id = 'ses_token' order by 1`)
+		if err != nil {
+			t.Fatalf("read the session's reach after %s: %v", what, err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the session's reach after %s: %v", what, err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("after %s the session reached %v, want %v", what, got, want)
 		}
 	}
-	reach("a public project's reach", []string{"PUB"}, []string{}, []string{"PUB"})
+	reach("a public project's reach", []string{"PUB"}, []string{})
 	silent("a list naming only a public project")
-	reach("a private project's reach, beside a key no project holds", []string{"PRIV", "PUB", "NONE"}, []string{"PRIV"}, []string{"PUB"})
+	reach("a private project's reach, beside a key no project holds", []string{"PRIV", "PUB", "NONE"}, []string{"PRIV"})
 	announced("the session's first reach of PRIV")
-	reach("PRIV's reach again", []string{"PRIV"}, []string{"PRIV"}, []string{})
+	reach("PRIV's reach again", []string{"PRIV"}, []string{"PRIV"})
 	silent("a reach a row already holds")
+	if err := RecordListedProjects(ctx, database.Pool, "ses_token", []string{"PRIV", "PUB", "NONE"}); err != nil {
+		t.Fatalf("record the session's list: %v", err)
+	}
+	silent("the session's list, which the content rule does not read")
 }

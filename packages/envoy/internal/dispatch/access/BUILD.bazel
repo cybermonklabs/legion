@@ -44,6 +44,7 @@ go_test(
         "project_made_private_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
+        "session_listed_projects_test.go",
         "session_projects_fill_test.go",
         "session_projects_filled_test.go",
         "session_projects_records_test.go",

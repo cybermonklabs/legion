@@ -2055,18 +2055,18 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 }
 
 // TestABrokerTokenTiesItsSessionToItsPerson: the first request a broker-issued token makes records
-// its session's tie to the person it acts for (session_owners) and each private project of its
-// list as one the session reached (session_reached_projects), and a public project of the list as
-// none. A token that names a service and no person ties its session to nobody. The session's next
-// request sends no statement of either table: the process remembers the tie, the private projects
-// and the public ones. A project of the list made private is an access change, on which the
-// process forgets the public projects (forgetPublicReach, which cmd/dispatch calls on
-// store.AccessChangedChannel), and the session's next request records it. The token's person
-// owns that project, so the switch's own trigger records nothing for the session.
+// its session's tie to the person it acts for (session_owners), every project of its list
+// (session_listed_projects) and each private project of it as one the session reached
+// (session_reached_projects), and a public project of the list as none. A token that names a
+// service and no person ties its session to nobody. The session's next request sends none of those
+// writes: the process remembers what it recorded. A project of the list made private, by an SQL
+// statement alone with no notice to the process, is recorded as reached by the switch itself, from
+// the session's recorded list, before the session sends another request, and the session's next
+// request still sends nothing. The token's person owns that project, so nothing else records it.
 //
 // Controls: take recordSessionToken out of brokerTokenActor, and no tie and no reach is recorded;
-// remember no public project, and the second request sends the reach statement again; forget
-// nothing on an access change, and the project made private is never recorded.
+// remember nothing of the list, and the second request sends the list and reach writes again;
+// drop the list arm of the switch's trigger, and the project made private is never recorded.
 func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	t.Parallel()
 	statements := &statementCounter{}
@@ -2091,6 +2091,7 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 			t.Fatalf("whoami under %s: status=%d body=%s", token, response.Code, response.Body.String())
 		}
 		recorded = statements.count(mark, "insert into session_owners", brokerTestSession) +
+			statements.count(mark, "insert into session_listed_projects", brokerTestSession) +
 			statements.count(mark, "insert into session_reached_projects", brokerTestSession)
 		return statements.mark() - mark, recorded
 	}
@@ -2121,20 +2122,21 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	if got, want := reached(), []string{brokerTestSession + " TIEPRIV"}; !slices.Equal(got, want) {
 		t.Fatalf("session_reached_projects holds %v, want %v: the private project of the token's list alone", got, want)
 	}
-	if firstRecorded != 2 {
-		t.Errorf("the session's first request sent %d statements of its tie and reach, want 2: the tie and the reach", firstRecorded)
+	if firstRecorded != 3 {
+		t.Errorf("the session's first request sent %d statements of its tie, list and reach, want 3", firstRecorded)
 	}
 	laterSent, laterRecorded := whoami(acting)
 	t.Logf("whoami under a broker token whose list names a public project: %d statements on the session's first request, %d on its next", firstSent, laterSent)
 	if laterRecorded != 0 {
-		t.Errorf("the session's next request sent %d statements of its tie and reach, want none: the process remembers both", laterRecorded)
+		t.Errorf("the session's next request sent %d statements of its tie, list and reach, want none: the process remembers them", laterRecorded)
 	}
 
 	seedExec(t, rig.database, "TIEPUB made private", `update projects set visibility = 'private' where key = 'TIEPUB'`)
-	rig.served.forgetPublicReach()
-	whoami(acting)
 	if got, want := reached(), []string{brokerTestSession + " TIEPRIV", brokerTestSession + " TIEPUB"}; !slices.Equal(got, want) {
-		t.Fatalf("after TIEPUB turned private and the process heard the access change, the session's next request left session_reached_projects at %v, want %v", got, want)
+		t.Fatalf("after TIEPUB, which the session's token lists, turned private, session_reached_projects holds %v, want %v", got, want)
+	}
+	if _, afterRecorded := whoami(acting); afterRecorded != 0 {
+		t.Errorf("the session's request after the switch sent %d statements of its tie, list and reach, want none", afterRecorded)
 	}
 }
 

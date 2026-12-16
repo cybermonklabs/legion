@@ -632,42 +632,40 @@ func groupFullMembersSQL(nameExpr string) string {
 // (session_reached_projects): the session reads under that list from the request that presented
 // it on, so what its transcript holds stays bounded by it, as route_roster's trigger keeps a
 // private project a listener record lists, and nothing removes it. A public project, and a key no
-// project holds, record nothing; a pair a row holds already is not written again. A statement that
-// writes a pair announces it on events.SessionAccessChannel. It answers the projects of projects
-// that a project holds, each sorted: private, those whose pair with session a row holds once it
-// returns, and public, those it recorded nothing for, which a switch to private announces on
-// store.AccessChangedChannel.
-func RecordListedReach(ctx context.Context, q store.Queryer, session string, projects []string) ([]string, []string, error) {
+// project holds, record nothing: a switch of a public project of the list to private records it
+// (RecordListedProjects, projectMadePrivateFunctionBody). A pair a row holds already is not
+// written again. A statement that writes a pair announces it on events.SessionAccessChannel. The
+// API sends it after RecordListedProjects, in a statement of its own, so it reads a project a
+// switch made private while the list insert waited for the switch as private.
+func RecordListedReach(ctx context.Context, q store.Queryer, session string, projects []string) error {
 	if session == "" || len(projects) == 0 {
-		return nil, nil, nil
+		return nil
 	}
-	var private, public []string
 	if err := q.QueryRow(ctx, `
 		with listed as (
-			select listed.key, listed.visibility = 'private' as private from projects listed
-			where listed.key = any($2::text[])
+			select listed.key from projects listed
+			where listed.key = any($2::text[]) and listed.visibility = 'private'
 		), written as (
 			insert into session_reached_projects (session_id, project_key)
 			select $1::text, listed.key from listed
-			where listed.private and not exists (
+			where not exists (
 				select 1 from session_reached_projects recorded
 				where recorded.session_id = $1::text and recorded.project_key = listed.key)
 			returning 1
 		)
-		select coalesce((select array_agg(listed.key order by listed.key) from listed where listed.private), '{}'),
-			coalesce((select array_agg(listed.key order by listed.key) from listed where not listed.private), '{}'),
-			(select `+events.AnnounceSessionAccess+` from written limit 1)
-	`, session, projects).Scan(&private, &public, nil); err != nil {
-		return nil, nil, fmt.Errorf("record the private projects a session's token lists: %w", err)
+		select (select `+events.AnnounceSessionAccess+` from written limit 1)
+	`, session, projects).Scan(nil); err != nil {
+		return fmt.Errorf("record the private projects a session's token lists: %w", err)
 	}
-	return private, public, nil
+	return nil
 }
 
 // projectMadePrivateFunctionBody is the body of record_project_made_private(), the function of
 // the projects table's trigger projects_made_private_reached (migration
 // 20261121173500_project_private_reached, its function replaced by
-// 20261121200500_project_private_listed), which runs at the commit of a transaction that switched
-// a project from public to private, by SetVisibility or by an SQL statement alone.
+// 20261121200500_project_private_listed and 20261216085345_session_listed_projects), which runs at
+// the commit of a transaction that switched a project from public to private, by SetVisibility or
+// by an SQL statement alone.
 //
 // A switch to private hides what is written in the project from the switch on; it does not
 // withdraw what sessions read while the project was public, which every full member could read
@@ -677,17 +675,23 @@ func RecordListedReach(ctx context.Context, q store.Queryer, session string, pro
 // because it was public lose it, whose sessions read no more of it than they did. What it records
 // is the project, in session_reached_projects, which the content rule reads as a project the
 // session acted in (SessionContentClause), for every session whose stored listener list names it
-// (route_roster_session_projects), whoever proved it: such a session's credential still reads the
-// project after the switch, so its transcript carries the project's private content from the
-// switch on, as route_roster's trigger keeps a private project a list names.
+// (route_roster_session_projects), whoever proved it, and for every session whose broker-issued
+// token listed it (session_listed_projects, RecordListedProjects): such a session's credential
+// still reads the project after the switch, so its transcript carries the project's private
+// content from the switch on, as route_roster's trigger keeps a private project a list names.
 //
-// It takes no lock of its own. It names every table by its schema and sets no search_path, as
-// session_content_visible does. The migration holds this text:
+// It takes the project's listed-projects lock, (hashtext('dispatch-session-listed'),
+// hashtext(key)), exclusive first, in a statement of its own, so its read of
+// session_listed_projects sees every list a request committed before it, and a request whose list
+// insert waits for it reads the project as private when it records its reach (RecordListedReach).
+// It names every table by its schema and sets no
+// search_path, as session_content_visible does. The migration holds this text:
 // TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database holds
 // differs from it.
 func projectMadePrivateFunctionBody() string {
 	return `
 begin
+	perform pg_advisory_xact_lock(hashtext('dispatch-session-listed'), hashtext(new.key));
 	insert into public.session_reached_projects (session_id, project_key)
 	select distinct held.session, new.key
 	from public.route_roster_session_projects listener
@@ -697,9 +701,46 @@ begin
 		and not exists (
 			select 1 from public.session_reached_projects recorded
 			where recorded.session_id = held.session and recorded.project_key = new.key);
+	insert into public.session_reached_projects (session_id, project_key)
+	select distinct listed.session_id, new.key
+	from public.session_listed_projects listed
+	where listed.project_key = new.key
+		and not exists (
+			select 1 from public.session_reached_projects recorded
+			where recorded.session_id = listed.session_id and recorded.project_key = new.key);
 	return null;
 end
 `
+}
+
+// RecordListedProjects records, in a statement of its own, each project key of projects, the list
+// of a broker-issued token that proved session, in session_listed_projects, public and private
+// alike, where no row holds the pair: a switch of one of them to private records it as reached for
+// session (projectMadePrivateFunctionBody), so a session's list is recorded once, whatever later
+// turns private. It takes the listed-projects lock of each key shared first, in key order, so a
+// switch's trigger, which takes its project's lock exclusive, reads every list committed before it
+// and a list inserted after it waits for the switch to commit. It writes nothing the session
+// content rule reads, so it announces nothing.
+func RecordListedProjects(ctx context.Context, q store.Queryer, session string, projects []string) error {
+	if session == "" || len(projects) == 0 {
+		return nil
+	}
+	if _, err := q.Exec(ctx, `
+		with keys as (
+			select distinct key from unnest($2::text[]) as listed (key) where key <> ''
+		), locked as (
+			select count(pg_advisory_xact_lock_shared(hashtext('dispatch-session-listed'), hashtext(ordered.key))) as held
+			from (select key from keys order by key) ordered
+		)
+		insert into session_listed_projects (session_id, project_key)
+		select $1::text, keys.key from keys, locked
+		where locked.held >= 0 and not exists (
+			select 1 from session_listed_projects recorded
+			where recorded.session_id = $1::text and recorded.project_key = keys.key)
+	`, session, projects); err != nil {
+		return fmt.Errorf("record the projects a session's token lists: %w", err)
+	}
+	return nil
 }
 
 // TieSession records, in a statement of its own, that session acts for the person login, the

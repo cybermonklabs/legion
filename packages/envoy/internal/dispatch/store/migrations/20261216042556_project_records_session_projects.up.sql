@@ -8,8 +8,9 @@
 -- controller or names it as the holder of an issue's role, or a check result, its retraction or a
 -- spec check records it as the session that acted. Each of those records places the pair here, in
 -- the transaction that writes the record, as the events trigger does, and the first boot's fill
--- places the pairs of the records stored before it, beside the events'. The fill removes no pair,
--- so it keeps every pair a trigger placed before it ran.
+-- places the pairs of the stored controller bindings, check results, retractions and spec checks,
+-- beside the events', and of no stored role holder (below). The fill removes no pair, so it keeps
+-- every pair a trigger placed before it ran.
 --
 -- A pair decides who sees a session, so a record places a session only where a credential proved
 -- it, as the events trigger places a proven act alone:
@@ -19,9 +20,11 @@
 --                         that made the table), so every session the table names was named by the
 --                         project's proven daemon. A person may only clear it.
 --   issue_role_holders, issue_role_session_holders
---                         only an issue's Legion daemon names the holders, and it may do so on a
---                         credential that proves nothing (a shared token naming the daemon's
---                         session), so a write places its holders only where the request set
+--                         only a Legion daemon names the holders - the issue's project's, or
+--                         another project's on a broker token that proves its session (api's
+--                         isIssueDaemon) - and the issue's project's may do so on a credential
+--                         that proves nothing (a shared token naming the daemon's session), so a
+--                         write places its holders only where the request set
 --                         legion.role_holders_proven for its transaction, which api's
 --                         putIssueRoleHolders sets from its writer's proven mark. The release before
 --                         sets nothing, so its writes place nothing, and the fill places no stored
