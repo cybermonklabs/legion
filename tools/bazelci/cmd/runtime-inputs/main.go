@@ -158,9 +158,9 @@ func browser(lane string) ([]string, error) {
 // writeBazelrc writes each NAME=value assignment to path as the line `test:ci --test_env=NAME=value`.
 //
 // The lines are test:ci, not test: a CI step passes --config=ci on its command line, and Bazel
-// expands that config after every rc file's plain test lines, so .bazelrc's
+// expands that config after every rc file's plain test lines, so bazel/rc/ci-test-env.bazelrc's
 // `test:ci --test_env=NAME`, which takes the client's value, would come later than a plain test
-// line and win. Within the expansion of --config=ci, Bazel reads .bazelrc's test:ci lines before
+// line and win. Within the expansion of --config=ci, Bazel reads that file's test:ci lines before
 // those of a --bazelrc file, so this file's value is the one a test sees; and so the file applies
 // only to a command that passes --config=ci. A target whose env_inherit names NAME still takes the
 // client's value over the file's, so no target that reads these keys inherits them.

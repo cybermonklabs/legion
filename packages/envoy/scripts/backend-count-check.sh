@@ -16,7 +16,7 @@
 # backend-count.sh runs from this target's runfiles, which hold it and the registry's files.
 #
 # The log holds each test's events only when rules_go's wrapper ran the test with
-# -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
+# -test.v=test2json, which --config=ci asks for (bazel/rc/ci.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
 # Without it the count cannot be taken: in CI (CI set) that fails the target; elsewhere the check
 # says so and passes, as the step's count ran in CI alone.
 #

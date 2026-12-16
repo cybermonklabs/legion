@@ -2657,7 +2657,7 @@ def graph_reports(run: int, harnesses: set[str], scratch: Path) -> tuple[list[Ke
     bazel-bep-<job>-<leg> artifacts whose ordinary run holds a harness_test target of one, found by
     its label in that run's BEP file wherever the packing put it, with its verdict and the cases of
     its test.log. No job's log holds them, since Bazel prints a test's output only where it failed
-    (.bazelrc's --test_output). Where gh gives no artifact: no report, and why."""
+    (bazel/rc/test.bazelrc's --test_output). Where gh gives no artifact: no report, and why."""
     harness_of = {target_label(harness): harness for harness in harnesses}
     into = scratch / f"graph-{run}"
     code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS, "-D", str(into)])

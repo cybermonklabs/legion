@@ -119,8 +119,9 @@
 #             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
-#             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
-#             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
+#             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands the
+#             test:ci --test_env=NAME lines of bazel/rc/ci-test-env.bazelrc after every plain test
+#             line): LEGION_SERVICE_IMAGES and
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over the job's own container,
 #             which every test of test-browser runs in: BROWSER_IMAGE and
 #             BROWSER_CONTAINER_OPTIONS, which a test-browser leg fails by name without, while a
@@ -147,7 +148,7 @@
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
 #             named-job dispatch). A lost remote-cache input is recovered inside that one command
-#             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
+#             (bazel/rc/ci.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
 #             truncates the BEP file and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
