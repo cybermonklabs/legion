@@ -1224,18 +1224,30 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.runTo(t, "LEGION-208", phase.Merging)
 			r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne, MergedAt: retroOpened})
 			issueStandsIn(t, r.pool, "LEGION-208", phase.Verifying)
-			// The merger's completion never came, so the change starts only once the hour after the
-			// merge has passed (changeDue), at the read of the failed check then.
-			r.at(time.Hour + time.Minute)
+			// No run of the root may be open when the change starts (row 6's open-run guard,
+			// INFRA-3570). The merge ended the merger's run, its completion still owed, but the retro
+			// beside the merge, which never reports, keeps its run open until its bound; the read of
+			// the failed check after that starts the change. Until the guard this row started the
+			// change at the read an hour after the merge (changeDue) with the retro's run open: a run
+			// still open now holds the next change, and that hour no longer starts it
+			// (TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange). What the row tests stands: the
+			// run's retro never reported, and the close of the next change owes it.
+			bound := RetroAfterCloseBound + time.Minute
+			r.at(bound)
+			r.apply("retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: "LEGION-208", Generation: 1})
+			if open := openRunsNow(t, r.pool, "LEGION-208"); len(open) != 0 {
+				t.Fatalf("the open runs of the root after the merger's completion and the retro's bound = %+v, want none", open)
+			}
+			r.at(bound + time.Minute)
 			r.readChecks("read-the-fail:LEGION-208", "LEGION-208", 1, failing("c-after", "merge-42"))
-			r.at(time.Hour + 2*time.Minute)
+			r.at(bound + 2*time.Minute)
 			firstStep(t, r.pool, r.engine, "LEGION-208")
 			if root := issueRecord(t, r.pool, "LEGION-208"); root.Generation != 2 || root.TreeRun() != 1 {
 				t.Fatalf("the root in its next change = generation %d, tree's run %d; want 2 and 1: the row's premise", root.Generation, root.TreeRun())
 			}
-			r.at(time.Hour + 3*time.Minute)
+			r.at(bound + 3*time.Minute)
 			r.readChecks("read-the-pass:LEGION-208", "LEGION-208", 2, passing("c-after", "merge-42"))
-			r.at(time.Hour + 4*time.Minute)
+			r.at(bound + 4*time.Minute)
 			mark := r.mark(t)
 			r.closeOnChecks(t, "LEGION-208", 2)
 			lingering(t, r.pool, "LEGION-208")
