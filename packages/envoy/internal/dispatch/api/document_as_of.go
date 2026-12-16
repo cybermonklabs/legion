@@ -57,13 +57,13 @@ const blockIndexAtTheCutStatement = `
 // asOfTypelessVersionAtACut. With blocks it also reads what the block index recorded of that
 // version's blocks: the text of each block, by block id (blockIndexAtTheCutStatement). One batch
 // sends the statements; each caller names the batch's error.
-func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (string, *string, *int, map[string]renderingText, error) {
+func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (string, *string, *int, map[string]pmdoc.Text, error) {
 	var number int
 	var markdown string
 	var token *string
 	var stamp *int
 	var typeless bool
-	var texts map[string]renderingText
+	var texts map[string]pmdoc.Text
 	batch := &pgx.Batch{}
 	batch.Queue(versionAtTheCutStatement, artifactID).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&number, &markdown, &token, &stamp, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -72,7 +72,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 		return nil
 	})
 	if blocks {
-		texts = map[string]renderingText{}
+		texts = map[string]pmdoc.Text{}
 		batch.Queue(blockIndexAtTheCutStatement, artifactID).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				var id, text string
@@ -80,7 +80,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 				if err := rows.Scan(&id, &text, &stamp); err != nil {
 					return err
 				}
-				texts[id] = renderingText{text: text, read: pmdoc.RenderingRead{Rendered: true, Math: pmdoc.StampReadsMath(stamp)}}
+				texts[id] = pmdoc.StoredText(text, stamp)
 			}
 			return rows.Err()
 		})
@@ -157,7 +157,7 @@ func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) 
 // anchored counts of each block, and the ids of the rows and the cells of each table, which the
 // block index does not record. Each id and token that the answer leaves out is also cleared, so
 // that no id or token of the parse reaches a reader.
-func blocksAtTheCut(ctx context.Context, markdown string, math bool, blocks []model.ArtifactBlock, recorded map[string]renderingText, place string) {
+func blocksAtTheCut(ctx context.Context, markdown string, math bool, blocks []model.ArtifactBlock, recorded map[string]pmdoc.Text, place string) {
 	if len(blocks) == 0 {
 		return
 	}
@@ -179,7 +179,7 @@ func blocksAtTheCut(ctx context.Context, markdown string, math bool, blocks []mo
 	}
 	holders := make(map[textKey][]string, len(recorded))
 	for id, text := range recorded {
-		key := keyOf(text.text, text.read.ReadsMath())
+		key := keyOf(text.Markdown(), text.RenderingRead().ReadsMath())
 		holders[key] = append(holders[key], id)
 	}
 	at := elementsOf(place)

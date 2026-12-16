@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -2253,7 +2254,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	read.Artifacts = artifactReads(parts.artifacts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
-		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
+		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason, pmdoc.InputText)
 	}
 	if err := reader.resolve(); err != nil {
 		return issueDetail{}, err

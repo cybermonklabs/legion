@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -141,11 +142,18 @@ type riskTexts struct {
 }
 
 // texts walks the risk's three texts, each beside its tree field (textVisit): the one list every
-// answer that holds a risk registers, and the one a write of a risk stores.
+// answer that holds a risk registers, and the one a write of a risk stores. A read cannot tell a
+// risk a request wrote from one a pre-mortem's conversion wrote, so each is request input here;
+// the conversion's own answer names its texts the server's (PremortemReport.texts).
 func (risk *riskTexts) texts(visit textVisit) {
-	visitTreeText(visit, &risk.HeadingTree, risk.Heading)
-	visitTreeText(visit, &risk.EarlyWarningTree, risk.EarlyWarning)
-	visitTreeText(visit, &risk.PreventionTree, risk.Prevention)
+	risk.textsOf(visit, pmdoc.InputText)
+}
+
+// textsOf is texts with each text made by origin.
+func (risk *riskTexts) textsOf(visit textVisit, origin func(string) pmdoc.Text) {
+	visitTreeText(visit, &risk.HeadingTree, origin(risk.Heading))
+	visitTreeText(visit, &risk.EarlyWarningTree, origin(risk.EarlyWarning))
+	visitTreeText(visit, &risk.PreventionTree, origin(risk.Prevention))
 }
 
 // shape registers the risk's three texts (texts) with reader, in the latest mode a stored text
@@ -251,12 +259,12 @@ func (answer *nodeLenses) shape(reader *displayTreeReader) {
 // (riskTexts.shape). A lens that the read answers twice - on the node and in a chain - shares its
 // kind and its findings between the two, so their fields are registered twice and read once.
 func (lens *lensRead) shape(reader *displayTreeReader) {
-	reader.textOf(&lens.VerdictTree, lens.Verdict)
+	reader.textOf(&lens.VerdictTree, lens.Verdict, pmdoc.InputText)
 	if lens.Kind != nil {
-		reader.text(&lens.Kind.WordsTree, lens.Kind.Words)
+		reader.text(&lens.Kind.WordsTree, pmdoc.ServerText(lens.Kind.Words))
 	}
 	for index := range lens.Findings {
-		reader.text(&lens.Findings[index].TextTree, lens.Findings[index].Text)
+		reader.text(&lens.Findings[index].TextTree, pmdoc.InputText(lens.Findings[index].Text))
 	}
 	for index := range lens.Risks {
 		lens.Risks[index].shape(reader)

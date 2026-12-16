@@ -69,19 +69,20 @@ func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode
 // (displayTreeReader.text), and the write stores the tree of every text it visits (walkedTexts),
 // so a text whose tree the answer carries is a text whose tree the write stores. A walk never
 // visits an empty text, which has no tree and no row (pmdoc.DisplayJSON).
-type textVisit func(tree *displaymodel.DisplayTree, text string)
+type textVisit func(tree *displaymodel.DisplayTree, text pmdoc.Text)
 
 // visitTreeText visits text beside tree, where it holds something.
-func visitTreeText(visit textVisit, tree *displaymodel.DisplayTree, text string) {
-	if text != "" {
+func visitTreeText(visit textVisit, tree *displaymodel.DisplayTree, text pmdoc.Text) {
+	if text.Markdown() != "" {
 		visit(tree, text)
 	}
 }
 
-// visitTreeTextOf is visitTreeText for a text a row may not hold at all.
-func visitTreeTextOf(visit textVisit, tree *displaymodel.DisplayTree, text *string) {
+// visitTreeTextOf is visitTreeText for a text a row may not hold at all, made by origin where the
+// row holds it.
+func visitTreeTextOf(visit textVisit, tree *displaymodel.DisplayTree, text *string, origin func(string) pmdoc.Text) {
 	if text != nil {
-		visitTreeText(visit, tree, *text)
+		visitTreeText(visit, tree, origin(*text))
 	}
 }
 
@@ -89,7 +90,7 @@ func visitTreeTextOf(visit textVisit, tree *displaymodel.DisplayTree, text *stri
 // the trees of, taken from the walk its answer's shape registers them by (textVisit).
 func walkedTexts(walk func(textVisit)) []string {
 	var texts []string
-	walk(func(_ *displaymodel.DisplayTree, text string) { texts = append(texts, text) })
+	walk(func(_ *displaymodel.DisplayTree, text pmdoc.Text) { texts = append(texts, text.Markdown()) })
 	return texts
 }
 
@@ -295,31 +296,18 @@ func builtDisplayTrees(trees bool) *displayTreeReader {
 	return &displayTreeReader{mode: pmdoc.DisplayLatest}
 }
 
-// text registers field as the tree of markdown in the reader's mode, to be filled by resolve. An
+// text registers field as the tree of text in the reader's mode, to be filled by resolve. An
 // empty text has no tree and no row (pmdoc.DisplayJSON), so it is neither asked for nor read: its
 // field stays nil, which is the field left out of the answer.
 //
 // field must stand where it will still stand when resolve runs - a row of a slice the shaping no
 // longer appends to, or a value on the heap - because what is filled is the field this points
 // at and not a copy of it.
-func (r *displayTreeReader) text(field *displaymodel.DisplayTree, markdown string) {
+func (r *displayTreeReader) text(field *displaymodel.DisplayTree, text pmdoc.Text) {
 	if r == nil {
 		return
 	}
-	r.textIn(r.mode, field, markdown)
-}
-
-// rendering registers renderer-written text by its own grammar, not this build's
-// input grammar. Stored bytes use the version's stamp; a re-render uses its writer's.
-func (r *displayTreeReader) rendering(field *displaymodel.DisplayTree, markdown string, math bool) {
-	r.textInOwnMode(field, markdown, pmdoc.DisplayRenderingGrammar(math))
-}
-
-// textInOwnMode registers field as markdown read in grammar and in the reader's own mode.
-func (r *displayTreeReader) textInOwnMode(field *displaymodel.DisplayTree, markdown string, grammar pmdoc.DisplayGrammar) {
-	if r != nil {
-		r.textInGrammar(r.mode, field, markdown, grammar)
-	}
+	r.textIn(r.mode, field, text)
 }
 
 // body is text for a comment's, a message's, a broadcast's or a reply's body, which is read in
@@ -327,54 +315,25 @@ func (r *displayTreeReader) textInOwnMode(field *displaymodel.DisplayTree, markd
 // footer an agent appends among them - draw as nothing in a body, as the browser draws them when
 // it parses one itself. Every writer of a body stores that mode's tree (storeBodyDisplayTrees),
 // so this is the row a read of it finds.
-func (r *displayTreeReader) body(field *displaymodel.DisplayTree, markdown string) {
-	r.textIn(pmdoc.DisplayBody, field, markdown)
+func (r *displayTreeReader) body(field *displaymodel.DisplayTree, text pmdoc.Text) {
+	r.textIn(pmdoc.DisplayBody, field, text)
 }
 
 // textIn is text in mode rather than the reader's own, for a text read in the mode of the row it
 // was cut from (texttrees.ModeOfKind): one list can hold the head of a comment's body beside the
 // head of an ask's question.
-func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string) {
-	r.textInGrammar(mode, field, markdown, pmdoc.DisplayGrammarNow())
-}
-
-func (r *displayTreeReader) textInGrammar(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, grammar pmdoc.DisplayGrammar) {
-	if r == nil || markdown == "" {
-		return
+func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, text pmdoc.Text) {
+	if slot := r.registered(mode, text); slot != nil {
+		slot.fields = append(slot.fields, field)
 	}
-	slot := r.slotOf(markdown, mode, grammar)
-	slot.fields = append(slot.fields, field)
 }
 
-// firstLineIn is textIn for line, read by the rule it was cut by: a first line refs.FirstLine
-// cut, or a document block's line cut as a piece (refs.Candidate.FirstLinePiece, made by
-// refs.firstLineOfPiece). Where piece says the line is a piece of its text
-// (refs.Candidate.FirstLinePiece, displaymodel.MyReplyRow.SubjectPiece, personNode.TitlePiece),
-// it is written as one (pmdoc.PieceMarkdown), so a U+FEFF it starts with is read as the character
-// it is in that text, and otherwise it is read as the whole text it starts, whose leading U+FEFF
-// is a byte order mark.
-func (r *displayTreeReader) firstLineIn(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, line string, piece bool) {
-	r.firstLineInGrammar(mode, field, line, piece, pmdoc.DisplayGrammarNow())
-}
-
-// firstLineInGrammar is firstLineIn for a line cut from a text read in grammar, which it reads
-// as a cut of it (pmdoc.DisplayGrammar.Cut).
-func (r *displayTreeReader) firstLineInGrammar(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, line string, piece bool, grammar pmdoc.DisplayGrammar) {
-	if r == nil {
-		return
-	}
-	if piece {
-		line = pmdoc.PieceMarkdown(line)
-	}
-	r.textInGrammar(mode, field, line, grammar.Cut())
-}
-
-// textOf is text for a text a row may not hold at all.
-func (r *displayTreeReader) textOf(field *displaymodel.DisplayTree, markdown *string) {
+// textOf is text for a text a row may not hold at all, made by origin where the row holds it.
+func (r *displayTreeReader) textOf(field *displaymodel.DisplayTree, markdown *string, origin func(string) pmdoc.Text) {
 	if markdown == nil {
 		return
 	}
-	r.text(field, *markdown)
+	r.text(field, origin(*markdown))
 }
 
 // textExact is text for a text a reader may edit, whose answer also says whether Parse takes it
@@ -384,39 +343,53 @@ func (r *displayTreeReader) textOf(field *displaymodel.DisplayTree, markdown *st
 // read-only: a tree Parse did not take whole, written back, writes its reading over the text.
 // It says nothing more of the tree, which resets the attributes the server owns either way.
 // exact must stand where field does, for the reason text gives.
-func (r *displayTreeReader) textExact(field *displaymodel.DisplayTree, exact **bool, markdown string) {
-	if r == nil || markdown == "" {
-		return
-	}
-	slot := r.slotOf(markdown, r.mode, pmdoc.DisplayGrammarNow())
-	slot.fields = append(slot.fields, field)
-	slot.exact = append(slot.exact, exact)
-}
-
-// textInto registers assign to be given the tree of markdown in the reader's mode, for a tree
-// that stands somewhere no field can be pointed at: an event's trees are a map keyed by the
-// payload path, whose values have no address. assign is called once, by resolve, and never for a
-// text with no tree.
-func (r *displayTreeReader) textInto(assign func(json.RawMessage), markdown string) {
+func (r *displayTreeReader) textExact(field *displaymodel.DisplayTree, exact **bool, text pmdoc.Text) {
 	if r == nil {
 		return
 	}
-	r.into(r.mode, assign, markdown)
+	if slot := r.registered(r.mode, text); slot != nil {
+		slot.fields = append(slot.fields, field)
+		slot.exact = append(slot.exact, exact)
+	}
+}
+
+// textInto registers assign to be given the tree of text in the reader's mode, for a tree
+// that stands somewhere no field can be pointed at: an event's trees are a map keyed by the
+// payload path, whose values have no address. assign is called once, by resolve, and never for a
+// text with no tree.
+func (r *displayTreeReader) textInto(assign func(json.RawMessage), text pmdoc.Text) {
+	if r == nil {
+		return
+	}
+	r.into(r.mode, assign, text)
 }
 
 // into is textInto in mode rather than the reader's own: it registers nothing on a nil reader or
 // for an empty text, which has no tree, and otherwise passes the tree read in mode to assign once,
 // when resolve runs.
-func (r *displayTreeReader) into(mode pmdoc.DisplayMode, assign func(json.RawMessage), markdown string) {
-	r.intoGrammar(mode, assign, markdown, pmdoc.DisplayGrammarNow())
+func (r *displayTreeReader) into(mode pmdoc.DisplayMode, assign func(json.RawMessage), text pmdoc.Text) {
+	if slot := r.registered(mode, text); slot != nil {
+		slot.into = append(slot.into, assign)
+	}
 }
 
-func (r *displayTreeReader) intoGrammar(mode pmdoc.DisplayMode, assign func(json.RawMessage), markdown string, grammar pmdoc.DisplayGrammar) {
-	if r == nil || markdown == "" {
-		return
+// registered is the slot of text in mode, read in the grammar its origin gives it (slotOf), and
+// nil on a nil reader and for an empty text, which has no tree and no row: no grammar is asked of
+// it, so a Text no constructor made, which has no origin, draws nothing as an unset string does.
+func (r *displayTreeReader) registered(mode pmdoc.DisplayMode, text pmdoc.Text) *readDisplayText {
+	if r == nil || text.Markdown() == "" {
+		return nil
 	}
-	slot := r.slotOf(markdown, mode, grammar)
-	slot.into = append(slot.into, assign)
+	return r.slotOf(text.Markdown(), mode, text.Grammar())
+}
+
+// unstampedText is unstamped markdown: a block's flat text, read in the base grammar, where flat,
+// and else request input.
+func unstampedText(markdown string, flat bool) pmdoc.Text {
+	if flat {
+		return pmdoc.FlatText(markdown)
+	}
+	return pmdoc.InputText(markdown)
 }
 
 // slotOf is markdown's slot in mode and grammar, made on its first registration.
@@ -718,9 +691,12 @@ func eventDisplayTexts(texts []texttrees.ModeText, events ...model.Event) []text
 	}
 	for _, event := range events {
 		eventPayloadTexts(event, eventTextSink{
-			text: func(_, text string, mode pmdoc.DisplayMode, grammar pmdoc.DisplayGrammar) {
-				if grammar == pmdoc.DisplayGrammarNow() || grammar == pmdoc.DisplayFlatTextGrammar() {
-					add(mode, text)
+			text: func(_ string, mode pmdoc.DisplayMode, text pmdoc.Text) {
+				if text.Markdown() == "" {
+					return
+				}
+				if grammar := text.Grammar(); grammar == pmdoc.InputText("").Grammar() || grammar == pmdoc.FlatText("").Grammar() {
+					add(mode, text.Markdown())
 				}
 			},
 			askQuestion: func(_, _, text string) { add(pmdoc.DisplayLatest, text) },

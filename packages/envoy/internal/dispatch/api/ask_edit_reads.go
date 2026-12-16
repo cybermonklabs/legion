@@ -36,19 +36,18 @@ func askEditReads(edits []model.AskEdit, reader *displayTreeReader) []askEditRea
 		previous := &reads[index].Previous
 		texttrees.VisitAskTexts(texttrees.AskEditPreviousContent(edit.Previous), func(text texttrees.AskText) {
 			if field := previous.treeField(text); field != nil {
-				markdown, grammar := editPreviousText(text, edit.Sources, edit.InBlock)
-				reader.textInOwnMode(field, markdown, grammar)
+				reader.text(field, editPreviousText(text, edit.Sources, edit.InBlock))
 			}
 		})
 	}
 	return reads
 }
 
-// editPreviousText is the Markdown and the grammar a previous text of an ask's edit draws in: the
-// native source its edit kept of it where it kept one (model.AskEditSources), and else the text
-// itself, unstamped: a block ask's flat text where block, and else the text a request wrote
-// (pmdoc.UnstampedRead).
-func editPreviousText(text texttrees.AskText, sources *model.AskEditSources, block bool) (string, pmdoc.DisplayGrammar) {
+// editPreviousText is the previous text of an ask's edit as it draws: the native source its edit
+// kept of it where it kept one (model.AskEditSources), in the grammar of the render that wrote it,
+// and else the text itself, unstamped: a block ask's flat text where block, and else the text a
+// request wrote (unstampedText).
+func editPreviousText(text texttrees.AskText, sources *model.AskEditSources, block bool) pmdoc.Text {
 	var source *model.AskTextSource
 	switch text.Field {
 	case texttrees.AskQuestionText:
@@ -59,9 +58,9 @@ func editPreviousText(text texttrees.AskText, sources *model.AskEditSources, blo
 		source = sources.Option(text.Option).Description
 	}
 	if source != nil {
-		return source.Markdown, pmdoc.DisplayRenderingGrammar(source.Math)
+		return pmdoc.RenderedText(source.Markdown, source.Math)
 	}
-	return text.Text, pmdoc.UnstampedRead(block).Grammar()
+	return unstampedText(text.Text, block)
 }
 
 // treeField is the field of this previous content that carries the tree of text, and nil for a

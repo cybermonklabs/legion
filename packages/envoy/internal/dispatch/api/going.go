@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -93,7 +94,7 @@ type goingRequest struct {
 // texts walks the question's words beside their tree field (textVisit): the one list the POST's
 // answer registers and its write stores.
 func (request *goingRequest) texts(visit textVisit) {
-	visitTreeText(visit, &request.WordsTree, request.Words)
+	visitTreeText(visit, &request.WordsTree, pmdoc.InputText(request.Words))
 }
 
 // shape registers the question's words (texts) with reader.

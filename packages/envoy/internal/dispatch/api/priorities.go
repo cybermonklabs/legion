@@ -120,7 +120,7 @@ func priorityFrom(node prioritystore.Node) displaymodel.Priority {
 // process's cache rather than reading the description again.
 func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Priority {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
-		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
+		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, pmdoc.InputText(priority.Description))
 	})
 	return priority
 }
@@ -134,7 +134,7 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	for index := range rows {
 		row := &rows[index]
-		reader.textExact(&row.DescriptionTree, &row.DescriptionTreeExact, row.Description)
+		reader.textExact(&row.DescriptionTree, &row.DescriptionTreeExact, pmdoc.InputText(row.Description))
 	}
 	return reader.resolve()
 }
@@ -571,7 +571,7 @@ func patchExpected(input patchPriorityInput) (map[string][]string, string, error
 // pmdoc.ErrPanic.
 func priorityLineFeeds(attribute, value string) (string, error) {
 	if attribute == prioritystore.AttributeDescription {
-		return pmdoc.DisplayGrammarNow().LineFeeds(value)
+		return pmdoc.InputText(value).LineFeeds()
 	}
 	return pmdoc.LineFeeds(value), nil
 }

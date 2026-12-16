@@ -300,7 +300,7 @@ func (s *server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
 			continue
 		}
 		source := graphExcerptSource(edge.Node, *edge.Excerpt, blockTreeSource{})
-		drawing := drawExcerptComments(edge.Excerpt.Text, source.piece, source.read.Grammar(), list.wholeTextOf(index))
+		drawing := drawExcerptComments(edge.Excerpt.Text, source.piece, source.text.Grammar(), list.wholeTextOf(index))
 		logExcerptComments(s.graphExcerptLog(), edge.GraphEdge, drawing)
 		if len(drawing.hidden) > 0 {
 			if hidden == nil {
@@ -333,23 +333,24 @@ func (s *server) graphExcerptLog() *slog.Logger {
 	return s.graphExcerptLogs
 }
 
-// excerptTreeWithout is the tree registerBlockTree reads of an excerpt, markdown read in mode with
-// source beside it, in the grammar of its read cut as an excerpt is, a piece spelled as one
-// (pmdoc.PieceMarkdown), with the comments whose Starts in that spelling are hidden left out
-// (pmdoc.DisplayGrammar.DisplayJSONWithout): read with a stand-in definition of each label source
-// holds after it, the stand-ins then taken out (withoutStandInDefinitions), or, where that tree
-// does not end in them, read alone. It is read where it stands, for one answer, and cached and
-// stored nowhere.
-func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, hidden []int) displaymodel.DisplayTree {
-	grammar := source.read.Grammar().Cut()
+// excerptTreeWithout is the tree registerBlockTree reads of an excerpt, source's text read in mode
+// with what source holds beside it, in the grammar of its read cut as an excerpt is, a piece
+// spelled as one (pmdoc.Text.Piece), with the comments whose Starts in that spelling are hidden
+// left out (pmdoc.DisplayGrammar.DisplayJSONWithout): read with a stand-in definition of each
+// label source holds after it, the stand-ins then taken out (withoutStandInDefinitions), or, where
+// that tree does not end in them, read alone. It is read where it stands, for one answer, and
+// cached and stored nowhere.
+func excerptTreeWithout(mode pmdoc.DisplayMode, source blockTreeSource, hidden []int) displaymodel.DisplayTree {
+	text := source.text.Cut()
 	if source.piece {
-		markdown = pmdoc.PieceMarkdown(markdown)
+		text = text.Piece()
 	}
+	grammar := text.Grammar()
 	if len(source.labels) > 0 {
-		tree := grammar.DisplayJSONWithout(pmdoc.WithStandInDefinitions(markdown, source.labels, source.read.ReadsMath()), mode, hidden)
+		tree := grammar.DisplayJSONWithout(text.WithStandInDefinitions(source.labels).Markdown(), mode, hidden)
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
 			return displaymodel.DisplayTree(shown)
 		}
 	}
-	return displaymodel.DisplayTree(grammar.DisplayJSONWithout(markdown, mode, hidden))
+	return displaymodel.DisplayTree(grammar.DisplayJSONWithout(text.Markdown(), mode, hidden))
 }

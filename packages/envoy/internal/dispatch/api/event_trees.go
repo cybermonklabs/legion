@@ -50,8 +50,8 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 		}
 		eventPayloadTexts(events[index], eventTextSink{
 			field: assign,
-			text: func(path, text string, mode pmdoc.DisplayMode, grammar pmdoc.DisplayGrammar) {
-				reader.intoGrammar(mode, assign(path), text, grammar)
+			text: func(path string, mode pmdoc.DisplayMode, text pmdoc.Text) {
+				reader.into(mode, assign(path), text)
 			},
 			askQuestion: func(path, askID, text string) {
 				reader.askQuestion(pmdoc.DisplayLatest, askID, false, text, assign(path))
@@ -91,17 +91,17 @@ func eventDisplayTrees(event model.Event, reader *displayTreeReader) (map[string
 }
 
 // eventTextSink is what a walk of one event's payload texts calls (eventPayloadTexts): text for
-// each stored text with the mode and the grammar it is read in, askQuestion for the question of
-// the ask a reply's event carries, which draws as that ask's question does, blockAsk for a block
-// ask's question and options, whose trees its document's block can give
-// (displayTreeReader.blockAsk), and chosen for each answer whose labels the payload carries, with
-// the path of each selected slot's tree and whether its ask is a block ask. field is what takes
-// the tree of the text at a path, nil for a walk that takes no trees; a block ask's text whose
-// tree another text gives (a chosen label's option, whose tree is the answer's) is handed to
-// blockAsk with no field, which still compares it with its document.
+// each stored text with the mode it is read in, the text carrying the grammar it is read in,
+// askQuestion for the question of the ask a reply's event carries, which draws as that ask's
+// question does, blockAsk for a block ask's question and options, whose trees its document's
+// block can give (displayTreeReader.blockAsk), and chosen for each answer whose labels the payload
+// carries, with the path of each selected slot's tree and whether its ask is a block ask. field is
+// what takes the tree of the text at a path, nil for a walk that takes no trees; a block ask's
+// text whose tree another text gives (a chosen label's option, whose tree is the answer's) is
+// handed to blockAsk with no field, which still compares it with its document.
 type eventTextSink struct {
 	field       func(path string) func(json.RawMessage)
-	text        func(path, text string, mode pmdoc.DisplayMode, grammar pmdoc.DisplayGrammar)
+	text        func(path string, mode pmdoc.DisplayMode, text pmdoc.Text)
 	askQuestion func(path, askID, text string)
 	blockAsk    func(artifactID *string, blockID string, question blockAskText, options []blockAskOption)
 	chosen      func(askID string, block bool, answer model.AskAnswer, paths []string)
@@ -145,13 +145,13 @@ func eventPayloadTexts(event model.Event, sink eventTextSink) {
 	question := !strings.HasPrefix(event.Type, "message.")
 	body, askID, askQuestion := eventBodyTexts(payload, question)
 	if body != "" {
-		sink.text(eventPayloadPrefix+".body", body, pmdoc.DisplayBody, pmdoc.DisplayGrammarNow())
+		sink.text(eventPayloadPrefix+".body", pmdoc.DisplayBody, pmdoc.InputText(body))
 	}
 	switch {
 	case askQuestion == "":
 	case askID == "":
 		// A question no ask id stands beside names no ask to read the grammar of.
-		sink.text(eventPayloadPrefix+".ask_question", askQuestion, pmdoc.DisplayLatest, pmdoc.DisplayGrammarNow())
+		sink.text(eventPayloadPrefix+".ask_question", pmdoc.DisplayLatest, pmdoc.InputText(askQuestion))
 	default:
 		sink.askQuestion(eventPayloadPrefix+".ask_question", askID, askQuestion)
 	}
@@ -227,7 +227,7 @@ func askEventPayloadTexts(raw json.RawMessage, sink eventTextSink) {
 		sink.chosen(payload.ID, block, *payload.Answer, paths)
 	}
 	if payload.Body != "" {
-		sink.text(eventPayloadPrefix+".body", payload.Body, pmdoc.DisplayLatest, pmdoc.DisplayGrammarNow())
+		sink.text(eventPayloadPrefix+".body", pmdoc.DisplayLatest, pmdoc.InputText(payload.Body))
 	}
 	var question blockAskText
 	var options []blockAskOption
@@ -239,7 +239,7 @@ func askEventPayloadTexts(raw json.RawMessage, sink eventTextSink) {
 		shown := !slices.Contains(paths, path)
 		if !block || text.Field == texttrees.AskAnswerText || text.Field == texttrees.AskResolutionReasonText {
 			if shown {
-				sink.text(path, text.Text, pmdoc.DisplayLatest, pmdoc.DisplayGrammarNow())
+				sink.text(path, pmdoc.DisplayLatest, pmdoc.InputText(text.Text))
 			}
 			return
 		}
@@ -265,13 +265,12 @@ func askEventPayloadTexts(raw json.RawMessage, sink eventTextSink) {
 	}
 	if payload.Previous != nil {
 		texttrees.VisitAskTexts(texttrees.AskEditPreviousContent(*payload.Previous), func(text texttrees.AskText) {
-			markdown, grammar := editPreviousText(text, payload.PreviousSources, block)
-			sink.text(text.Path(eventPayloadPrefix+".previous"), markdown, pmdoc.DisplayLatest, grammar)
+			sink.text(text.Path(eventPayloadPrefix+".previous"), pmdoc.DisplayLatest, editPreviousText(text, payload.PreviousSources, block))
 		})
 	}
 	if previous := payload.PreviousAnswer; previous != nil {
 		if previous.Text != nil && *previous.Text != "" {
-			sink.text(eventPayloadPrefix+".previous_answer.text", *previous.Text, pmdoc.DisplayLatest, pmdoc.DisplayGrammarNow())
+			sink.text(eventPayloadPrefix+".previous_answer.text", pmdoc.DisplayLatest, pmdoc.InputText(*previous.Text))
 		}
 		if len(previous.Selected) > 0 {
 			paths := make([]string, len(previous.Selected))

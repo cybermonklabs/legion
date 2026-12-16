@@ -50,9 +50,8 @@ func optionLineFeedsOf(options *[]model.AskOption) *[]model.AskOption {
 // panicked is the error, pmdoc.ErrPanic, which goes back to the caller as its own error, never as
 // a refusal of its input; that text and the ones after it are left as they were.
 func displayLineFeedsIn(texts ...*string) error {
-	grammar := pmdoc.DisplayGrammarNow()
 	for _, text := range texts {
-		lined, err := grammar.LineFeeds(*text)
+		lined, err := pmdoc.InputText(*text).LineFeeds()
 		if err != nil {
 			return err
 		}

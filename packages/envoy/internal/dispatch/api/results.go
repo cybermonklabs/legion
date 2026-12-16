@@ -866,14 +866,13 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// any more (deriveCIResults), since what is registered is a pointer into the row. A derived
 	// result's text holds the run's output cut to ciObservedOutputRunes (ciObserved), so it is read
 	// as a cut, which draws a formula the cut leaves open as text.
-	cut := pmdoc.DisplayGrammarNow().Cut()
 	for index := range checks {
 		for result := range checks[index].Results {
 			row := &checks[index].Results[result]
 			if strings.HasPrefix(row.ID, ciResultIDPrefix) {
-				trees.textInOwnMode(&row.ObservedTree, row.Observed, cut)
+				trees.text(&row.ObservedTree, pmdoc.ServerText(row.Observed).Cut())
 			} else {
-				trees.text(&row.ObservedTree, row.Observed)
+				trees.text(&row.ObservedTree, pmdoc.InputText(row.Observed))
 			}
 		}
 	}
@@ -1046,7 +1045,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 	// The index holds the block, so the live document has it too unless a write landed between
 	// the two reads; such a block carries the schema's defaults alone, `when` before_merge.
 	attributes := docs.CheckAttributes{When: docs.CheckWhenBeforeMerge}
-	err := s.typedBlocksIn(ctx, artifactID, "check", false, func(node *pmdoc.Node, id string, _ typedBlockTree) {
+	err := s.typedBlocksIn(ctx, artifactID, "check", false, func(node *pmdoc.Node, id string, _ blockTreeSource) {
 		if id == blockID {
 			attributes = docs.CheckAttributesOf(node)
 		}

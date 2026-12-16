@@ -3618,17 +3618,17 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool, snip
 		// the snippet's check of where it draws code as by its tree, so the check reads the tree
 		// the reader is shown, and in that text's grammar: a document hit's text is a stored
 		// version's markdown, read by that version's renderer_version (txt.stamp), as every read
-		// of a stored version is, and every other hit's text has no stamp (pmdoc.UnstampedRead).
+		// of a stored version is, and every other hit's text has no stamp (unstampedText).
 		// A block ask's text (txt.block_ask) is its block's flat text, with its answer's own words
 		// beside it, which a request wrote: its one read is in the flat-text grammar, and its cut
 		// is checked in this build's input grammar, which the answer's words read in, so the cut
 		// draws no part of a formula of theirs where its tree is drawn from its pieces
 		// (drawBlockAskSnippets). On an ordinary build the two grammars are one.
 		mode := texttrees.ModeOfKind(result.Kind)
-		grammar := pmdoc.UnstampedRead(blockAsk).Grammar()
-		cutGrammar := pmdoc.DisplayGrammarNow()
+		grammar := unstampedText(headlineText, blockAsk).Grammar()
+		cutGrammar := pmdoc.InputText(headlineText).Grammar()
 		if result.Kind == "document" {
-			grammar = pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(stamp))
+			grammar = pmdoc.StoredText(headlineText, stamp).Grammar()
 			cutGrammar = grammar
 		}
 		setBackInto := deref(source)

@@ -464,13 +464,16 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		}
 		// A decision's words are its render's (TextMath); any other ask's question is request input.
 		source := called[entry.Node]
-		source.read = pmdoc.RenderingRead{Rendered: entry.Node.Kind == refs.BlockNodeKind, Math: math}
-		registerBlockTree(reader, pmdoc.DisplayLatest, field, text, source)
+		source.text = pmdoc.InputText(text)
+		if entry.Node.Kind == refs.BlockNodeKind {
+			source.text = pmdoc.RenderedText(text, math)
+		}
+		registerBlockTree(reader, pmdoc.DisplayLatest, field, source)
 	}
 	for index := range entries {
 		entry := &entries[index]
 		registerText(entry, &entry.TextTree, entry.Text, entry.textMath)
-		reader.textOf(&entry.AnswerTree, entry.Answer)
+		reader.textOf(&entry.AnswerTree, entry.Answer, pmdoc.InputText)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {

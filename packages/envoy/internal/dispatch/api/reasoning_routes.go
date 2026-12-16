@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -296,7 +297,7 @@ type lensFinding struct {
 
 // texts walks the finding's text beside its tree field (textVisit).
 func (finding *lensFinding) texts(visit textVisit) {
-	visitTreeText(visit, &finding.TextTree, finding.Text)
+	visitTreeText(visit, &finding.TextTree, pmdoc.InputText(finding.Text))
 }
 
 // shape registers the finding's text (texts) with reader.
@@ -327,7 +328,7 @@ type lensInvoked struct {
 // each beside its tree field, in order (textVisit): the one list its shape registers and its write
 // stores.
 func (lens *lensInvoked) texts(visit textVisit) {
-	visitTreeTextOf(visit, &lens.VerdictTree, lens.Verdict)
+	visitTreeTextOf(visit, &lens.VerdictTree, lens.Verdict, pmdoc.InputText)
 	for index := range lens.Findings {
 		lens.Findings[index].texts(visit)
 	}

@@ -826,10 +826,10 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 // changes, and otherwise a copy made once, as only prose changes, so the caller's model stays as
 // notes.Parse read it. A read of a prose's line endings that panicked is the error, pmdoc.ErrPanic.
 func proseLineFeeds(components []notes.Component) ([]notes.Component, error) {
-	grammar := pmdoc.DisplayGrammarNow()
 	out, copied := components, false
 	for index := range components {
-		prose, err := grammar.LoneCRLineFeeds(components[index].Prose)
+		text := pmdoc.ServerText(components[index].Prose)
+		prose, err := text.Grammar().LoneCRLineFeeds(text.Markdown())
 		if err != nil {
 			return nil, err
 		}

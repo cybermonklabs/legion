@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -102,11 +103,11 @@ type constraintRead struct {
 // order the shape names them (textVisit): the one list its shape registers and its write stores.
 // A field it holds none of, null, is visited nowhere and carries no tree.
 func (constraint *constraintRead) texts(visit textVisit) {
-	visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
-	visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
-	visitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement)
-	visitTreeTextOf(visit, &constraint.ValueTree, constraint.Value)
-	visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
+	visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard, pmdoc.InputText)
+	visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference, pmdoc.InputText)
+	visitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement, pmdoc.InputText)
+	visitTreeTextOf(visit, &constraint.ValueTree, constraint.Value, pmdoc.InputText)
+	visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere, pmdoc.InputText)
 }
 
 // shape registers each text the constraint holds (texts) with reader - the request's own for the

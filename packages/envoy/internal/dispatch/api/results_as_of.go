@@ -58,19 +58,19 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 
 // checkBlocksOfRendering is checkBlocksIn of a tree already read in its own grammar, with
 // texts the text the block index stores for each block, by id (visitTypedBlocks).
-func checkBlocksOfRendering(artifactID string, tree *pmdoc.Node, texts map[string]renderingText, trees *displayTreeReader) []displaymodel.CheckBlock {
+func checkBlocksOfRendering(artifactID string, tree *pmdoc.Node, texts map[string]pmdoc.Text, trees *displayTreeReader) []displaymodel.CheckBlock {
 	var checks []displaymodel.CheckBlock
-	var typedTrees []typedBlockTree
-	visitTypedBlocks("check", tree, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
+	var sources []blockTreeSource
+	visitTypedBlocks("check", tree, texts, trees != nil, func(node *pmdoc.Node, _ string, source blockTreeSource) {
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []displaymodel.CheckResult{}
 		checks = append(checks, check)
 		if trees != nil {
-			typedTrees = append(typedTrees, tree)
+			sources = append(sources, source)
 		}
 	})
-	for index, tree := range typedTrees {
-		registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, tree.markdown, tree.source)
+	for index, source := range sources {
+		registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, source)
 	}
 	return checks
 }

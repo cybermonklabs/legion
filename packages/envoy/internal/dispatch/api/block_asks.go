@@ -143,23 +143,23 @@ func (r *displayTreeReader) nativeInto(mode pmdoc.DisplayMode, text blockAskText
 		return
 	}
 	if native.Formula {
-		r.intoGrammar(mode, text.assign, native.Markdown, pmdoc.DisplayRenderingGrammar(native.Read.Math))
+		r.into(mode, text.assign, pmdoc.RenderedText(native.Markdown, native.Read.Math))
 		return
 	}
 	r.flatInto(mode, text)
 }
 
 // flatInto registers text, the flat text of a document's block - a block ask's row's question or
-// option - read in the flat-text grammar (pmdoc.DisplayFlatTextGrammar). A copy whose tree leaves
+// option - read in the flat-text grammar (pmdoc.FlatText). A copy whose tree leaves
 // task-form comments out (blockAskText.hidden) is read as the cut it is, as an edge's excerpt is
 // (excerptTreeWithout): the positions count the bytes of the same text.
 func (r *displayTreeReader) flatInto(mode pmdoc.DisplayMode, text blockAskText) {
 	switch {
 	case text.assign == nil:
 	case len(text.hidden) > 0:
-		text.assign(json.RawMessage(excerptTreeWithout(mode, text.text, blockTreeSource{read: pmdoc.FlatTextRead()}, text.hidden)))
+		text.assign(json.RawMessage(excerptTreeWithout(mode, blockTreeSource{text: pmdoc.FlatText(text.text)}, text.hidden)))
 	default:
-		r.intoGrammar(mode, text.assign, text.text, pmdoc.DisplayFlatTextGrammar())
+		r.into(mode, text.assign, pmdoc.FlatText(text.text))
 	}
 }
 
@@ -293,7 +293,7 @@ type askQuestionRead struct {
 // and their documents' stamps are read at resolve, in one query for the whole read
 // (resolveAskQuestions). block says the caller read the ask as a block ask already: where the
 // query finds no block for it, or the reader has no sources to query, its question is still read
-// as the flat text it is (pmdoc.UnstampedRead).
+// as the flat text it is (unstampedText).
 func (r *displayTreeReader) askQuestion(mode pmdoc.DisplayMode, askID string, block bool, text string, into func(json.RawMessage)) {
 	if r != nil && text != "" {
 		r.askQuestions = append(r.askQuestions, askQuestionRead{askID: askID, block: block, mode: mode, text: text, into: into})
@@ -350,7 +350,7 @@ func (r *displayTreeReader) resolveAskQuestions() error {
 		case read.head && (!block || read.text != place.question):
 			r.flatHeadInto(read.mode, text)
 		case !block:
-			r.intoGrammar(read.mode, read.into, read.text, pmdoc.UnstampedRead(read.block).Grammar())
+			r.into(read.mode, read.into, unstampedText(read.text, read.block))
 		case !place.mathDocument:
 			r.flatInto(read.mode, text)
 		default:
@@ -369,7 +369,7 @@ func (r *displayTreeReader) flatHeadInto(mode pmdoc.DisplayMode, text blockAskTe
 		r.flatInto(mode, text)
 		return
 	}
-	r.intoGrammar(mode, text.assign, text.text, pmdoc.DisplayFlatTextGrammar().Cut())
+	r.into(mode, text.assign, pmdoc.FlatText(text.text).Cut())
 }
 
 // blockAskPlace is where a block ask's block stands: its document, nil where the row names none,

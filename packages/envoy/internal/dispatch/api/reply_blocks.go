@@ -253,7 +253,7 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 // draws the block: a block of a comment's or a message's body is a piece of that body, so a
 // U+FEFF its text starts with is read as text (itemBodyBlock), and a part of an ask is read as the
 // whole text it is. A question or an option of a block ask is its block's flat text, read in the
-// base grammar (pmdoc.FlatTextRead), so a dollar in it stays text on a build that creates math;
+// base grammar (pmdoc.FlatText), so a dollar in it stays text on a build that creates math;
 // an answer part of one is read piece by piece, each piece as a read draws it
 // (answerPartDocument), on q; every other block is read as Parse reads a request's text. A quote
 // the text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a
@@ -275,7 +275,8 @@ func (block *namedBlock) setQuote(ctx context.Context, q queryer, text string, q
 	case block.answerOf != "":
 		doc, err = answerPartDocument(ctx, q, block.answerOf, text)
 	case block.flat:
-		doc, err = pmdoc.FlatTextRead().Parse(text)
+		flat := pmdoc.FlatText(text)
+		doc, err = flat.RenderingRead().Parse(flat.Markdown())
 	default:
 		doc, err = pmdoc.Parse(text)
 	}

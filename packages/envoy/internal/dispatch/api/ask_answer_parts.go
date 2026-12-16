@@ -91,7 +91,7 @@ func (r *displayTreeReader) resolveAnswerParts() error {
 		answer, answered := answers[read.askID]
 		pieces, split := refs.AskAnswerPieces(read.text, answer)
 		if !answered || !split {
-			whole := answerPartRun{markdown: read.text, read: pmdoc.FlatTextRead(), cut: true, spans: []answerSpan{{size: len(read.text)}}}
+			whole := answerPartRun{text: pmdoc.FlatText(read.text), cut: true, spans: []answerSpan{{size: len(read.text)}}}
 			r.answerText(read, whole, read.into)
 			continue
 		}
@@ -128,17 +128,17 @@ func (r *displayTreeReader) readAnswerPartSources() (map[string]model.AskAnswer,
 // (pmdoc.DisplayGrammar.ContinuedDisplayJSON).
 func (r *displayTreeReader) answerText(read askAnswerPartRead, run answerPartRun, into func(json.RawMessage)) {
 	hidden := read.hiddenIn(run)
-	grammar := run.read.Grammar()
+	text := run.text
 	if run.cut || len(hidden) > 0 {
-		grammar = grammar.Cut()
+		text = text.Cut()
 	}
 	switch {
 	case run.continues:
-		into(grammar.ContinuedDisplayJSON(run.markdown, read.mode, hidden))
+		into(text.Grammar().ContinuedDisplayJSON(text.Markdown(), read.mode, hidden))
 	case len(hidden) > 0:
-		into(grammar.DisplayJSONWithout(run.markdown, read.mode, hidden))
+		into(text.Grammar().DisplayJSONWithout(text.Markdown(), read.mode, hidden))
 	default:
-		r.intoGrammar(read.mode, into, run.markdown, grammar)
+		r.into(read.mode, into, text)
 	}
 }
 
@@ -163,16 +163,15 @@ func (r *displayTreeReader) answerRuns(read askAnswerPartRead, runs []answerPart
 	})
 }
 
-// answerPartRun is a stretch of an answer part's pieces that reads as one text: markdown, the
-// pieces' readings one after another with the joins between them, read back as read says and as
-// a cut where cut says the part's text stops inside it or in a join after it; or join, a join
-// between two stretches that read apart, which is drawn as the text it is. continues says the run
-// stands after another on the part's one line, so it is read as that line's text whatever it
-// starts with, as the part read whole reads it; spans are the stretches of markdown that copy the
+// answerPartRun is a stretch of an answer part's pieces that reads as one text: text, the
+// pieces' readings one after another with the joins between them, read as its first piece reads,
+// and as a cut where cut says the part's text stops inside it or in a join after it; or join, a
+// join between two stretches that read apart, which is drawn as the text it is. continues says
+// the run stands after another on the part's one line, so it is read as that line's text whatever
+// it starts with, as the part read whole reads it; spans are the stretches of text that copy the
 // part's text byte for byte.
 type answerPartRun struct {
-	markdown  string
-	read      pmdoc.RenderingRead
+	text      pmdoc.Text
 	cut       bool
 	join      string
 	continues bool
@@ -189,14 +188,14 @@ type answerSpan struct {
 // reads in this build's input grammar, the grammar the part was read whole in before its pieces
 // were read apart, and as the line's text where it continues one (pmdoc.ParseContinuing).
 func (run answerPartRun) parse() (*pmdoc.Node, error) {
-	parse := run.read.Parse
-	if run.read.Grammar() == pmdoc.DisplayGrammarNow() {
+	parse := run.text.RenderingRead().Parse
+	if run.text.Grammar() == pmdoc.InputText("").Grammar() {
 		parse = pmdoc.Parse
 	}
 	if run.continues {
-		return pmdoc.ParseContinuing(parse, run.markdown)
+		return pmdoc.ParseContinuing(parse, run.text.Markdown())
 	}
-	return parse(run.markdown)
+	return parse(run.text.Markdown())
 }
 
 // answerPartRuns is pieces, an answer part's text split by its answer, as the stretches that read
@@ -214,6 +213,10 @@ func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []
 	var markdown strings.Builder
 	var joins string
 	joinsAt, at := 0, 0
+	// finish gives run, which holds the text of its first piece, the rest of markdown.
+	finish := func(run *answerPartRun) {
+		run.text = run.text.Joined(markdown.String()[len(run.text.Markdown()):])
+	}
 	for _, piece := range pieces {
 		if piece.Kind == refs.AskAnswerJoin {
 			if joins == "" {
@@ -223,34 +226,34 @@ func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []
 			at += len(piece.Text)
 			continue
 		}
-		text, read := piece.Text, pmdoc.RenderingRead{}
+		text := pmdoc.InputText(piece.Text)
 		if piece.Kind == refs.AskAnswerLabel {
-			read = pmdoc.FlatTextRead()
+			text = pmdoc.FlatText(piece.Text)
 			if !piece.Cut {
-				text, read = labelRead(piece.Text, true, labels, piece.Label)
+				text = labelRead(piece.Text, true, labels, piece.Label)
 			}
 		}
-		if last := len(runs) - 1; last >= 0 && runs[last].read.Grammar() == read.Grammar() {
+		if last := len(runs) - 1; last >= 0 && runs[last].text.Grammar() == text.Grammar() {
 			if joins != "" {
 				runs[last].spans = append(runs[last].spans, answerSpan{at: joinsAt, from: markdown.Len(), size: len(joins)})
 			}
 			markdown.WriteString(joins)
 		} else {
 			if last >= 0 {
-				runs[last].markdown = markdown.String()
+				finish(&runs[last])
 			}
 			if joins != "" {
 				runs = append(runs, answerPartRun{join: joins})
 			}
 			markdown.Reset()
-			runs = append(runs, answerPartRun{read: read, continues: last >= 0})
+			runs = append(runs, answerPartRun{text: text, continues: last >= 0})
 		}
 		joins = ""
 		run := &runs[len(runs)-1]
-		if text == piece.Text {
-			run.spans = append(run.spans, answerSpan{at: at, from: markdown.Len(), size: len(text)})
+		if text.Markdown() == piece.Text {
+			run.spans = append(run.spans, answerSpan{at: at, from: markdown.Len(), size: len(piece.Text)})
 		}
-		markdown.WriteString(text)
+		markdown.WriteString(text.Markdown())
 		run.cut = piece.Cut
 		at += len(piece.Text)
 	}
@@ -259,7 +262,8 @@ func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []
 		run.spans = append(run.spans, answerSpan{at: joinsAt, from: markdown.Len(), size: len(joins)})
 		run.cut = true
 	}
-	run.markdown = markdown.String() + joins
+	markdown.WriteString(joins)
+	finish(run)
 	return runs
 }
 
@@ -340,7 +344,8 @@ func answerPartDocument(ctx context.Context, q queryer, askID, text string) (*pm
 			"ask", askID, "error", err)
 		fallthrough
 	case !split:
-		return pmdoc.FlatTextRead().Parse(text)
+		flat := pmdoc.FlatText(text)
+		return flat.RenderingRead().Parse(flat.Markdown())
 	}
 	runs := answerPartRuns(pieces, labels)
 	if len(runs) == 1 {

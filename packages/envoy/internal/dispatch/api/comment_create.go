@@ -879,14 +879,13 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// the body of a display formula this build's grammar reads, whose bytes are the formula's
 	// (pmdoc.DisplayGrammar.LineFeeds). The suggestion is request input until it is accepted, which
 	// reads it again in the grammar of the document it lands in (docs' AcceptSuggestion).
-	lineFeeds := pmdoc.DisplayGrammarNow().LineFeeds
 	var err error
-	if input.Body, err = lineFeeds(input.Body); err != nil {
+	if input.Body, err = pmdoc.InputText(input.Body).LineFeeds(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.Suggestion != nil {
-		if input.Suggestion.ReplaceWith, err = lineFeeds(input.Suggestion.ReplaceWith); err != nil {
+		if input.Suggestion.ReplaceWith, err = pmdoc.InputText(input.Suggestion.ReplaceWith).LineFeeds(); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1296,7 +1295,7 @@ type issueComment struct {
 func (s *server) queueIssueComment(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body, err := pmdoc.DisplayGrammarNow().LineFeeds(body)
+	body, err := pmdoc.InputText(body).LineFeeds()
 	if err != nil {
 		return nil, "", err
 	}

@@ -371,12 +371,11 @@ func ApprovalQuestionText(documents []model.AskApprovalDocument, summary string)
 	if summary == "" {
 		return prefix, nil
 	}
-	grammar := pmdoc.DisplayGrammarNow()
-	lined, err := grammar.LineFeeds(ApprovalQuestion(documents, summary))
+	lined, err := pmdoc.InputText(ApprovalQuestion(documents, summary)).LineFeeds()
 	if err != nil {
 		return "", err
 	}
-	linedPrefix, err := grammar.LineFeeds(prefix)
+	linedPrefix, err := pmdoc.ServerText(prefix).LineFeeds()
 	if err != nil {
 		return "", err
 	}
@@ -411,7 +410,7 @@ func ApprovalAskSummary(ask model.Ask) (string, error) {
 		if summary, ok := summaryAfter(ask.Question, prefix); ok {
 			return summary, nil
 		}
-		lined, err := pmdoc.DisplayGrammarNow().LineFeeds(prefix)
+		lined, err := pmdoc.ServerText(prefix).LineFeeds()
 		if err != nil {
 			return "", err
 		}

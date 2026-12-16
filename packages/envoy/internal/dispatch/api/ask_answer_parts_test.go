@@ -26,7 +26,7 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 	show := func(runs []answerPartRun) []string {
 		shown := make([]string, len(runs))
 		for index, run := range runs {
-			shown[index] = fmt.Sprintf("%q %q %t %t %t", run.join, run.markdown, run.read.Grammar() == pmdoc.DisplayRenderingGrammar(true), run.cut, run.continues)
+			shown[index] = fmt.Sprintf("%q %q %t %t %t", run.join, run.text.Markdown(), run.join == "" && run.text.Grammar() == pmdoc.DisplayRenderingGrammar(true), run.cut, run.continues)
 		}
 		return shown
 	}
@@ -36,21 +36,21 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 		labels []chosenLabelSource
 		want   []answerPartRun
 	}{
-		{"no stored rendering", "Pick x^2 now, No - Use $y$", nil, []answerPartRun{{markdown: "Pick x^2 now, No - Use $y$"}}},
+		{"no stored rendering", "Pick x^2 now, No - Use $y$", nil, []answerPartRun{{text: pmdoc.InputText("Pick x^2 now, No - Use $y$")}}},
 		{"a stored formula", "Pick x^2 now, No - Use $y$", stored, []answerPartRun{
-			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - Use $y$", continues: true},
+			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.InputText("No - Use $y$"), continues: true},
 		}},
 		{"a head inside the words", "Pick x^2 now, No - Us", stored, []answerPartRun{
-			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - Us", cut: true, continues: true},
+			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.InputText("No - Us"), cut: true, continues: true},
 		}},
 		{"a head inside a join after a formula", "Pick x^2 now,", stored, []answerPartRun{
-			{markdown: "Pick $x^2$ now,", read: pmdoc.RenderingRead{Rendered: true, Math: true}, cut: true},
+			{text: pmdoc.RenderedText("Pick $x^2$ now,", true), cut: true},
 		}},
-		{"a head inside a join", "Pick x^2 now,", nil, []answerPartRun{{markdown: "Pick x^2 now,", cut: true}}},
-		{"a head just after a join", "Pick x^2 now, ", nil, []answerPartRun{{markdown: "Pick x^2 now, ", cut: true}}},
-		{"a head just after the words' join", "Pick x^2 now, No - ", nil, []answerPartRun{{markdown: "Pick x^2 now, No - ", cut: true}}},
+		{"a head inside a join", "Pick x^2 now,", nil, []answerPartRun{{text: pmdoc.InputText("Pick x^2 now,"), cut: true}}},
+		{"a head just after a join", "Pick x^2 now, ", nil, []answerPartRun{{text: pmdoc.InputText("Pick x^2 now, "), cut: true}}},
+		{"a head just after the words' join", "Pick x^2 now, No - ", nil, []answerPartRun{{text: pmdoc.InputText("Pick x^2 now, No - "), cut: true}}},
 		{"a head after a formula's join", "Pick x^2 now, No - ", stored, []answerPartRun{
-			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - ", cut: true, continues: true},
+			{text: pmdoc.RenderedText("Pick $x^2$ now", true)}, {join: ", "}, {text: pmdoc.InputText("No - "), cut: true, continues: true},
 		}},
 	} {
 		pieces, split := refs.AskAnswerPieces(read.text, answer)
@@ -79,8 +79,8 @@ func TestAnAnswerPartsHiddenCommentStandsWhereItsRunHoldsTheWords(t *testing.T) 
 	}
 	runs := answerPartRuns(pieces, stored)
 	shared := answerPartRun{
-		markdown: "Pick $x^2$ now - " + words,
-		spans:    []answerSpan{{at: len("Pick x^2 now"), from: len("Pick $x^2$ now"), size: len(" - " + words)}},
+		text:  pmdoc.InputText("Pick $x^2$ now - " + words),
+		spans: []answerSpan{{at: len("Pick x^2 now"), from: len("Pick $x^2$ now"), size: len(" - " + words)}},
 	}
 	for _, run := range []struct {
 		name string
@@ -89,9 +89,9 @@ func TestAnAnswerPartsHiddenCommentStandsWhereItsRunHoldsTheWords(t *testing.T) 
 		{"the words' own run", runs[len(runs)-1]},
 		{"a run that draws the label's rendering ahead of the words", shared},
 	} {
-		want := []int{strings.Index(run.run.markdown, pmdoc.TaskFormComment)}
+		want := []int{strings.Index(run.run.text.Markdown(), pmdoc.TaskFormComment)}
 		if got := read.hiddenIn(run.run); !slices.Equal(got, want) {
-			t.Errorf("%s: hiddenIn(%q) = %v, want %v", run.name, run.run.markdown, got, want)
+			t.Errorf("%s: hiddenIn(%q) = %v, want %v", run.name, run.run.text.Markdown(), got, want)
 		}
 	}
 }

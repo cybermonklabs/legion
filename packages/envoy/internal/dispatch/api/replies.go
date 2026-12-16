@@ -838,7 +838,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
 	// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
 	// whole text it starts where it starts the root's text, and as a piece of it otherwise
-	// (firstLineIn). A block ask's subject is a head of its question, a copy of its block's flat
+	// (pmdoc.Text.Piece), each as the cut it is. A block ask's subject is a head of its question, a copy of its block's flat
 	// text (SubjectFlat), which draws as every such copy does (askQuestionHead); any other is read in
 	// this build's input grammar. A subject is a thread root's first line cut by refs.FirstLine,
 	// which no writer stores a tree of, so each is read where it stands (shapeSourced), neither
@@ -851,7 +851,11 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 				kind = "comment"
 			}
 			if !row.SubjectFlat {
-				reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
+				subject := pmdoc.InputText(row.Subject)
+				if row.SubjectPiece {
+					subject = subject.Piece()
+				}
+				reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, subject.Cut())
 				continue
 			}
 			line := row.Subject

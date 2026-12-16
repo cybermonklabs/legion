@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
@@ -209,14 +210,14 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		if block.InBlock() {
 			reader.blockAskFields(block.BlockArtifactID, *block.BlockID, &row.QuestionTree, row.Question, nil)
 		} else {
-			reader.text(&row.QuestionTree, row.Question)
+			reader.text(&row.QuestionTree, pmdoc.InputText(row.Question))
 		}
 		if row.Answer != nil {
-			reader.textOf(&row.Answer.TextTree, row.Answer.Text)
+			reader.textOf(&row.Answer.TextTree, row.Answer.Text, pmdoc.InputText)
 			registerChosenLabels(reader, row.AskID, block.InBlock(), nil, row.Answer)
 		}
 		if row.Reply != nil {
-			reader.body(&row.Reply.BodyTree, row.Reply.Body)
+			reader.body(&row.Reply.BodyTree, pmdoc.InputText(row.Reply.Body))
 		}
 	}
 	if err := reader.resolve(); err != nil {

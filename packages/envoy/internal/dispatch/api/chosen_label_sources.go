@@ -159,7 +159,7 @@ func (r *displayTreeReader) chosenLabels(mode pmdoc.DisplayMode, askID string, b
 // that does not match the answer's slots each label's flat text). An answer with no stored
 // rendering - one recorded before the renderings were stored, by a build that stores none, or read
 // with no sources - reads each label's own text: a block ask's label is its option line's flat
-// text, read in the flat-text grammar (pmdoc.DisplayFlatTextGrammar), and any other ask's label
+// text, read in the flat-text grammar (pmdoc.FlatText), and any other ask's label
 // is the text its answer sent, read in this build's grammar as the request that sent it was. So
 // does every label where the read of the stored renderings fails (readChosenSources).
 func (r *displayTreeReader) resolveLabelSources() error {
@@ -170,8 +170,7 @@ func (r *displayTreeReader) resolveLabelSources() error {
 	for _, read := range r.chosen {
 		labels := sources[chosenKey(read.askID, read.answer)]
 		for index, label := range read.answer.Selected {
-			markdown, rendering := labelRead(label, read.block, labels, index)
-			r.intoGrammar(read.mode, func(tree json.RawMessage) { read.assign(index, tree) }, markdown, rendering.Grammar())
+			r.into(read.mode, func(tree json.RawMessage) { read.assign(index, tree) }, labelRead(label, read.block, labels, index))
 		}
 	}
 	return nil
@@ -206,15 +205,15 @@ func slotsMatch(labels []chosenLabelSource, selected []string) bool {
 	})
 }
 
-// labelRead is the markdown of label, the slot at index of an answer's selected labels, and how
-// it reads back: from labels, the renderings its answer stored, where it stored them, else as the
+// labelRead is label, the slot at index of an answer's selected labels, as it draws: from labels,
+// the renderings its answer stored, where it stored them, in the grammar each records, else as the
 // label's own text, a block ask's the flat text it is a copy of and any other ask's a request's
-// text (pmdoc.UnstampedRead).
-func labelRead(label string, block bool, labels []chosenLabelSource, index int) (string, pmdoc.RenderingRead) {
+// text (unstampedText).
+func labelRead(label string, block bool, labels []chosenLabelSource, index int) pmdoc.Text {
 	if labels == nil {
-		return label, pmdoc.UnstampedRead(block)
+		return unstampedText(label, block)
 	}
-	return labels[index].Markdown, pmdoc.RenderingRead{Rendered: true, Math: *labels[index].Math}
+	return pmdoc.RenderedText(labels[index].Markdown, *labels[index].Math)
 }
 
 // chosenLabelSourcesOf is the rendering of each label answer of the ask askID chose, as its

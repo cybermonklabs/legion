@@ -170,7 +170,7 @@ func blockAskSnippetTree(id string, snippet searchSnippetRead, hit blockAskPiece
 // grammar reads its bytes: one drawn from a rendering, or one read in another grammar whose bytes
 // hold a `$` or the word math, which no two grammars read apart without.
 func readsApart(pieces []string, reads []pmdoc.SearchPieceRead) bool {
-	flat := pmdoc.DisplayFlatTextGrammar()
+	flat := pmdoc.FlatText("").Grammar()
 	for index, read := range reads {
 		if read.Native != "" || !read.Literal && read.Grammar != flat &&
 			(!pmdoc.ReadsAlikeInEitherGrammar(pieces[index]) || strings.Contains(pieces[index], "math")) {
@@ -227,7 +227,7 @@ func (hit blockAskPieces) reads(blocks map[string]docs.AskBlockRendering, labels
 	if answer := hit.ask.Answer; answer != nil {
 		chosen = labels[chosenKey(hit.ask.ID, *answer)]
 	}
-	flat := pmdoc.SearchPieceRead{Grammar: pmdoc.DisplayFlatTextGrammar()}
+	flat := pmdoc.SearchPieceRead{Grammar: pmdoc.FlatText("").Grammar()}
 	reads := make([]pmdoc.SearchPieceRead, len(hit.pieces))
 	for index := range hit.pieces {
 		read := flat
@@ -240,9 +240,9 @@ func (hit blockAskPieces) reads(blocks map[string]docs.AskBlockRendering, labels
 		case section == 2 && part == 3 && at < len(options):
 			read = nativeSearchPiece(options[at].Description, flat)
 		case section == 4:
-			read = pmdoc.SearchPieceRead{Grammar: pmdoc.DisplayGrammarNow()}
+			read = pmdoc.SearchPieceRead{Grammar: pmdoc.InputText(hit.pieces[index]).Grammar()}
 		case section == 6 && part == 1 && at < len(chosen):
-			read = pmdoc.SearchPieceRead{Grammar: pmdoc.DisplayRenderingGrammar(*chosen[at].Math)}
+			read = pmdoc.SearchPieceRead{Grammar: pmdoc.RenderedText(chosen[at].Markdown, *chosen[at].Math).Grammar()}
 			if chosen[at].Markdown != hit.pieces[index] {
 				read.Native = chosen[at].Markdown
 			}
@@ -261,5 +261,5 @@ func nativeSearchPiece(native docs.AskTextRendering, flat pmdoc.SearchPieceRead)
 	if !native.Formula {
 		return flat
 	}
-	return pmdoc.SearchPieceRead{Grammar: pmdoc.DisplayRenderingGrammar(native.Read.Math), Native: native.Markdown}
+	return pmdoc.SearchPieceRead{Grammar: pmdoc.RenderedText(native.Markdown, native.Read.Math).Grammar(), Native: native.Markdown}
 }

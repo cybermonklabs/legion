@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -82,7 +83,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 			tree.Totals.ComponentsWithoutWork++
 		}
 		shaped[index].ArchitectureTreeComponent = *component
-		reader.text(&shaped[index].ProseTree, component.Prose)
+		reader.text(&shaped[index].ProseTree, pmdoc.ServerText(component.Prose))
 	}
 	for _, issue := range issues {
 		tree.Totals.IssuesTotal++
@@ -113,7 +114,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	notArchitectural := make([]architectureTreeNoneRead, len(tree.NotArchitectural))
 	for index, row := range tree.NotArchitectural {
 		notArchitectural[index].ArchitectureTreeNone = row
-		reader.text(&notArchitectural[index].ReasonTree, row.Reason)
+		reader.text(&notArchitectural[index].ReasonTree, pmdoc.InputText(row.Reason))
 	}
 	// The trees are filled before the answer is written, and the store of what the table did
 	// not hold runs on a goroutine of its own, beside the rest of the request.

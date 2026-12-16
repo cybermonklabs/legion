@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -437,12 +438,16 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 // mode of the row's kind (texttrees.ModeOfKind): a comment's in the body mode its body is read in,
 // every other kind's in the latest one. It is read by the rule it was cut by (TitlePiece): as the
 // whole text it starts where it starts the node's text, and as a piece of it otherwise
-// (firstLineIn).
+// (pmdoc.Text.Piece), and as the cut it is (pmdoc.Text.Cut).
 func personNodeTitleTrees(rows []personNode, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
 			row := &rows[index]
-			reader.firstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)
+			title := pmdoc.InputText(row.Title)
+			if row.TitlePiece {
+				title = title.Piece()
+			}
+			reader.textIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, title.Cut())
 		}
 	})
 }

@@ -312,7 +312,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	// differently in every other reader of the stored text. The carried offsets below are the
 	// dashboard editor's, whose document holds a carriage return only in a formula's source, which
 	// this normalisation keeps, so no offset it shortens is one a caller sent.
-	lineFed, err := pmdoc.DisplayGrammarNow().LineFeeds(input.Body)
+	lineFed, err := pmdoc.InputText(input.Body).LineFeeds()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -248,17 +248,21 @@ func TestAnExcerptDecidesItsCommentsInTheGrammarItsTreeIsDrawnIn(t *testing.T) {
 			if row.creating {
 				defer pmdoc.CreateStagedForTest()()
 			}
-			source := blockTreeSource{read: row.read, piece: row.piece}
+			text := pmdoc.InputText(row.cut)
+			if row.read.Rendered {
+				text = pmdoc.RenderedText(row.cut, row.read.Math)
+			}
+			source := blockTreeSource{text: text, piece: row.piece}
 			whole := excerptWhole{text: row.whole}
 			if row.piece {
 				// A piece is a document block's cut, whose whole text carries its sum as stored.
 				whole.sum = refs.BlockTextSum(row.whole)
 			}
-			drawing := drawExcerptComments(row.cut, row.piece, source.read.Grammar(), whole)
+			drawing := drawExcerptComments(row.cut, row.piece, source.text.Grammar(), whole)
 			if len(drawing.misses) > 0 || (len(drawing.hidden) > 0) != row.left {
 				t.Fatalf("the cut %q leaves out %v and misses %v, want a comment left out: %t", row.cut, drawing.hidden, drawing.misses, row.left)
 			}
-			tree := excerptTreeWithout(pmdoc.DisplayLatest, row.cut, source, drawing.hidden)
+			tree := excerptTreeWithout(pmdoc.DisplayLatest, source, drawing.hidden)
 			var drawn drawnNode
 			if err := json.Unmarshal(tree, &drawn); err != nil {
 				t.Fatalf("decode the excerpt's tree: %v", err)

@@ -739,7 +739,7 @@ func messageEvent(message model.Message, eventType string, actor model.Actor, pa
 // the display read makes of it - sees one line ending, but in the body of a display formula, whose
 // bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds).
 func validateCreateMessage(input *createMessageInput) (string, error) {
-	lineFed, err := pmdoc.DisplayGrammarNow().LineFeeds(input.Body)
+	lineFed, err := pmdoc.InputText(input.Body).LineFeeds()
 	if err != nil {
 		return "", err
 	}

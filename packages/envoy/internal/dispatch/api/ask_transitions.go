@@ -174,7 +174,7 @@ func answerLineFeeds(text *string) (*string, error) {
 	if text == nil {
 		return nil, nil
 	}
-	lined, err := pmdoc.DisplayGrammarNow().LineFeeds(*text)
+	lined, err := pmdoc.InputText(*text).LineFeeds()
 	if err != nil {
 		return nil, err
 	}

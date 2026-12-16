@@ -17,40 +17,34 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// blockTreeSource is what one block's tree is read with beside its markdown, which
-// registerBlockTree takes on its own: the content typedBlocksIn hands over for the block, the one
+// blockTreeSource is one block's text and what its tree is read with, which registerBlockTree
+// takes: text is the content typedBlocksIn hands over for the block, the one
 // GET /api/v1/reference-targets cuts from the block's stored text (blockTextContent), a
 // decision's `decision` block's content, a text of a document's block the reference graph's
 // read draws, an edge's excerpt among them, or a proposed node's excerpt cut from a document's
-// block (proposedFootnotes). labels is the footnotes that markdown calls that its document
+// block (proposedFootnotes), with the origin that gives the grammar its tree is read in
+// (pmdoc.Text.Grammar): a rendering's grammar is that of the text's own render, or the stamp of
+// the version it was cut from. labels is the footnotes that text calls that its document
 // defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or, for a
 // text no node of the document's parse holds, the ones it writes as a call (footnotesCalledIn).
-// read is how markdown is read back (pmdoc.RenderingRead), which gives the grammar its tree is
-// read in (pmdoc.RenderingRead.Grammar): a rendering's grammar is that of the text's own render,
-// or the stamp of the version it was cut from.
-// Each caller sets piece itself: the reads of footnotes answer labels alone.
+// Each caller sets text and piece itself: the reads of footnotes answer labels alone.
 type blockTreeSource struct {
 	labels []string
-	read   pmdoc.RenderingRead
-	// piece is whether markdown is a piece cut from inside a text, whose leading U+FEFF is read
+	text   pmdoc.Text
+	// piece is whether text is a piece cut from inside a text, whose leading U+FEFF is read
 	// as text: the text of a document's block or of a block of a comment's or a message's body, a
 	// typed block's content, or a cut of one. Such a U+FEFF is content where it stands, or the mark
 	// a comment's or a message's body starts with, which the block index keeps as the first
-	// character of its first block (itemblocks.Split). Unset, markdown is a whole text read from
+	// character of its first block (itemblocks.Split). Unset, text is a whole text read from
 	// its start, whose leading U+FEFF is the byte order mark a read drops: a part of an ask, a
 	// finding of a lens, a run's words, the head of an item's text, a name, or a decision entry's
 	// text.
 	piece bool
 }
 
-type renderingText struct {
-	text string
-	read pmdoc.RenderingRead
-}
-
-// registerBlockTree registers with trees, as field, the display tree of markdown, the text of a
-// block, a cut of one or a text a read draws beside them, read with source beside it. Every read
-// that answers a block's tree registers it here: the coverage read's requirements, the results
+// registerBlockTree registers with trees, as field, the display tree of source's text: the text of
+// a block, a cut of one or a text a read draws beside them, read with what source holds beside it.
+// Every read that answers a block's tree registers it here: the coverage read's requirements, the results
 // read's checks, the batched reference read's blocks, the decisions read's decisions, the
 // reference graph read's texts and the proposed-node read's excerpts (graphTextPiece), so one
 // block answers one tree in each read that draws it whole, and each of them reads a call as the
@@ -68,7 +62,7 @@ type renderingText struct {
 // where the display read drops a U+FEFF its text starts with as a byte order mark: it is content
 // where the piece stands in its text, or the mark a comment's or a message's body starts with,
 // which the block index keeps in the body's first block. So a piece's markdown is written so that
-// the read keeps that character as the first of its first line (pmdoc.PieceMarkdown) before
+// the read keeps that character as the first of its first line (pmdoc.Text.Piece) before
 // anything reads it: the tree with the stand-ins, the tree of the markdown alone and the key the
 // display cache and the stored trees hold it under all read the same markdown. A whole text is
 // read as it stands.
@@ -90,25 +84,27 @@ type renderingText struct {
 // process's display cache or built where the cache holds none (builtDisplayTree), once resolve has
 // the tree with the stand-ins and so knows the block needs it. The shape is the block's own and no
 // fault of the read, so nothing is logged for it.
-func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, source blockTreeSource) {
-	if trees == nil || markdown == "" {
+func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, source blockTreeSource) {
+	text := source.text
+	if trees == nil || text.Markdown() == "" {
 		return
 	}
 	if source.piece {
-		markdown = pmdoc.PieceMarkdown(markdown)
+		text = text.Piece()
 	}
-	grammar := source.read.Grammar().Cut()
+	text = text.Cut()
 	if len(source.labels) == 0 {
-		trees.textInGrammar(mode, field, markdown, grammar)
+		trees.textIn(mode, field, text)
 		return
 	}
-	trees.intoGrammar(mode, func(tree json.RawMessage) {
+	markdown, grammar := text.Markdown(), text.Grammar()
+	trees.into(mode, func(tree json.RawMessage) {
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
 			*field = displaymodel.DisplayTree(shown)
 			return
 		}
 		*field = displaymodel.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, grammar))
-	}, pmdoc.WithStandInDefinitions(markdown, source.labels, source.read.ReadsMath()), grammar)
+	}, text.WithStandInDefinitions(source.labels))
 }
 
 // withoutStandInDefinitions is tree, the display tree of a block's content read with count

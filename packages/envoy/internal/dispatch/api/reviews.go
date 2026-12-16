@@ -1156,7 +1156,7 @@ func (s *server) renewApprovalAsk(
 	// again over it is still a retry; and the one this request sends, where it sends one, from the
 	// question it makes of the open request's documents. A rewording is handed the summary as
 	// sent, since docs.RewriteApprovalAsk makes its question so itself.
-	question, err := pmdoc.DisplayGrammarNow().LineFeeds(open.Question)
+	question, err := pmdoc.InputText(open.Question).LineFeeds()
 	if err != nil {
 		return nil, err
 	}

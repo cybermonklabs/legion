@@ -200,7 +200,7 @@ func TestMathExcerptTreesNeverDrawAPartialBlock(t *testing.T) {
 			{"referenced-by-excerpt", func() displaymodel.DisplayTree {
 				reader := builtDisplayTrees(true)
 				var tree displaymodel.DisplayTree
-				registerBlockTree(reader, pmdoc.DisplayVersion, &tree, cut, blockTreeSource{read: pmdoc.RenderingRead{Rendered: true, Math: true}, piece: true})
+				registerBlockTree(reader, pmdoc.DisplayVersion, &tree, blockTreeSource{text: pmdoc.RenderedText(cut, true), piece: true})
 				if err := reader.resolve(); err != nil {
 					t.Fatal(err)
 				}
@@ -299,7 +299,7 @@ func TestMathStoredFenceBacklinkCutsKeepOrdinaryBuildsUnchanged(t *testing.T) {
 // TestMathFirstLineReaderNeverDrawsFromInsideInlineSource cuts a first line, by firstLineRunes and
 // by the person page's 240, inside the corpus's first one-line formula whose source holds other
 // dollars, before the closing brace of its text group and before its closing dollar, and reads it
-// as every first line is read (firstLineIn): the tree is the ordinary tree on both builds.
+// as every first line is read (a cut, pmdoc.Text.Cut): the tree is the ordinary tree on both builds.
 func TestMathFirstLineReaderNeverDrawsFromInsideInlineSource(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	raw, err := os.ReadFile("../pmdoc/testdata/corpus/math-dollar-tries.md")
@@ -333,7 +333,11 @@ func TestMathFirstLineReaderNeverDrawsFromInsideInlineSource(t *testing.T) {
 						}
 						reader := builtDisplayTrees(true)
 						var tree displaymodel.DisplayTree
-						reader.firstLineIn(pmdoc.DisplayBody, &tree, first, piece)
+						firstLine := pmdoc.InputText(first)
+						if piece {
+							firstLine = firstLine.Piece()
+						}
+						reader.textIn(pmdoc.DisplayBody, &tree, firstLine.Cut())
 						if err := reader.resolve(); err != nil {
 							t.Fatal(err)
 						}

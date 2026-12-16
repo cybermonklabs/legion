@@ -1388,7 +1388,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// unsettled text is no version's stored markdown, so no commit stored its tree.
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
-		reader.rendering(&answer.MarkdownTree, answer.Markdown, answer.math)
+		reader.text(&answer.MarkdownTree, pmdoc.RenderedText(answer.Markdown, answer.math))
 		if err := reader.resolve(); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1813,7 +1813,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		// store worth its one statement.
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		answer := artifactVersionText{Markdown: markdown, Version: version, RendererVersion: stamp, Blocks: blocks}
-		reader.rendering(&answer.MarkdownTree, markdown, math)
+		reader.text(&answer.MarkdownTree, pmdoc.RenderedText(markdown, math))
 		if err := reader.resolve(); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

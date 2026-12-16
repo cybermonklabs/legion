@@ -1877,7 +1877,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if input.Body != nil {
 		// A comment's body: line feeds alone but in the body of a display formula, whose bytes
 		// are the formula's (pmdoc.DisplayGrammar.LineFeeds), as the comment routes store one.
-		body, err := pmdoc.DisplayGrammarNow().LineFeeds(*input.Body)
+		body, err := pmdoc.InputText(*input.Body).LineFeeds()
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

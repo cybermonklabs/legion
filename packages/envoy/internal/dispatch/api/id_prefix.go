@@ -37,22 +37,24 @@ import (
 // A first line is read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line
 // that starts at its body's first byte as the whole text it starts, and a document block's, cut
 // from inside its document's markdown, or an item's that starts past its body's first byte, as a
-// piece, so a U+FEFF it starts with is read as the character it is there (pmdoc.PieceMarkdown).
+// piece, so a U+FEFF it starts with is read as the character it is there (pmdoc.Text.Piece).
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
 			candidate := &candidates[index]
-			mode := texttrees.ModeOfKind(candidate.Kind)
-			field, line, piece := &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece
-			switch {
-			case candidate.Kind == "artifact":
+			if candidate.Kind == "artifact" {
 				// A document's first line is its file's name, drawn as the characters it is.
-			case candidate.Kind == "block":
-				reader.firstLineInGrammar(mode, field, line, piece, pmdoc.DisplayRenderingGrammar(candidate.FirstLineMath))
-			default:
-				reader.firstLineInGrammar(mode, field, line, piece, pmdoc.UnstampedRead(candidate.FirstLineFlat).Grammar())
+				continue
 			}
+			line := unstampedText(candidate.FirstLine, candidate.FirstLineFlat)
+			if candidate.Kind == "block" {
+				line = pmdoc.RenderedText(candidate.FirstLine, candidate.FirstLineMath)
+			}
+			if candidate.FirstLinePiece {
+				line = line.Piece()
+			}
+			reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, line.Cut())
 		}
 	})
 	code, status := refusalPair(r, apicode.IDAmbiguous)

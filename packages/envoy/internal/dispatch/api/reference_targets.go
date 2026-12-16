@@ -237,10 +237,13 @@ var nameTreeKinds = []string{
 // lens is a member of kind block, whose text_tree is its whole text (blockTrees).
 func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
-		cut := pmdoc.DisplayGrammarNow().Cut()
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				reader.textInGrammar(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, cut)
+				name := pmdoc.InputText(answer.Name)
+				if answer.Kind == graphstore.KindLensKind {
+					name = pmdoc.ServerText(answer.Name)
+				}
+				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, name.Cut())
 			}
 		}
 	})
@@ -450,34 +453,38 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
 	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 	maps.Copy(prefixes, placed)
-	contents := make(map[refs.Target]renderingText, len(texts))
+	contents := make(map[refs.Target]pmdoc.Text, len(texts))
 	for target, whole := range texts {
 		if target.Kind == graphstore.KindLensBlock {
-			contents[target] = renderingText{text: whole}
+			contents[target] = pmdoc.InputText(whole)
 			continue
 		}
 		document := target.Kind == "block"
-		read := pmdoc.RenderingRead{Rendered: document, Math: pmdoc.StampReadsMath(stamps[target])}
-		if names[target].FlatText {
-			read = pmdoc.FlatTextRead()
+		origin := pmdoc.InputText
+		switch {
+		case names[target].FlatText:
+			origin = pmdoc.FlatText
+		case document:
+			stamp := stamps[target]
+			origin = func(markdown string) pmdoc.Text { return pmdoc.StoredText(markdown, stamp) }
 		}
-		contents[target] = renderingText{text: blockTextContent(whole, document, prefixes[target], read), read: read}
+		contents[target] = origin(blockTextContent(whole, document, prefixes[target], origin(whole).RenderingRead()))
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
 			content, source := contents[target], called[target]
-			into := fieldText(&answers[index].TextTree, content.text).assign
+			into := fieldText(&answers[index].TextTree, content.Markdown()).assign
 			if question := names[target].QuestionOf; question != "" {
-				trees.askQuestion(blockTextMode(target), question, true, content.text, into)
+				trees.askQuestion(blockTextMode(target), question, true, content.Markdown(), into)
 				continue
 			}
 			if answer := names[target].AnswerOf; answer != "" {
-				trees.askAnswerPart(blockTextMode(target), answer, content.text, into)
+				trees.askAnswerPart(blockTextMode(target), answer, content.Markdown(), into)
 				continue
 			}
-			source.read = content.read
+			source.text = content
 			source.piece = blockTextIsAPiece(target)
-			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, content.text, source)
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, source)
 		}
 	}
 	return nil

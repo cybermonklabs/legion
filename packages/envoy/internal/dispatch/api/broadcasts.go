@@ -100,7 +100,7 @@ type broadcast struct {
 // a message, so its body is read in the body mode (displayTreeReader.body), as each recipient's
 // copy of it is (shapedMessage.shape).
 func (b *broadcast) attachTrees(reader *displayTreeReader) {
-	reader.body(&b.BodyTree, b.Body)
+	reader.body(&b.BodyTree, pmdoc.InputText(b.Body))
 }
 
 // broadcastSummary is one row of the broadcast list: the send, how many sessions it reached,
@@ -188,7 +188,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	// Each recipient's message holds the body: line feeds alone but in the body of a display
 	// formula, whose bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds), as the message route
 	// stores one.
-	body, err := pmdoc.DisplayGrammarNow().LineFeeds(body)
+	body, err := pmdoc.InputText(body).LineFeeds()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

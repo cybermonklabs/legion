@@ -335,10 +335,10 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range rows {
 		if approval := rows[index].Approval; approval != nil {
-			reader.textOf(&approval.ReasonTree, approval.Reason)
+			reader.textOf(&approval.ReasonTree, approval.Reason, pmdoc.InputText)
 		}
 		if rows[index].Markdown != nil {
-			reader.rendering(&rows[index].MarkdownTree, *rows[index].Markdown, rows[index].math)
+			reader.text(&rows[index].MarkdownTree, pmdoc.RenderedText(*rows[index].Markdown, rows[index].math))
 		}
 	}
 	if err := reader.resolve(); err != nil {

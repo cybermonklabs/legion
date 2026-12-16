@@ -131,7 +131,7 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	// the comment edit does, but in the body of a display formula, whose bytes are the formula's
 	// (pmdoc.DisplayGrammar.LineFeeds): a body that holds a carriage return draws differently in
 	// every reader of the stored text, the message.edited event and its deliveries among them.
-	lineFed, err := pmdoc.DisplayGrammarNow().LineFeeds(input.Body)
+	lineFed, err := pmdoc.InputText(input.Body).LineFeeds()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

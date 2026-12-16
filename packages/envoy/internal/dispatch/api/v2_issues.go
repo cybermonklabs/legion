@@ -807,7 +807,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
+		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason, pmdoc.InputText)
 		if err := reader.resolve(); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

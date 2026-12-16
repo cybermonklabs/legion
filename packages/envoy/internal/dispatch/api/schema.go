@@ -174,15 +174,15 @@ func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []
 			ID: kind.ID, Ref: refs.StoreRef(graphstore.KindLensKind, kind.ID), Words: kind.Words,
 			Sources: make([]lensKindSourceRead, len(kind.Sources)),
 		}
-		reader.text(&read.WordsTree, read.Words)
+		reader.text(&read.WordsTree, pmdoc.ServerText(read.Words))
 		for at, source := range kind.Sources {
 			held := &read.Sources[at]
 			*held = lensKindSourceRead{
 				ID: source.ID, Ref: refs.StoreRef(graphstore.KindConstraint, source.ID),
 				Standard: source.Standard, Reference: source.Reference,
 			}
-			reader.text(&held.StandardTree, held.Standard)
-			reader.text(&held.ReferenceTree, held.Reference)
+			reader.text(&held.StandardTree, pmdoc.InputText(held.Standard))
+			reader.text(&held.ReferenceTree, pmdoc.InputText(held.Reference))
 		}
 	}
 	return answer
