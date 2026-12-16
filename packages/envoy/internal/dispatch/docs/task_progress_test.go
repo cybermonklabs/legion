@@ -242,6 +242,21 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	return service, logs
 }
 
+// tracedTaskProgressService is a document service with the test hooks on a pool of database's
+// own, every statement of which the counter it answers counts, and on the fake clock it answers
+// (Deps.Clock), shut down when the test ends. Only the service is given that pool, so every
+// statement counted is the service's.
+func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.StatementCounter, *clocktest.Fake) {
+	t.Helper()
+	counter := &storetest.StatementCounter{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	_, logger := testLogger(slog.LevelInfo)
+	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	return service, counter, fake
+}
+
 // taskProgressLoop is a service's reconciliation (RunTaskProgressReconciliation), run as a server
 // runs it: its boot round, then its rest until its context ends. The test hooks' worker counts the
 // rounds it has ended.
@@ -371,12 +386,7 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	late := seedUncountedIssue(t, database, 1, oneOfTwo)
-	counter := &storetest.StatementCounter{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
-	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service, counter, fake := tracedTaskProgressService(t, database)
 
 	started := time.Now()
 	loop := runTaskProgressLoop(t, service)
