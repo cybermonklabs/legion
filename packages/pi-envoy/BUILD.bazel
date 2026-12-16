@@ -157,7 +157,8 @@ bun_script_test(
 
 # The plugin's release tarball, packed as the release packs it (scripts/e2e/lib/pack-plugin.sh), as
 # a build output: a directory holding the one .tgz. //packages/daemon/internal/daemon's real Oh My
-# Pi tests install it (LEGION_TEST_BUILD_PI_ENVOY) rather than pack at run time.
+# Pi tests install it (LEGION_TEST_BUILD_PI_ENVOY) rather than pack at run time. The pack rewrites
+# the manifest with the declared jq (tools), not the host's.
 bun_output(
     name = "release",
     srcs = _PACK_DATA + ["//scripts/e2e/lib:pack-plugin.sh"],
@@ -166,6 +167,7 @@ bun_output(
         "scripts/e2e/lib/pack-plugin.sh",
         "pi-envoy",
     ],
+    tools = ["//bazel/tools:jq"],
     visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 

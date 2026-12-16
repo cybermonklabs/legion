@@ -9,9 +9,11 @@
 # and archive (@bun_checkout//:install, with its install.sha256, members.txt and workspaces.txt);
 # <files> a file listing every declared input, one path from the execution root a line; <output>
 # the declared directory, from the execution root. The command runs from the copy's root, with
-# PATH, HOME and TMPDIR as build.sh gives a package script. The output directory lies outside the
-# copy, which the plugin packs (scripts/e2e/lib/pack-plugin.sh) and claude-envoy's build
-# (scripts/build.ts --out) each require of the directory they write.
+# PATH, HOME and TMPDIR as build.sh gives a package script, and each program BUN_OUTPUT_TOOLS names
+# (the rule's tools, paths from the execution root, space-separated) first on PATH under its own
+# name. The output directory lies outside the copy, which the plugin packs
+# (scripts/e2e/lib/pack-plugin.sh) and claude-envoy's build (scripts/build.ts --out) each require
+# of the directory they write.
 set -euo pipefail
 
 bun=$(readlink -f "$1")
@@ -31,6 +33,7 @@ tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
 bash "$publisher" publish "$install" "$ws"
 
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
+for tool in ${BUN_OUTPUT_TOOLS:-}; do ln -s "$(readlink -f "$tool")" "$work/bin/${tool##*/}"; done
 export PATH="$work/bin:$PATH"
 export HOME=$work/home
 export TMPDIR=$work/tmp
