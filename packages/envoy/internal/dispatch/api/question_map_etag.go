@@ -174,28 +174,37 @@ func callerCredential(who model.Actor) string {
 // notification crossed is not kept (AnswerNames.rememberViewer), so that window is the whole of
 // it.
 //
+// It answers r carrying the viewer it read: the remembered one on its context (viewerKey), else
+// the request requestViewer answers, whose promise is now resolved. The 304's check of the
+// document's project (checkQuestionMapNotModified, through callerReads) reads that request's
+// context, so the tag's sight and that check read one viewer, and a warm conditional read sends
+// no statement for either.
+//
 // A resolve that fails - this one, or the one a promise of the gate's made before it (viewerCell)
 // - is answered here, and the route writes it as the server's error: a tag bound to a sight
 // nobody has would open for no caller, and the read behind it would answer the rows of a viewer
 // that sees nothing.
-func (s *server) questionMapSightAAD(r *http.Request, caller model.Actor, aad []byte) ([]byte, error) {
+func (s *server) questionMapSightAAD(r *http.Request, caller model.Actor, aad []byte) (*http.Request, []byte, error) {
 	viewer, held := s.deps.AnswerNames.rememberedViewer(callerCredential(caller))
-	if !held {
-		_, read, resolved, err := s.requestViewer(r)
+	if held {
+		r = r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer))
+	} else {
+		var resolved bool
+		var err error
+		r, viewer, resolved, err = s.requestViewer(r)
 		switch {
 		case err != nil:
-			return nil, err
+			return r, nil, err
 		case !resolved:
 			// A caller whose viewer this process cannot read keys its tags apart from every
 			// caller's whose it can, as a list answer of such a caller is kept apart.
-			return fmt.Appendf(aad, "sight=%q\n", unresolvedAnswerSight), nil
+			return r, fmt.Appendf(aad, "sight=%q\n", unresolvedAnswerSight), nil
 		}
-		viewer = read
 	}
 	if viewerSeesEveryRow(viewer) {
-		return aad, nil
+		return r, aad, nil
 	}
-	return fmt.Appendf(aad, "sight=%q\n", viewerSightKey(viewer)), nil
+	return r, fmt.Appendf(aad, "sight=%q\n", viewerSightKey(viewer)), nil
 }
 
 // parseQuestionMapIfNoneMatch parses RFC 9110 §13.1.2 If-None-Match header values into candidate
@@ -270,7 +279,11 @@ type openedQuestionMapCandidate struct {
 // opened candidate's sealed revisions all equal the database's current revisions (missing key = 0)
 // and caller, the request's credential, reads the project of the candidate's document now
 // (callerReads): a document of a project the caller no longer reads matches no tag, so the read
-// answers it as a document hidden from the caller, with no 304 that says it has not changed.
+// answers it as a document hidden from the caller, with no 304 that says it has not changed. On
+// the question map ctx carries the viewer the tag's sight was bound under (questionMapSightAAD),
+// and callerReads reads that one: a reader taken off the project is refused once this process has
+// read the access change, within the window questionMapSightAAD documents, and the check sends no
+// statement of its own.
 func (s *server) checkQuestionMapNotModified(ctx context.Context, caller model.Actor, aad []byte, ifNoneMatch []string) (string, bool, error) {
 	if !s.questionMapSeal.ready() || len(ifNoneMatch) == 0 {
 		return "", false, nil

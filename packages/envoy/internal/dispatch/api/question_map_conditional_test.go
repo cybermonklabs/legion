@@ -147,8 +147,9 @@ var qmSQLTablePattern = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_][a-z0-9
 // tag reads its caller's sight from the viewer this process already holds for that credential
 // (AnswerNames), so a warm conditional read resolves nothing. A resolve here
 // (access.VisibleProjectsSQL) fails the read, named. Whether the caller may see the document the
-// tag seals (checkQuestionMapNotModified) is read through callerReads: a tag of a document whose
-// project the caller no longer reads answers as a missing document, not 304.
+// tag seals (checkQuestionMapNotModified) is read through callerReads from that same viewer, which
+// the route hands the check (questionMapSightAAD), with no statement of its own: a tag of a
+// document whose project the caller no longer reads answers as a missing document, not 304.
 func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement, what string) {
 	t.Helper()
 	var sqls []string
@@ -376,14 +377,18 @@ func qmNewDocument(t *testing.T, handler http.Handler, db *store.Store, issueKey
 // every input change invalidates to match a tagless read, every non-input write stays 304,
 // and every ineligible shape answers 200 (or 404) with no ETag.
 //
-// Controls of arm 3c (bob out of the group a private project lists), each a scratch change that
-// fails the test:
-//   - make questionMapSightAAD answer aad unchanged (its first statement `return aad, nil`): bob's
-//     tag then binds no sight and opens once he is out of the group, so every repeat answers 304,
-//     failing "bob's tag once he is out of the group STAY1 lists: status=304";
-//   - drop the arm's new version of issueStayA's spec, which declares sq1: the spec declares no
+// Controls, each a scratch change that fails the test:
+//   - make questionMapSightAAD answer aad unchanged (its first statement `return r, aad, nil`):
+//     bob's tag then binds no sight and opens once he is out of the group (arm 3c), so every repeat
+//     answers 304, failing "bob's tag once he is out of the group STAY1 lists: status=304";
+//   - drop arm 3c's new version of issueStayA's spec, which declares sq1: the spec declares no
 //     question block, so bob reads no question while his group is listed, failing "bob read ...
-//     while his group was listed".
+//     while his group was listed";
+//   - in getReferenceQuestions, hand checkQuestionMapNotModified r.Context() in place of the
+//     request questionMapSightAAD answers (sighted.Context()): the 304's check of the document's
+//     project (callerReads, through viewerAt) then resolves the route's promise, so the first 304
+//     of arm 1 fails "304 sent 1 resolves of the caller's viewer and 1 other statements, want none
+//     and 1 over the revision tables".
 func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{buildCommit: "build-v1"})

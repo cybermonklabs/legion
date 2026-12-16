@@ -704,7 +704,7 @@ func TestTwoCredentialsOfOnePersonBindTwoQuestionMapSights(t *testing.T) {
 		bound := func(who model.Actor) []byte {
 			request := httptest.NewRequest(http.MethodGet, questionMapRoute, nil).
 				WithContext(context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: who}))
-			aad, err := served.questionMapSightAAD(request, who, []byte("a question map's tag\n"))
+			_, aad, err := served.questionMapSightAAD(request, who, []byte("a question map's tag\n"))
 			if err != nil {
 				t.Fatalf("%s: bind the sight of a credential: %v", pair.what, err)
 			}

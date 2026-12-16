@@ -46,8 +46,8 @@ import (
 //
 // Controls:
 //   - the member's 304 after its own standing changed: make questionMapSightAAD answer aad
-//     unchanged (its first statement `return aad, nil`). The tag then opens for a sight it was not
-//     sealed for and the read answers 304, failing "once the member's kind is written full".
+//     unchanged (its first statement `return r, aad, nil`). The tag then opens for a sight it was
+//     not sealed for and the read answers 304, failing "once the member's kind is written full".
 //   - a full member's tag is today's: delete questionMapSightAAD's viewerSeesEveryRow arm. Alice's
 //     tag then binds her sight, and the AAD the route bound before any sight was bound
 //     (questionMapAAD alone, as the conditional test opens a tag) no longer opens it, failing "a
