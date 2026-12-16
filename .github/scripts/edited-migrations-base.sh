@@ -12,10 +12,9 @@
 # merge group whose group ahead merged in between, main's merge base with HEAD is that group's
 # head, newer than the base the targets job chose and selected with.
 # On a merge group, .github/scripts/merge-group-entries.sh runs it to list the pull requests from
-# the base to the group's head for the two checks that read them: priority-conflicts.sh, which runs
-# that script in a repository it fetched, and find-pr-payload.sh, through which the pr-title job
-# checks each one's text. dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
-# reads the base's clone baseline.
+# the base to the group's head for find-pr-payload.sh, through which the pr-title job checks each
+# one's text. dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts) reads the
+# base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
@@ -61,9 +60,7 @@
 #   GITHUB_SHA         the commit the run checked out, as Actions sets it, which the script
 #                      fetches the history of.
 #   HEAD               of the repository it runs in: that same commit, whose parents and merge
-#                      base with main it reads. A checkout's HEAD is; priority-conflicts.sh points
-#                      the HEAD of the repository it fetched at the group's head before
-#                      merge-group-entries.sh runs this script there.
+#                      base with main it reads, as a checkout's HEAD is.
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
