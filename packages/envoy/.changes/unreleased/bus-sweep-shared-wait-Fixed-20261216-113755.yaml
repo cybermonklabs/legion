@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Every test of `internal/bus` and `internal/session/known_present_test.go` now waits on the
+  shared wait or says why not. Each bare legacy JetStream context, bare flush, one-argument
+  `jetstream.New`, deadline-less `context.Background()` or `t.Context()`, and bus client built
+  without `answered` either takes the test's give-up, or keeps its bound with a `No shared wait:`
+  comment naming why: the bound is the row's subject, a fake clock the row moves, an absence
+  window, or a context that bounds no request. `heldHandshakeClient` starts its client under the
+  test's give-up. No product code changes.
+time: 2026-12-16T11:37:55Z
+custom:
+    Issue: bus-sweep-shared-wait
