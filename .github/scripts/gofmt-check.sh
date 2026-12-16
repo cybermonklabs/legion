@@ -3,16 +3,9 @@
 # its Bazel targets run: `gofmt -l` over the paths, each a directory gofmt walks or a Go file,
 # failing when it lists a file. gofmt -l exits 0 whatever it lists, so the listing decides.
 #
-# One target a Go module or a group of standalone Go files the step formats, each in the sandbox
-# over its own files, from its runfiles: //packages/daemon:gofmt (packages/daemon), //tools:gofmt
-# (tools), //packages/github:gofmt (packages/github), //packages/pi-legion:gofmt_skill_scenarios
-# (the skill-scenario rig's standalone Go files), //scripts/e2e/lib:gofmt (the e2e libraries'
-# standalone Go file), //scripts:gofmt
-# (scripts/check-comment-citations.go, the comment citation check's helper) and
-# //.github/actions/setup-bazel:gofmt (the action's Go test files, which their scripts run outside
-# every module). The
-# gofmt is the one on PATH, setup-go's, at go.work's version, which each target holds in its data
-# (//:go_work), so a new Go release runs them again.
+# A `gofmt` target that runs it does so in the sandbox, over the paths its args name, from its
+# runfiles. The gofmt is the one on PATH, setup-go's, at go.work's version, which each such target
+# holds in its data (//:go_work), so a new Go release runs them again.
 #
 # Exits 1 naming each file gofmt would change, and 2 when no gofmt is on PATH, a path is missing,
 # or the paths hold no Go file, since a run that read nothing proves nothing.

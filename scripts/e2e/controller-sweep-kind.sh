@@ -17,10 +17,10 @@
 # Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release and the static test
 # binary it builds are amd64 only — as
 #   LEGION_E2E_IMAGE=<worker image@sha256> bash scripts/e2e/controller-sweep-kind.sh
-# with docker, go, kubectl, curl, zstd, a tar that supports --zstd, and kind (LEGION_E2E_KIND names
-# the binary when it is not on PATH) installed. The cluster and the Postgres are the run's own, and
-# every kubectl call names the cluster's kubeconfig and context, so the caller's kubeconfig is
-# never read. Both are deleted on any exit; CONTROLLER_SWEEP_EVIDENCE_DIR (default a fresh /tmp
+# with docker, go, jq, kubectl, curl, zstd, a tar that supports --zstd, and kind (LEGION_E2E_KIND
+# names the binary when it is not on PATH) installed. The cluster and the Postgres are the run's
+# own, and every kubectl call names the cluster's kubeconfig and context, so the caller's kubeconfig
+# is never read. Both are deleted on any exit; CONTROLLER_SWEEP_EVIDENCE_DIR (default a fresh /tmp
 # directory, kept and printed) keeps the transcript and, on a failure, what the cluster held.
 set -euo pipefail
 
@@ -105,7 +105,7 @@ left() {
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the driver it builds are amd64; this host is $(uname -m)"
-for tool in docker go kubectl curl zstd tar sha256sum sha512sum "$kind_bin"; do
+for tool in docker go jq kubectl curl zstd tar sha256sum sha512sum "$kind_bin"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
@@ -120,7 +120,13 @@ begin drivers
 # controller's Sandbox by the known set alone, as main's did before the fix.
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
 mkdir "$work/reverted"
-tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$work/reverted" -xf -
+# The workspace files and every module go.work uses, at the same relative paths: a go command
+# refuses a work file whose module it cannot read.
+go -C "$root" work edit -json "$root/go.work" >"$work/workspace.json" || fail "could not read the Go workspace"
+jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/workspace-paths" ||
+  fail "could not read the Go workspace's module paths"
+mapfile -d '' -t workspace_paths <"$work/workspace-paths"
+tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum "${workspace_paths[@]}" | tar -C "$work/reverted" -xf -
 swept=$work/reverted/packages/daemon/internal/runtime/sandbox/sandbox.go
 sed -i '/^func (r \*Runtime) controllerOwned(/a\	return false, nil // the negative control: the sweep before the fix reads no claim' "$swept"
 [ "$(sed -n '/^func (r \*Runtime) controllerOwned(/{n;p;}' "$swept")" = $'\treturn false, nil // the negative control: the sweep before the fix reads no claim' ] ||

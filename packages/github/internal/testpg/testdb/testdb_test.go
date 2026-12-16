@@ -1,7 +1,8 @@
-package pgtest
+package testdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -10,24 +11,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Its migration fails unless the template it runs in has JIT off by its own setting, so every clone
-// test also checks the template.
-var widgets = &Template{
-	Prefix: "pgtest_widgets",
-	Migrate: func(ctx context.Context, pool *pgxpool.Pool) error {
-		if err := jitOffByDatabase(ctx, pool); err != nil {
-			return fmt.Errorf("the template: %w", err)
-		}
-		_, err := pool.Exec(ctx, "create table widgets (id int primary key); insert into widgets values (1)")
-		return err
-	},
-}
+var widgets Template
 
 func TestMain(m *testing.M) {
-	os.Exit(widgets.Main(m.Run))
+	os.Exit(widgets.Main("testdb_widgets", migrateWidgets, m.Run))
+}
+
+// migrateWidgets fails unless the template it runs in has JIT off by its own setting, so every clone
+// test also checks the template.
+func migrateWidgets(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := jitOffByDatabase(ctx, pool); err != nil {
+		return fmt.Errorf("the template: %w", err)
+	}
+	_, err := pool.Exec(ctx, "create table widgets (id int primary key); insert into widgets values (1)")
+	return err
 }
 
 // jitOffByDatabase answers nil only where JIT is off by the database's own setting: a server, role
@@ -46,8 +47,8 @@ func jitOffByDatabase(ctx context.Context, pool *pgxpool.Pool) error {
 func TestEveryDatabaseRunsWithoutJIT(t *testing.T) {
 	t.Parallel()
 	for name, databaseURL := range map[string]string{
-		"an empty database": Database(t, "pgtest_empty"),
-		"a clone":           widgets.Clone(t),
+		"an empty database": Database(t, "testdb_empty"),
+		"a clone":           widgets.Clone(t, "testdb_clone"),
 	} {
 		if err := jitOffByDatabase(context.Background(), Pool(t, databaseURL)); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -58,7 +59,7 @@ func TestEveryDatabaseRunsWithoutJIT(t *testing.T) {
 func TestACloneRunsWithJITOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	first, second := Pool(t, widgets.Clone(t)), Pool(t, widgets.Clone(t))
+	first, second := Pool(t, widgets.Clone(t, "testdb_first")), Pool(t, widgets.Clone(t, "testdb_second"))
 	if err := jitOffByDatabase(ctx, first); err != nil {
 		t.Fatalf("a clone: %v", err)
 	}
@@ -74,6 +75,52 @@ func TestACloneRunsWithJITOff(t *testing.T) {
 	}
 }
 
+// refuseJIT runs each statement on pool but refused, which it fails as a server would, after the
+// statement before it made the database. It keeps the statements it ran.
+type refuseJIT struct {
+	pool    *pgxpool.Pool
+	refused string
+	ran     []string
+}
+
+var errJITRefused = errors.New("the test refused the JIT setting")
+
+func (r *refuseJIT) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	if sql == r.refused {
+		return pgconn.CommandTag{}, errJITRefused
+	}
+	r.ran = append(r.ran, sql)
+	return r.pool.Exec(ctx, sql, arguments...)
+}
+
+// A database whose JIT setting fails is dropped, so a failed create leaves no database with JIT on.
+func TestAFailedJITSettingLeavesNoDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server := Server(t)
+	admin := Pool(t, server)
+	name, err := newName("testdb_jit_refused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Registered before the create, so a database the code under test leaves is still dropped.
+	t.Cleanup(func() { drop(t, server, name) })
+	conn := &refuseJIT{pool: admin, refused: WithoutJIT(name)}
+	if err := createOn(ctx, conn, server, name, "template1"); !errors.Is(err, errJITRefused) {
+		t.Fatalf("createOn answered %v, want the refused JIT setting", err)
+	}
+	if len(conn.ran) != 1 {
+		t.Fatalf("createOn ran %q before the refusal, want the one statement that makes the database", conn.ran)
+	}
+	var left int
+	if err := admin.QueryRow(ctx, "select count(*) from pg_database where datname = $1", name).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("the database %s outlived its failed JIT setting", name)
+	}
+}
+
 func TestATemplateMigratesOnceAndItsMainDropsItAndItsClones(t *testing.T) {
 	t.Parallel()
 	// Server skips this test, not only its subtest, when there is no server to run on.
@@ -81,18 +128,18 @@ func TestATemplateMigratesOnceAndItsMainDropsItAndItsClones(t *testing.T) {
 	ctx := context.Background()
 	var mu sync.Mutex
 	migrations := 0
-	lifecycle := &Template{Prefix: "pgtest_lifecycle", Migrate: func(context.Context, *pgxpool.Pool) error {
+	var lifecycle Template
+	var names []string
+	code := lifecycle.Main("testdb_lifecycle", func(context.Context, *pgxpool.Pool) error {
 		mu.Lock()
 		defer mu.Unlock()
 		migrations++
 		return nil
-	}}
-	var names []string
-	code := lifecycle.Main(func() int {
+	}, func() int {
 		if !t.Run("clones", func(t *testing.T) {
 			for range 3 {
 				var name string
-				if err := Pool(t, lifecycle.Clone(t)).QueryRow(ctx, "select current_database()").Scan(&name); err != nil {
+				if err := Pool(t, lifecycle.Clone(t, "testdb_lifecycle_clone")).QueryRow(ctx, "select current_database()").Scan(&name); err != nil {
 					t.Fatal(err)
 				}
 				names = append(names, name)
@@ -130,8 +177,8 @@ func TestADatabaseIsAFileCopy(t *testing.T) {
 		if err := admin.QueryRow(ctx, "select pg_current_wal_insert_lsn()::text").Scan(&before); err != nil {
 			t.Fatal(err)
 		}
-		widgets.Clone(t)
-		Database(t, "pgtest_walcount")
+		widgets.Clone(t, "testdb_walcount_clone")
+		Database(t, "testdb_walcount")
 		var written int64
 		if err := admin.QueryRow(ctx, "select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", before).Scan(&written); err != nil {
 			t.Fatal(err)
@@ -184,7 +231,7 @@ func TestADatabaseIsDroppedWhenItsTestEnds(t *testing.T) {
 	admin := Pool(t, Server(t))
 	var names []string
 	t.Run("holder", func(t *testing.T) {
-		for _, databaseURL := range []string{Database(t, "pgtest_dropped"), widgets.Clone(t)} {
+		for _, databaseURL := range []string{Database(t, "testdb_dropped"), widgets.Clone(t, "testdb_dropped_clone")} {
 			pool := Pool(t, databaseURL)
 			var name string
 			if err := pool.QueryRow(context.Background(), "select current_database()").Scan(&name); err != nil {
@@ -205,15 +252,22 @@ func TestADatabaseIsDroppedWhenItsTestEnds(t *testing.T) {
 	}
 }
 
+// A clone outside its template's Main would be a copy of a template nothing drops: one whose Main
+// never ran, or one whose Main has returned and dropped it.
 func TestACloneOutsideItsTemplatesMainFailsItsTest(t *testing.T) {
 	t.Parallel()
-	stray := &Template{Prefix: "pgtest_stray", Migrate: widgets.Migrate}
-	recorder := &fatalRecorder{TB: t}
-	var done sync.WaitGroup
-	done.Go(func() { stray.Clone(recorder) })
-	done.Wait()
-	if recorder.message == "" {
-		t.Fatal("a Template whose Main is not running handed out a clone, whose template nothing would drop")
+	var never, ended Template
+	if code := ended.Main("testdb_ended", migrateWidgets, func() int { return 0 }); code != 0 {
+		t.Fatalf("a Main that ran no test returned %d", code)
+	}
+	for name, template := range map[string]*Template{"never in Main": &never, "after its Main": &ended} {
+		recorder := &fatalRecorder{TB: t}
+		var done sync.WaitGroup
+		done.Go(func() { template.Clone(recorder, "testdb_stray") })
+		done.Wait()
+		if recorder.message == "" {
+			t.Errorf("a Template %s handed out a clone, whose template nothing would drop", name)
+		}
 	}
 }
 
@@ -228,7 +282,7 @@ func TestTheServerVariableIsRequiredUnderBazel(t *testing.T) {
 	}{
 		{name: "set", env: map[string]string{DSNVariable: "postgres://127.0.0.1/postgres"}, wantDSN: "postgres://127.0.0.1/postgres"},
 		{name: "unset under go test", env: map[string]string{}, wantSkip: true},
-		{name: "unset under bazel test", env: map[string]string{"TEST_TARGET": "//packages/github/internal/pgtest:pgtest_test"}, wantFatal: true},
+		{name: "unset under bazel test", env: map[string]string{"TEST_TARGET": "//packages/github/internal/testpg/testdb:testdb_test"}, wantFatal: true},
 	} {
 		dsn, problem, fatal := serverURL(func(key string) (string, bool) { value, ok := row.env[key]; return value, ok })
 		if dsn != row.wantDSN || fatal != row.wantFatal || (problem != "") != (row.wantSkip || row.wantFatal) {

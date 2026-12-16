@@ -24,9 +24,9 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
-      # tools and github, the modules go.work uses outside the other paths here (packages/envoy/**
-      # holds packages/envoy/infra): their go.mod and go.sum take part in the versions legion builds
-      # with.
+      # The go.mod and go.sum of each module go.work uses outside the other paths here
+      # (packages/envoy/** holds packages/envoy/infra), which take part in the versions legion
+      # builds with.
       - "tools/go.mod"
       - "tools/go.sum"
       - "packages/github/go.mod"

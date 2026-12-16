@@ -123,20 +123,29 @@ COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
-# the Go modules the four binaries below compile in (with the build's CGO_ENABLED and the image's
-# own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
-# and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
-# (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
-# package's license cannot be determined.
+# the Go modules the image's binaries compile in (with the build's CGO_ENABLED and the image's own
+# GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships, and of
+# the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
+# (internal/dispatch/writingcheck/plainwords/skill/LICENSE). The github module's commands get a
+# section of their own, read in that module's directory, since the script names packages from the
+# directory it runs in; a module with no cmd directory has none. Fails the build when a module's or
+# a package's license cannot be determined.
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
-RUN mkdir -p /out \
-    && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
-    && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
-      "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
+RUN set -eu; \
+    mkdir -p /out; \
+    CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
+      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher; \
+    set -- \
       "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
-      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
+      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE; \
+    if [ -d /src/packages/github/cmd ]; then \
+      (cd /src/packages/github && CGO_ENABLED=0 go-third-party-notices.sh /tmp/github-notices ./cmd/...); \
+      set -- "$@" "Go modules compiled into the GitHub facts commands in /usr/local/bin, each named for its directory under packages/github/cmd" /tmp/github-notices; \
+    fi; \
+    assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
+      "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
+      "$@"
 
 # The legion commit this image is built from, which envoy-dispatch's /healthz reports as
 # `commit` and envoy-broker's Dispatch reads name in their User-Agent, and which every binary below
@@ -147,6 +156,9 @@ RUN mkdir -p /out \
 # publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`, and no
 # connection names a build; anything else must be a full commit sha, so no placeholder is ever
 # reported as a commit.
+# Every command of the github module is built by one pattern into /out/github, which the runtime
+# stage copies whole, so a new command ships with no edit to this file: go build names each binary
+# for its directory under packages/github/cmd.
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
@@ -159,7 +171,13 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher
+    go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
+    && mkdir -p /out/github \
+    && if [ -d /src/packages/github/cmd ]; then \
+      cd /src/packages/github \
+      && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+      go build -ldflags "$build" -o /out/github/ ./cmd/...; \
+    fi
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.
@@ -177,6 +195,7 @@ COPY --from=build /out/envoy-listener /usr/local/bin/envoy-listener
 COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
 COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets
+COPY --from=build /out/github/ /usr/local/bin/
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 # The Amazon RDS CA bundle, for a secrets broker that signs in to an RDS database by IAM token to

@@ -10,9 +10,11 @@
 # The modules are read with go-licenses (GO_LICENSES_VERSION below), which takes as a module's
 # license file the nearest one whose license it can identify. It fails, writing nothing, when a
 # module has none, or when go-licenses classes its license as forbidden or of an unknown type. The
-# repository's own modules (every module `go list -m` names from here) are left out: they are this
-# repository's code. The script adds separate notices for the ste-lint rules and the NATS Helm
-# chart when the named packages include them.
+# repository's own modules are left out: they are this repository's code. They are the main modules
+# (every module `go list -m` names from here) and every module a replace points at a directory,
+# which in module mode (an image's build stage) is how another module of this repository is
+# reached: a module from outside the repository comes at a version. The script adds separate
+# notices for the ste-lint rules and the NATS Helm chart when the named packages include them.
 #
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
@@ -68,9 +70,11 @@ packages="$*"
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-# One --ignore per module path; module paths hold no whitespace, so the split is the list.
-# shellcheck disable=SC2046
-set -- "$@" $("$go_cmd" list -m -f '--ignore={{.Path}}')
+# One --ignore per module of this repository (above); module paths hold no whitespace, so the split
+# is the list. An assignment, so `set -e` stops the script when go list fails.
+ignores="$("$go_cmd" list -m -f '{{if .Main}}--ignore={{.Path}}{{else}}{{with .Replace}}{{if not .Version}}--ignore={{$.Path}}{{end}}{{end}}{{end}}' all)"
+# shellcheck disable=SC2086
+set -- "$@" $ignores
 
 # Exits 1, naming the library, for one with no identifiable license file or a forbidden or unknown
 # license type, and also when the packages cannot be loaded at all (a module download failing).

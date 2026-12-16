@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual live proof. Needs Linux, go, bun/bunx, git, tar, timeout, sha256sum, an absolute TMPDIR,
+# Manual live proof. Needs Linux, go, jq, bun/bunx, git, tar, timeout, sha256sum, an absolute TMPDIR,
 # the base commit in the local Git object store, and a model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE,
 # default /var/run/model-gateway-key/key). ANTHROPIC_BASE_URL can name a model gateway.
 # The proof drives the bridge directly; it starts no daemon service and uses no database.
@@ -15,7 +15,7 @@ if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
 if [[ $# != 2 || $1 != --base || -z $2 ]]; then usage >&2; exit 2; fi
 [[ $(uname -s) == Linux ]] || refuse 'Linux is required to check the Claude child PID'
 [[ ${TMPDIR:-} == /* && -d $TMPDIR && -w $TMPDIR ]] || refuse 'set TMPDIR to a writable absolute scratch directory'
-for tool in go bun bunx git tar timeout sha256sum; do
+for tool in go jq bun bunx git tar timeout sha256sum; do
   command -v "$tool" >/dev/null || refuse "$tool is required"
 done
 
@@ -53,7 +53,13 @@ read -r reported _ <"$work/claude-version.txt" || fail 'pinned Claude Code print
 printf 'head_source=%s\nbase_commit=%s\nbase_archive=%s\nclaude_pin=%s\n' \
   "$root" "$base" "$work/base" "$pin" >"$work/build-inputs.txt"
 printf 'base bridge: %s (git archive into %s)\n' "$base" "$work/base"
-git -C "$root" archive "$base" go.work go.work.sum packages/daemon packages/envoy | tar -x -C "$work/base" ||
+# The base's workspace files and every module its go.work uses: a go command refuses a work file
+# whose module it cannot read.
+git -C "$root" show "$base:go.work" >"$work/base-go.work" || fail 'could not read the base go.work'
+go work edit -json "$work/base-go.work" | jq -j '.Use[].DiskPath + "\u0000"' >"$work/base-workspace-paths" ||
+  fail "could not read the base Go workspace's module paths"
+mapfile -d '' -t base_workspace_paths <"$work/base-workspace-paths"
+git -C "$root" archive "$base" go.work go.work.sum "${base_workspace_paths[@]}" | tar -x -C "$work/base" ||
   fail 'could not extract the base Go workspace'
 
 build() {

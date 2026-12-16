@@ -33,7 +33,7 @@ The Go module `github.com/sjawhar/legion/github` holds the services that keep Le
 
 - Its commands ship in the Envoy image, which `.github/workflows/release-envoy-listener.yaml` releases, so a change worth a changelog line writes its fragment under `packages/envoy/.changes/unreleased/`.
 
-- A test that needs Postgres takes a database of its own from `internal/pgtest`, and its Bazel target declares `services = ["postgres"]`.
+- A test that needs Postgres takes a database of its own from `internal/testpg/testdb`, and its Bazel target declares `services = ["postgres"]`.
 
 ## Component notes
 

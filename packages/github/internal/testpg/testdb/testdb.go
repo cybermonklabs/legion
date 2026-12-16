@@ -1,8 +1,8 @@
-// Package pgtest gives each test of this module a Postgres database of its own on the server
-// LEGION_TEST_PG_DSN names: an empty one, or a file copy of a template the package migrated once.
-// Every database it makes runs with JIT off, as production's Cloud SQL database does
-// (docs/testing/a-database-a-go-test-creates.md).
-package pgtest
+// Package testdb gives each test of this module a Postgres database of its own on the server
+// LEGION_TEST_PG_DSN names: an empty one (Database), or a file copy of a template the package
+// migrated once (Template). Every database it makes runs with JIT off, as production's Cloud SQL
+// database does (docs/testing/a-database-a-go-test-creates.md).
+package testdb
 
 import (
 	"context"
@@ -77,14 +77,12 @@ func WithoutJIT(name string) string {
 }
 
 // Template is a database a package migrates once, which Clone copies for each test. The package's
-// TestMain runs its tests through Main, which drops the template when they end.
+// TestMain runs its tests through Main, which names the migration and drops the template when they
+// end. The zero value is ready for Main.
 type Template struct {
-	Prefix string
-	// Migrate builds the template's schema and rows through pool, which Template closes afterwards:
-	// Postgres copies no database that has a session.
-	Migrate func(ctx context.Context, pool *pgxpool.Pool) error
-
 	mu      sync.Mutex
+	prefix  string
+	migrate func(context.Context, *pgxpool.Pool) error
 	running bool
 	built   bool
 	server  string
@@ -92,21 +90,22 @@ type Template struct {
 	err     error
 }
 
-// Clone makes a file copy of the template for t, dropped when t ends, and returns its URL.
-func (tp *Template) Clone(t testing.TB) string {
+// Clone makes a file copy of the template for t, named prefix and a random suffix and dropped when
+// t ends, and returns its URL. The first Clone of a run builds the template.
+func (tp *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	tp.mu.Lock()
-	running := tp.running
+	running, templatePrefix := tp.running, tp.prefix
 	tp.mu.Unlock()
 	if !running {
-		t.Fatalf("the template %s has no Main running: the package's TestMain must run its tests through Template.Main, which drops the template", tp.Prefix)
+		t.Fatal("the template has no Main running: the package's TestMain must run its tests through Template.Main, which drops the template")
 	}
 	server := Server(t)
 	template, err := tp.template(server)
 	if err != nil {
-		t.Fatalf("build the template %s: %v", tp.Prefix, err)
+		t.Fatalf("build the template %s: %v", templatePrefix, err)
 	}
-	return copyFor(t, server, tp.Prefix, template)
+	return copyFor(t, server, prefix, template)
 }
 
 func (tp *Template) template(server string) (string, error) {
@@ -121,7 +120,7 @@ func (tp *Template) template(server string) (string, error) {
 }
 
 func (tp *Template) build() (string, error) {
-	name, err := newName(tp.Prefix + "_template")
+	name, err := newName(tp.prefix + "_template")
 	if err != nil {
 		return "", err
 	}
@@ -138,14 +137,17 @@ func (tp *Template) build() (string, error) {
 		return name, err
 	}
 	defer pool.Close()
-	return name, tp.Migrate(ctx, pool)
+	return name, tp.migrate(ctx, pool)
 }
 
-// Main runs the package's tests through run and then drops the template. A drop that fails fails
-// the run, so no template is left on the server in silence.
-func (tp *Template) Main(run func() int) int {
+// Main runs the package's tests through run and then drops the template, named prefix, _template
+// and a random suffix. A drop that fails fails the run, so no template is left on the server in
+// silence. migrate builds the template's schema and rows through pool, which Template closes
+// afterwards, since Postgres copies no database that has a session; it runs at the first Clone, and
+// never when no test clones.
+func (tp *Template) Main(prefix string, migrate func(ctx context.Context, pool *pgxpool.Pool) error, run func() int) int {
 	tp.mu.Lock()
-	tp.running = true
+	tp.prefix, tp.migrate, tp.running = prefix, migrate, true
 	tp.mu.Unlock()
 	code := run()
 	tp.mu.Lock()
@@ -157,7 +159,7 @@ func (tp *Template) Main(run func() int) int {
 	ctx, cancel := context.WithDeadline(context.Background(), templateDropEnd(processStart, testTimeout(), time.Now()))
 	defer cancel()
 	if err := dropDatabase(ctx, tp.server, tp.name); err != nil {
-		fmt.Fprintf(os.Stderr, "pgtest: drop the template %s: %v\n", tp.name, err)
+		fmt.Fprintf(os.Stderr, "testdb: drop the template %s: %v\n", tp.name, err)
 		return max(code, 1)
 	}
 	return code
@@ -202,15 +204,32 @@ func create(ctx context.Context, server, name, template string) error {
 		return err
 	}
 	defer conn.Close(context.Background())
+	return createOn(ctx, conn, server, name, template)
+}
+
+// execer is the admin connection createOn runs its statements on. It is an interface, not a
+// *pgx.Conn, so a test can fail the JIT setting after the database exists.
+type execer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// createOn is create on an open admin connection. A database whose JIT setting fails is dropped.
+func createOn(ctx context.Context, conn execer, server, name, template string) error {
 	if _, err := conn.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{template}.Sanitize()+" strategy file_copy"); err != nil {
 		return err
 	}
 	if _, err := conn.Exec(ctx, WithoutJIT(name)); err != nil {
-		dropCtx, cancel := context.WithTimeout(context.Background(), dropBound)
-		defer cancel()
-		return errors.Join(err, dropDatabase(dropCtx, server, name))
+		return errors.Join(err, dropAfterFailure(server, name))
 	}
 	return nil
+}
+
+// dropAfterFailure drops a database create could not finish, within dropBound: its caller's
+// context may be the one that ended.
+func dropAfterFailure(server, name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), dropBound)
+	defer cancel()
+	return dropDatabase(ctx, server, name)
 }
 
 const (

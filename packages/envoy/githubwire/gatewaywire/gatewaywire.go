@@ -1,6 +1,6 @@
-// Package gatewaywire is the wire between the secrets broker's airlock and the GitHub gateway: the
-// headers a forwarded call and its answer carry, the delegation the airlock states for an agent's
-// grant, and the gateway's own refusals.
+// Package gatewaywire holds the wire contract between the secrets broker's airlock and the GitHub
+// gateway: the headers a forwarded call and its answer carry, the delegation the airlock states for
+// an agent's grant, and the gateway's own refusals.
 package gatewaywire
 
 const (
@@ -10,8 +10,8 @@ const (
 	RefusalHeader     = "Legion-Gateway-Refusal"  // the gateway's own refusal code
 	DegradedHeader    = "Legion-Gateway-Degraded" // "database" while the gateway's database is unreachable
 	IdempotencyHeader = "Legion-Idempotency"      // "replayed", "resolved" or "outcome-unknown"
-	// HeaderPrefix begins every header the airlock deletes from a command's request before it adds
-	// its own, so a command cannot state its own delegation or account.
+	// HeaderPrefix begins each header above that a command's request must not carry: the delegation
+	// and the account are the airlock's to state, the refusal and degraded headers the gateway's.
 	HeaderPrefix = "Legion-Gateway-"
 )
 

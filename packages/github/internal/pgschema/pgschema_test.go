@@ -2,14 +2,16 @@ package pgschema
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/github/internal/pgtest"
+	"github.com/sjawhar/legion/github/internal/testpg/testdb"
 )
 
 // The second file fails unless the backend that runs it holds the migration lock, the advisory lock
@@ -34,14 +36,21 @@ type applied struct {
 	Name    string
 }
 
+// bootBound bounds the boots of TestMigrationsApplyOnceInOrderUnderConcurrentBoots, far past what
+// three small files take. A boot that waits this long waits for a migration lock no file's
+// transaction holds any more, and the test then names that lock rather than ending at go test's
+// alarm.
+const bootBound = 30 * time.Second
+
 func TestMigrationsApplyOnceInOrderUnderConcurrentBoots(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	databaseURL := pgtest.Database(t, "pgschema_boots")
+	ctx, cancel := context.WithTimeout(context.Background(), bootBound)
+	defer cancel()
+	databaseURL := testdb.Database(t, "pgschema_boots")
 	const boots = 8
 	pools := make([]*pgxpool.Pool, boots)
 	for i := range pools {
-		pools[i] = pgtest.Pool(t, databaseURL)
+		pools[i] = testdb.Pool(t, databaseURL)
 	}
 	errs := make([]error, boots)
 	start := make(chan struct{})
@@ -54,6 +63,9 @@ func TestMigrationsApplyOnceInOrderUnderConcurrentBoots(t *testing.T) {
 	}
 	close(start)
 	done.Wait()
+	if ctx.Err() != nil {
+		t.Fatalf("the boots did not all return within %s: a boot waited for a migration lock held past the transaction that took it (%v)", bootBound, errors.Join(errs...))
+	}
 	for i, err := range errs {
 		if err != nil {
 			t.Errorf("boot %d: %v", i, err)
@@ -77,7 +89,7 @@ func TestMigrationsApplyOnceInOrderUnderConcurrentBoots(t *testing.T) {
 	// pooled connection. Advisory locks are per database, and other tests migrate schema app in
 	// databases of their own with the same key, so one is held in another database here: the count
 	// must name this database's locks alone.
-	elsewhere := pgtest.Pool(t, pgtest.Database(t, "pgschema_elsewhere"))
+	elsewhere := testdb.Pool(t, testdb.Database(t, "pgschema_elsewhere"))
 	holder, err := elsewhere.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +129,7 @@ func TestAMigrationGapOrRenamedFileIsRefused(t *testing.T) {
 		{"a file that is not an up migration", fstest.MapFS{"0001_widgets.sql": threeFiles["migrations/0001_widgets.up.sql"]}},
 		{"no file at all", fstest.MapFS{"README.md": {Data: []byte("migrations")}}},
 	} {
-		pool := pgtest.Pool(t, pgtest.Database(t, "pgschema_refused"))
+		pool := testdb.Pool(t, testdb.Database(t, "pgschema_refused"))
 		if err := Apply(ctx, pool, "app", row.files); err == nil {
 			t.Errorf("%s: Apply succeeded", row.name)
 		}
@@ -126,7 +138,7 @@ func TestAMigrationGapOrRenamedFileIsRefused(t *testing.T) {
 		}
 	}
 
-	pool := pgtest.Pool(t, pgtest.Database(t, "pgschema_renamed"))
+	pool := testdb.Pool(t, testdb.Database(t, "pgschema_renamed"))
 	if err := Apply(ctx, pool, "app", fstest.MapFS{"0001_widgets.up.sql": threeFiles["migrations/0001_widgets.up.sql"]}); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +159,7 @@ func TestAMigrationGapOrRenamedFileIsRefused(t *testing.T) {
 func TestAnOlderReleaseBootsOnANewerSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := pgtest.Pool(t, pgtest.Database(t, "pgschema_older"))
+	pool := testdb.Pool(t, testdb.Database(t, "pgschema_older"))
 	if err := Apply(ctx, pool, "app", threeFiles); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +174,7 @@ func TestAnOlderReleaseBootsOnANewerSchema(t *testing.T) {
 
 func TestASchemaNameThatIsNoPlainIdentifierIsRefused(t *testing.T) {
 	t.Parallel()
-	pool := pgtest.Pool(t, pgtest.Database(t, "pgschema_badname"))
+	pool := testdb.Pool(t, testdb.Database(t, "pgschema_badname"))
 	for _, schema := range []string{"", "App", "app-x", "app;drop", "1app", `"app"`, "pg_app"} {
 		if err := Apply(context.Background(), pool, schema, threeFiles); err == nil {
 			t.Errorf("Apply accepted the schema name %q", schema)

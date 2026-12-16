@@ -17,7 +17,7 @@ go_test(
     embed = [":pgschema"],
     services = ["postgres"],  # keep
     deps = [
-        "//packages/github/internal/pgtest",
+        "//packages/github/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

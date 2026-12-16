@@ -1,9 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
-    name = "pgtest",
-    srcs = ["pgtest.go"],
-    importpath = "github.com/sjawhar/legion/github/internal/pgtest",
+    name = "testdb",
+    srcs = ["testdb.go"],
+    importpath = "github.com/sjawhar/legion/github/internal/testpg/testdb",
     visibility = ["//packages/github:__subpackages__"],
     deps = [
         "//packages/envoy/testpool",
@@ -14,9 +14,12 @@ go_library(
 )
 
 go_test(
-    name = "pgtest_test",
-    srcs = ["pgtest_test.go"],
-    embed = [":pgtest"],
+    name = "testdb_test",
+    srcs = ["testdb_test.go"],
+    embed = [":testdb"],
     services = ["postgres"],  # keep
-    deps = ["@com_github_jackc_pgx_v5//pgxpool"],
+    deps = [
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
 )

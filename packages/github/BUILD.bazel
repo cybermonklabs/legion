@@ -34,7 +34,7 @@ filegroup(
     srcs = [
         ":all_files",
         "//packages/github/internal/pgschema:all_files",
-        "//packages/github/internal/pgtest:all_files",
+        "//packages/github/internal/testpg/testdb:all_files",
         "//packages/github/internal/textcheck:all_files",
     ],
     visibility = ["//visibility:public"],
@@ -49,7 +49,7 @@ filegroup(
     srcs = [
         ":context_files",
         "//packages/github/internal/pgschema:context_files",
-        "//packages/github/internal/pgtest:context_files",
+        "//packages/github/internal/testpg/testdb:context_files",
         "//packages/github/internal/textcheck:context_files",
     ],
     visibility = ["//visibility:public"],

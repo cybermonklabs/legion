@@ -92,15 +92,14 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
 
-- `packages/daemon`, `packages/envoy` and `packages/github` are three Go modules.
-  The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those, and so does `packages/github`; neither the daemon nor Envoy imports `packages/github`.
+- The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those, and so does `packages/github`; the Envoy module imports neither.
 
 - `packages/test-fixtures` depends on no workspace package, and each of the nine other TypeScript packages depends on it for its tests alone.
 
 ## How it is built and run
 
 - The TypeScript packages are one Bun workspace.
-  The root `go.work` binds the Go modules (`packages/daemon`, `packages/envoy`, `packages/envoy/infra`, `packages/github` and `tools`), so Go and Bazel resolve one version of each dependency across them.
+  The root `go.work` binds the Go modules, so Go and Bazel resolve one version of each dependency across them.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.

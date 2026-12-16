@@ -15,7 +15,7 @@ func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
 	t.Parallel()
 	if problems := jitProblems(t, "../.."); len(problems) > 0 {
 		t.Fatalf("%d problems:\n\t%s\n"+
-			"run pgtest.WithoutJIT on each database a function creates (docs/testing/a-database-a-go-test-creates.md)",
+			"run testdb.WithoutJIT on each database a function creates (docs/testing/a-database-a-go-test-creates.md)",
 			len(problems), strings.Join(problems, "\n\t"))
 	}
 }

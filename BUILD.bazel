@@ -1157,7 +1157,7 @@ filegroup(
         "//packages/envoy/topology:all_files",
         "//packages/github:all_files",
         "//packages/github/internal/pgschema:all_files",
-        "//packages/github/internal/pgtest:all_files",
+        "//packages/github/internal/testpg/testdb:all_files",
         "//packages/github/internal/textcheck:all_files",
         "//packages/pi-envoy:all_files",
         "//packages/pi-legion:all_files",

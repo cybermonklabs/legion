@@ -131,8 +131,8 @@ and the files git reads them as, so it also holds go.work, the release scripts a
 which no `go list` names. The check's header says which program it asks each question of, and
 what it fails on.
 
-The list holds `packages/github/go.mod` and `packages/github/go.sum` because the root go.work uses `./packages/github`: in workspace mode that module's require lines feed the one version selection legion builds with, though legion links no package of it.
-`.github/scripts/check-legion-release-paths.sh` fails when the list misses either, and the release's push paths name the same two files.
+The list holds the `go.mod` and `go.sum` of each module the root go.work uses: in workspace mode each module's require lines feed the one version selection legion builds with, also where legion links no package of that module.
+`.github/scripts/check-legion-release-paths.sh` fails when the list misses one, and the release's push paths name the same files.
 
 The list also includes `tools/moves/cmd/` and `tools/moves/internal/`, beside the `tools/go.mod` and `tools/go.sum` it holds because the root go.work uses `./tools`.
 The worker image compiles `legion-carry` from those paths and those module files, though the daemon binary does not link it.
