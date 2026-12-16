@@ -17,7 +17,7 @@ def engine (s : State) (e : Event) (E : Id → Bool) : Id → Bool :=
   engineStep (step s e) (touched s e) E
 
 def witness : State :=
-  ⟨[(1, ⟨.todo, none, true, 1, 1⟩), (2, ⟨.inProgress, some 1, true, 1, 1⟩)], [1]⟩
+  ⟨[(1, ⟨.todo, none, true, 1, 1⟩), (2, ⟨.inProgress, some 1, true, 1, 1⟩)], [1], [1]⟩
 
 theorem refutes : ¬ EngineRunsRule2 engine := by
   intro h

@@ -29,7 +29,7 @@ def apply (s : State) : Event → Option State
 
 def witness : State :=
   ⟨[(13, ⟨.done, none, true, 1, 0⟩), (14, ⟨.done, some 13, true, 2, 0⟩),
-    (15, ⟨.done, some 14, true, 1, 0⟩)], [1]⟩
+    (15, ⟨.done, some 14, true, 1, 0⟩)], [1], [1, 2]⟩
 
 theorem refutes : ¬ KeepsRule1 apply := by
   intro h
