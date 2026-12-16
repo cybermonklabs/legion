@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -164,20 +165,38 @@ func ageSync(t *testing.T, database *store.Store, age string) {
 	}
 }
 
-// A pass of a process whose delivery intake hands the importer pushes sends GitHub nothing for a
-// source whose last sync succeeded 10 minutes ago, whatever started it - the pass itself, a
-// Refresh that found the head unchanged, or a push - since a push of the branch would have
-// imported it since. It reads as before a source synced 61 minutes ago, one whose latest import
-// failed, one a person saved again since its sync, and one never synced, and, in a process with no
-// intake, which no push reaches, a source synced 10 minutes ago. Each row has a database and a
-// fake GitHub of its own, and counts the pass's requests at the fake's installation and head
-// lookups, the two a sync sends first.
+// holdPushIntake writes the delivery intake's hold (delivery.PushIntakeHold) as the process that
+// delivers from the intake's durable keeps it, live for a minute, or, where lapsed, as a stopped or
+// dead holder leaves it, lapsed a second ago.
+func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
+	t.Helper()
+	expires := "now() + interval '1 minute'"
+	if lapsed {
+		expires = "now() - interval '1 second'"
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into duty_holds (name, holder, expires_at) values ($1, gen_random_uuid(), `+expires+`)
+	`, delivery.PushIntakeHold()); err != nil {
+		t.Fatalf("write the delivery intake's hold: %v", err)
+	}
+}
+
+// A pass sends GitHub nothing for a source whose last sync succeeded 10 minutes ago, whatever
+// started it - the pass itself, a Refresh that found the head unchanged, or a push - while a
+// process's delivery intake holds its durable, since a push of the branch would have imported it
+// since. It reads as before a source synced 61 minutes ago, one whose latest import failed, one a
+// person saved again since its sync, and one never synced, and a source synced 10 minutes ago
+// where no intake holds its durable live, which no push then reaches: none ever took the hold, or
+// its holder stopped and the hold lapsed. Each row has a database and a fake GitHub of its own,
+// and counts the pass's requests at the fake's installation and head lookups, the two a sync sends
+// first.
 func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// withoutIntake leaves the importer as a process with no delivery intake does.
-		withoutIntake bool
+		// intake is the delivery intake's hold the row leaves: held live where empty, "lapsed", or
+		// "none" where no process ever took it.
+		intake string
 		// arrange leaves CORE's source as the row names it.
 		arrange func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store)
 		read    bool
@@ -232,8 +251,16 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 		arrange: func(*testing.T, *fakeSource, *Importer, *store.Store) {},
 		read:    true,
 	}, {
-		name:          "a source the pass imported 10 minutes ago, in a process with no push intake",
-		withoutIntake: true,
+		name:   "a source the pass imported 10 minutes ago, with no delivery intake's hold ever taken",
+		intake: "none",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+		},
+		read: true,
+	}, {
+		name:   "a source the pass imported 10 minutes ago, after the delivery intake's hold lapsed",
+		intake: "lapsed",
 		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
 			syncAll(context.Background(), importer)
 			ageSync(t, database, "10 minutes")
@@ -244,8 +271,8 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 			t.Parallel()
 			fake := &fakeSource{t: t, files: validFiles()}
 			importer, database := newImporterFixture(t, fake)
-			if !row.withoutIntake {
-				importer.ReceivePushes()
+			if row.intake != "none" {
+				holdPushIntake(t, database, row.intake == "lapsed")
 			}
 			row.arrange(t, fake, importer, database)
 			installations, heads := fake.lookups()

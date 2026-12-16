@@ -513,8 +513,9 @@ period. `github` holds one entry for each loop, in this order:
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
-- `architecture_import`: the import of the enabled architecture sources, every 5 minutes. With
-  NATS on, a pass leaves out a source whose latest sync succeeded within the hour (below).
+- `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
+  server's delivery intake holds its NATS consumer, a pass leaves out a source whose latest sync
+  succeeded within the hour (below).
 - `delivery_reconcile`: the read of the pull requests and workflow runs that the
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
   are compared with, every 5 minutes.
@@ -552,11 +553,12 @@ An attempt is one pass of a loop, on the server that holds the loop's lease. It 
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
 repository to read, an architecture import with no source to read, or a delivery reconcile with
-no delivery settings and no pull request to read again. With NATS on, a push of a source's
-branch imports that source at once, and the architecture import reads a source only once an hour
-has passed since its last successful sync, so while pushes keep every source synced its newest
-attempt can be any age on a healthy server. Without NATS no push reaches it, and each pass reads
-every enabled source. A pass that the server's shutdown cut short records nothing either. The
+no delivery settings and no pull request to read again. While a server's delivery intake holds
+its NATS consumer, a push of a source's branch imports that source at once, and the architecture
+import reads a source only once an hour has passed since its last successful sync, so while
+pushes keep every source synced its newest attempt can be any age on a healthy server. Where no
+intake holds it, as without NATS, no push reaches the import, and each pass reads every enabled
+source. A pass that the server's shutdown cut short records nothing either. The
 same reads made by a route or a command record nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer

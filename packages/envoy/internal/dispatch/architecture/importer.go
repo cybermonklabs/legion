@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -110,9 +109,11 @@ type Importer struct {
 	// clock.
 	Clock clock.Clock
 
-	// pushesArrive is ReceivePushes' mark, which ListDue reads. It is atomic because cmd/dispatch
-	// starts the import loop before it starts the intakes and marks the importer.
-	pushesArrive atomic.Bool
+	// PushIntakeHold names the hold (duty_holds) under which the one process that delivers from the
+	// delivery intake's durable hands each push of a branch to its importer
+	// (delivery.PushIntakeHold), which cmd/dispatch sets before the import loop starts. Empty, as
+	// a test may leave it, it names no hold, and every pass reads every enabled source (ListDue).
+	PushIntakeHold string
 
 	// owner outlives every caller: the process stopping (Close) is the only
 	// thing that cancels a flight, since a flight runs on behalf of callers
@@ -206,40 +207,35 @@ func (i *Importer) HasApp() bool {
 	return i != nil && i.github != nil
 }
 
-// ReceivePushes records that a delivery intake hands this importer each push of a branch (Pushed),
-// so its pass leaves out a source whose latest sync succeeded less than syncCover ago (ListDue).
-// cmd/dispatch calls it once it has started the intakes with the importer. A process with no NATS
-// starts no intake, and its pass reads every enabled source.
-func (i *Importer) ReceivePushes() {
-	i.pushesArrive.Store(true)
-}
-
 type EnabledSource struct {
 	Project string
 	Repo    string
 }
 
 // ListDue names the enabled architecture sources the leased pass imports, ordered by project and
-// then by the source's id. In a process whose delivery intake hands the importer pushes
-// (ReceivePushes), that is every enabled source but one whose latest sync succeeded less than
-// syncCover ago, whatever started it: a push of the branch imports the source at once (Pushed),
-// so the pass is the repair for a push that never reached the importer, and it reads such a source
-// again once syncCover has passed. A successful sync writes succeeded_at in the statement that
-// writes last_sync_at, so the two are equal while that sync is the latest; a failed import and a
-// settings save write last_sync_at alone, and the pass reads such a source at its next pass. In a
-// process with no intake no push reaches the importer, and ListDue names every enabled source: a
-// cover of 0 leaves none out, since no sync succeeded later than now().
+// then by the source's id. While a process holds PushIntakeHold live, so a push of a source's
+// branch reaches an importer, which imports the source at once (Pushed), that is every enabled
+// source but one whose latest sync succeeded less than syncCover ago, whatever started it: the
+// pass is the repair for a push that never reached the importer, and it reads such a source again
+// once syncCover has passed. A successful sync writes succeeded_at in the statement that writes
+// last_sync_at, so the two are equal while that sync is the latest; a failed import and a settings
+// save write last_sync_at alone, and a push the importer dropped clears succeeded_at
+// (readAtNextPass), so the pass reads such a source at its next pass. The hold is read in the same
+// statement, by the database's clock, and whichever process the pass's lease is on: where no
+// process holds it live -- no NATS, no intake that has connected and taken it, or one that stopped
+// and released it or died and let it lapse -- no push reaches an importer, and ListDue names every
+// enabled source.
 func (i *Importer) ListDue(ctx context.Context) ([]EnabledSource, error) {
-	var cover time.Duration
-	if i.pushesArrive.Load() {
-		cover = syncCover
-	}
 	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo from architecture_sources
 		where enabled
-		  and not coalesce(succeeded_at = last_sync_at and succeeded_at > now() - make_interval(secs => $1), false)
+		  and not coalesce(
+		    succeeded_at = last_sync_at
+		    and succeeded_at > now() - make_interval(secs => $1)
+		    and exists (select 1 from duty_holds where name = $2 and expires_at > now()),
+		    false)
 		order by project_key, id
-	`, cover.Seconds())
+	`, syncCover.Seconds(), i.PushIntakeHold)
 	if err != nil {
 		return nil, fmt.Errorf("list the architecture sources due an import: %w", err)
 	}

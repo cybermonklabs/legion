@@ -61,6 +61,13 @@ const (
 
 func intakeHoldName(durable string) string { return "delivery-intake-" + durable }
 
+// PushIntakeHold is the name of the hold (duty_holds) of the delivery intake's durable, under which
+// the one process that delivers from it hands each push of a branch to its importer (PushImports).
+// While that hold's row is live, a push reaches an importer: the row is taken once the intake has
+// connected, renewed while it delivers, released when it stops, and lapses intakeHoldTTL after the
+// last renewal of a holder that died (architecture.Importer.ListDue).
+func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
+
 // intakeHoldToken is what an intake's hold records as its token:
 //
 //   - subject, the deliver subject the last holder made the durable deliver to, which tells the

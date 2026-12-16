@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -385,6 +386,8 @@ func newGitHubClient(t *testing.T, handler http.Handler) *githubapp.Client {
 
 // newImporterFixture seeds project CORE with an architecture source pointing
 // at the fake GitHub, and returns the importer plus the database. The importer
+// names the delivery intake's hold as the server's does, so its pass skips a
+// synced source only while a test makes that hold live (holdPushIntake). It
 // is closed when the test ends, so a flight a cancelled caller left behind
 // does not outlive the pool it writes to.
 func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store) {
@@ -409,6 +412,7 @@ func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store
 		t.Fatalf("seed source: %v", err)
 	}
 	importer := NewImporter(database, client, events.NewBroker())
+	importer.PushIntakeHold = delivery.PushIntakeHold()
 	// Cleanups run last registered first, and the pool's is storetest.Open's
 	// above, so this one ends the flights before the pool closes under them.
 	t.Cleanup(importer.Close)

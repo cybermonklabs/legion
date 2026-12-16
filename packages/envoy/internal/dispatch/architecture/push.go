@@ -28,15 +28,15 @@ const (
 	// pushesUncoveredMessage is a push worker's WARN line for the pushes no import covered before
 	// the process stopped.
 	pushesUncoveredMessage = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
-	// dropMarkFailedMessage is readAtNextPass's WARN line for a write that failed: the dropped
-	// push's sources then wait for syncCover, not for the next pass.
-	dropMarkFailedMessage = "dispatch architecture: the sources of a push this process dropped could not be marked for the next five-minute import; each is imported again once an hour has passed since its last successful sync"
+	// markDueFailedMessage is readAtNextPass's WARN line for a write that failed: the sources of a
+	// push no import covered then wait for syncCover, not for the next pass.
+	markDueFailedMessage = "dispatch architecture: the sources of a push no import covered could not be marked for the next five-minute import; each is imported again once an hour has passed since its last successful sync"
 )
 
-// dropMarkTimeout bounds readAtNextPass's one write, which runs as the process stops: long beside
-// an update of a few rows, and short beside the delivery intakes' 15-second stop budget, so a
-// database that hangs holds neither the importer's Close nor an intake's handler for long.
-const dropMarkTimeout = 5 * time.Second
+// markDueTimeout bounds readAtNextPass's one write, which can run as the process stops: long
+// beside an update of a few rows, and short beside the delivery intakes' 15-second stop budget, so
+// a database that hangs holds neither the importer's Close nor an intake's handler for long.
+const markDueTimeout = 5 * time.Second
 
 // pushedSource is the pushes of one source that no import has covered yet. Its entry in
 // Importer.pushes exists exactly while the source's push worker runs: a push that finds the entry
@@ -107,20 +107,22 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 }
 
 // readAtNextPass clears the recorded success of every enabled source on repo and branch, so the
-// next pass of any process reads it (ListDue): this process dropped a push of the branch as it
-// stopped, and the source's last successful sync does not cover it. The intake acknowledges the
+// next pass of any process reads it (ListDue): a push of the branch reached this process, and no
+// import covered it, because the process dropped it as it stopped or because the import it started
+// failed, and the source's last successful sync does not cover it. The intake acknowledged the
 // envelope and GitHub saw the delivery succeed, so neither NATS nor the webhook redelivery sweep
-// brings the push back. The importer's own context is cancelled by then, so the write runs on one
-// of its own, bounded by dropMarkTimeout; the pool closes only after the importer and the intakes
-// have stopped (cmd/dispatch/shutdown.go). A failed write is logged (dropMarkFailedMessage).
+// brings the push back. The write runs on a context of its own, bounded by markDueTimeout, since
+// the importer's own is cancelled as the process stops; the pool closes only after the importer
+// and the intakes have stopped (cmd/dispatch/shutdown.go). A failed write is logged
+// (markDueFailedMessage).
 func (i *Importer) readAtNextPass(repo, branch string) {
-	ctx, cancel := context.WithTimeout(context.Background(), dropMarkTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), markDueTimeout)
 	defer cancel()
 	if _, err := i.store.Pool.Exec(ctx, `
 		update architecture_sources set succeeded_at = null
 		where enabled and lower(repo) = lower($1) and branch = $2
 	`, repo, branch); err != nil {
-		slog.Warn(dropMarkFailedMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)
+		slog.Warn(markDueFailedMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)
 	}
 }
 
@@ -164,12 +166,14 @@ func (i *Importer) recordPush(source EnabledSource, branch string) bool {
 // the leased pass's own calls count under, since it is the same import; it records no attempt,
 // as only a leased pass does.
 //
-// One INFO line is logged for each import and one WARN line for each failed one; the failure is
-// already on the source row, as the timer's failures are, so the line is for the operator. A
-// worker that returns because the process is stopping, with pushes no completed import covered
-// (coverPushes says which answers cover none), logs one WARN line naming the source, its branch
-// and how many pushes, marks the source for the next five-minute import of any process, which
-// repairs them (readAtNextPass), and logs no failure line, since the error may be the stop's own.
+// One INFO line is logged for each import and one WARN line for each failed one, and a failed one
+// marks the source for the next five-minute import of any process (readAtNextPass): an import
+// that failed at GitHub recorded its failure on the source row, which already leaves the source
+// due, but one that failed on the database recorded nothing. A worker that returns because the
+// process is stopping, with pushes no completed import covered (coverPushes says which answers
+// cover none), logs one WARN line naming the source, its branch and how many pushes, marks the
+// source for the next five-minute import of any process, which repairs them, and logs no failure
+// line, since the error may be the stop's own.
 // Whether the process is stopping is read once, by coverPushes under i.pushMu, and the lines
 // follow that one reading: read again here, a Close that began after coverPushes counted a failed
 // import's pushes as covered would skip the failure line as well, and nothing would be logged of
@@ -197,6 +201,7 @@ func (i *Importer) importPushes(source EnabledSource) {
 			// left below rather than the error, which may be the stop's own.
 		default:
 			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", err)
+			i.readAtNextPass(source.Repo, branch)
 		}
 		if uncovered > 0 {
 			pushLogger(source, branch).Warn(pushesUncoveredMessage, "pushes", uncovered)
