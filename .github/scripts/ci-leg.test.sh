@@ -316,13 +316,15 @@ STUB
 # The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh asks
 # on a pull_request or schedule event (a shallow checkout, its fetch, which exits
 # $STUB_GIT_FETCH_EXIT, and HEAD's first parent, $STUB_FIRST_PARENT), ci-leg.sh's update-ref, and
-# prepare's fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too.
+# prepare's fetches of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too, and of main's, which
+# exits $STUB_MAIN_FETCH_EXIT.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_GIT_LOG"
 case "$*" in
   "rev-parse --is-shallow-repository") echo true ;;
+  "fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/legion/main") exit "${STUB_MAIN_FETCH_EXIT:-0}" ;;
   "fetch "*) exit "${STUB_GIT_FETCH_EXIT:-0}" ;;
   "rev-parse HEAD^1") echo "$STUB_FIRST_PARENT" ;;
   "update-ref refs/remotes/origin/main "*) ;;
@@ -357,7 +359,7 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
+    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_MAIN_FETCH_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS
@@ -1379,9 +1381,10 @@ export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which target it stamps for: the wrapper's inner" "$(has "$out" "  ${merge_order_test}_inner")"
-check "fetches HEAD's whole history without its files, and moves no ref" \
+check "fetches HEAD's whole history and main's, without their files, and moves no ref" \
   "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+fetch --no-tags --filter=blob:none --unshallow origin $head_sha
+fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/legion/main")"
 check "writes daemon-go's merge-order options for the service step" \
   "$(is "$(cat "$temp/runtime.bazelrc.d/stamp.bazelrc")" "test:ci --stamp=true
 test:ci --workspace_status_command=bazel/go/contract-order-status.sh")"
@@ -1405,15 +1408,25 @@ check "names the fetch and the target" \
   "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for ${merge_order_test}_inner")"
 check "writes no stamp option" "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo yes || echo no)" no)"
 
-new_case "prepare fetches HEAD's history once, before any test, where the part holds the worker image's target"
+new_case "a failed fetch of main's history fails the leg by name"
+select_leg test-arm64 1 "[\"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_MAIN_FETCH_EXIT=128
+leg prepare test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the fetch and the target" \
+  "$(contains "$err" "fetching main's history to refs/legion/main failed, so scripts/daemon-contract-order.sh cannot read main's order for ${merge_order_test}_inner")"
+check "writes no stamp option" "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo yes || echo no)" no)"
+
+new_case "prepare fetches HEAD's history and main's once, before any test, where the part holds the worker image's target"
 select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which target it fetches for" "$(has "$out" "  //packages/daemon:worker_image")"
-check "fetches HEAD's whole history without its files, and moves no ref" \
+check "fetches HEAD's whole history and main's, without their files, and moves no ref" \
   "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+fetch --no-tags --filter=blob:none --unshallow origin $head_sha
+fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/legion/main")"
 check "runs no test in prepare" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
 check "writes no stamp option or record, since the target links no contract order" \
   "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" " ")"
@@ -1421,16 +1434,17 @@ leg service test-arm64 1
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "the ordinary run exits 0" "$(is "$status" 0)"
-check "the leg fetched once in all, in prepare, before its test run" \
-  "$(is "$(count "$git_calls" "fetch ")" 1)"
+check "the leg fetched HEAD's history and main's once each, in prepare, before its test run" \
+  "$(is "$(count "$git_calls" "fetch ")" 2)"
 
-new_case "a part that holds the worker image's target and a target that links the contract order fetches once"
+new_case "a part that holds the worker image's target and a target that links the contract order fetches once each"
 select_leg test-arm64 1 "[\"//packages/daemon:worker_image\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "fetches once" "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+check "fetches each history once" "$(is "$git_calls" "rev-parse --is-shallow-repository
+fetch --no-tags --filter=blob:none --unshallow origin $head_sha
+fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/legion/main")"
 check "names both targets it fetches for" \
   "$(is "$(has "$out" "  ${merge_order_test}_inner") $(has "$out" "  //packages/daemon:worker_image")" "true true")"
 check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"

@@ -154,6 +154,9 @@ def github_targets():
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/merge-group-removed.yaml",
         ],
+        # cancel-started-act-workflow-test-lib.sh reads the workflows with the runner's yq, whose
+        # bytes are in this identity alone (tools/bazelci/runtimeinputs/named_runner_tools.txt).
+        env_inherit = ["LEGION_RUNNER_TOOL_YQ"],
     )
 
     # Job test-arm64: the check and the masks of the CI results secret (placeholder values).
@@ -177,6 +180,9 @@ def github_targets():
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/main-bypass-check.yaml",
         ],
+        # The harness reads the two workflows with the runner's yq, whose bytes are in this
+        # identity alone (tools/bazelci/runtimeinputs/named_runner_tools.txt).
+        env_inherit = ["LEGION_RUNNER_TOOL_YQ"],
     )
 
     # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,

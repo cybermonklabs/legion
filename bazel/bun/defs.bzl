@@ -130,6 +130,7 @@ def bun_test(
         deadline = None,
         output_files = [],
         check = None,
+        in_bun = False,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -162,9 +163,16 @@ def bun_test(
       check: the label of an executable the runner runs once the run has passed, over its JUnit
         report: `<check> $XML_OUTPUT_FILE`, from the run's directory with its environment. The test
         fails with the check's status when the check fails. The check joins data.
+      in_bun: True runs the script with `bun run --bun`, so each program the tests start under node
+        (a node_modules/.bin program, whose first line is `#!/usr/bin/env node`) runs in Bun's own
+        runtime, and the run starts no host node and holds none of its bytes in its key
+        (LEGION_RUNNER_TOOL_NODE, tools/bazelci/runtimeinputs/named_runner_tools.txt). False keeps
+        the host node for tests that run it on purpose.
       **kwargs: passed to sh_test.
     """
-    command = ["bun", "run", script] if script else ["bun", "test"]
+    if in_bun and not script:
+        fail("bun_test %s: in_bun runs the script with `bun run --bun`, so it takes a script" % name)
+    command = ["bun", "run"] + (["--bun"] if in_bun else []) + [script] if script else ["bun", "test"]
     _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, **kwargs)
 
 def bun_script_test(
@@ -180,16 +188,21 @@ def bun_script_test(
         tags = None,
         deadline = None,
         **kwargs):
-    """One step of a package that is no test run: `bun run <script>`, or command.
+    """One step of a package that is no test run: `bun run --bun <script>`, or command.
 
     Args:
       name: the step's name, which is also the script's unless script or command says another.
       data: every file the step reads.
-      script: the package.json script; the target's name when None.
+      script: the package.json script; the target's name when None. It runs with --bun, which
+        runs each program the script starts under node (a node_modules/.bin program such as tsc
+        or biome, whose first line is `#!/usr/bin/env node`) in Bun's own runtime, so the step
+        starts no host node and its key holds no node's bytes (LEGION_RUNNER_TOOL_NODE,
+        tools/bazelci/runtimeinputs/named_runner_tools.txt). A step whose script needs the real
+        node gives its own command and inherits that identity.
       bun_args: arguments after the script's name.
-      command: the step's own command, in place of `bun run <script>`: `bun x tsc ...` for a step
-        that is no script of a manifest, `bash <script>` for one of several commands. A first
-        word `bun` runs the pinned Bun.
+      command: the step's own command, in place of `bun run --bun <script>`: `bun x --bun tsc ...`
+        for a step that is no script of a manifest, `bash <script>` for one of several commands.
+        A first word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
@@ -199,7 +212,7 @@ def bun_script_test(
       **kwargs: passed to sh_test.
     """
     if command == None:
-        command = ["bun", "run", script or name] + bun_args
+        command = ["bun", "run", "--bun", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, **kwargs)

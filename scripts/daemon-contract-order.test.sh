@@ -6,10 +6,13 @@
 # line past main adds D, then C again with an id earlier than D's, and holds no merge commit;
 # another line adds two entries in one commit. Every case of the script reads a clone of that
 # repository, as a build does, so main is refs/remotes/origin/main there, the default the script
-# reads. One case runs the script from the clone's packages/daemon, where ci-job-daemon-go.yaml's
-# stamped shape gate runs it, and requires the list the root prints. Another reads a clone that
-# holds main's history and only the merge group's newest commit, and requires the script to fail
-# naming the commit before it, which that clone lacks.
+# reads where the clone holds no refs/legion/main. One case runs the script from the clone's
+# packages/daemon, where ci-job-daemon-go.yaml's stamped shape gate runs it, and requires the list
+# the root prints. Another reads a clone that holds main's history and only the merge group's
+# newest commit, and requires the script to fail naming the commit before it, which that clone
+# lacks. A stacked merge group, whose line of merge commits adds A and then B, prints that order
+# against its own line; in a clone whose origin/main is that group's parent, as a CI leg's change
+# base is, and whose refs/legion/main is main (the ref the leg fetches main to), it prints main's.
 #
 # The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
 # stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
@@ -77,6 +80,15 @@ commit 'entry C, squashed' "contract_${C}_charlie.go"
 
 git -C "$origin" checkout -q -b two-in-one main
 commit 'entries Y and Z' "contract_${Z}_yankee.go" "contract_${Y}_zulu.go"
+
+# A stacked merge group, as the merge bot builds one on a group that has not landed yet: its line
+# is merge commits, so its history adds A (a group before it) and then B (main, merged in), an
+# order main never had; its newest commit adds D. A CI leg points origin/main at such a group's
+# parent (its change base), so main's own line is refs/legion/main there.
+git -C "$origin" checkout -q -b stacked "$root"
+commit 'entry A, in an earlier group' "contract_${A}_alpha.go"
+git -C "$origin" merge -q --no-ff -m 'merge main into the earlier group' main
+commit 'entry D, this group' "contract_${D}_delta.go"
 git -C "$origin" checkout -q main
 
 readonly clone="${temporary_dir}/clone"
@@ -156,6 +168,22 @@ expect "v1:$B,$A"
 case_name='--main names the ref whose first-parent line is read as main'
 run --main refs/remotes/origin/feature origin/feature
 expect "$B" "$C" "$A"
+
+case_name="a stacked group read against its own line prints that line's order, A before B"
+run --main refs/remotes/origin/stacked origin/stacked
+expect "$A" "$B" "$D"
+
+case_name="with refs/legion/main, a stacked group whose origin/main is its parent prints main's order"
+readonly stacked_clone="${temporary_dir}/stacked-clone"
+git clone -q --no-local "$origin" "$stacked_clone"
+git -C "$stacked_clone" update-ref refs/legion/main refs/remotes/origin/main
+git -C "$stacked_clone" update-ref refs/remotes/origin/main refs/remotes/origin/stacked~1
+run_in "$stacked_clone" origin/stacked
+expect "$B" "$A" "$D"
+
+case_name="and --main still names the line it reads, over refs/legion/main"
+run_in "$stacked_clone" --main refs/remotes/origin/main origin/stacked
+expect "$A" "$B" "$D"
 
 case_name="a clone that holds main's history and not the merge group's fails, naming the commit it lacks"
 readonly lacking="${temporary_dir}/lacking"

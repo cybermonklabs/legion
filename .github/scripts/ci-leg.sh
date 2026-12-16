@@ -105,9 +105,10 @@
 #             of a wrapper it holds, links the daemon API's contract order (x_defs
 #             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
 #             //packages/daemon:worker_image, whose wrapper sets the build's
-#             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
-#             failing the leg by name when the fetch fails, which scripts/daemon-contract-order.sh
-#             reads (origin/main stays the change base);
+#             LEGION_CONTRACT_ORDER, the whole history of HEAD and main's own line (at
+#             refs/legion/main), without their files, each fetched once and failing the leg by
+#             name when its fetch fails, which scripts/daemon-contract-order.sh reads (origin/main
+#             stays the change base, which in a stacked merge group is no commit of main);
 #             and, for the targets that link the order, the stamp daemon-go's merge-order unit gave
 #             its run: runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
 #             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
@@ -539,18 +540,23 @@ go_tests() {
 }
 
 # fetch_history <targets, one a line>: the whole history of HEAD, without its files, for the
-# targets that read it through scripts/daemon-contract-order.sh, which refuses a shallow clone and
-# reads main's first-parent line from origin/main. The fetch is the one daemon-go's merge-order unit
-# and the worker image's build job ran; HEAD's history holds the change base, and origin/main stays
-# the base validate pointed it at. A checkout that is not shallow fetches nothing.
+# targets that read it through scripts/daemon-contract-order.sh, which refuses a shallow clone; and
+# main's own first-parent line, at refs/legion/main, which that script reads as main where the
+# clone has it. origin/main stays the base validate pointed it at: in a stacked merge group that is
+# a commit of the group before it, whose line of merge commits adds the newest entries in an order
+# main never had (group 276 and main over one tree differed in 8 of 83), so the group would test a
+# numbering main does not build, and share no result of the stamped targets with main. A checkout
+# that is not shallow fetches no history of HEAD; every one fetches main.
 fetch_history() {
   local readers=$1
-  echo "ci-leg: $job leg $leg: the checkout holds HEAD's whole history for scripts/daemon-contract-order.sh, for:"
+  echo "ci-leg: $job leg $leg: the checkout holds HEAD's whole history and main's for scripts/daemon-contract-order.sh, for:"
   sed 's/^/  /' <<<"$readers"
   if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
     timeout -k 5 180 git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" ||
       fail "fetching the history of $GITHUB_SHA failed, so scripts/daemon-contract-order.sh cannot read the contract order for $(paste -sd ' ' - <<<"$readers")"
   fi
+  timeout -k 5 180 git fetch --no-tags --filter=blob:none origin "+refs/heads/main:refs/legion/main" ||
+    fail "fetching main's history to refs/legion/main failed, so scripts/daemon-contract-order.sh cannot read main's order for $(paste -sd ' ' - <<<"$readers")"
 }
 
 # stamp_leg <targets, one a line>: stamps the leg's test runs with the daemon API's contract order,

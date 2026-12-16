@@ -29,7 +29,13 @@ description: >-
   runner executables, their loader-resolved libraries, Git helpers and templates,
   named compiler support files, the files python3 loads for PyYAML and libpq, and the host's
   PostgreSQL under /usr/lib/postgresql and /usr/share/postgresql with the locale data under
-  /usr/lib/locale that its initdb lists;
+  /usr/lib/locale that its initdb lists; and LEGION_RUNNER_TOOL_<NAME> for each named runner tool
+  (tools/bazelci/runtimeinputs/named_runner_tools.txt: node with npm, gh, yq, pulumi with its
+  language hosts, helm, docker), whose bytes are in that one and in no other, since a runner image
+  update moves them most weeks; only a target that names one in env_inherit holds it, and
+  .github/scripts/runner-tool-shims.sh refuses any other test that runs the program. The split is
+  a bridge to declared Bazel tools (bazel/tools/defs.bzl): a named tool whose last reader is
+  declared loses its identity, its shim and its row.
   LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially hold
   the identities of no services. The service step of .github/scripts/ci-leg.sh records a container
   job's own container (its image and options) in a frozen runtime rc file for its ordinary and

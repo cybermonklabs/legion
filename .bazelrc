@@ -109,6 +109,20 @@ test:ci --test_env=GITHUB_ACTIONS
 # Source/data/tool edges and public-test attributes key the target's remaining declared inputs.
 # Uncovered host, job-service and generated-payload dependencies retain external protection;
 # these identities alone do not make a job-service or Docker/kernel-dependent test cacheable.
+#
+# LEGION_RUNNER_TOOLS holds the bytes of the host programs of
+# tools/bazelci/runtimeinputs/runner_tools.txt, and of no named runner tool
+# (named_runner_tools.txt: node with npm, gh, yq, pulumi with its language hosts, helm, docker).
+# Each named tool has an identity of its own, LEGION_RUNNER_TOOL_<NAME>, which setup-bazel exports
+# beside this one and which only a target that names it in env_inherit holds, since a GitHub
+# runner image update moves those tools most weeks and would otherwise re-key every test of that
+# architecture (measured: runs 49698446680 and 49707776836 over one tree, where the arm64 legs on
+# images 20261207.207 and 20261213.212 shared no test result). The shims of
+# .github/scripts/runner-tool-shims.sh, first on the tests' PATH, refuse a cached test that runs
+# one without inheriting it.
+# This split is a bridge, not the end state: the end state is declared Bazel tools
+# (bazel/tools/defs.bzl TOOLS, //bazel/tools:<name>), and when a named tool's last reader is
+# declared, its identity, its shim and its row of named_runner_tools.txt are deleted.
 test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS

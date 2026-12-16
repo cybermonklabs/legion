@@ -124,12 +124,14 @@ harness_test(
 
 # Job test-x86_64: the verdict test for daemon-release-gate.sh (fakes gh and docker; no registry or
 # GitHub): harness.sh runs each group that --groups prints, over two shards. The --clients groups
-# find the real npm and node on PATH, as --real-npm does.
+# find the real npm and node on PATH, as --real-npm does, so it holds node's identity
+# (LEGION_RUNNER_TOOL_NODE, whose tool is node with npm: tools/bazelci/runtimeinputs/named_runner_tools.txt).
 harness_test(
     name = "daemon_release_gate_test",
     src = "daemon-release-gate.test.sh",
     data = [":files"],
     deadline = 900,
+    env_inherit = ["LEGION_RUNNER_TOOL_NODE"],
     parts = "--groups",
     shard_count = 2,
     tags = ["x86_64"],

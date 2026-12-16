@@ -27,6 +27,7 @@ bun_script_test(
     command = [
         "bun",
         "x",
+        "--bun",
         "tsc",
         "--noEmit",
         "-p",

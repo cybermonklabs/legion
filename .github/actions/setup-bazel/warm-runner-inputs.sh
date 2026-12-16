@@ -9,14 +9,19 @@
 # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
 #
 # warm-runner-inputs.sh LIST DONE
-#   LIST  the runner's tool list (tools/bazelci/runtimeinputs/runner_tools.txt), one name a line
+#   LIST  the runner's tool list (tools/bazelci/runtimeinputs/runner_tools.txt), one name a line.
+#         The named tools' list beside it (named_runner_tools.txt), whose every line is a tool's
+#         name and then its programs, is read too: `runtime-inputs runner` reads those programs
+#         for their own identities (LEGION_RUNNER_TOOL_<NAME>) in the same pass.
 #   DONE  the file it creates when it ends, however it ends; setup-bazel reports from it whether
 #         the warm-up had finished
 set -uo pipefail
 list=$1 done=$2
+named=${list%/*}/named_runner_tools.txt
 trap 'touch "$done"' EXIT
 started=$(date +%s%N)
-mapfile -t programs < <(while read -r name; do type -P "$name"; done < "$list" | xargs -r -d '\n' readlink -e | sort -u)
+mapfile -t programs < <({ cat "$list"; [ ! -f "$named" ] || cut -d' ' -f2- < "$named" | tr ' ' '\n'; } |
+  while read -r name; do [ -z "$name" ] || type -P "$name"; done | xargs -r -d '\n' readlink -e | sort -u)
 mapfile -t postgresql < <(find /usr/lib/postgresql /usr/share/postgresql /usr/lib/locale -type f 2> /dev/null)
 # The libraries of the listed programs and of the PostgreSQL programs (libicudata alone is 29 MB).
 mapfile -t libraries < <({ printf '%s\n' "${programs[@]}"; find /usr/lib/postgresql/*/bin -type f 2> /dev/null; } |

@@ -945,7 +945,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 `//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
 
 - In a job that uses the remote cache, after restoring the repository cache and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
-  It calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus the identities of no services to `GITHUB_ENV`.
+  It calls `runner` once and writes `LEGION_RUNNER_TOOLS`, each named tool's `LEGION_RUNNER_TOOL_<NAME>` and the identities of no services to `GITHUB_ENV`.
   A job that uses no remote cache skips this build: it reuses no test result from another run, so its tests need no identity.
   Query-only and installation-check jobs use none, and neither does a run from a fork or Dependabot, which gets no cache secret.
   A fresh runner's first read of each of the 1,600 to 2,000 files `runner` reads waits on the disk, 3.1 to 8.3 s in all (runs 49516468842 and 49521914460), so in a job that is to use the remote cache `setup-bazel` starts `warm-runner-inputs.sh` in the background right after its cache decision: it reads the programs `runner_tools.txt` names, their libraries and the PostgreSQL programs' libraries, GCC's `cc1` and `lto1`, the PostgreSQL trees and the locale data while Bazel installs and the caches restore.
@@ -958,6 +958,14 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   A program that is not on the runner is null, so a runner without it and one with it have different keys: a test that skips where the program is missing (`workspace_test` without `codegraph`) is not served on a runner that has it.
   A copy first on `PATH` with the same bytes gives the same key, so a rerun reuses its results; one changed byte gives another key.
   A test that starts to run another host program adds it to that list or declares it as a tool (`bazel/tools/defs.bzl`): the key holds no program the list does not name.
+
+  A named runner tool's bytes are not in that key.
+  `tools/bazelci/runtimeinputs/named_runner_tools.txt` holds one tool to a line, its name and then the programs it is run by: node with npm, gh, yq, pulumi with `pulumi-language-go` and `pulumi-language-yaml`, helm and docker.
+  Each has an identity of its own, `LEGION_RUNNER_TOOL_<NAME>`, which `runner` prints beside `LEGION_RUNNER_TOOLS` and which only a target that names it in `env_inherit` holds.
+  A GitHub runner image update moves them most weeks while the rest of the runner stands still, so holding them in the one key re-keyed every test of that architecture: the arm64 legs of runs 49698446680 and 49707776836, over one tree, ran on images 20261207.207 and 20261213.212 and shared no test result; the two images differ in node, npm, gh, yq, pulumi and the like and in nothing those tests read, and `bazel-cache ran --diff` over the two runs' execution logs names `environment["LEGION_RUNNER_TOOLS"]` as the one input that differed.
+  `.github/scripts/runner-tool-shims.sh`, whose shims the service step of `.github/scripts/ci-leg.sh` puts first on the tests' `PATH`, keeps that honest: a test that runs one of those programs without inheriting its variable exits 127, naming the test, the program and the variable, unless it is `external`, whose result is never reused.
+  This split is a bridge, not the end state.
+  The end state is declared Bazel tools (`bazel/tools/defs.bzl`'s `TOOLS` and `//bazel/tools:<name>`), which are inputs Bazel keys itself; as each reader is converted, and when a named tool's last reader is, that tool's identity, its shim and its row of the list are deleted.
   `host_postgresql` holds what Debian's and Ubuntu's `postgresql-<major>` packages put off `PATH`, for each major: the programs of `/usr/lib/postgresql/<major>/bin` with their libraries, and the files of `/usr/lib/postgresql/<major>/lib` and `/usr/share/postgresql/<major>/extension`.
   `/usr/bin/psql` is postgresql-common's `pg_wrapper`, which runs the newest major's `psql`, so the name `psql` alone keys only the wrapper.
   `host_locales` holds the files of `/usr/lib/locale`, glibc's `locale-archive` and each locale's own directory: what `locale -a` lists, which an `initdb` on the runner (`dev_postgres_test`'s and `legion-testpg`'s, both of the pinned PostgreSQL 18 of `//bazel/postgres`, and the Dispatch e2e shards') turns into one collation for each locale, so which collations a test's database has, and how it sorts with them, is in the key.

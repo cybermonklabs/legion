@@ -9,7 +9,12 @@
 #   --stamp       print the list as one line in the stamp form a build links in as
 #                 github.com/sjawhar/legion/daemon/internal/api.contractOrder: `v1:`, then
 #                 the ids comma-separated (`v1:` alone for a commit of no entry)
-#   --main <ref>  the ref whose first-parent line is main (default refs/remotes/origin/main)
+#   --main <ref>  the ref whose first-parent line is main: by default refs/legion/main where the
+#                 clone has it, else refs/remotes/origin/main. A CI leg's checkout points
+#                 origin/main at its change base, which in a stacked merge group is a commit of the
+#                 group before it, whose line of merge commits adds the entries in an order main
+#                 never had; the leg fetches main itself to refs/legion/main (.github/scripts/
+#                 ci-leg.sh, fetch_history), so a group and main number one tree's entries alike.
 #   <rev>         the commit whose entries it prints, one id a line
 #   exit: 0 printed, 1 the clone cannot answer (it names why), 2 a usage error
 #
@@ -53,6 +58,9 @@ die() {
 
 stamp=false
 main=refs/remotes/origin/main
+if git rev-parse --verify --quiet 'refs/legion/main^{commit}' >/dev/null; then
+  main=refs/legion/main
+fi
 rev=''
 while [[ $# -gt 0 ]]; do
   case $1 in

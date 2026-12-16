@@ -621,6 +621,9 @@ sh_binary(
             "DISPATCH_E2E_PG_CONNECTIONS",
             "LANG",
             "LC_ALL",
+            # Playwright's runner, which runs under the real node (the browser container's), whose
+            # bytes are in this identity alone (tools/bazelci/runtimeinputs/named_runner_tools.txt).
+            "LEGION_RUNNER_TOOL_NODE",
             "PLAYWRIGHT_BROWSERS_PATH",
         ],
         # browser: the browser image's container class. exclusive: Bazel runs it alone in its

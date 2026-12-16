@@ -1098,7 +1098,10 @@ def holds(label, rule, modes, checkout, rules):
 
 def script_words(checkout, directory, command):
     """The words a Bun target's command runs: those of the package.json script `bun run <script>`
-    names, up to its first shell operator, then the command's own; else the command itself."""
+    (or `bun run --bun <script>`) names, up to its first shell operator, then the command's own;
+    else the command itself."""
+    if command[:3] == ["bun", "run", "--bun"]:
+        command = ["bun", "run"] + command[3:]
     if command[:2] != ["bun", "run"] or len(command) < 3:
         return list(command)
     try:

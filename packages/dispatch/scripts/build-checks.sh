@@ -10,10 +10,12 @@
 # check: it writes web/dist/.vite/manifest.json, which no later check reads. The server refuses
 # to boot on a build holding a file over 8 MiB in web/dist/assets or web/dist/source-maps (it
 # publishes both to its database at boot), which would stall a roll; the size check refuses the
-# build here instead.
+# build here instead. The build runs with --bun, which runs vite (a node_modules/.bin program whose
+# first line is `#!/usr/bin/env node`) in Bun's own runtime, so //packages/dispatch:build starts no
+# host node and holds none of its bytes in its key (tools/bazelci/runtimeinputs/named_runner_tools.txt).
 set -euo pipefail
 
-bun run build:web -- --manifest
+bun run --bun build:web -- --manifest
 ls -l web/dist/THIRD_PARTY_NOTICES.txt
 bun web/scripts/today-chunks.ts dist
 bun run check:classes

@@ -8,7 +8,8 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # which every target with the install holds); tests/entries.test.ts draws the dashboard's
 # display-tree fixture. One process runs all 101 files: about 160 s on 24 cores here, and more than
 # Bazel's 300 s default on a test-arm64 leg, so it takes the long budget, inside the 17 minutes main
-# gave the job that ran it (dispatch-ui).
+# gave the job that ran it (dispatch-ui). The Biome rows start node_modules/.bin/biome, a program
+# for node; in_bun runs it in Bun's runtime, so the run starts no host node (in_bun, bazel/bun/defs.bzl).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -27,6 +28,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
     ],
     git_index = True,
+    in_bun = True,
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over

@@ -26,6 +26,7 @@ bun_script_test(
     command = [
         "bun",
         "x",
+        "--bun",
         "biome",
         "check",
         "--error-on-warnings",
@@ -44,6 +45,7 @@ bun_script_test(
     command = [
         "bun",
         "x",
+        "--bun",
         "tsc",
         "--noEmit",
         "-p",
