@@ -366,6 +366,9 @@ type AppendType = "user" | "attachment" | "system"
 interface IndexedAssistant {
   /** The response's `message.id`; undefined for a row that names none, or an empty one. */
   readonly id: string | undefined
+  /** The stable identity the Legion bridge's repair gives an answer it wrote back that names no
+   *  `message.id` (`legion.display_id`); never a `message.id`. */
+  readonly displayId?: string
   readonly model: string | undefined
   readonly index: number | undefined
   readonly summarized: boolean
@@ -518,9 +521,13 @@ function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
       shows = true
     }
   }
+  const id = responseIdOf(message)
+  const legion = data["legion"]
+  const displayId = isObject(legion) ? legion["display_id"] : undefined
   return {
     ...(calls === undefined ? {} : { calls }),
-    id: responseIdOf(message),
+    ...(id === undefined && typeof displayId === "string" && displayId !== "" && { displayId }),
+    id,
     index: typeof data["apiBlockIndex"] === "number" ? data["apiBlockIndex"] : undefined,
     model: typeof model === "string" ? model : undefined,
     shows,
@@ -609,6 +616,23 @@ function describeNativeRow(
   ]
 }
 
+/** The row the active chain ends at, as Claude Code resumes from it: of the rows no row names as
+ *  its parent, the one of the latest time, the later in the file of two of one time. A row the
+ *  Legion bridge's repair wrote back after a lost write keeps its time and rests under the rows
+ *  that rest on it, so it never takes the place of a later row; in a transcript only ever appended
+ *  to, that row is the file's last one. */
+function resumedLeaf(native: JsonlIndex<NativeRow>): string | undefined {
+  const parents = new Set<string>()
+  for (const row of native.rows.values()) {
+    if (row.parent !== undefined) parents.add(row.parent)
+  }
+  let leaf: NativeRow | undefined
+  for (const row of native.rows.values()) {
+    if (!parents.has(row.uuid) && (leaf === undefined || row.at >= leaf.at)) leaf = row
+  }
+  return leaf?.uuid ?? native.leaf
+}
+
 function activeRows(
   native: JsonlIndex<NativeRow>,
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
@@ -616,7 +640,7 @@ function activeRows(
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
-  let leaf = native.leaf
+  let leaf = resumedLeaf(native)
   while (leaf !== undefined && !visited.has(leaf)) {
     const row = native.rows.get(leaf)
     if (row === undefined) break
@@ -681,7 +705,7 @@ function transcriptMessages(
   for (const row of chain) {
     const assistant = row.assistant
     if (assistant === undefined) continue
-    const { calls, id, index, model, shows, summarized } = assistant
+    const { calls, displayId, id, index, model, shows, summarized } = assistant
     const identity = identityOf(row.uuid)
     const stepId = identity?.stepId
     // A response's rows share its message.id, and the rows the live view streamed in one step are
@@ -695,9 +719,14 @@ function transcriptMessages(
         ? stepGroup
         : (byId.get(id) ?? (stepGroup?.id === undefined ? stepGroup : undefined))
     if (group === undefined) {
-      // A response that names no message.id keeps a stream id of its first row's, which no native
-      // message.id can take.
-      const nativeStreamId = id === undefined ? `native-row:${row.uuid}` : `native:${id}`
+      // A response that names no message.id keeps a stream id of the display identity the Legion
+      // bridge's repair gave it, else of its first row's, which no native message.id can take.
+      const nativeStreamId =
+        id !== undefined
+          ? `native:${id}`
+          : displayId !== undefined
+            ? `legion:${displayId}`
+            : `native-row:${row.uuid}`
       group = { id, model, nativeStreamId, rows: [], shows }
       responses.set(row.uuid, group)
     }
