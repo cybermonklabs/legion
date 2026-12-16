@@ -71,7 +71,7 @@ type decisionEntry struct {
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
 	// `Dispatch-Trees: 1`: a decision's in the grammar the render of its own words wrote, an ask's
-	// question in the input grammar and a block ask's as its question draws (askQuestion).
+	// question in the input grammar and a block ask's as its question draws (askQuestionPart).
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
@@ -306,8 +306,8 @@ func decisionEntriesRead() string {
 // selection or a resolution that is no JSON of its shape, a time that is none, or a value
 // decisionread refuses - is left out and logged, and the read goes on. reader is the answer's
 // own, and each entry registers its text with it once the slice has stopped growing, in the
-// grammar its origin gives, a block ask's as its question draws (askQuestion). Each entry's links
-// are copied into the dashboard's shape (decisionLinkReads), and GET
+// grammar its origin gives, a block ask's as its question draws (askQuestionPart). Each entry's
+// links are copied into the dashboard's shape (decisionLinkReads), and GET
 // /api/v1/issues/{key}/decisions alone registers their excerpt trees (shapeDecisionLinks).
 //
 // It answers too the Decisions read's old `decisions` member: decisionread's displaymodel.Decision of
@@ -454,12 +454,12 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	// An entry's text is read as a whole text (blockTreeSource.piece unset): an ask's is its
 	// question, read as every read of the question reads it - a block ask's as its other reads draw
-	// it (displayTreeReader.askQuestion) - and a decision's is its block rendered alone
+	// it (displayTreeReader.askCopy) - and a decision's is its block rendered alone
 	// (decisionread's ownWords), which opens with the block's own line.
 	called := s.entryFootnotes(ctx, entries, reader)
 	registerText := func(entry *decisionEntry, field *displaymodel.DisplayTree, text string, math bool) {
 		if entry.flatText {
-			reader.askQuestion(pmdoc.DisplayLatest, entry.Node.ID, true, text, fieldText(field, text).assign)
+			reader.askCopy(pmdoc.DisplayLatest, askRef{ask: entry.Node.ID, part: askQuestionPart, block: true}, text, fieldText(field, text).assign)
 			return
 		}
 		// A decision's words are its render's (TextMath); any other ask's question is request input.
@@ -485,7 +485,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 // entryFootnotes is, by each entry's node, the footnotes its text calls that its document defines
 // outside its block (blockTreeSource's labels), read from the parse of the document as it stands,
 // as the batched reference read reads a block's (calledFootnotes). A block ask's entry is drawn as
-// its question draws (askQuestion), which reads no labels, so it is read for none. Any other
+// its question draws (askQuestionPart), which reads no labels, so it is read for none. Any other
 // entry's text is its block's content, cut out of its document, so it holds no definition the
 // document writes outside the block, and read alone it reads a call of such a label as text, where
 // the document reads, and the browser editor holds, a reference. Only an entry whose text holds a

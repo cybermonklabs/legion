@@ -4934,13 +4934,13 @@ type GraphNode struct {
 	// QuestionOf is, on a block ask and on its question part, that ask's id: every text a read
 	// draws of the node is a copy of the ask's question or a head of it, which a read draws as
 	// every read of that question draws it, from its document's block where that block gives it a
-	// formula (api's displayTreeReader.askQuestion). It is empty on every other node, and no wire
+	// formula (api's displayTreeReader.askCopy). It is empty on every other node, and no wire
 	// shape carries it.
 	QuestionOf string `json:"-"`
 	// AnswerOf is, on the answer part of a block ask, that ask's id: every text a read draws of the
 	// node joins the labels the answer chose, copies of its options' flat text, and the answerer's
 	// own words, a request's text, or is a head of that, which a read draws as each piece reads,
-	// the pieces that read alike as one text (api's displayTreeReader.askAnswerPart). It is empty
+	// the pieces that read alike as one text (api's displayTreeReader.askCopy). It is empty
 	// on every other node: the answer part of an ask a request wrote is a request's text whole. No
 	// wire shape carries it.
 	AnswerOf string    `json:"-"`

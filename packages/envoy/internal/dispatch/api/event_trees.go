@@ -33,7 +33,7 @@ const eventPayloadPrefix = "payload"
 // message's body in the body mode its own row's tree is read in (shapedComment.shape), and every
 // other text in the latest mode. A block ask's question and options draw from its document's
 // block as an ask read draws them (displayTreeReader.blockAsk), and so does the question a
-// reply's event carries, where its ask is a block ask (displayTreeReader.askQuestion).
+// reply's event carries, where its ask is a block ask (displayTreeReader.askCopy).
 func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 	if reader == nil {
 		return
@@ -54,7 +54,7 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 				reader.into(mode, assign(path), text)
 			},
 			askQuestion: func(path, askID, text string) {
-				reader.askQuestion(pmdoc.DisplayLatest, askID, false, text, assign(path))
+				reader.askCopy(pmdoc.DisplayLatest, askRef{ask: askID, part: askQuestionPart}, text, assign(path))
 			},
 			blockAsk: func(artifactID *string, blockID string, question blockAskText, options []blockAskOption) {
 				reader.blockAsk(pmdoc.DisplayLatest, artifactID, blockID, question, options)

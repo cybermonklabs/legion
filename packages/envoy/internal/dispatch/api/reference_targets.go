@@ -327,7 +327,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // document's block is read in the grammar of its version's stamp; of a block ask, whose parts
 // refs.TargetName marks (which names carries for each member), an option, its block's flat text,
 // in the flat-text grammar (FlatText), its question part as its ask's question draws (QuestionOf,
-// askQuestion) and its answer part piece by piece (AnswerOf, askAnswerPart); and every other block
+// askQuestionPart) and its answer part piece by piece (AnswerOf, askAnswerPart); and every other block
 // in the input grammar.
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
@@ -475,11 +475,11 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 			content, source := contents[target], called[target]
 			into := fieldText(&answers[index].TextTree, content.Markdown()).assign
 			if question := names[target].QuestionOf; question != "" {
-				trees.askQuestion(blockTextMode(target), question, true, content.Markdown(), into)
+				trees.askCopy(blockTextMode(target), askRef{ask: question, part: askQuestionPart, block: true}, content.Markdown(), into)
 				continue
 			}
 			if answer := names[target].AnswerOf; answer != "" {
-				trees.askAnswerPart(blockTextMode(target), answer, content.Markdown(), into)
+				trees.askCopy(blockTextMode(target), askRef{ask: answer, part: askAnswerPart}, content.Markdown(), into)
 				continue
 			}
 			source.text = content

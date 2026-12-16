@@ -839,7 +839,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
 	// whole text it starts where it starts the root's text, and as a piece of it otherwise
 	// (pmdoc.Text.Piece), each as the cut it is. A block ask's subject is a head of its question, a copy of its block's flat
-	// text (SubjectFlat), which draws as every such copy does (askQuestionHead); any other is read in
+	// text (SubjectFlat), which draws as every such copy does (askRef.head); any other is read in
 	// this build's input grammar. A subject is a thread root's first line cut by refs.FirstLine,
 	// which no writer stores a tree of, so each is read where it stands (shapeSourced), neither
 	// asked of the table nor stored in it.
@@ -862,7 +862,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			if row.SubjectPiece {
 				line = pmdoc.PieceMarkdown(line)
 			}
-			reader.askQuestionHead(texttrees.ModeOfKind(kind), row.ThreadID, line, fieldText(&row.SubjectTree, line).assign)
+			reader.askCopy(texttrees.ModeOfKind(kind), askRef{ask: row.ThreadID, part: askQuestionPart, block: true, head: true}, line, fieldText(&row.SubjectTree, line).assign)
 		}
 	})
 	if err != nil {

@@ -155,10 +155,9 @@ func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 
 // sourcedDisplayTrees is builtDisplayTrees for a row whose texts may hold a copy of a block ask's
 // question or answer part, which draws from the ask's row, its document and the label renderings
-// its answer stored (askQuestionHead, askAnswerPart): a reader of those sources that reads no
-// table and stores none, nil where trees is false. A failed read of those sources is logged and
-// draws each copy as the flat text it is, but where the request has ended, which fails the read
-// (drawsFromRows).
+// its answer stored (askCopy): a reader of those sources that reads no table and stores none, nil
+// where trees is false. A failed read of those sources is logged and draws each copy as the flat
+// text it is, but where the request has ended, which fails the read (drawsFromRows).
 func (s *server) sourcedDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	if !trees {
 		return nil
@@ -360,7 +359,7 @@ type replyBlockRead struct {
 // names none. The block is one of a comment, a message or an ask (replyBlockOwner), and its
 // excerpt is read in the mode of that item (texttrees.ModeOfKind). The excerpt is a cut of the
 // block's text: a copy of a block ask's question or a head of it draws as every such copy does
-// (askQuestionHead), and one of a block ask's answer part piece by piece (askAnswerPart). Any
+// (askRef.head), and one of a block ask's answer part piece by piece (askAnswerPart). Any
 // other excerpt is read as the cut it is of an unstamped text (unstampedText), a block
 // ask's option's as flat text (model.ReplyBlock.FlatText); the excerpt of a block of a comment's
 // or a message's body is a piece of that body, so a U+FEFF it starts with is read as text
@@ -375,9 +374,9 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	mode := texttrees.ModeOfKind(string(owner))
 	switch {
 	case block.QuestionOf != "":
-		reader.askQuestionHead(mode, block.QuestionOf, excerpt, fieldText(&read.TextTree, excerpt).assign)
+		reader.askCopy(mode, askRef{ask: block.QuestionOf, part: askQuestionPart, block: true, head: true}, excerpt, fieldText(&read.TextTree, excerpt).assign)
 	case block.AnswerOf != "":
-		reader.askAnswerPart(mode, block.AnswerOf, excerpt, fieldText(&read.TextTree, excerpt).assign)
+		reader.askCopy(mode, askRef{ask: block.AnswerOf, part: askAnswerPart}, excerpt, fieldText(&read.TextTree, excerpt).assign)
 	default:
 		text := unstampedText(excerpt, block.FlatText)
 		if itemBodyBlock(owner) {
@@ -616,18 +615,18 @@ func (n *graphNodeRead) shapeTexts(reader *displayTreeReader, document bool, foo
 // registerGraphText registers with reader, into field, source's text: a text of node that a read
 // of the graph draws in mode - its own text or its pin's, or, where head says it may be a head of
 // one, an edge's excerpt at it or its name. A copy of a block ask's question draws as every copy
-// of that question does (askQuestion, askQuestionHead), and a copy of a block ask's answer part
+// of that question does (askQuestionPart, askRef.head), and a copy of a block ask's answer part
 // piece by piece (askAnswerPart); any other text is read with source (registerBlockTree).
 func registerGraphText(reader *displayTreeReader, node model.GraphNode, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, head bool, source blockTreeSource) {
 	text := source.text.Markdown()
 	into := fieldText(field, text).assign
 	switch {
 	case node.QuestionOf != "" && head:
-		reader.askQuestionHead(mode, node.QuestionOf, text, into)
+		reader.askCopy(mode, askRef{ask: node.QuestionOf, part: askQuestionPart, block: true, head: true}, text, into)
 	case node.QuestionOf != "":
-		reader.askQuestion(mode, node.QuestionOf, true, text, into)
+		reader.askCopy(mode, askRef{ask: node.QuestionOf, part: askQuestionPart, block: true}, text, into)
 	case node.AnswerOf != "":
-		reader.askAnswerPart(mode, node.AnswerOf, text, into)
+		reader.askCopy(mode, askRef{ask: node.AnswerOf, part: askAnswerPart}, text, into)
 	default:
 		registerBlockTree(reader, mode, field, source)
 	}
@@ -772,8 +771,8 @@ type graphEdgeRead struct {
 // registerGraphExcerpt reads it with (graphExcerptSource), with those nodes taken out
 // (excerptTreeWithout), and its text keeps every byte. An excerpt of a block ask's question or of
 // its answer part is read as every copy of that text is, the comments left out of whatever it
-// draws from the bytes they were found in (askQuestionHeadWithout, askAnswerPartWithout): a
-// question's flat text holds the comment where its document writes it as escaped text.
+// draws from the bytes they were found in (askRef.hidden): a question's flat text holds the comment
+// where its document writes it as escaped text.
 func graphEdgeReads(edges []refs.Edge, reader *displayTreeReader, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
 	if edges == nil {
 		return nil
@@ -793,9 +792,9 @@ func graphEdgeReads(edges []refs.Edge, reader *displayTreeReader, excerpts map[i
 			mode, into := graphTextMode(edge.Node), fieldText(&read.Excerpt.TextTree, edge.Excerpt.Text).assign
 			switch {
 			case edge.Node.QuestionOf != "":
-				reader.askQuestionHeadWithout(mode, edge.Node.QuestionOf, edge.Excerpt.Text, left, into)
+				reader.askCopy(mode, askRef{ask: edge.Node.QuestionOf, part: askQuestionPart, block: true, head: true, hidden: left}, edge.Excerpt.Text, into)
 			case edge.Node.AnswerOf != "":
-				reader.askAnswerPartWithout(mode, edge.Node.AnswerOf, edge.Excerpt.Text, left, into)
+				reader.askCopy(mode, askRef{ask: edge.Node.AnswerOf, part: askAnswerPart, hidden: left}, edge.Excerpt.Text, into)
 			default:
 				read.Excerpt.TextTree = excerptTreeWithout(mode, graphExcerptSource(edge.Node, *edge.Excerpt, excerpts[index]), left)
 			}

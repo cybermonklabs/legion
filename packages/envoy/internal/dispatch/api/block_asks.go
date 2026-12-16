@@ -19,7 +19,7 @@ import (
 // blockAskText is one text of a block ask a read shows: the row's flat text, and assign, which
 // takes its tree. A zero blockAskText is a text the read does not show. hidden is the Start of each
 // task-form comment a copy's tree leaves out where it is read as the flat text it is (flatInto),
-// for an edge's excerpt (askQuestionHeadWithout).
+// for an edge's excerpt (askRef.hidden).
 type blockAskText struct {
 	text   string
 	assign func(json.RawMessage)
@@ -271,9 +271,8 @@ func (r *displayTreeReader) readMathDocuments(artifactIDs []string) ([]string, e
 
 // askQuestionRead is a copy of the question of the ask askID that a read shows - the question a
 // reply's event carries, a person decision's text, the question part of a block ask - whose
-// drawing turns on whether that ask is a block ask (askQuestion). head says the copy may be a head
-// of the question, cut as an excerpt or a name is (askQuestionHead), and hidden is the Start of
-// each task-form comment an edge's excerpt leaves out (askQuestionHeadWithout).
+// drawing turns on whether that ask is a block ask (askQuestionPart). block, head and hidden are
+// the reference's it was registered with (askRef).
 type askQuestionRead struct {
 	askID  string
 	block  bool
@@ -284,47 +283,75 @@ type askQuestionRead struct {
 	into   func(json.RawMessage)
 }
 
-// askQuestion registers text, a copy of the question of the ask askID, to be read in mode: where
-// that ask is a block ask, as each read of the ask draws its question (blockAsk), and else in
-// this build's input grammar, the one the request that wrote the question was read in. Only a
-// block ask whose document's newest version reads math by its stamp has its document read, since
-// no other document gives the question a formula; every other draws as the flat text it is, as
-// blockAsk draws a question its document gives no formula. Which asks are block asks, their blocks
-// and their documents' stamps are read at resolve, in one query for the whole read
-// (resolveAskQuestions). block says the caller read the ask as a block ask already: where the
-// query finds no block for it, or the reader has no sources to query, its question is still read
-// as the flat text it is (unstampedText).
-func (r *displayTreeReader) askQuestion(mode pmdoc.DisplayMode, askID string, block bool, text string, into func(json.RawMessage)) {
-	if r != nil && text != "" {
-		r.askQuestions = append(r.askQuestions, askQuestionRead{askID: askID, block: block, mode: mode, text: text, into: into})
+// askRef names the text of an ask a copy is of: which ask, which of its texts, and how the copy
+// stands to that text.
+type askRef struct {
+	ask  string
+	part askPart
+	// block, for a question, says the caller read the ask as a block ask already: where the query
+	// finds no block for it, or the reader has no sources to query, its question is still read as
+	// the flat text it is (unstampedText).
+	block bool
+	// head, for a question of a block ask, says the copy may be a head of it - an edge's excerpt at
+	// the ask or at its question part, the name an issue's references give the ask, the head of a
+	// proposed node, the excerpt a reply naming the question part stored, the subject of an Inbox
+	// row - which is read as the cut it may be (pmdoc.DisplayGrammar.Cut). Where the copy is the
+	// ask's whole question and its document's newest version reads math by its stamp, it draws as a
+	// whole copy of the question draws, from that document; any other copy - one whose document can
+	// hold no formula, a head its document renders no source of, a question since edited - is read
+	// as the flat text it is a copy of, and no document is read for it. A failed read of the ask's
+	// row or its document draws it so too (drawsFromRows).
+	head bool
+	// hidden is the Start of each task-form comment an edge's excerpt leaves out, which
+	// graphExcerptsHidden found in it. A question's were found in the excerpt read as the flat text
+	// it is, and are left out where it draws so (flatInto): a block question's flat text holds such
+	// a comment where its document writes one as escaped text, which its document's own drawing
+	// keeps as text. An answer part's were found in the excerpt read whole in this build's input
+	// grammar, and are left out of the stretch of it that holds them (hiddenIn, excerptTreeWithout).
+	hidden []int
+}
+
+// askPart is which text of an ask a copy is of. Its zero value names none, so a reference that
+// names no part registers nothing.
+type askPart uint8
+
+const (
+	// askQuestionPart is the ask's question. A copy of it draws, where that ask is a block ask, as
+	// each read of the ask draws its question (blockAsk), and else in this build's input grammar,
+	// the one the request that wrote the question was read in. Only a block ask whose document's
+	// newest version reads math by its stamp has its document read, since no other document gives
+	// the question a formula; every other draws as the flat text it is, as blockAsk draws a question
+	// its document gives no formula. Which asks are block asks, their blocks and their documents'
+	// stamps are read at resolve, in one query for the whole read (resolveAskQuestions).
+	askQuestionPart askPart = iota + 1
+	// askAnswerPart is the answer part of a block ask, of which a copy or a head (refs.BlockExcerpt)
+	// is a graph node's text or its pin's, an edge's excerpt at the part, a reference target's text
+	// or the excerpt a reply naming the part stored. The part joins the labels the answer chose,
+	// copies of its options' flat text, and the answerer's own words, a request's text
+	// (refs.AskAnswerPieces), and each piece draws as its own reading does: a label as the answer's
+	// chosen label draws (labelRead), the answerer's words in this build's input grammar. Pieces
+	// that read alike are read as one text, so a part whose pieces all read alike is read whole
+	// (answerPartRuns). Which answer the ask holds, and the label renderings it stored, are read at
+	// resolve, in one query each for the whole read (resolveAnswerParts).
+	askAnswerPart
+)
+
+// askCopy registers text, a copy of the text of an ask ref names, to be read in mode, and into,
+// which takes its tree: a question's at resolveAskQuestions, an answer part's at
+// resolveAnswerParts. It registers nothing on a nil reader or for an empty text.
+func (r *displayTreeReader) askCopy(mode pmdoc.DisplayMode, ref askRef, text string, into func(json.RawMessage)) {
+	if r == nil || text == "" {
+		return
+	}
+	switch ref.part {
+	case askQuestionPart:
+		r.askQuestions = append(r.askQuestions, askQuestionRead{askID: ref.ask, block: ref.block, head: ref.head, mode: mode, text: text, hidden: ref.hidden, into: into})
+	case askAnswerPart:
+		r.answerParts = append(r.answerParts, askAnswerPartRead{askID: ref.ask, mode: mode, text: text, hidden: ref.hidden, into: into})
 	}
 }
 
-// askQuestionHead is askQuestion for text, a copy of the question of the block ask askID or a
-// head of it - an edge's excerpt at the ask or at its question part, the name an issue's
-// references give the ask, the head of a proposed node, the excerpt a reply naming the question
-// part stored, the subject of an Inbox row - which is read as the cut it may be
-// (pmdoc.DisplayGrammar.Cut). Where text is the ask's whole question and its document's newest
-// version reads math by its stamp, it draws as askQuestion draws it, from that document; any other
-// text - one whose document can hold no formula, a head its document renders no source of, a
-// question since edited - is read as the flat text it is a copy of, and no document is read for it.
-// A failed read of the ask's row or its document draws it so too (drawsFromRows).
-func (r *displayTreeReader) askQuestionHead(mode pmdoc.DisplayMode, askID, text string, into func(json.RawMessage)) {
-	r.askQuestionHeadWithout(mode, askID, text, nil, into)
-}
-
-// askQuestionHeadWithout is askQuestionHead for an edge's excerpt whose tree leaves out the
-// task-form comments at the Starts hidden names, which graphExcerptsHidden found in the excerpt
-// read as the flat text it is: they are left out where it draws so (flatInto). A block question's
-// flat text holds such a comment where its document writes one as escaped text, which its
-// document's own drawing keeps as text.
-func (r *displayTreeReader) askQuestionHeadWithout(mode pmdoc.DisplayMode, askID, text string, hidden []int, into func(json.RawMessage)) {
-	if r != nil && text != "" {
-		r.askQuestions = append(r.askQuestions, askQuestionRead{askID: askID, block: true, head: true, mode: mode, text: text, hidden: hidden, into: into})
-	}
-}
-
-// resolveAskQuestions registers every question askQuestion took. It hands a block ask's whose
+// resolveAskQuestions registers every question askCopy took. It hands a block ask's whose
 // document reads math to resolveNativeAsks, so it runs before that. A question whose caller does
 // not know whether its ask is a block ask - the question a reply's event carries, whose payload
 // does not say - is the one reason the read of the places runs for a read that may hold no block
@@ -420,8 +447,8 @@ func blockDocumentReadsMathSQL(ask string) string {
 	return documentReadsMathSQL(ask + ".block_artifact_id")
 }
 
-// readBlockAskPlaces is the block of each of the asks askQuestion took that is a block ask, read
-// in one query.
+// readBlockAskPlaces is the block of each of the asks whose question askCopy took that is a block
+// ask, read in one query.
 func (r *displayTreeReader) readBlockAskPlaces() (map[string]blockAskPlace, error) {
 	if r.sources == nil {
 		return nil, nil

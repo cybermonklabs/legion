@@ -14,8 +14,8 @@ import (
 )
 
 // askAnswerPartRead is a copy of the text of the answer part of the block ask askID that a read
-// shows in mode, and into, which takes its tree (askAnswerPart); hidden is the Start in text of
-// each task-form comment its tree leaves out (askAnswerPartWithout).
+// shows in mode, and into, which takes its tree (askCopy); hidden is the Start in text of each
+// task-form comment its tree leaves out (askRef.hidden).
 type askAnswerPartRead struct {
 	askID  string
 	mode   pmdoc.DisplayMode
@@ -42,31 +42,7 @@ func (read askAnswerPartRead) hiddenIn(run answerPartRun) []int {
 	return hidden
 }
 
-// askAnswerPart registers text, a copy of the text of the answer part of the block ask askID or a
-// head of it (refs.BlockExcerpt) - a graph node's text or its pin's, an edge's excerpt at the
-// part, a reference target's text, the excerpt a reply naming the part stored - to be read in
-// mode. The part joins the labels the answer chose, copies of its options' flat text, and the
-// answerer's own words, a request's text (refs.AskAnswerPieces), and each piece draws as its own
-// reading does: a label as the answer's chosen label draws (labelRead), the answerer's words in
-// this build's input grammar. Pieces that read alike are read as one text, so a part whose pieces
-// all read alike is read whole (answerPartRuns). Which answer the ask holds, and the label
-// renderings it stored, are read at resolve, in one query each for the whole read
-// (resolveAnswerParts).
-func (r *displayTreeReader) askAnswerPart(mode pmdoc.DisplayMode, askID, text string, into func(json.RawMessage)) {
-	r.askAnswerPartWithout(mode, askID, text, nil, into)
-}
-
-// askAnswerPartWithout is askAnswerPart for an edge's excerpt whose tree leaves out the task-form
-// comments at the Starts hidden names, which graphExcerptsHidden found in the excerpt read whole
-// in this build's input grammar: they are left out of the stretch of it that holds them (hiddenIn,
-// excerptTreeWithout).
-func (r *displayTreeReader) askAnswerPartWithout(mode pmdoc.DisplayMode, askID, text string, hidden []int, into func(json.RawMessage)) {
-	if r != nil && text != "" {
-		r.answerParts = append(r.answerParts, askAnswerPartRead{askID: askID, mode: mode, text: text, hidden: hidden, into: into})
-	}
-}
-
-// resolveAnswerParts registers the runs of every answer part askAnswerPart took, split by the
+// resolveAnswerParts registers the runs of every answer part askCopy took, split by the
 // answer its ask holds now and read as that answer's stored label renderings say
 // (answerPartRuns): a part of one run as the one text it is, and one of several as the tree its
 // runs' trees lay out (answerPartTree), made once resolve has them. A text that answer cannot
@@ -100,9 +76,9 @@ func (r *displayTreeReader) resolveAnswerParts() error {
 	return nil
 }
 
-// readAnswerPartSources is the answer each ask askAnswerPart took holds now and the renderings of
-// the labels those answers chose (readCurrentAnswers, readChosenSourcesOf), both nil where either
-// read fails.
+// readAnswerPartSources is the answer each ask whose answer part askCopy took holds now and the
+// renderings of the labels those answers chose (readCurrentAnswers, readChosenSourcesOf), both nil
+// where either read fails.
 func (r *displayTreeReader) readAnswerPartSources() (map[string]model.AskAnswer, map[chosenAnswerKey][]chosenLabelSource, error) {
 	answers, err := r.readCurrentAnswers()
 	if err != nil {
@@ -267,8 +243,8 @@ func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []
 	return runs
 }
 
-// readCurrentAnswers is the answer each ask askAnswerPart took holds now, as every read of an
-// answer reads it (asks.ReadAnswer), in one query; an ask that holds none has no entry, and
+// readCurrentAnswers is the answer each ask whose answer part askCopy took holds now, as every read
+// of an answer reads it (asks.ReadAnswer), in one query; an ask that holds none has no entry, and
 // neither has any ask for a reader with no sources.
 func (r *displayTreeReader) readCurrentAnswers() (map[string]model.AskAnswer, error) {
 	if r.sources == nil {

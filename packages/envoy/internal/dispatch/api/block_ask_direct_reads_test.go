@@ -204,7 +204,7 @@ func TestADirectReadOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *tes
 }
 
 // The Inbox's subject of a block ask's thread is a head of the ask's question, so it draws as every
-// copy of the question does (askQuestionHead): on a build that creates math, a question written
+// copy of the question does (askRef.head): on a build that creates math, a question written
 // `Ship $x^2$ now?` draws its formula from its document; on the ordinary build, the row's flat text.
 func TestTheInboxSubjectOfABlockAsksThreadDrawsAsEveryCopyOfItsQuestion(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.

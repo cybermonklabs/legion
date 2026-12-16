@@ -86,7 +86,7 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //   - opened_event_id is the id of the ask.opened event itself, written once and never moved.
 //   - The trees of a block ask's question and options in its events, and of the question a
 //     reply's event carries, under `Dispatch-Trees: 1`, which draw a formula from the ask's
-//     document (displayTreeReader.blockAsk, askQuestion). A person's edit of the document in its
+//     document (displayTreeReader.blockAsk, askCopy). A person's edit of the document in its
 //     room moves no sequence of this issue until settlement writes the ask's row and appends its
 //     event, so until then a kept page can draw the question the document held before. A page
 //     that drew such a text from its row because a read of its document failed is kept by no one
