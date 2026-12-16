@@ -553,13 +553,17 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 	}
 }
 
-// listener-reason's role windows, d27-rnk-pref's and d27-rnk-bare's (postAndWaitErr), each hold the
-// message's send, the wait for its attempt to await the role holder, the aged retry's send and the
-// wait for the settled attempt's error. A send the stand-in refuses with a reason the product holds
-// retryable runs the product's listener take-over retry, whose last try starts at most
-// r4ListenerTakeoverWindow after its first (takeoverRetry.again,
-// internal/dispatch/api/envoy_resolve.go:397 at W 6cece6d2, :484 at B b8d58194, :503 at H) and is
-// answered at once; the bare reason is no such reason, so each of its sends is one try.
+// listener-reason's postAndWaitErr windows each hold the message's send and the wait for the settled
+// attempt's error; its role windows, d27-rnk-pref's and d27-rnk-bare's, also hold the wait for the
+// attempt to await the role holder and the aged retry's send. A send the stand-in refuses with a
+// failure the product holds retryable (retryableDeliveryFailure,
+// internal/dispatch/api/envoy_resolve.go:279 at W 6cece6d2, :366 at B b8d58194, :385 at H) runs the
+// product's listener take-over retry, whose last try starts at most r4ListenerTakeoverWindow after
+// its first (takeoverRetry.again, :397 at W, :484 at B, :503 at H) and is answered at once: the
+// prefixed role_not_kept reason, and d27-ms's 503 maybe_stored, which the listener client takes as
+// unreachable (internal/dispatch/envoy/client.go:1226-1227 at W, :1447-1448 at B, :1477-1478 at H)
+// and the send records as storeUnconfirmedText (api/comment_delivery.go:175 and :271 at W, :310
+// and :535 at B and H). The bare reason is no such failure, so each of its sends is one try.
 const (
 	// r4ListenerTakeoverWindow is the product's listenerTakeoverWindow (envoy_resolve.go:246 at W,
 	// :333 at B, :352 at H), which only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW replaces
@@ -570,6 +574,9 @@ const (
 	// r4ListenerReasonRoleWindowBound covers a role window's two sends and two waits, 59 s, and the
 	// window's own snapshots.
 	r4ListenerReasonRoleWindowBound = 60 * time.Second
+	// r4ListenerReasonMaybeStoredWindowBound covers d27-ms's window, its send and its error wait,
+	// 37 s, and the window's own snapshots.
+	r4ListenerReasonMaybeStoredWindowBound = 40 * time.Second
 )
 
 // r4ListenerReasonAppLaunch is the budget of a launch of listener-reason's App process up to the
@@ -595,7 +602,7 @@ func r4ListenerReasonAppSteps(reasons []string, longs int) []r4AppGroupStep {
 	steps = append(steps,
 		r4AppGroupStep{name: "d27-rnk-pref", budget: 5*time.Second + r4ListenerReasonRoleWindowBound},
 		r4AppGroupStep{name: "d27-rnk-bare", budget: r4ListenerReasonRoleWindowBound},
-		r4AppGroupStep{name: "d27-ms", budget: identifierWindowSpanBound},
+		r4AppGroupStep{name: "d27-ms", budget: r4ListenerReasonMaybeStoredWindowBound},
 		r4AppGroupStep{name: "resumed", budget: identifierWindowSpanBound},
 	)
 	for range longs {
@@ -604,30 +611,38 @@ func r4ListenerReasonAppSteps(reasons []string, longs int) []r4AppGroupStep {
 	return append(steps, r4AppGroupStep{name: "long-503", budget: identifierWindowSpanBound})
 }
 
-// TestIdentifierListenerReasonRoleWindowsWaitOnlyForAReportWithinTheirBound holds listener-reason's
-// role window bound (r4ListenerReasonRoleWindowBound) to the steps it covers, which outlast the
+// TestIdentifierListenerReasonWindowsWaitOnlyForAReportWithinTheirBound holds each bound
+// listener-reason's postAndWaitErr windows name, the role windows' (r4ListenerReasonRoleWindowBound)
+// and d27-ms's (r4ListenerReasonMaybeStoredWindowBound), to the steps it covers, which outlast the
 // default bound, and the settle that readies such a window to a listener_ready report due within
 // that bound plus identifierReadyLeadMargin: it waits for one due then, and for none due a second
 // later or minutes off, past the window's end.
-func TestIdentifierListenerReasonRoleWindowsWaitOnlyForAReportWithinTheirBound(t *testing.T) {
+func TestIdentifierListenerReasonWindowsWaitOnlyForAReportWithinTheirBound(t *testing.T) {
 	t.Parallel()
-	steps := 2*r4ListenerTakeoverWindow + r4ListenerReasonHolderWait + r4ListenerReasonErrorWait
-	if r4ListenerReasonRoleWindowBound < steps {
-		t.Errorf("the role window bound %s does not cover its steps, %s", r4ListenerReasonRoleWindowBound, steps)
-	}
-	if steps <= identifierWindowSpanBound {
-		t.Errorf("the role window's steps, %s, fit the default bound %s, which needs no longer one", steps, identifierWindowSpanBound)
-	}
 	now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
 	lastFor := func(dueIn time.Duration) time.Time { return now.Add(dueIn - idRefListenerReadyInterval) }
-	lead := identifierSettleReadyLead(false, r4ListenerReasonRoleWindowBound)
-	edge := r4ListenerReasonRoleWindowBound + identifierReadyLeadMargin
-	if until, owed := identifierListenerReadyOwed(lastFor(edge), now, lead); !owed || until != edge {
-		t.Errorf("the role window's settle does not wait for a report due at its bound plus the margin, %s: owed=%t until=%s", edge, owed, until)
-	}
-	for _, dueIn := range []time.Duration{edge + time.Second, idRefListenerReadyInterval - 30*time.Second} {
-		if _, owed := identifierListenerReadyOwed(lastFor(dueIn), now, lead); owed {
-			t.Errorf("the role window's settle waits for a report due in %s, past its bound plus the margin, %s", dueIn, edge)
+	for _, c := range []struct {
+		window       string
+		bound, steps time.Duration
+	}{
+		{"role", r4ListenerReasonRoleWindowBound, 2*r4ListenerTakeoverWindow + r4ListenerReasonHolderWait + r4ListenerReasonErrorWait},
+		{"d27-ms", r4ListenerReasonMaybeStoredWindowBound, r4ListenerTakeoverWindow + r4ListenerReasonErrorWait},
+	} {
+		if c.bound < c.steps {
+			t.Errorf("the %s window bound %s does not cover its steps, %s", c.window, c.bound, c.steps)
+		}
+		if c.steps <= identifierWindowSpanBound {
+			t.Errorf("the %s window's steps, %s, fit the default bound %s, which needs no longer one", c.window, c.steps, identifierWindowSpanBound)
+		}
+		lead := identifierSettleReadyLead(false, c.bound)
+		edge := c.bound + identifierReadyLeadMargin
+		if until, owed := identifierListenerReadyOwed(lastFor(edge), now, lead); !owed || until != edge {
+			t.Errorf("the %s window's settle does not wait for a report due at its bound plus the margin, %s: owed=%t until=%s", c.window, edge, owed, until)
+		}
+		for _, dueIn := range []time.Duration{edge + time.Second, idRefListenerReadyInterval - 30*time.Second} {
+			if _, owed := identifierListenerReadyOwed(lastFor(dueIn), now, lead); owed {
+				t.Errorf("the %s window's settle waits for a report due in %s, past its bound plus the margin, %s", c.window, dueIn, edge)
+			}
 		}
 	}
 }
@@ -988,7 +1003,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		postAndWaitErr := func(target, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
-			bound := identifierWindowSpanBound
+			bound := r4ListenerReasonMaybeStoredWindowBound
 			if roleNotKept {
 				bound = r4ListenerReasonRoleWindowBound
 			}
@@ -1216,6 +1231,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		passMark := len(prCloseEph.Stack.Process.Output.String())
 		prcloseWindow := beginR4Window(t, prCloseEph.Stack.Pool, role+" prclose pass")
 		prcloseStart := time.Now().UTC().Add(-identifierWindowMargin)
+		// Started inside the window, while the stack still holds the reconcile's lease, the record
+		// holds the one pass the window gives the lease back for, and none of the passes the stack's
+		// own loop ran as the process booted, before the stack held the lease (closeWindow).
+		prclosePass := identifierReconcilePassStart(t, prCloseEph.Stack, identifierPassScopes{SearchRepo: gh.repo, Shown: r4NativeShownWorkflowPath(role), Backfills: true}, gh)
+		prclosePass.launched(prCloseEph.Stack)
 		onePass.drive(t, role+" prclose")
 		// The window's one pass logs this line as it reads the idle head.
 		r4NativeWaitUntil(t, 20*time.Second, role+" prclose Envoy unavailable WARN logged", func() bool {
@@ -1230,6 +1250,8 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		out.prcloseWindow = identifierTimeWindow{Start: prcloseStart, End: time.Now().UTC().Add(identifierWindowMargin)}
 		prCloseEph.ListenerProxy.SetIntercept(nil)
 		r4ObserveWindow(&out.windows, "prclose", prcloseWindow.end(t))
+		prclosePass.closeWindow()
+		identifierObservePassWindow(t, &out.windows, "window:prclose", prclosePass, nil)
 		passes := func() string { return prCloseEph.Stack.Process.Output.String()[passMark:] }
 		r4NativeWaitUntil(t, 10*time.Second, role+" prclose pass's duty line", func() bool {
 			return r4LeasedPassesIn(passes(), "delivery-reconcile") > 0
@@ -1409,7 +1431,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 		return out
 	}
-	// agedConfig binds the aged retries' message ids and aged created_at of l and r.
+	// agedConfig binds the aged retries' message ids and aged created_at of l and r, and what each
+	// retry's own window needs bound from its side's capture (r4BindWindows): the created_at of the
+	// message whose delivery frame the retry sends, which the window found before it.
 	agedConfig := func(t *testing.T, l, r d27RoleObs) r4ComparisonConfig {
 		t.Helper()
 		binder := newIdentifierIDBinder()
@@ -1420,7 +1444,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			t.Fatalf("bind d27 rnk-bare message id: %v", err)
 		}
 		prefBind, bareBind := agedBinds(l, r)
-		return r4ComparisonConfig{
+		cfg := r4ComparisonConfig{
 			IDBinder: binder,
 			AnswerConfigs: map[string]identifierComparisonConfig{
 				"rnk_pref_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": prefBind}},
@@ -1432,6 +1456,8 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				"table:message_deliveries[route=rnk-bare].created_at": bareBind,
 			},
 		}
+		r4BindWindows(&cfg, agedObs("left", l), agedObs("right", r))
+		return cfg
 	}
 	// Each aged Retry carries no Idempotency-Key, so the right side (B, or the head in production
 	// mode, which runs no B) executes it afresh and WB-1's appended write_recipients applies, at
@@ -1486,10 +1512,13 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	// whole-identifier words, from W to B list v1's WB-1. The prclose pass stamps the idle head the
 	// fixture seeded before its window (checked_at, attribution_rule), and that row binds as any row
 	// does: checked_at to each side's capture window, each time the pass left unchanged as the pass
-	// found it, and every other value exactly.
+	// found it, and every other value exactly. The times that pass prints from its own clock, its
+	// runs backfills' through, its merged search's window and its runs listings' created windows,
+	// bind through the pass each side ran in that window (identifierDerivedConfig).
 	windowsConfig := func(l, r d27RoleObs, toHead bool) r4ComparisonConfig {
 		var cfg r4ComparisonConfig
 		r4BindWindows(&cfg, l.windows, r.windows)
+		identifierDerivedConfig(t, &cfg, &l.windows, &r.windows)
 		pref, bare := agedBinds(l, r)
 		for name, bind := range map[string]identifierTimestampBinding{
 			"window:d27-rnk-pref": pref,
