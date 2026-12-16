@@ -282,11 +282,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	room := socketRoom(r)
 	actor, err := s.requestActor(r)
 	if err != nil {
-		if errors.Is(err, identity.ErrSignInUnavailable) {
-			identity.WriteError(w, err)
-			return
-		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		refuseSignIn(w, err)
 		return
 	}
 	id, err := uuid.Parse(room)
@@ -451,6 +447,27 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 		w.Header().Set(ProcessHeader, s.hostname)
 	}
 	documentNotFound(w)
+}
+
+// RefuseSignIn answers a document socket's request whose sign-in did not resolve as ServeHTTP
+// answers one: 503 SIGNIN_UNAVAILABLE where the issuer could not be asked (identity.WriteError),
+// else 401, with the process header (ProcessHeader). The API calls it when its own read of the
+// sign-in, made for its check of the document's project (seenDocumentSocket), fails, so the service
+// never reads the sign-in a second time and admits a socket the check never judged.
+func (s *Service) RefuseSignIn(w http.ResponseWriter, err error) {
+	if s.hostname != "" {
+		w.Header().Set(ProcessHeader, s.hostname)
+	}
+	refuseSignIn(w, err)
+}
+
+// refuseSignIn writes the refusal of a sign-in that did not resolve, err its failure.
+func refuseSignIn(w http.ResponseWriter, err error) {
+	if errors.Is(err, identity.ErrSignInUnavailable) {
+		identity.WriteError(w, err)
+		return
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 // ProcessHeader names, on every answer to a document socket's request and on its upgrade above

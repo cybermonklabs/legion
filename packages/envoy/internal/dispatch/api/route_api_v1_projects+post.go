@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 		"default_assignee. 400 ASSIGNEE_NOT_ALLOWED applies to a login that has never signed in. This "+
 		"includes the owner of a broker token. The response includes default_assignee. The project.created "+
 		"event contains the project without default_assignee. The server returns 400 INVALID_PROJECT for an "+
-		"invalid key, an empty name, or a name without a visible character. It also rejects control "+
+		"invalid key, the reserved key "+absentProject+", an empty name, or a name without a visible character. It also rejects control "+
 		"characters and bidi embeddings, overrides, and isolates (U+202A–U+202E and U+2066–U+2069). Letters, "+
 		"numbers, punctuation, and symbols count as visible except U+115F, U+1160, U+3164, U+FFA0, and "+
 		"U+2800. Code points unassigned in Go's Unicode tables also count, except noncharacters and reserved "+
