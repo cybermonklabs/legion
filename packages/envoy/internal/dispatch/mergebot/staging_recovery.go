@@ -153,7 +153,7 @@ var stagingSetupSteps = [...]string{
 	"Sample the service's connections while the unit tests run",
 	"Time round trips to the idle service and start the round-trip probe",
 	// Uploads of evidence the steps before them wrote, which GitHub's artifact service fails, as it
-	// did answering HTML at FinalizeArtifact (INFRA-6469). The leg's upload finds no file only as a
+	// did answering HTML at FinalizeArtifact. The leg's upload finds no file only as a
 	// warning. The go test events' upload fails on none: in envoy-go's legs the events check before
 	// it fails that first, as the leg's own; in envoy-go-race-docs, which has no such check, a leg
 	// that wrote no events reads as setup, so the staging runs again within recovery's bound and
