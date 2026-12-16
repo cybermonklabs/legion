@@ -848,6 +848,10 @@
       "needs": "Linux on x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and an absolute, writable TMPDIR; its launcher-restore case also needs LEGION_TEST_PG_DSN naming a PostgreSQL server over TCP. It boots a pinned Debian kernel under QEMU without KVM and runs the daemon's test binary inside that kernel"
     },
     {
+      "script": "claude-crash-recovery.sh",
+      "needs": "Linux on x86-64 with go, git, python3, sha256sum, HTTPS to registry.npmjs.org, from which it fetches Claude Code 2.1.310 and 2.1.311, and an absolute, writable TMPDIR of 36 characters at most; it builds the daemon's internal/claudebridge test binary from the checkout and runs it as the bridge over real Claude Code and a local stand-in for the Messages API, with no model key, daemon, Envoy or database"
+    },
+    {
       "script": "completion-rollback.sh",
       "needs": "the remote-test builds-Job route, the published canonical support-release tag (--support-ref) with its recorded image and archive digests and entry stamp, the rollback-promise inventory bound to the head under test (--pairings or LATE_COMPLETION_PAIRINGS), the pinned Oh My Pi (LEGION_OMP_PATH) and, for --claude, Claude Code (LEGION_TEST_CLAUDE), a PostgreSQL 18 with pgvector and pg_textsearch whose login creates databases (LEGION_TEST_PG_DSN), a writable TMPDIR, tmux, psql, Go, Bun with the checkout's node_modules, jj, git, jq, awk, tar and python3"
     },
