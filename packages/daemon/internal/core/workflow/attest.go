@@ -183,6 +183,21 @@ func revocable(t Task) bool {
 	return stepsPassed(t) && !onMainByOwnPullRequest(t)
 }
 
+// standsOnMain says whether t's steps passed and its own pull request merged (onMainByOwnPullRequest),
+// whoever merged it. Its work is on main: no return can bring an input its head lacks (revocable is
+// false), and it holds no task that needs it nor the merge's gate (inputDone), so the issue reaches
+// verifying, whose checks raise a defect of main's. It is done only as any task is, through
+// finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
+func standsOnMain(t Task) bool {
+	return stepsPassed(t) && onMainByOwnPullRequest(t)
+}
+
+// inputDone says whether need holds no task that needs it, nor the merge's gate: it is done or
+// verifying, or stands as on main (standsOnMain).
+func inputDone(need Task) bool {
+	return isDone(need) || standsOnMain(need)
+}
+
 // failedOnceKept is the inputs a failure at t's place fails once kept is kept: its evidence of the
 // run's entry and t's join attempt with verdict fail, as returnAttested reads it after the report.
 func failedOnceKept(s State, t Task, entry int64, kept []Attestation) []string {
@@ -707,7 +722,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	st.queueAttestationRead(st.s, t)
 	for _, u := range st.s.Tasks {
-		if u.ID != t.ID && !isDone(u) {
+		if u.ID != t.ID && !inputDone(u) {
 			return false
 		}
 	}
@@ -762,21 +777,30 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 			continue
 		}
 		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
-		input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
-		st.s.Tasks = putTask(st.s.Tasks, ii, input)
-		owed := len(st.effects)
-		st.enter(input, true, carried, "", Notice{})
-		for i := len(st.effects) - 1; i >= owed; i-- {
-			if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == id {
-				st.effects[i].Owe.Failed = why
-				if st.effects[i].Kind == EffectAwaitAgent {
-					st.setAgentWaitFailure(st.effects[i].ID, why)
-				}
-				break
-			}
-		}
+		st.returnInput(ii, place, why, carried)
 	}
 	return true
+}
+
+// returnInput sends the task at index ii back to place, its last implementation step: running, its
+// Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
+// returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
+// each task whose own head's read lacks an input.
+func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
+	input := st.s.Tasks[ii]
+	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+	st.s.Tasks = putTask(st.s.Tasks, ii, input)
+	owed := len(st.effects)
+	st.enter(input, true, carried, "", Notice{})
+	for i := len(st.effects) - 1; i >= owed; i-- {
+		if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == input.ID {
+			st.effects[i].Owe.Failed = why
+			if st.effects[i].Kind == EffectAwaitAgent {
+				st.setAgentWaitFailure(st.effects[i].ID, why)
+			}
+			break
+		}
+	}
 }
 
 // tellInputHead tells the worker of each task that implements and needs input, directly or through
@@ -956,10 +980,11 @@ func doneTasks(tasks []Task) int {
 }
 
 // queueAttestationRead asks the ancestry read of t's head, as s holds t, where its needs are done
-// and no read already proves t's own head joined with them, unless this step asked it already.
+// and no read of its own current head stands (ownHeadCovered), unless this step asked it already. A
+// head is read once: a read that stands answers for it, whether it found every input or lacks one
+// (readLacksInput).
 func (st *stepping) queueAttestationRead(s State, t Task) {
-	if !inputsDone(s.Tasks, t) ||
-		t.JoinedHead != "" && joinedCurrent(s.Tasks, t) && containsAttestationHeads(s, t) && ownHeadCovered(t, true) {
+	if !inputsDone(s.Tasks, t) || ownHeadCovered(t) {
 		return
 	}
 	run, ok := latestRunAt(s.Runs, t.ID, t.At)
@@ -1002,7 +1027,7 @@ func firstAttesting(t Task) int64 {
 
 func inputsDone(tasks []Task, t Task) bool {
 	for _, id := range t.Needs {
-		if need, ok := taskOf(tasks, id); !ok || !isDone(need) {
+		if need, ok := taskOf(tasks, id); !ok || !inputDone(need) {
 			return false
 		}
 	}
@@ -1023,17 +1048,18 @@ func joinedCurrent(tasks []Task, t Task) bool {
 	return true
 }
 
-// ownHeadCovered says whether a read proved t's joined head, or, with its pull request read, the
-// pull request merged at that head, which still proves it once GitHub deletes the branch.
-func ownHeadCovered(t Task, withPull bool) bool {
-	return t.JoinedHead != "" && (headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead ||
-		withPull && t.PullState == PullRequestMerged && t.PullHead == t.JoinedHead)
+// ownHeadCovered says whether an ancestry read of t's joined head, the head of its last own pass,
+// stands. Only that read says which inputs the head holds: a pass carries its join's inputs to its
+// new head unread (passAttested), and a pull request merged at that head proves where the branch
+// stood, not what it holds (cybermonklabs/legion#9982).
+func ownHeadCovered(t Task) bool {
+	return t.JoinedHead != "" && headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead
 }
 
 // passedHeadCurrent says whether t's final head, the head of its last own pass, is where its pull
-// request stands and is proved.
+// request stands and a read of it stands.
 func passedHeadCurrent(t Task) bool {
-	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && ownHeadCovered(t, true)
+	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && ownHeadCovered(t)
 }
 
 // attesterCovered says whether every input every attesting step of t reads passed at its input's
@@ -1103,6 +1129,18 @@ func containsAttestationHeads(s State, t Task) bool {
 		}
 	}
 	return true
+}
+
+// readLacksInput says whether t implements, its needs are done and its join is ready, a read of its
+// own current head stands (ownHeadCovered), and that read lacks an input t's attesters need: one its
+// join takes now (joinedCurrent), or the head at which an input was attested by an attester that
+// does not read t (containsAttestationHeads). The head cannot change, so no read of it says
+// otherwise: the settle returns t to its last implementation step (returnLacking), unless it stands
+// as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570).
+func readLacksInput(s State, t Task) bool {
+	_, ready := joinInputs(s.Tasks, t)
+	return implements(t) && inputsDone(s.Tasks, t) && ready && ownHeadCovered(t) &&
+		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or
