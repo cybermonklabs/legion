@@ -45,7 +45,7 @@ func TestAnAcknowledgementNamingAnotherStreamIsAnsweredNo2xx(t *testing.T) {
 	registry := metrics.New()
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), WithCILane(client, registry.NewCounter("ci_lane", "test")))
 
-	rec := postWorkflowJob(handler, "d-other-stream", workflowJobBody("queued"))
+	rec := postWorkflowJob(handler, "72d3162e-cc78-11e3-81ab-4c9367dc0958", workflowJobBody("queued"))
 	if expected := testwait.Receive(t, "the responder's answer to the CI publish", (<-chan string)(answered)); expected != topology.CIEventsStream {
 		t.Fatalf("the publish expected stream %q, want %s", expected, topology.CIEventsStream)
 	}
