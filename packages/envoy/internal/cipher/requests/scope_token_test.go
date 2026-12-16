@@ -1,0 +1,516 @@
+// packages/envoy/internal/cipher/requests/scope_token_test.go
+// A release of an airlock name of a GitHub value-token profile, served from the one installation
+// token the broker keeps for its scope: the App, the value version, the account, the repositories
+// and the permissions. Driven through the broker's real github-app minter against the airlock's
+// GitHub stand-in, which mints a token of its own for every token request, so a token two
+// releases share is one the stand-in minted once.
+package requests_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The fixture's profiles, each a value-token profile behind the github kind unless it says
+// otherwise. GITHUB_READ, GITHUB_PR and GITHUB_ISSUES are profiles of SCOPE_APP that differ in
+// their permissions alone: GITHUB_PR adds pull_requests, and GITHUB_ISSUES adds issues, which the
+// stand-in's installations do not hold, so its cut leaves issues out. GITHUB_ALL is GITHUB_READ in
+// the installations form. GITHUB_OTHER is GITHUB_READ of OTHER_APP, another App. GITHUB_VALUE is
+// GITHUB_ISSUES of VALUE_APP, whose stored value is SCOPE_APP's own and which is behind no kind,
+// so its release hands the session the token itself.
+const (
+	scopeSource = "SCOPE_APP"
+	scopeTarget = "https://github.com/" + standInOwner
+)
+
+// scopeProfiles is the profiles file of the fixture.
+var scopeProfiles = policytest.KindsFile(
+	`{"name": "GITHUB_READ", "source": "SCOPE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,
+	`{"name": "GITHUB_PR", "source": "SCOPE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read", "pull_requests": "read"}, "value": "token"}}`,
+	`{"name": "GITHUB_ISSUES", "source": "SCOPE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "issues": "read", "metadata": "read"}, "value": "token"}}`,
+	`{"name": "GITHUB_ALL", "source": "SCOPE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}}}`,
+	`{"name": "GITHUB_OTHER", "source": "OTHER_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,
+	`{"name": "GITHUB_VALUE", "source": "VALUE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "issues": "read", "metadata": "read"}, "value": "token"}}`,
+)
+
+// scopeAppValue is a github-app secret's stored value naming the App appID and the test binary's
+// App key, which the minter signs its App JWT with. indented writes the same fields in other
+// bytes, which the store holds as a new version of the value.
+func scopeAppValue(t *testing.T, appID string, indented bool) string {
+	t.Helper()
+	_, pemText := githubtest.Key(t)
+	fields := map[string]string{"app_id": appID, "private_key": pemText}
+	value, err := json.Marshal(fields)
+	if indented {
+		value, err = json.MarshalIndent(fields, "", "  ")
+	}
+	if err != nil {
+		t.Fatalf("encode the github-app secret: %v", err)
+	}
+	return string(value)
+}
+
+// numberedVersions is the fixture's store: the memory store, with each secret's value versions
+// numbered from 1 in its listings, as Secret Manager numbers a secret's versions, where the memory
+// store counts once across every secret. So two secrets each list a version 1, and only the App a
+// stored value names tells two scopes of them apart. With unversioned, its listings name no
+// version at all, as a store that keeps none, where a reread of a name is the one sign that its
+// value may be new.
+type numberedVersions struct {
+	*memory.Store
+	unversioned bool
+
+	mu      sync.Mutex
+	numbers map[string]map[string]string
+}
+
+func (s *numberedVersions) number(listing secretstore.Listing) secretstore.Listing {
+	if listing.Version == "" {
+		return listing
+	}
+	if s.unversioned {
+		listing.Version = ""
+		return listing
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	numbered := s.numbers[listing.ID]
+	if numbered == nil {
+		numbered = map[string]string{}
+		s.numbers[listing.ID] = numbered
+	}
+	number, seen := numbered[listing.Version]
+	if !seen {
+		number = strconv.Itoa(len(numbered) + 1)
+		numbered[listing.Version] = number
+	}
+	listing.Version = number
+	return listing
+}
+
+func (s *numberedVersions) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	listings, err := s.Store.List(ctx, prefix, opts)
+	for i := range listings {
+		listings[i] = s.number(listings[i])
+	}
+	return listings, err
+}
+
+func (s *numberedVersions) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	listing, err := s.Store.Describe(ctx, id, opts)
+	return s.number(listing), err
+}
+
+// scopeFixture is a broker on a database of its own, its github-app minter and give-back aimed at
+// the stand-in, installed on ada and acme and minting a token of its own for every token request.
+// Every secret is of checkOperator at agent tier, so each session of theirs is granted at once.
+type scopeFixture struct {
+	*requests.Machine
+	store   *numberedVersions
+	service *proxyrulestest.Service
+
+	mu sync.Mutex
+	// gate, when set, holds every token request until it is closed.
+	gate chan struct{}
+}
+
+// newScopeFixture builds one, its store unversioned or not.
+func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
+	t.Helper()
+	st := storetest.Open(t)
+	appSecret := func(name, value string, proxied bool) memory.Secret {
+		secret := policytest.TypeSecret(name, checkOperator, policy.TierAgent, policy.TypeGitHubApp, value)
+		if proxied {
+			secret = policytest.Proxied(secret, "github")
+		}
+		return secret
+	}
+	scopeValue := scopeAppValue(t, "123456", false)
+	f := &scopeFixture{store: &numberedVersions{Store: memory.New(
+		appSecret(scopeSource, scopeValue, true),
+		appSecret("OTHER_APP", scopeAppValue(t, "654321", false), true),
+		appSecret("VALUE_APP", scopeValue, false),
+	), unversioned: unversioned, numbers: map[string]map[string]string{}}}
+	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatalf("start the GitHub stand-in: %v", err)
+	}
+	t.Cleanup(service.Close)
+	f.service = service
+	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{standInOwner: 42, otherOwner: 41}, DistinctTokens: true})
+	service.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		if isTokenRequest(seen) {
+			f.mu.Lock()
+			gate := f.gate
+			f.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
+		}
+		return stand.Answer(w, r, seen)
+	})
+	app := secrets.GitHubApp{Base: service.URL()}
+	f.Machine = &requests.Machine{
+		Store:      st,
+		Policy:     policytest.ProfiledCurrent(t, f.store, scopeProfiles),
+		Secrets:    f.store,
+		PendingTTL: 12 * time.Hour,
+		Audience:   checkAudience,
+		Skew:       time.Minute,
+		Replay:     replayer(st),
+		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
+		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
+	}
+	f.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, f.Policy)
+	return f
+}
+
+// grant asks for name, narrowed to target, as a new session of checkOperator, and answers the
+// grant it is granted at once and that session.
+func (f *scopeFixture) grant(t *testing.T, name, target string) (grantID, enrollmentID string) {
+	t.Helper()
+	enrollmentID, key := ciphertest.InsertSession(t, f.Store.Pool, checkOperator)
+	signed, err := record.Sign(key, checkAudience, []record.AuthorizationDetail{{
+		Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: []string{target},
+	}}, "read a repository", "", nil, time.Now())
+	if err != nil {
+		t.Fatalf("sign the request object: %v", err)
+	}
+	request, err := f.Create(t.Context(), enrollmentID, signed, "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create(%s, %s) = %+v, %v; want a grant at once", name, target, request, err)
+	}
+	return *request.GrantID, enrollmentID
+}
+
+// token is the token the proxy's release of grantID (AirlockValues) answers for name's one value
+// slot: what the proxy swaps in for the grant's placeholder.
+func (f *scopeFixture) token(t *testing.T, grantID, name string) string {
+	t.Helper()
+	values, _, err := f.AirlockValues(t.Context(), grantID)
+	if err != nil {
+		t.Fatalf("AirlockValues(%s): %v", name, err)
+	}
+	token := values[name].Slots[requests.SlotValue]
+	if token == "" {
+		t.Fatalf("the proxy's release of %s answers the slots %v; want the token in its value slot", name, values[name].Slots)
+	}
+	return token
+}
+
+// mints is how many token requests the stand-in has been sent: one for each token GitHub minted.
+func (f *scopeFixture) mints() int {
+	minted := 0
+	for _, seen := range f.service.Requests() {
+		if isTokenRequest(seen) {
+			minted++
+		}
+	}
+	return minted
+}
+
+// revoked is every token given back to the stand-in, in order.
+func (f *scopeFixture) revoked() []string {
+	var given []string
+	for _, seen := range f.service.Requests() {
+		if seen.Method == http.MethodDelete && seen.Path == "/installation/token" {
+			given = append(given, strings.TrimPrefix(seen.Header.Get("Authorization"), "Bearer "))
+		}
+	}
+	return given
+}
+
+// live reports whether the stand-in still honours token: a read of ada's repository with it, which
+// every token of these rows reaches, is answered 401 only for a token given back.
+func (f *scopeFixture) live(t *testing.T, token string) bool {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.service.URL()+"/repos/"+standInOwner+"/"+standInRepository, nil)
+	if err != nil {
+		t.Fatalf("build the read: %v", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	answer, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("read with a minted token: %v", err)
+	}
+	_ = answer.Body.Close()
+	return answer.StatusCode != http.StatusUnauthorized
+}
+
+// holdTokens holds every token request from here on until the gate it answers is closed.
+func (f *scopeFixture) holdTokens() chan struct{} {
+	gate := make(chan struct{})
+	f.mu.Lock()
+	f.gate = gate
+	f.mu.Unlock()
+	return gate
+}
+
+// countingReader counts the store reads of the releases that read through it.
+type countingReader struct {
+	secretstore.Reader
+	reads atomic.Int64
+}
+
+func (r *countingReader) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	r.reads.Add(1)
+	return r.Reader.Read(ctx, source, opts)
+}
+
+// revokingReader revokes the grant revoke names, once, at the first store read made through it:
+// a release reads its stored value after its release checks passed and before it takes its token
+// and writes its grant.used row, so the grant ends while the release runs.
+type revokingReader struct {
+	secretstore.Reader
+	once   sync.Once
+	revoke func()
+}
+
+func (r *revokingReader) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	r.once.Do(r.revoke)
+	return r.Reader.Read(ctx, source, opts)
+}
+
+// TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame: two grants of one scope are served
+// one token, and a grant whose scope differs in any one part from the scope a token was minted for
+// is minted a token of its own: another App, another account, other permissions, other
+// repositories, and a new version of the stored value. A release of the installations form, whose
+// value holds a token for each account, mints its own token while the scope's token is held.
+//
+// The named reverts: drop any one of the five parts from what a scope's token is held under, and
+// that part's row is served the token of the scope it differs from.
+func TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	scope, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	scopeToken := f.token(t, scope, "GITHUB_READ")
+	// The control: a second grant of the same scope is served the same token, which is what lets
+	// the rows below tell a shared token from one of its own.
+	again, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	if token := f.token(t, again, "GITHUB_READ"); token != scopeToken || f.mints() != 1 {
+		t.Fatalf("a second grant of one scope was served another token, or minted: %d mints; want the scope's one token", f.mints())
+	}
+	for _, row := range []struct{ part, name, target string }{
+		{"the App", "GITHUB_OTHER", scopeTarget},
+		{"the account", "GITHUB_READ", "https://github.com/" + otherOwner},
+		{"the permissions", "GITHUB_PR", scopeTarget},
+		{"the repositories", "GITHUB_READ", scopeTarget + "/" + standInRepository},
+	} {
+		minted := f.mints()
+		grantID, _ := f.grant(t, row.name, row.target)
+		if token := f.token(t, grantID, row.name); token == scopeToken || f.mints() != minted+1 {
+			t.Errorf("a scope that differs in %s was served the scope's token, or minted %d tokens; want one token of its own", row.part, f.mints()-minted)
+		}
+	}
+
+	versioned := f.Policy.Get().ValueVersion("GITHUB_READ")
+	source, held := f.store.Get(policytest.ID(scopeSource))
+	if !held {
+		t.Fatalf("the store holds no %s", scopeSource)
+	}
+	source.Value = scopeAppValue(t, "123456", true)
+	f.store.Put(source)
+	if err := f.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("read the new value: %v", err)
+	}
+	if moved := f.Policy.Get().ValueVersion("GITHUB_READ"); moved == versioned {
+		t.Fatalf("the new value left GITHUB_READ's value version at %q", moved)
+	}
+	minted := f.mints()
+	newer, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	newerToken := f.token(t, newer, "GITHUB_READ")
+	if newerToken == scopeToken || f.mints() != minted+1 {
+		t.Errorf("a release of a new version of the value was served the old version's token, or minted %d tokens; want one token of its own", f.mints()-minted)
+	}
+
+	minted = f.mints()
+	installations, _ := f.grant(t, "GITHUB_ALL", scopeTarget)
+	values, _, err := f.AirlockValues(t.Context(), installations)
+	if err != nil {
+		t.Fatalf("AirlockValues(GITHUB_ALL): %v", err)
+	}
+	if token := values["GITHUB_ALL"].Slots[requests.GitHubSlot(standInOwner)]; token == "" || token == newerToken || f.mints() != minted+1 {
+		t.Errorf("the installations form was answered the slots %v after %d mints; want ada's own token, minted for it", values["GITHUB_ALL"].Slots, f.mints()-minted)
+	}
+}
+
+// TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails: a release served the scope's token whose
+// grant is revoked while it runs fails at its grant.used row (ErrGrantNotLive) and hands nothing
+// over, and gives back nothing it did not mint alone: GitHub is asked to revoke no token, and the
+// other grant's next release is served that same token, which GitHub still honours.
+//
+// The named revert: give back each minted value of a failed release, the scope's token among them,
+// and GitHub revokes the token the other grant's calls carry.
+func TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	holding, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	token := f.token(t, holding, "GITHUB_READ")
+	failing, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	f.Secrets = &revokingReader{Reader: f.store, revoke: func() {
+		if _, err := f.Store.Pool.Exec(context.Background(), `update grants set revoked_at = now(), revoked_by = 'scope-token-test' where id = $1`, failing); err != nil {
+			t.Errorf("revoke the failing grant: %v", err)
+		}
+	}}
+	if _, _, err := f.AirlockValues(t.Context(), failing); !errors.Is(err, requests.ErrGrantNotLive) {
+		t.Fatalf("the release of a grant revoked during it answered %v; want ErrGrantNotLive", err)
+	}
+	f.Secrets = f.store
+	f.WaitGiveBacks()
+	if given := f.revoked(); len(given) != 0 {
+		t.Errorf("the failed release gave back %d tokens; want none, since the token it was served is the scope's", len(given))
+	}
+	if !f.live(t, token) {
+		t.Errorf("GitHub no longer honours the scope's token")
+	}
+	if again := f.token(t, holding, "GITHUB_READ"); again != token || f.mints() != 1 {
+		t.Errorf("the other grant's next release was served another token, or the scope was minted again (%d mints); want the scope's one token", f.mints())
+	}
+}
+
+// TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid: a session's release of a scope
+// whose token the broker holds mints nothing, and answers what the release that minted the token
+// answered: the one value slot, which it hands a placeholder for and never the token, and the
+// entry the cut of the profile's permissions left out. A release of the same scope's value outside
+// the airlock, which hands the session the token itself, mints a token of its own, and nothing is
+// given back to GitHub, as before the scope's token was kept.
+//
+// The named revert: mint for every release, and the second release mints; serve a release outside
+// the airlock from the scope's token, and the session is handed the token the proxy swaps in.
+func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	wantLeftOut := map[string]map[string][]string{"GITHUB_ISSUES": {standInOwner: {"issues"}}}
+	var placeholders []string
+	var lastGrant string
+	for i := range 2 {
+		grantID, enrollmentID := f.grant(t, "GITHUB_ISSUES", scopeTarget)
+		release, err := f.Values(t.Context(), grantID, enrollmentID, requests.ReleaseCall{})
+		if err != nil {
+			t.Fatalf("release %d: %v", i+1, err)
+		}
+		if f.mints() != 1 {
+			t.Fatalf("after release %d the stand-in minted %d tokens; want the one the first release minted", i+1, f.mints())
+		}
+		if _, inline := release.Values["GITHUB_ISSUES"]; inline || release.Airlock == nil {
+			t.Fatalf("release %d handed GITHUB_ISSUES over itself or named nothing behind the proxy: %+v", i+1, release)
+		}
+		slots := release.Airlock.Names["GITHUB_ISSUES"].Slots
+		if got := slices.Sorted(maps.Keys(slots)); !slices.Equal(got, []string{requests.SlotValue}) {
+			t.Errorf("release %d names the slots %v; want the one value slot", i+1, got)
+		}
+		if !reflect.DeepEqual(release.GitHubLeftOut, wantLeftOut) {
+			t.Errorf("release %d says the cut left out %v; want %v", i+1, release.GitHubLeftOut, wantLeftOut)
+		}
+		placeholders = append(placeholders, slots[requests.SlotValue])
+		lastGrant = grantID
+	}
+	token := f.token(t, lastGrant, "GITHUB_ISSUES")
+	if placeholders[1] == "" || placeholders[1] == token || placeholders[1] == placeholders[0] {
+		t.Errorf("the warm release handed the placeholder %q beside the first release's %q; want one of its own, which is no token", placeholders[1], placeholders[0])
+	}
+
+	grantID, enrollmentID := f.grant(t, "GITHUB_VALUE", scopeTarget)
+	release, err := f.Values(t.Context(), grantID, enrollmentID, requests.ReleaseCall{})
+	if err != nil {
+		t.Fatalf("the release outside the airlock: %v", err)
+	}
+	handed := release.Values["GITHUB_VALUE"]
+	if handed == "" || handed == token || f.mints() != 2 {
+		t.Errorf("the release outside the airlock handed the session the scope's token, or none, after %d mints; want a token minted for it alone", f.mints())
+	}
+	f.WaitGiveBacks()
+	if given := f.revoked(); len(given) != 0 {
+		t.Errorf("the releases gave back %d tokens; want none", len(given))
+	}
+	if !f.live(t, handed) || !f.live(t, token) {
+		t.Errorf("GitHub no longer honours the session's token or the scope's")
+	}
+}
+
+// TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds: the scope's token is served while more
+// than five minutes of it are left, the margin within which the proxy reads a grant again, and
+// minted again once less is left, once for all the grants whose releases want it then: five
+// releases that arrive while the new token is being minted wait for that one mint.
+//
+// The named reverts: mint at a smaller margin, and the release five minutes and a second before the
+// token ends mints nothing where the proxy would have read it again; mint for each release that
+// finds no live token, and the five releases mint five tokens.
+func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	clock := clocktest.New(time.Now())
+	f.Clock = clock
+	grants := make([]string, 5)
+	for i := range grants {
+		grants[i], _ = f.grant(t, "GITHUB_READ", scopeTarget)
+	}
+	values, _, err := f.AirlockValues(t.Context(), grants[0])
+	if err != nil {
+		t.Fatalf("AirlockValues: %v", err)
+	}
+	first, ends := values["GITHUB_READ"].Slots[requests.SlotValue], values["GITHUB_READ"].Expires
+	if first == "" || ends.IsZero() {
+		t.Fatalf("the first release answered %+v; want a token and when it ends", values["GITHUB_READ"])
+	}
+
+	clock.Set(ends.Add(-5*time.Minute - time.Second))
+	if token := f.token(t, grants[1], "GITHUB_READ"); token != first || f.mints() != 1 {
+		t.Fatalf("a release five minutes and a second before the token ends was served another token, or minted (%d mints); want the scope's token", f.mints())
+	}
+
+	clock.Set(ends.Add(-5*time.Minute + time.Second))
+	reads := &countingReader{Reader: f.store}
+	f.Secrets = reads
+	gate := f.holdTokens()
+	tokens := make([]string, len(grants))
+	errs := make([]error, len(grants))
+	var releases sync.WaitGroup
+	for i, grantID := range grants {
+		releases.Go(func() {
+			values, _, err := f.AirlockValues(t.Context(), grantID)
+			tokens[i], errs[i] = values["GITHUB_READ"].Slots[requests.SlotValue], err
+		})
+	}
+	// Every release has read its stored value, so each is at its token or on its way to it,
+	// while the one token request sent so far is held.
+	testwait.Until(t, "every release to read its stored value", func() (int64, bool) {
+		read := reads.reads.Load()
+		return read, read >= int64(len(grants))
+	})
+	close(gate)
+	releases.Wait()
+	for i, token := range tokens {
+		if errs[i] != nil || token == "" || token == first || token != tokens[0] {
+			t.Errorf("release %d answered %v after the margin; want the one new token every release shares", i+1, errs[i])
+		}
+	}
+	if f.mints() != 2 {
+		t.Errorf("five releases within five minutes of the token's end minted %d tokens over the row; want two, the first and its one renewal", f.mints())
+	}
+}

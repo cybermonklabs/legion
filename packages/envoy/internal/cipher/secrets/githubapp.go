@@ -305,7 +305,9 @@ const unrevokableMessage = "broker: GitHub minted a token the broker cannot revo
 // nobody - because it failed at a later installation (followed by app=), or, through GiveBack
 // (followed by name=), because it failed after that name or holds that name behind the airlock,
 // whose session gets placeholders - and GitHub does not confirm the revoke of that token, followed
-// by installation=, expires_at= and error=, which never holds the token.
+// by installation=, expires_at= and error=, which never holds the token. The token of a
+// value-token profile behind the airlock is its scope's, which the broker keeps for every release
+// of the scope (requests' scope tokens), and is never handed to GiveBack.
 const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a release minted and handed to nobody; it lapses at its expiry"
 
 // revokeInstallationToken asks GitHub to revoke token, as the token itself
@@ -454,16 +456,19 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 // answered it, which the caller minted for the secret name and hands to nobody
 // (requests.Machine.GiveBacks): the broker's release of a grant that failed after this name was
 // minted, or that holds this name behind the airlock, whose session gets placeholders while the
-// proxy mints a value of its own. form is the github.value of the profile the value was minted
-// for, which says what the value is, so nothing is read off the value's text: for
-// githubname.ValueToken the one account's bare token, for githubname.ValueApp a JSON Web Token
-// that cannot be revoked, and otherwise a JSON object of installations. A value that does not
-// decode as an installations object names no installation token to revoke.
+// proxy mints a value of its own. The broker hands it no token of a value-token profile behind the
+// airlock, which is its scope's and which every release of that scope is served. form is the
+// github.value of the profile the value was minted for, which says what the value is, so nothing
+// is read off the value's text: for githubname.ValueToken the one account's bare token, for
+// githubname.ValueApp a JSON Web Token that cannot be revoked, and otherwise a JSON object of
+// installations. A value that does not decode as an installations object names no installation
+// token to revoke.
 // Each revoke runs under the detached bound a release's revoke has, whatever ctx does, in one
 // attempt (startOnce): nobody waits on it, and a retry would draw on the process-wide budget the
 // mints a caller waits on retry from, which a GitHub outage leaves short while every airlock
-// release of a github-app name gives a token back. A revoke GitHub does not confirm is logged
-// with name= (revokedUnreleasedMessage) and leaves its token live until it lapses.
+// release of a github-app name of the installations form gives a token back. A revoke GitHub does
+// not confirm is logged with name= (revokedUnreleasedMessage) and leaves its token live until it
+// lapses.
 func (m GitHubApp) GiveBack(ctx context.Context, name, value, form string) {
 	var minted githubMintedInstallations
 	switch {

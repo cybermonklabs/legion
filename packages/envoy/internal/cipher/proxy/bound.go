@@ -35,8 +35,11 @@ import (
 // mintAgainBefore is how close to its expiry a minted value may come before the proxy reads the
 // grant again, which mints it again. Five minutes, so that no call starts on a token about to
 // end: a request the proxy carries may run for minutes - a long poll, a large upload - and a
-// token that lapses in the middle of one fails the call rather than being retried.
-const mintAgainBefore = 5 * time.Minute
+// token that lapses in the middle of one fails the call rather than being retried. It is the
+// broker's own margin for a GitHub scope's token (requests.MintAgainBefore): the broker serves a
+// scope's token only while more is left of it, so the read that reaches this margin is served a
+// new one rather than the token it is there to replace.
+const mintAgainBefore = requests.MintAgainBefore
 
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
@@ -87,10 +90,13 @@ type grantValues struct {
 // a console or an infra-applier made, a raised tier, a disabled version - to the values a pod
 // already holds: a name's reread drops the names served from the value it read where it moved
 // that value (DropName), and nothing else did. It holds each profile's digest too
-// (policy.NewSet), so a broker serving an edited profile answers another version, and a token
-// minted under the profile as it was is not spent again. The values are read again, which runs
-// the release checks again, and a grant those checks now refuse ends there: one whose profile is
-// not the one its request was decided under among them.
+// (policy.NewSet), so a broker serving an edited profile answers another version. The values are
+// read again, which runs the release checks again, and a grant those checks now refuse ends there:
+// one whose profile is not the one its request was decided under among them. A grant those checks
+// pass may be served a GitHub token it was served before: the broker serves every release of one
+// scope its one token (requests' scope tokens), and a scope is the App, the stored value's version,
+// the account, the repositories and the permissions, which a change that leaves all five as they
+// were does not move.
 //
 // keep is Options.KeepValues: it holds the answer across all three, the reread, the moved
 // version and the margin alike, which is the negative control of the checks they belong to and
