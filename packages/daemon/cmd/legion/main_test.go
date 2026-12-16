@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testparallel"
+	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
@@ -34,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testtransport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -248,9 +248,7 @@ func TestMain(m *testing.M) {
 		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
 		main()
 	}
-	// A test server's Close leaves alone the connections of every request this process sends on
-	// http.DefaultTransport (testtransport.Shared). A run as `legion`, above, keeps the default as it
-	// is.
+	// After the run as `legion` above, which keeps the default transport as it is.
 	testtransport.Install()
 	// The package's default -parallel (cmdTestParallelism), set before testwait.BinaryDeadline
 	// below parses the command line, so a -parallel there still replaces it.

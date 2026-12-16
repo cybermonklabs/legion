@@ -1047,9 +1047,9 @@ func blockersGitHub(t *testing.T) string {
 	}})
 }
 
-// scratchDispatchClient is the test's own client of the scratch Dispatch server; the daemon has
-// its own. It sets no span of its own: each request waits for its reply under replyContext.
-var scratchDispatchClient = &http.Client{}
+// scratchDispatchClient sends each request of the test to the scratch Dispatch server, under
+// replyContext's bound.
+var scratchDispatchClient = http.DefaultClient
 
 // dispatchCall sends one request to the scratch Dispatch server as the person `smoke` — the
 // trusted identity header the harness starts the server with — and decodes its answer into `into`

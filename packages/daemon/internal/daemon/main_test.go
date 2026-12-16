@@ -11,13 +11,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/testparallel"
+	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testbinary"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testtransport"
 )
 
 // daemonTestParallelism is how many of this package's tests run at once when the command line
@@ -86,9 +86,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(idleRigURLVariable) != "" {
 		os.Exit(testnats.Main(m))
 	}
-	// A test server's Close leaves alone the connections of every request this process sends on
-	// http.DefaultTransport (testtransport.Shared). The idle rig's role process, above, keeps the
-	// default as it is.
+	// After the idle rig's role process above, which keeps the default transport as it is.
 	testtransport.Install()
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE")
