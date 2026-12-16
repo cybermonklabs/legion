@@ -891,16 +891,16 @@ func revokesInFlight(s *Server) int {
 }
 
 // TestAKeptRecordIsRetriedWithOneQuietTryASweep: a record whose revokes failed at the sweep that
-// took it stays until a revoke succeeds, however long that takes, since an outage that keeps the
-// broker from taking the revoke also keeps the enrollment's lease from running. Each later sweep
-// retries it with one try of each enrollment it names, and writes no line: the take already said
-// that the session did not come back, and that its revoke failed and each sweep tries again. The
-// retry that succeeds says so once, which ends that run of failures as the broker's sweeper ends
-// one, and forgets the record.
+// took it stays until a revoke succeeds, however long that takes, since a revoke of an enrollment
+// that has ended since still answers as done. Each later sweep retries it with one try of each
+// enrollment it names, writes no line, and writes no records file, since the retry changes nothing
+// the file holds: the take already said that the session did not come back, and that its revoke
+// failed and each sweep tries again. The retry that succeeds says so once, which ends that run of
+// failures as the broker's sweeper ends one, and forgets the record.
 func TestAKeptRecordIsRetriedWithOneQuietTryASweep(t *testing.T) {
 	t.Parallel()
 	var logs syncBuffer
-	r, fake, _ := expiredDormantRig(t, slog.New(slog.NewTextHandler(&logs, nil)))
+	r, fake, state := expiredDormantRig(t, slog.New(slog.NewTextHandler(&logs, nil)))
 	refuseEveryRevoke(r)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -909,6 +909,11 @@ func TestAKeptRecordIsRetriedWithOneQuietTryASweep(t *testing.T) {
 	r.fake.mu.Lock()
 	attempts := r.fake.revokeAttempts
 	r.fake.mu.Unlock()
+	// Save writes a new file and renames it into place, so a write shows as another file.
+	before, err := os.Stat(state)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// A day on, past any lease the broker gives.
 	fake.Set(fake.Now().Add(24 * time.Hour))
@@ -928,6 +933,13 @@ func TestAKeptRecordIsRetriedWithOneQuietTryASweep(t *testing.T) {
 	}
 	if !dormantNames(r.srv.Registry, testSessionID, "enr-before") {
 		t.Fatal("the record whose revokes keep failing must stay kept")
+	}
+	after, err := os.Stat(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("the retry wrote the records file, though it changed nothing the file holds")
 	}
 	r.fake.mu.Lock()
 	retried := r.fake.revokeAttempts - attempts
@@ -956,5 +968,31 @@ func TestAKeptRecordIsRetriedWithOneQuietTryASweep(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "a dormant sweep's retry revoked an enrollment"); n != 1 {
 		t.Fatalf("the retry that revoked the enrollment said so %d times, want once:\n%s", n, logs.String())
+	}
+}
+
+// TestASweepFiresNoRevokeOfARecordWhoseRevokesAreRunning: a record has one revoke goroutine at a
+// time. A sweep that comes while the broker still holds the last sweep's DELETE of the record's
+// enrollment fires no second one, so a broker that hangs gets no pile of revokes, one a minute.
+func TestASweepFiresNoRevokeOfARecordWhoseRevokesAreRunning(t *testing.T) {
+	t.Parallel()
+	r, _, _ := expiredDormantRig(t, nil)
+	gate := make(chan struct{})
+	r.fake.mu.Lock()
+	r.fake.revokeGate = gate
+	r.fake.mu.Unlock()
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	r.srv.SweepDormant(ctx)
+	r.srv.SweepDormant(ctx)
+	if n := revokesInFlight(r.srv); n != 1 {
+		t.Fatalf("two sweeps of one record left %d revokes in flight, want 1", n)
+	}
+	release()
+	r.srv.waitRevokes(t)
+	if _, kept := r.srv.Registry.Dormant(testSessionID); kept {
+		t.Fatal("the record is still kept once its revoke succeeded")
 	}
 }

@@ -85,9 +85,10 @@ type Server struct {
 	// which a test knows that this Server's own register call is waiting, and no other Server's.
 	// No production caller sets it. Atomic, since a test sets it while the Server serves.
 	testRegisterWaiting atomic.Pointer[func()]
-	// revokesInFlight counts every revoke fired off (goRevoke) until it has returned, and
-	// revokesIdle is closed each time that count falls to zero, so a test that must see a revoke
-	// land waits for it (the tests' waitRevokes) rather than polling a fixed span for its effect.
+	// revokesInFlight counts every revoke fired off (goRevoke, and the dormant sweep's through
+	// goCounted) until it has returned, and revokesIdle is closed each time that count falls to
+	// zero, so a test that must see a revoke land waits for it (the tests' waitRevokes) rather than
+	// polling a fixed span for its effect.
 	// It is not a sync.WaitGroup: a session's own goroutine can fire a revoke off while a test
 	// waits with none in flight, and a WaitGroup forbids an Add from zero concurrent with a Wait.
 	// Both under revokesMu.
@@ -158,10 +159,10 @@ func (s *Server) awaitCalls() {
 	s.calls.Wait()
 }
 
-// awaitRevokes waits for the revokes the helper fired off (goRevoke) to return. Each runs under
-// Serve's ctx, so on a stop each ends at its next step rather than running its retry schedule
-// out. It reads the count again after every wait, since a session's own goroutine (watchExit)
-// can fire one off while this waits.
+// awaitRevokes waits for the revokes the helper fired off (goRevoke, goCounted) to return. Each
+// runs under Serve's ctx, so on a stop each ends at its next step rather than running its retry
+// schedule out. It reads the count again after every wait, since a session's own goroutine
+// (watchExit) can fire one off while this waits.
 func (s *Server) awaitRevokes() {
 	for {
 		s.revokesMu.Lock()
@@ -1967,10 +1968,10 @@ func (s *Server) retire(ctx context.Context, sess *Session, why string) {
 // and did not come back: it revokes each enrollment the record names, the one its key holds and
 // any it was still to revoke, and forgets the record once the broker has taken each of those
 // revokes. A record with a revoke that failed is kept, without its key (Registry.ExpiredDormant),
-// until a later sweep, or a helper started again, has it revoked, however long that takes: an
-// outage that keeps the broker from taking the revoke keeps the enrollment's lease from running
-// too, so the enrollment would still block a fresh one of the session's runtime id. The helper runs
-// it on a ticker (SweepLoop); a test calls it directly.
+// until a later sweep, or a helper started again, has it revoked, however long that takes: the
+// broker answers a revoke of an enrollment that has ended since with 204 (or 404), which counts as
+// done, so keeping the record costs one DELETE a minute and never leaves a live enrollment
+// unrevoked. The helper runs it on a ticker (SweepLoop); a test calls it directly.
 func (s *Server) SweepDormant(ctx context.Context) {
 	taken := s.Registry.ExpiredDormant(s.clock().Now().Add(-s.dormantGrace()))
 	if len(taken) == 0 {
