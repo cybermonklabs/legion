@@ -25,12 +25,15 @@
 #   rollback  <build> <previous>   the release before serves again, alone and beside <build>
 #   browser   <server> <web>       the unread dot in Chromium, <web>'s web build served by <server>
 #
-# DATABASE_URL names a loopback PostgreSQL (lib/loopback-dsn.sh) whose role may create databases:
-# each run creates one of its own there and drops it when the run passes. The checkout needs
-# `bun install --frozen-lockfile` at its root. DISPATCH_RECORD_EVENTS_EVIDENCE_DIR (default a fresh
-# directory under TMPDIR, kept and printed) receives the logs, the state acc.ts passes between its
-# phases, and bus.jsonl, every message the run's NATS carried under notifications.dispatch.>. No
-# credential is printed: the agent token and the App key are minted for the run.
+# DATABASE_URL is a postgres:// or postgresql:// URL of a loopback PostgreSQL (lib/loopback-dsn.sh)
+# whose role may create databases: each run creates one of its own there and drops it when the run
+# passes. acc.ts gets that URL and the run's database name in its environment (ACC_DATABASE_URL,
+# ACC_DATABASE_NAME), and it and this script give psql the password in PGPASSWORD alone, so no
+# process's arguments hold it. The checkout needs `bun install --frozen-lockfile` at its root.
+# DISPATCH_RECORD_EVENTS_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed)
+# receives the logs, the state acc.ts passes between its phases, and bus.jsonl, every message the
+# run's NATS carried under notifications.dispatch.>. No credential is printed: the agent token and
+# the App key are minted for the run.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -109,7 +112,7 @@ cleanup() {
   stop_pid "$keep_b_pid"
   [ -z "$store_started" ] || EVENT_STORE_BIN=$store_bin EVENT_STORE_SCHEMA_DIR=$store_infra bash "$here/store.sh" stop "$evidence/store"
   if run_passed "$rc"; then
-    [ -z "$db_created" ] || psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "drop database if exists $run_db with (force)" >/dev/null
+    [ -z "$db_created" ] || psql_env DATABASE_URL -X -q -v ON_ERROR_STOP=1 -c "drop database if exists $run_db with (force)" >/dev/null
     [ -z "$work" ] || rm -rf "$work"
   elif [ -n "$db_created" ]; then
     echo "the run's database kept on the DATABASE_URL server: $run_db" >&2
@@ -137,6 +140,10 @@ for build in "${builds[@]}"; do
 done
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL server this run creates a database on"
+case "$database_url" in
+  postgres://* | postgresql://*) ;;
+  *) fail "DATABASE_URL must be a postgres:// or postgresql:// URL: the run takes its password out for psql's environment" ;;
+esac
 for tool in go bun curl psql openssl python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
@@ -151,7 +158,7 @@ note "database host $db_host (URL not printed); the run's database is $run_db; e
 pass
 
 begin stack
-psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "create database $run_db" >/dev/null || fail "could not create $run_db"
+psql_env DATABASE_URL -X -q -v ON_ERROR_STOP=1 -c "create database $run_db" >/dev/null || fail "could not create $run_db"
 db_created=1
 go -C "$root/packages/envoy" build -o "$work/natsd" ./internal/testnats/cmd/natsd || fail "./internal/testnats/cmd/natsd did not build"
 start_process nats "$work/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
@@ -210,7 +217,7 @@ start_server() {
 drive() {
   local phase=$1 url=$2
   shift 2
-  ACC_AGENT_TOKEN=$agent_token ACC_DATABASE_URL=$run_url \
+  ACC_AGENT_TOKEN=$agent_token ACC_DATABASE_URL=$database_url ACC_DATABASE_NAME=$run_db \
     bun "$here/acc.ts" "$phase" --dispatch "$url" --nats "$nats_url" --bus "$evidence/bus.jsonl" \
     --state "$evidence/state.json" "$@" 2>&1 | tee -a "$evidence/driver.log"
   return "${PIPESTATUS[0]}"
@@ -344,7 +351,7 @@ case "$mode" in
     begin "browser: $(cat "$new/COMMIT")'s server with $(cat "$web/COMMIT")'s web build, expecting $browser_expect"
     start_server new "$new" keep_a "$port_a" "$web"
     drive browser-seed "http://127.0.0.1:$port_a" || fail "acc.ts browser-seed failed"
-    ACC_AGENT_TOKEN=$agent_token ACC_DATABASE_URL=$run_url \
+    ACC_AGENT_TOKEN=$agent_token ACC_DATABASE_URL=$database_url ACC_DATABASE_NAME=$run_db \
       bun "$here/browser.ts" --dispatch "http://127.0.0.1:$port_a" --nats "$nats_url" --bus "$evidence/bus.jsonl" \
       --state "$evidence/state.json" --expect "$browser_expect" --evidence "$evidence" 2>&1 | tee -a "$evidence/driver.log"
     [ "${PIPESTATUS[0]}" = 0 ] || fail "browser.ts failed"

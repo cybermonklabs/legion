@@ -19,6 +19,8 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `jq`, `git` and `tar`, and starts no container unless the event store's read is asked for: with `EVENT_STORE_BIN` set, `core` starts Keeper and ClickHouse through `docker compose` (`store.sh`), which needs `docker` too.
 For a local PostgreSQL, start CI's image with the flags `.github/workflows/ci-job-envoy-go.yaml` gives it and name it in `DATABASE_URL`.
 Each run creates one database there and drops it when the run passes.
+`DATABASE_URL` must be a `postgres://` or `postgresql://` URL, and `run.sh` refuses any other form before it builds anything.
+`acc.ts` gets that URL as `ACC_DATABASE_URL` and the run's database name as `ACC_DATABASE_NAME`; `acc.ts` and `run.sh` give `psql` the URL without its password and the password in `PGPASSWORD`, so no process's arguments hold it.
 The evidence directory keeps each process's log, `driver.log` with every `ok` and `FAIL` line, `state.json`, which acc.ts passes between a mode's phases, and `bus.jsonl`, every message the run's NATS carried under `notifications.dispatch.>`.
 
 ## What each mode proves, and its negative control
@@ -34,6 +36,13 @@ The evidence directory keeps each process's log, `driver.log` with every `ok` an
 
 A mode passes only when every check of its run passes, and a check that counted nothing fails.
 `run.sh` exits non-zero at the first failed check and keeps the run's database and evidence.
+
+## The driver
+
+`acc.ts` runs one phase of a mode per call, as `bun acc.ts <phase> --dispatch <url> --nats <url> --bus <bus.jsonl> --state <state.json>`, and exits 1 when a check failed; `run.sh` and `browser.ts` call it.
+It parses the command line, holds the table of phases and sets the exit status.
+`driver/` holds what the phases share: `options.ts` (the parsed command line and the environment), `report.ts` (the `ok` and `FAIL` lines and the count of failed checks), `http.ts`, `db.ts`, `bus.ts` (the recorder `run.sh` starts as the `record` phase, and the reads of `bus.jsonl` and of `ENVOY_NOTIFICATIONS`), `state.ts` (`state.json` and the sessions of alice and bob), `reads.ts` and `writes.ts`.
+`scenarios/` holds the phases, one module per mode: `core.ts`, `txn.ts`, `listener-scope.ts` (`scope`), `roll.ts`, `rollback.ts` and `browser-writes.ts` (the writes `browser.ts` runs around what Chromium shows).
 
 ## The listener of the scope mode
 
