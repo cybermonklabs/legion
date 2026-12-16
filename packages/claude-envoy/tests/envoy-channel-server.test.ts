@@ -98,6 +98,14 @@ const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
 const marketplaceEntries = marketplace.plugins.filter((entry) => entry.name === plugin.name)
 const DISPATCH_TOKEN = fixtureSecret("dsp")
+/** The operation each delivery route of an attempt is, by its version and last segment: the
+ *  accept is a /api/v1 route, and the recovery and the write receipt are /api/v2 rows. */
+const DELIVERY_OPERATIONS: Readonly<Record<string, "accept" | "recover" | "written" | undefined>> =
+  {
+    "v1 accept": "accept",
+    "v2 recover": "recover",
+    "v2 write-receipts": "written",
+  }
 
 /**
  * The listener's relay of one stored frame to this session's consumer, the one path a message
@@ -414,9 +422,12 @@ async function paneSendHarness(
           return Response.json({})
         }
         const attempt =
-          /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/(accept|recover|written)$/.exec(path)
-        const messageId = attempt?.[1]
-        const operation = attempt?.[2] as "accept" | "recover" | "written" | undefined
+          /^\/api\/(v1|v2)\/messages\/([^/]+)\/deliveries\/1\/(accept|recover|write-receipts)$/.exec(
+            path,
+          )
+        const messageId = attempt?.[2]
+        const operation =
+          attempt === null ? undefined : DELIVERY_OPERATIONS[`${attempt[1]} ${attempt[3]}`]
         if (request.method !== "POST" || messageId === undefined || operation === undefined) {
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }

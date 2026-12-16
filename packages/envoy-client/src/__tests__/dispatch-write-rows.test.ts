@@ -284,12 +284,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "recoverMessageDelivery",
-    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/recover",
+    route: "POST /api/v2/messages/{id}/deliveries/{attempt}/recover",
     call: (client) => client.recoverMessageDelivery("message-1", 1, { actor }),
   },
   {
     method: "confirmMessageDeliveryWritten",
-    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/written",
+    route: "POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts",
     call: (client) => client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
   },
   {

@@ -61,22 +61,20 @@ func (s *server) writeReceiptRetry() time.Duration {
 	return max(writeReceiptMinGap, min(time.Minute, s.writeReceiptHorizon()/10))
 }
 
-// writtenDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/written. It refuses a request
-// without an Authorization header (403 ACCEPT_FORBIDDEN) before it decodes the JSON body, as
-// accept and recover do. Only the accepting session may confirm its native transcript write (403
-// ACCEPT_FORBIDDEN); a missing message or attempt is 404 MESSAGE_NOT_FOUND. It answers 200 the
-// attempt and stored body, idempotently. Receipt evidence never replaces a reply, host failure or
-// withdrawal, and a pending attempt's state remains the delivery sender's to settle. A receipt
-// that corrects Dispatch's own expiry moves the attempt to sent and clears that expiry.
+// writtenDelivery is POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts. It refuses a
+// request without an Authorization header (403 ACCEPT_FORBIDDEN) before it reads the message or
+// the attempt, as accept and recover do. Only the accepting session may confirm its native
+// transcript write (403 ACCEPT_FORBIDDEN); a missing message or attempt is 404 MESSAGE_NOT_FOUND.
+// It answers 200 the attempt and stored body, idempotently. Receipt evidence never replaces a
+// reply, host failure or withdrawal, and a pending attempt's state remains the delivery sender's
+// to settle. A receipt that corrects Dispatch's own expiry moves the attempt to sent and clears
+// that expiry.
 func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
-	if !requireBearerCaller(w, r, apicode.AcceptForbidden, "native write confirmation requires an agent bearer token") {
+	if !s.requireAuthenticated(w, r) ||
+		!requireBearerCaller(w, r, apicode.AcceptForbidden, "native write confirmation requires an agent bearer token") {
 		return
 	}
-	var input actorInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	input := v2Body[actorInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return

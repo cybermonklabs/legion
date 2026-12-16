@@ -511,7 +511,7 @@ func (r *storeWriterRig) lateWriteReceipt() storeWriter {
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
 					return statusOrError(bearerRequest(t, r.call, http.MethodPost,
-						"/api/v1/messages/"+message.ID+"/deliveries/1/written",
+						"/api/v2/messages/"+message.ID+"/deliveries/1/write-receipts",
 						map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusOK)
 				},
 			}

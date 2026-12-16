@@ -517,13 +517,15 @@ async function bootDirectSession(
     const url = new URL(input.toString());
     // This Dispatch runs the keyed layer: its answers to a keyed write carry the key back, and a
     // failed accept is asked again under its key.
-    if (url.pathname.startsWith("/api/v1/messages/")) {
+    if (/^\/api\/v[12]\/messages\//.test(url.pathname)) {
       const authorization = new Headers(init?.headers).get("Authorization");
       if (
         (init?.method ?? "GET") === "POST" &&
-        ["/accept", "/recover", "/written"].some((operation) => url.pathname.endsWith(operation))
+        ["/accept", "/recover", "/write-receipts"].some((operation) =>
+          url.pathname.endsWith(operation)
+        )
       ) {
-        if (url.pathname.endsWith("/written") || url.pathname.endsWith("/recover")) {
+        if (url.pathname.endsWith("/write-receipts") || url.pathname.endsWith("/recover")) {
           const receipt = await options.dispatch?.(url, init);
           if (receipt !== undefined) return receipt;
         }
@@ -3418,7 +3420,7 @@ describe("the live view's stop", () => {
       abort: () => undefined,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: async (url, init) => {
-        if (url.pathname.endsWith("/written")) written++;
+        if (url.pathname.endsWith("/write-receipts")) written++;
         else if (url.pathname.endsWith("/recover")) {
           recovering.resolve();
           await recovered.promise;
@@ -3477,7 +3479,7 @@ describe("the live view's stop", () => {
       ...host,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: async (url, init) => {
-        if (url.pathname.endsWith("/written")) written = true;
+        if (url.pathname.endsWith("/write-receipts")) written = true;
         else if (url.pathname.endsWith("/recover")) {
           recovering.resolve();
           await recovered.promise;
@@ -3547,7 +3549,7 @@ describe("the live view's stop", () => {
       ...host,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: async (url, init) => {
-        if (url.pathname.endsWith("/written")) written = true;
+        if (url.pathname.endsWith("/write-receipts")) written = true;
         else if (url.pathname.endsWith("/recover")) {
           recovering.resolve();
           await recovered.promise;
@@ -3601,7 +3603,7 @@ describe("the live view's stop", () => {
       ...host,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: async (url, init) => {
-        if (url.pathname.endsWith("/written")) written = true;
+        if (url.pathname.endsWith("/write-receipts")) written = true;
         else if (url.pathname.endsWith("/recover")) {
           recovering.resolve();
           await recovered.promise;
@@ -3817,14 +3819,14 @@ describe("the live view's stop", () => {
       ...host,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: (url, init) => {
-        if (url.pathname.endsWith("/written")) written = true;
+        if (url.pathname.endsWith("/write-receipts")) written = true;
         else if (url.pathname.endsWith("/recover")) recoveries += 1;
         else return undefined;
         return keyedLayer(
           () =>
             acceptResponse(1, {
               accepted: true,
-              writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+              writeReceipt: url.pathname.endsWith("/write-receipts") ? "written" : "pending",
             }),
           { judged: () => true }
         )(url, init);
@@ -3971,7 +3973,7 @@ describe("the live view's stop", () => {
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: async (url, init) => {
         if (url.pathname.endsWith("/recover")) recoveries++;
-        else if (url.pathname.endsWith("/written")) {
+        else if (url.pathname.endsWith("/write-receipts")) {
           confirmations++;
           if (confirmations === 1)
             return keyedLayer(
@@ -3989,7 +3991,7 @@ describe("the live view's stop", () => {
           () =>
             acceptResponse(1, {
               accepted: true,
-              writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+              writeReceipt: url.pathname.endsWith("/write-receipts") ? "written" : "pending",
             }),
           { judged: () => true }
         )(url, init);
@@ -4181,14 +4183,14 @@ describe("the live view's stop", () => {
           recoveries++;
           recovering.resolve();
           await release.promise;
-        } else if (url.pathname.endsWith("/written")) confirmations++;
+        } else if (url.pathname.endsWith("/write-receipts")) confirmations++;
         else return undefined;
         return keyedLayer(
           () =>
             acceptResponse(1, {
               accepted: true,
               body: "stored words",
-              writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+              writeReceipt: url.pathname.endsWith("/write-receipts") ? "written" : "pending",
             }),
           { judged: () => true }
         )(url, init);
@@ -4519,7 +4521,7 @@ describe("the live view's stop", () => {
         ...host,
         accept: () => ({ accepted: true, body: picture.body, writeReceipt: "pending" }),
         dispatch: async (url, init) => {
-          if (url.pathname.endsWith("/written")) {
+          if (url.pathname.endsWith("/write-receipts")) {
             writtenPosts++;
             confirming.resolve();
             if (receipt === "written") await confirmed.promise;
@@ -4537,7 +4539,7 @@ describe("the live view's stop", () => {
               acceptResponse(1, {
                 accepted: true,
                 body: picture.body,
-                writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+                writeReceipt: url.pathname.endsWith("/write-receipts") ? "written" : "pending",
               }),
             { judged: () => true }
           )(url, init);
@@ -4653,7 +4655,7 @@ describe("the live view's stop", () => {
         sendUserInput: async () => ({ handled: "prompt" }),
         accept: () => ({ code: "ACCEPT_ALREADY_ACCEPTED", status: 409 }),
         dispatch: (url, init) => {
-          if (url.pathname.endsWith("/written")) written = true;
+          if (url.pathname.endsWith("/write-receipts")) written = true;
           else if (!url.pathname.endsWith("/recover")) return undefined;
           // Dispatch settles the attempt from the Stop's answer, or from the first reply it stores.
           return keyedLayer(
@@ -4755,7 +4757,7 @@ describe("the live view's stop", () => {
         return { accepted: true, writeReceipt: "pending" };
       },
       dispatch: (url, init) => {
-        if (url.pathname.endsWith("/written")) written = true;
+        if (url.pathname.endsWith("/write-receipts")) written = true;
         else if (!url.pathname.endsWith("/recover")) return undefined;
         if (!acceptedAtDispatch) {
           return keyedLayer(
@@ -20531,7 +20533,7 @@ describe("envoy OMP extension", () => {
         accept: () => ({ accepted: true, writeReceipt: "pending" }),
         sendUserInput: async () => ({ handled: "prompt" }),
         dispatch: async (url, init) => {
-          if (!url.pathname.endsWith("/written")) return undefined;
+          if (!url.pathname.endsWith("/write-receipts")) return undefined;
           receipts++;
           written.resolve();
           return Response.json(
@@ -20566,7 +20568,7 @@ describe("envoy OMP extension", () => {
     test("confirms a native Send once across heartbeats, a session return and a restart", async () => {
       let confirmations = 0;
       const dispatch = (url: URL, init?: RequestInit) => {
-        if (!url.pathname.endsWith("/written")) return undefined;
+        if (!url.pathname.endsWith("/write-receipts")) return undefined;
         confirmations++;
         return keyedLayer(() => acceptResponse(1, { accepted: true, writeReceipt: "written" }), {
           judged: () => true,
@@ -20641,7 +20643,7 @@ describe("envoy OMP extension", () => {
       const host = await bootDirectSession("native-confirmation-bound", {
         entries,
         dispatch: async (url, init) => {
-          if (!url.pathname.endsWith("/written")) return undefined;
+          if (!url.pathname.endsWith("/write-receipts")) return undefined;
           posted.push(url.pathname);
           active++;
           maximum = Math.max(maximum, active);
@@ -20714,7 +20716,7 @@ describe("envoy OMP extension", () => {
           },
         ],
         dispatch: (url, init) => {
-          if (!url.pathname.endsWith("/recover") && !url.pathname.endsWith("/written"))
+          if (!url.pathname.endsWith("/recover") && !url.pathname.endsWith("/write-receipts"))
             return undefined;
           paths.push(url.pathname);
           const attempt = Number(url.pathname.split("/").at(-2));
@@ -20726,7 +20728,9 @@ describe("envoy OMP extension", () => {
                   ? { status: 403, code: "ACCEPT_FORBIDDEN" }
                   : {
                       accepted: true,
-                      writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+                      writeReceipt: url.pathname.endsWith("/write-receipts")
+                        ? "written"
+                        : "pending",
                     }
               ),
             { judged: () => true }
@@ -20745,11 +20749,11 @@ describe("envoy OMP extension", () => {
       );
       await host.heartbeat();
       await host.heartbeat();
-      expect(paths.filter((path) => path.endsWith("/written"))).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/written`,
+      expect(paths.filter((path) => path.endsWith("/write-receipts"))).toEqual([
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/2/write-receipts`,
       ]);
       expect(paths.filter((path) => path.includes("/deliveries/1/"))).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
       ]);
       expect(host.inputs).toEqual([]);
       expect(host.sends).toEqual([]);
@@ -20764,7 +20768,7 @@ describe("envoy OMP extension", () => {
         accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
         sendUserInput: () => completion.promise,
         dispatch: (url, init) => {
-          if (!url.pathname.endsWith("/written")) return undefined;
+          if (!url.pathname.endsWith("/write-receipts")) return undefined;
           writtenActor = JSON.parse(init?.body?.toString() ?? "null");
           return keyedLayer(
             () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
@@ -20858,7 +20862,7 @@ describe("envoy OMP extension", () => {
           record("new-written", secondMessage, "written"),
         ],
         dispatch: (url, init) => {
-          if (!url.pathname.endsWith("/written")) return undefined;
+          if (!url.pathname.endsWith("/write-receipts")) return undefined;
           posted.push(url.pathname);
           return keyedLayer(
             () =>
@@ -20886,8 +20890,8 @@ describe("envoy OMP extension", () => {
       await host.heartbeat();
       expect(posted.sort()).toEqual(
         [
-          `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`,
-          `/api/v1/messages/${secondMessage}/deliveries/1/written`,
+          `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/write-receipts`,
+          `/api/v2/messages/${secondMessage}/deliveries/1/write-receipts`,
         ].sort()
       );
       expect(host.inputs).toEqual([]);
@@ -20942,7 +20946,7 @@ describe("envoy OMP extension", () => {
               { judged: () => true }
             )(url, init);
           }
-          if (!url.pathname.endsWith("/written")) return undefined;
+          if (!url.pathname.endsWith("/write-receipts")) return undefined;
           written.push(url.pathname);
           // The first receipt is lost before Dispatch stores it.
           return keyedLayer(
@@ -20966,7 +20970,7 @@ describe("envoy OMP extension", () => {
       };
       host.agent.push(directDispatchEnvelope("steer", "settled-native-write"), inbox);
       expect(await settled("the settled frame's disposition", answered.promise)).toBe("done");
-      expect(recovered).toEqual([`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`]);
+      expect(recovered).toEqual([`/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`]);
       await host.heartbeat();
       await until("the receipt to be confirmed", () =>
         host.fixture.entries.some(
@@ -20978,7 +20982,7 @@ describe("envoy OMP extension", () => {
             data.state === "confirmed"
         )
       );
-      const path = `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`;
+      const path = `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/write-receipts`;
       expect(written).toEqual([path, path]);
       expect(host.accepts).toEqual([]);
       expect(host.inputs).toEqual([]);
@@ -21034,7 +21038,7 @@ describe("envoy OMP extension", () => {
         accept: () => ({ accepted: true, writeReceipt: "pending" }),
         sendUserInput: async () => ({ handled: "prompt" }),
         dispatch: async (url, init) => {
-          if (!url.pathname.endsWith("/written")) return undefined;
+          if (!url.pathname.endsWith("/write-receipts")) return undefined;
           written.resolve();
           return Response.json(
             {
@@ -21303,7 +21307,7 @@ describe("envoy OMP extension", () => {
           },
         ],
         dispatch: (url, init) =>
-          url.pathname.endsWith("/written")
+          url.pathname.endsWith("/write-receipts")
             ? Response.json(
                 { ...storedAttempt(1, "steer"), body, write_receipt: "written" },
                 {
@@ -21573,7 +21577,7 @@ describe("envoy OMP extension", () => {
         },
         sendUserInput: async () => ({ handled: "prompt" }),
         dispatch: (url, init) => {
-          if (!url.pathname.endsWith("/recover") && !url.pathname.endsWith("/written"))
+          if (!url.pathname.endsWith("/recover") && !url.pathname.endsWith("/write-receipts"))
             return undefined;
           recovered.push({
             path: url.pathname,
@@ -21583,7 +21587,7 @@ describe("envoy OMP extension", () => {
             () =>
               acceptResponse(1, {
                 accepted: true,
-                writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+                writeReceipt: url.pathname.endsWith("/write-receipts") ? "written" : "pending",
               }),
             { judged: () => true }
           )(url, init);
@@ -21620,11 +21624,11 @@ describe("envoy OMP extension", () => {
       expect(restored.accepts).toEqual([]);
       expect(recovered).toEqual([
         {
-          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+          path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
           body: { actor: { kind: "session", id: "ses_delivery" } },
         },
         {
-          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`,
+          path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/write-receipts`,
           body: { actor: { kind: "session", id: "ses_delivery" } },
         },
       ]);
@@ -21677,7 +21681,7 @@ describe("envoy OMP extension", () => {
       restored.agent.push(frame);
       await restored.delivered(1);
       expect(restored.accepts.map(({ path }) => path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+        `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
       ]);
       expect(restored.inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
       expect(restored.fixture.deliveries).toEqual([]);
@@ -21721,7 +21725,7 @@ describe("envoy OMP extension", () => {
       await restored.delivered(1);
       await settle();
       await restored.heartbeat();
-      expect(recoveries).toEqual([`/api/v1/messages/${messageID}/deliveries/1/recover`]);
+      expect(recoveries).toEqual([`/api/v2/messages/${messageID}/deliveries/1/recover`]);
       expect(restored.accepts.map(({ path }) => path)).toEqual([
         `/api/v1/messages/${messageID}/deliveries/1/accept`,
       ]);
@@ -21890,7 +21894,7 @@ describe("envoy OMP extension", () => {
             : { accepted: true, body: laterBody, writeReceipt: "pending" },
         sendUserInput: async () => ({ handled: "prompt" }),
         dispatch: (url, init) => {
-          if (url.pathname.endsWith("/written")) {
+          if (url.pathname.endsWith("/write-receipts")) {
             return keyedLayer(() =>
               acceptResponse(
                 1,
@@ -21999,7 +22003,7 @@ describe("envoy OMP extension", () => {
       expect(host.fixture.deliveries).toEqual([]);
       expect(recoveryRequests).toEqual(
         Array.from({ length: 3 }, () => ({
-          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
+          path: `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/recover`,
           body: { actor: { id: "ses_delivery", kind: "session" } },
         }))
       );
@@ -22786,7 +22790,9 @@ describe("envoy OMP extension", () => {
           accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
           sendUserInput: async () => ({ handled: "command" }),
           dispatch: async (url, init) => {
-            if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`)
+            if (
+              url.pathname !== `/api/v2/messages/${DIRECT_MESSAGE_ID}/deliveries/1/write-receipts`
+            )
               return undefined;
             receipts++;
             return Response.json(
@@ -22824,7 +22830,7 @@ describe("envoy OMP extension", () => {
           let rejectReceipt = true;
           let writtenActor: unknown;
           const dispatch = (url: URL, init?: RequestInit) => {
-            if (!url.pathname.endsWith("/written")) return undefined;
+            if (!url.pathname.endsWith("/write-receipts")) return undefined;
             expect(readLateCommandReceipt(process.env, address)).toMatchObject({
               ...address,
               state: "succeeded",
@@ -22917,7 +22923,7 @@ describe("envoy OMP extension", () => {
           accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
           sendUserInput: async () => ({ handled: "command" }),
           dispatch: (url, init) => {
-            if (!url.pathname.endsWith("/written")) return undefined;
+            if (!url.pathname.endsWith("/write-receipts")) return undefined;
             expect(readLateCommandReceipt(process.env, address)).toEqual({
               ...address,
               state: "succeeded",
@@ -22976,7 +22982,7 @@ describe("envoy OMP extension", () => {
           accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
           sendUserInput: () => completion.promise,
           dispatch: (url, init) => {
-            if (!url.pathname.endsWith("/written")) return undefined;
+            if (!url.pathname.endsWith("/write-receipts")) return undefined;
             writtenActor = JSON.parse(init?.body?.toString() ?? "null");
             return keyedLayer(
               () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
@@ -23015,7 +23021,7 @@ describe("envoy OMP extension", () => {
         let rejectReceipt = true;
         let writtenActor: unknown;
         const dispatch = (url: URL, init?: RequestInit) => {
-          if (!url.pathname.endsWith("/written")) return undefined;
+          if (!url.pathname.endsWith("/write-receipts")) return undefined;
           if (rejectReceipt)
             return Response.json(
               { code: "RECEIPT_REFUSED", error: "the receipt was not stored" },
@@ -23092,7 +23098,7 @@ describe("envoy OMP extension", () => {
             accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
             sendUserInput: async () => ({ handled }),
             dispatch: (url, init) => {
-              if (!url.pathname.endsWith("/written")) return undefined;
+              if (!url.pathname.endsWith("/write-receipts")) return undefined;
               written = true;
               return keyedLayer(
                 () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
@@ -25476,7 +25482,7 @@ describe("envoy OMP extension", () => {
               carded.key,
               {
                 dispatch: async (url) => {
-                  if (!url.pathname.startsWith("/api/v1/")) return undefined;
+                  if (!/^\/api\/v[12]\//.test(url.pathname)) return undefined;
                   reads.push(url.pathname);
                   if (url.pathname !== carded.read) return undefined;
                   if (!moved) {

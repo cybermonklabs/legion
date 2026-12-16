@@ -49,7 +49,11 @@ async function serveCodex(transcriptExists: boolean, accept: () => Response) {
             topics: [subject],
           })
         }
-        if (url.pathname.startsWith(`/api/v1/messages/${MESSAGE}/`)) {
+        if (
+          ["v1", "v2"].some((version) =>
+            url.pathname.startsWith(`/api/${version}/messages/${MESSAGE}/`),
+          )
+        ) {
           requests.push(url.pathname)
           return accept()
         }

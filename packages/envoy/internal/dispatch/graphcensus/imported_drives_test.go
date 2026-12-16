@@ -537,7 +537,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}
 		},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/messages/"+written+"/deliveries/1/written",
+			r.request(t, http.MethodPost, "/api/v2/messages/"+written+"/deliveries/1/write-receipts",
 				map[string]any{"actor": sessionActor("ses_written")}, "", http.StatusOK)
 		},
 		Counts: sessionNodeCounted,

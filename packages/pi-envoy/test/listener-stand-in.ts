@@ -636,7 +636,7 @@ export function busOutageAnswer(status: number): Response {
 
 /**
  * The listener's answer to a registration, a keyed write's answer to a Dispatch write, and
- * `fallback` to anything else. A Dispatch write (a POST or PATCH under `/api/v1/`) these tests do
+ * `fallback` to anything else. A Dispatch write (a POST or PATCH under `/api/v1/` or `/api/v2/`)
  * not answer themselves gets its route's least answer, which the keyed layer every row's fetch
  * passes (`recordingFetch`) names the request's key back on, so the session's client reads it as
  * Dispatch's answer.
@@ -651,7 +651,7 @@ export function responseWithRegistration(
   const { url, method } = callOf(input, init);
   const path = url.pathname;
   const written =
-    (method === "POST" || method === "PATCH") && path.startsWith("/api/v1/")
+    (method === "POST" || method === "PATCH") && /^\/api\/v[12]\//.test(path)
       ? leastAnswerFor(method, path)
       : undefined;
   if (written !== undefined) {
