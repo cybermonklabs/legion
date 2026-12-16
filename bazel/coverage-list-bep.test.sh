@@ -17,8 +17,10 @@
 # six of its targets), each placed where a test leg's artifact holds its ordinary run
 # (bazel-bep-<job>-<leg>/ordinary/bep.json, .github/scripts/ci-leg.sh): the text-checks leg as
 # test-arm64's leg 1, the repository-walks leg (run under --config=race) as test-x86_64's leg 1;
-# ci-targets/selection.json, the manifest the targets job writes for such a run, written here by
-# hand; query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
+# test-browser's leg 1, an empty part, holding the empty-part record ci-leg.sh writes (the
+# manifest's SHA-256); ci-targets/selection.json, the manifest the targets job writes for such a run
+# (a pull request starts all three test jobs), written here by hand; query.jsonl, `bazel query
+# --output=streamed_jsonproto` of those targets at the head, each
 # rule cut to its name, rule class, srcs, data and args. The checkouts and graphs each case reads
 # are written here by hand, under $TMPDIR, and a stand-in Bazel answers each query from a fixture,
 # so nothing here reaches Bazel or the network.
@@ -317,12 +319,12 @@ check "names the directory" \
 # hold that --from-bep reads its directory through it and refuses what it refuses.
 echo "case: a BEP directory short of a leg its run started is partial, and refused as UNKNOWN"
 mkdir -p "$work/bep-partial"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/ci-targets" "$work/bep-partial/"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-browser-1" "$data/bep/ci-targets" "$work/bep-partial/"
 from_bep "$work/bep-partial" 47158748266 partial
 check "exits 2 and lists nothing" "$(is "$status:$(wc -c < "$work/out")" 2:0)"
 check "names the started leg it lacks as partial" \
   "$(contains "$(cat "$work/err")" "UNKNOWN: the run's selection says its route started this leg, and the run holds no artifact bazel-bep-test-x86_64-1: the sample is partial")"
-check "and owes nothing of test-browser, which the run did not start" "$(is "$(contains "$(cat "$work/err")" 'test-browser')" false)"
+check "and names nothing of test-browser, whose empty leg kept its empty-part record" "$(is "$(contains "$(cat "$work/err")" 'test-browser')" false)"
 
 echo "case: a named or release run starts one job, and the other jobs' empty legs owe nothing"
 mkdir -p "$work/bep-named"

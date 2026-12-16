@@ -19,7 +19,9 @@
 # starts more jobs is seen. A leg whose part is empty (ci-leg.sh restores' empty=true) runs only
 # the leg's own steps, and leg 1 of test-arm64 the graph checks' setup and the checks too. The merge
 # bot's dispatch, on its two refs, takes the group route, posts private-names (dispatch) on its
-# first attempt, carries its intent in the run's title, and is never cancelled.
+# first attempt, carries its intent in the run's title, and is never cancelled. On every route that
+# writes a manifest, the test jobs the conditions start are exactly the manifest's `started` jobs
+# (ci-targets/targets.py's started_jobs), which the readers of a run's evidence owe artifacts by.
 # Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
 # pr-title, independently of the text check's draft eligibility and verdict.
 set -euo pipefail
@@ -345,6 +347,41 @@ class Routes(unittest.TestCase):
         self.assertEqual({case.route for case in CASES if case.route}, {"pull_request", "group", "full", "release", "named"})
         self.assertEqual({case.job for case in CASES if case.route == "named"}, WORK_JOBS)
         self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
+
+    def manifest_faults(self, document, case, started_jobs):
+        """Where the test jobs this case's `if:` conditions start and the jobs the manifest says
+        the route started (targets.py's started_jobs, which the readers of a run's evidence owe
+        an artifact by, .github/scripts/leg_selection.py) differ, as text lines."""
+        results, _ = started(document, case, False)
+        begun = sorted(job for job in TEST_JOBS if results[job] != "skipped")
+        written = started_jobs(case.route, case.job or "")
+        return [] if begun == written else [f"the conditions start {begun}, the manifest says {written}"]
+
+    def test_the_manifest_names_the_test_jobs_the_conditions_start(self):
+        # A draft starts no targets job, so it writes no manifest; a refused route starts nothing.
+        module = targets_module()
+        document = load(CI_TEXT)
+        written = [case for case in CASES if not case.refusal and not case.draft]
+        self.assertEqual({case.route for case in written}, set(module.ROUTES))
+        for case in written:
+            with self.subTest(case=case.name):
+                self.assertEqual(self.manifest_faults(document, case, module.started_jobs), [])
+
+    def test_a_manifest_or_a_condition_that_disagrees_is_caught(self):
+        module = targets_module()
+        cases = {case.name: case for case in CASES}
+        # The controls: the real file and the real started_jobs agree on each case planted here.
+        for name in ("named test-browser on a branch", "release at a tag"):
+            self.assertEqual(self.manifest_faults(load(CI_TEXT), cases[name], module.started_jobs), [], name)
+        # test-browser's condition forgets its named dispatch: the manifest still says it started.
+        document = mutate(("|| inputs.job == 'test-browser' }}", "}}"))
+        self.assertEqual(self.manifest_faults(document, cases["named test-browser on a branch"], module.started_jobs),
+                         ["the conditions start [], the manifest says ['test-browser']"])
+        # started_jobs forgets that the release route starts test-x86_64 alone.
+        self.assertEqual(self.manifest_faults(load(CI_TEXT), cases["release at a tag"],
+                                              lambda route, named: sorted(module.JOBS)),
+                         ["the conditions start ['test-x86_64'], the manifest says "
+                          "['test-arm64', 'test-browser', 'test-x86_64']"])
 
     def graph_check_invocations(self, document, case, counts=MOST):
         """Evaluate admitted jobs and matrix rows, using the real validator step's outputs.

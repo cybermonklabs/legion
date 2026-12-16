@@ -1535,8 +1535,8 @@ def graph_go_ledgers(run: int, scratch: Path) -> tuple[list[list[str]], list[str
     manifest says its route started (leg_selection.legs), each first held to what it owes by the
     decision every reader of the run's evidence shares (leg_selection.Leg.short_of: its artifact,
     its exact ordinary/bep.json or empty-part record, a result there for each label of its part);
-    an artifact beside them is read too, and a manifest that cannot be read is UNKNOWN. Returns the
-    rows and the failures."""
+    an artifact no started leg owes is UNKNOWN by name and not read (leg_selection.unowed), and a
+    manifest that cannot be read is UNKNOWN. Returns the rows and the failures."""
     into = scratch / f"graph-go-{run}"
     code, _, err = gh(["run", "download", str(run), "-R", REPO, "-p", LEG_ARTIFACTS,
                        "-p", leg_selection.SELECTION_ARTIFACT, "-D", str(into)])
