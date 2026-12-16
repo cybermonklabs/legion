@@ -581,16 +581,17 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 // broker_schema_migrations, so the step's ALTER TABLE times out at the Store's 100 ms
 // lock_timeout. The test moves the Store's fake clock past the pause of 2 s after the first
 // attempt, ends the holder once the second attempt has timed out too, and wakes the pause of 4 s
-// after it a second late, as a pause on the wall clock wakes after its moment: the test sets the
-// runner's clock a second ahead of the fake (clocktest.WithNow), then moves the fake to the
-// pause's moment, 6 s, so the runner reads 7 s whenever it wakes. A move of the fake alone to 7 s
-// does not do that: it fires the pause at 6 s, and the runner can read the fake there before the
-// move goes on to 7 s, so on a loaded machine the pause is charged 4 s, the budget is spent
-// exactly, and the step makes a third attempt. The pauses then spent 7 s of the budget of 6 s,
-// past its end, so the step makes no third attempt: migrate returns its second attempt's lock
-// timeout (SQLSTATE 55P03), after 2 attempts, and the next start applies the migrations. The
-// table still lacks the identity columns the ALTER adds, the set's table does not exist, and
-// broker_schema_migrations records nothing.
+// after it a second late, as a pause on the wall clock wakes after its moment: once the runner has
+// armed that pause, the test sets the runner's clock a second ahead of the fake
+// (clocktest.WithNow), then moves the fake to the pause's moment, 6 s, so the runner reads 7 s
+// whenever it wakes. The pauses then spent 7 s of the budget of 6 s, past its end, so the step
+// makes no third attempt: migrate returns its second attempt's lock timeout (SQLSTATE 55P03),
+// after 2 attempts, and the next start applies the migrations. The table still lacks the identity
+// columns the ALTER adds, the set's table does not exist, and broker_schema_migrations records
+// nothing. The row once moved the fake alone to 7 s, which flaked: that move fires the pause at
+// 6 s, and the runner can read the fake there before the move goes on to 7 s, so on a loaded
+// machine the pause was charged 4 s, the budget was spent exactly, and the step made a third
+// attempt.
 //
 // In the second row a holder takes the broker's migration lock (holdMigrationLock), which the step
 // waits for without bound; once the step waits behind it, the test moves the fake clock ten

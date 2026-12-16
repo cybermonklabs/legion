@@ -24,11 +24,14 @@
 // NewTimer, Sleep) is fired by a non-blocking send on its channel, whose buffer holds one.
 //
 // The fake stands at a channel timer's deadline when the move sends on its channel, and the move
-// goes on to its target only after it lets the fake's lock go, so the code the send wakes can read
-// the fake at that deadline: a move past a Sleep's moment does not make the code after the Sleep
-// read the move's target. A test whose woken code must read a later moment, as code reads its clock
-// some time after a timer on the real clock fell due, gives that code a clock which reads that much
-// ahead of the fake (WithNow), sets it before the move, and moves the fake to the timer's deadline.
+// goes on to its target only after it lets the fake's lock go, so the code the send wakes may read
+// the fake at that deadline or at the move's target, whichever the scheduler gives it: a move past
+// a Sleep's moment does not make the code after the Sleep read the target. A test whose woken code
+// must read a later moment, as code reads its clock some time after a timer on the real clock fell
+// due, gives that code a clock which reads ahead of the fake by an offset it sets (WithNow), and
+// moves the fake to the timer's deadline. It sets the offset after the code under test has armed
+// its timer and before the move: an offset already set when the code armed the timer shifts the
+// timer's start as much as its wake, so the code reads no late wake at all.
 //
 // A timer armed for a moment the fake has already reached, a wait of zero or less, fires as it is
 // armed, as the real clock's does, and is never pending: an AfterFunc's function starts on a

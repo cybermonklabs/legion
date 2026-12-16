@@ -822,13 +822,13 @@ func TestEndToEnd(t *testing.T) {
 	})
 }
 
-// awaitStatus moves the policy's reload clock to its next tick, which reloads the policy and so
-// applies a tag edit, and asks for name from a fresh session until the create route answers status
-// (and, for an error, code). The move goes a second past the tick: the reload takes its bound
-// (reloadInterval) at the moment it took the tick, so that bound falls due a second after the
-// next tick rather than with it. awaitStatus returns once that next tick is armed, which the
-// ticker does only after the reload has returned and released its bound, so the next call's move
-// fires that tick and never the bound of a reload still running.
+// awaitStatus moves the policy's reload clock a second past its next tick, which reloads the
+// policy and so applies a tag edit, and asks for name from a fresh session until the create route
+// answers status (and, for an error, code). The reload arms its bound (reloadInterval) when it
+// reads the fake, which may still stand at the tick (clocktest's package doc), so that bound can
+// fall due with the next tick. What keeps the next call's move from firing the bound of a reload
+// still running is the order of the reload loop: it cancels its bound before it arms the next tick
+// (policy.NewCurrentOn), and awaitStatus returns only once that next tick is armed.
 func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code string) {
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
