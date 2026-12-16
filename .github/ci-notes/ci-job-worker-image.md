@@ -47,7 +47,7 @@ The worker image generates them from the committed schema entries in its plugin 
 
 The reads below found no image build from the root context that reads either kind of file.
 The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
-Its separate proxy-replay stage builds `./proxyreplay/cmd/proxy-replay` from tools, which serves the WebKit gate and the three Go module downloads from their recorded proxies; the command imports only the standard library and `tools/proxyreplay`.
+Its separate proxy-replay stage builds `./proxyreplay/cmd/proxy-replay` from tools, which serves every install that replays a recorded proxy: the three Go module downloads, the plugin-deps stage's three bun installs, the toolchain stage's npm ci, the WebKit gate's Playwright install and the runtime stage's Corepack commands; the command imports only the standard library and `tools/proxyreplay`.
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
