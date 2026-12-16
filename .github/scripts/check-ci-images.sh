@@ -70,14 +70,17 @@
 #   4. a reference in CI's reach that names a registry other than ghcr.io/cybermonklabs/legion/ci,
 #      and a job's `services:` or `container:` image that names the package other than as
 #      ghcr.io:443/cybermonklabs/legion/ci: a GitHub-hosted runner runs `docker login` with the
-#      job's token before it pulls an image of the registry host ghcr.io, a login this public
-#      package does not need and which fails the job before its first step, and logs in for no
-#      other host (actions/runner's ContainerOperationProvider.UpdateRegistryAuthForGitHubToken).
-#      test-x86_64 (2) of run 49666402693 logged in for its postgres service, then failed three
-#      logins for its nats service within 80 s and ran no test; the runner shows only the login's
-#      exit code. ghcr.io:443 is the same registry at its own port, so Docker pulls the same bytes
-#      anonymously, and tools/bazelci/runtimeinputs keys an image the same under either spelling.
-#      A step pulls no image through the runner, so every other reference names ghcr.io itself,
+#      job's token before it pulls a job's container or service image whose registry host is
+#      exactly ghcr.io or containers.pkg.github.com, a login this public package does not need
+#      and which fails the job before its first step (actions/runner's
+#      ContainerOperationProvider.UpdateRegistryAuthForGitHubToken). test-x86_64 (2) of run
+#      49666402693 logged in for its postgres service, then failed three logins for its nats
+#      service within 80 s and ran no test; the runner shows only the login's exit code.
+#      ghcr.io:443 is the same registry at its own port, which the runner logs in for no more
+#      than for any other host, so Docker pulls the same bytes anonymously, and
+#      tools/bazelci/runtimeinputs keys an image the same under either spelling. The runner pulls
+#      a step's `docker://` image with no login, and a step's own command pulls every other
+#      image, so every other reference names ghcr.io itself,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
 #      a tag is a name the registry can move, so only a digest names the bytes a job ran,
 #   6. a reference in CI's reach whose digest no row of .github/ci-images.yaml holds,
@@ -337,8 +340,8 @@ MODE = os.environ["CI_IMAGES_MODE"]
 
 REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 REPOSITORY = "cybermonklabs/legion/ci"
-# The package as a job's `services:` and `container:` images name it: the runner logs in to a
-# registry host of exactly ghcr.io before it pulls such an image, and to no other.
+# The package as a job's `services:` and `container:` images name it: before it pulls such an
+# image the runner logs in to a registry host of exactly ghcr.io or containers.pkg.github.com.
 RUNNER_REGISTRY = "ghcr.io:443/cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"

@@ -82,6 +82,9 @@ for path in packages/dispatch/e2e/selection-in-view-cost.e2e.ts packages/dispatc
 done
 image=$(git -C "$repo" show "$specs:.github/workflows/dispatch-browser.yaml" |
   awk '/^  alone:$/ {on = 1; next} on && /^  [a-z][a-z0-9-]*:$/ {exit} on && $1 == "image:" {print $2; exit}')
+# A commit from #9777 on writes ghcr.io:443, so the runner pulls it with no login
+# (.github/scripts/check-ci-images.sh rule 4); the Jobs name the same image by its host alone.
+image=${image/#ghcr.io:443\//ghcr.io/}
 [[ "$image" =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] ||
   refuse "$specs's dispatch-browser.yaml names no image for its alone job"
 declare -A commits=([fixed]="$fixed" [base]="$base")
