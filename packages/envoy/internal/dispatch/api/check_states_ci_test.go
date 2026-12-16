@@ -1875,8 +1875,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Run("4f(iv) 500 refreshed keys before an expired one under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
 		// The bucket keeps its hour, so no record of the 500 leaves it while they are written,
-		// claimed and marked, however long the machine takes over them: a bucket of seconds expired
-		// the first of them before the loops reached their marks on a loaded runner. #70's record
+		// claimed and marked, however long the machine takes over them: in a bucket of seconds the
+		// first of them can expire before the loops reach their marks. #70's record
 		// expires where the row says, once the 500 deadlines have moved (ciRecordRig.expire), and
 		// its deadline is moved to the past, as an hour's wait would leave it.
 		// No summary loop: the test holds each claim the listener would make.
