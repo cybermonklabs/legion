@@ -2,12 +2,15 @@ package paneuser_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -24,6 +27,7 @@ func standInAccount(t *testing.T) paneuser.Account {
 //
 // Not parallel: the rows give the op a bound of their own (paneusertest.Bound).
 func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
+	// Not parallel: it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 	for _, row := range []struct{ name, helper string }{
 		{"a helper that stopped itself", paneusertest.Stops()},
 		{"a helper that writes an endless line", paneusertest.WritesAnEndlessLine()},
@@ -57,6 +61,7 @@ func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 //
 // Not parallel: the rows give the ops bounds of their own (paneusertest.Bound).
 func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
+	// Not parallel: it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 	for _, row := range []struct{ name, end string }{
 		{"an end that stops itself", "kill -STOP $$\nexec sleep 600\n"},
 		{"an end that fails before it answers", "exit 3\n"},
@@ -74,4 +79,43 @@ func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 			paneusertest.ReapedAt(t, "the end's helper", ends)
 		})
 	}
+}
+
+// A switch with a stop of its own (paneuser.NewSwitchStopping, paneusertest.StandInStopping) gives
+// a helper that has not stopped once it is told to that stop, its end op's helper too, and reads
+// none of procgroup's, which every boot's switch takes: a row that runs beside others ends a
+// stopped helper in a second or two without shortening procgroup's for the whole test binary.
+// The control is procgroup's grace and delay set to ten minutes each: a call that read them, in
+// the switch or in the end it runs, would hold its caller past its deadline and Past. A grace or a
+// delay that is not positive is no stop, and is refused.
+func TestASwitchsOwnStopEndsAHelperThatWillNotStop(t *testing.T) {
+	// Not parallel: it gives procgroup's grace and delay values of its own, variables of the whole test binary.
+	for _, span := range []*time.Duration{&procgroup.StopGraceBound, &procgroup.WaitDelayBound} {
+		previous := *span
+		*span = 10 * time.Minute
+		t.Cleanup(func() { *span = previous })
+	}
+	account := standInAccount(t)
+	for _, stop := range [][2]time.Duration{{0, time.Second}, {time.Second, 0}, {-time.Second, time.Second}} {
+		if _, err := paneuser.NewSwitchStopping(account, []string{"PATH=/usr/bin:/bin"}, "", "/usr/bin/legion", stop[0], stop[1]); err == nil {
+			t.Errorf("a switch whose own stop is a grace of %s and a delay of %s was built, want it refused", stop[0], stop[1])
+		}
+	}
+	helper := paneusertest.StandInStopping(t, account, paneusertest.Stops())
+	ctx, cancel := context.WithTimeout(context.Background(), paneusertest.RowBound)
+	defer cancel()
+	began := time.Now()
+	err := paneusertest.Ended(t, paneuser.OpSelfTest, func() error {
+		return helper.Switch.Host(ctx, paneuser.OpSelfTest, nil, func([]byte) error { return nil })
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the self-test of a helper that stopped itself answered %v, want the end of its caller's deadline", err)
+	}
+	// The act's own bound and Past (paneusertest.Ended) let a call wait out its end op's bound; the
+	// row's stop ends the helper and its end within the caller's deadline and Past.
+	if took, within := time.Since(began), paneusertest.RowBound+paneusertest.Past; took > within {
+		t.Errorf("the self-test of a helper that stopped itself answered %s after it began, want within its caller's deadline and Past "+
+			"(%s): the switch or the end it runs read a stop other than the row's own", took.Round(time.Second), within)
+	}
+	helper.Gone(t)
 }

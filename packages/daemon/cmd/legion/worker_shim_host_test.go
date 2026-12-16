@@ -36,10 +36,10 @@ import (
 )
 
 // hostEnviron is the environment a helper these tests start runs under: a PATH, a home of the
-// test's own, the marker that makes a copy of this test binary run as `legion` (TestMain), the
-// deadline that binds what that copy starts, and whatever the row adds. It is written out rather
-// than taken from this process, so a row that reads the names the helper received reads exactly
-// what it was given.
+// test's own, the marker that makes a copy of this test binary run as `legion` (TestMain), what a
+// copy takes from this binary (legionCopyEnviron: the deadline that binds what that copy starts,
+// and GORACE), and whatever the row adds. It is written out rather than taken from this process, so
+// a row that reads the names the helper received reads exactly what it was given.
 func hostEnviron(t *testing.T, add ...string) []string {
 	t.Helper()
 	environ := []string{
@@ -47,7 +47,7 @@ func hostEnviron(t *testing.T, add ...string) []string {
 		"HOME=" + t.TempDir(),
 		testMainEnv + "=1",
 	}
-	environ = append(environ, testDeadlineEnviron()...)
+	environ = append(environ, legionCopyEnviron()...)
 	return append(environ, add...)
 }
 
@@ -587,7 +587,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	if sudo == "" {
 		paneEnviron = append(paneEnviron, testMainEnv+"=1")
 	}
-	paneEnviron = append(paneEnviron, testDeadlineEnviron()...)
+	paneEnviron = append(paneEnviron, legionCopyEnviron()...)
 
 	host, err := paneuser.NewSwitch(account, paneEnviron, sudo, legion)
 	if err != nil {

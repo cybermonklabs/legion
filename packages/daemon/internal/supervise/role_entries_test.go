@@ -22,6 +22,7 @@ func claimOfRole(role claim.Role) Claim {
 // given. The same holds for the owner's retro on the architect's claim: an architect given its own
 // entry 3 is still sent the implementer's entry 1.
 func TestATaskOfAnotherRoleIsWeighedAgainstThatRolesEntryAlone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		own, other  claim.Role
@@ -78,6 +79,7 @@ func TestATaskOfAnotherRoleIsWeighedAgainstThatRolesEntryAlone(t *testing.T) {
 // given entry back to its served one, so that entry is owed again; GivenEntry and ServedEntry, the
 // claim's own role's, stand.
 func TestTheRetirementOfAnotherRolesTaskMovesThatRolesEntriesAlone(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, claimOfRole(claim.RoleTester))
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:40", Row: 40,
@@ -116,6 +118,7 @@ func TestTheRetirementOfAnotherRolesTaskMovesThatRolesEntriesAlone(t *testing.T)
 // reviewer's prior served entry, or 0 if it has none; it must never borrow the tester's 4.
 // ServingAt is the rule shared by completion, owed, the idle reminder hold and the backstop.
 func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
+	t.Parallel()
 	// tookOwn is a tester's claim that took and retired the tester's own task of entry 4.
 	tookOwn := func(t *testing.T) *harness {
 		h := newHarnessOf(t, claimOfRole(claim.RoleTester))
@@ -221,6 +224,7 @@ func wantServes(t *testing.T, c Claim, when string, tester, reviewer int64) {
 // EntryGiven weighs an entry against its own role's number: the tester's claim given the tester's
 // entry 4 records the reviewer's entry 1 as given, under the reviewer, and leaves its own number.
 func TestEntryGivenRecordsAnotherRolesEntryUnderThatRole(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, claimOfRole(claim.RoleTester))
 	h.reach(StateReady)
 	if err := h.m.EntryGiven(h.ctx, claim.RoleTester, 4); err != nil {
@@ -240,6 +244,7 @@ func TestEntryGivenRecordsAnotherRolesEntryUnderThatRole(t *testing.T) {
 // The handshake is the claim's own role's: a task of another role carrying the same entry and run
 // confirms none of it, and a take-back of such a task's confirmation takes back none of it.
 func TestAnotherRolesTaskMovesNoHandshake(t *testing.T) {
+	t.Parallel()
 	queued, confirmed := epoch, epoch.Add(time.Minute)
 	h := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued}
 	other := Delivery{ID: "outbox:41", Entry: 1, Generation: 7, ConfirmedAt: confirmed, Role: claim.RoleReviewer}
@@ -261,6 +266,7 @@ func TestAnotherRolesTaskMovesNoHandshake(t *testing.T) {
 // implementer's entry 2 of the owner's retro, above the architect's entry 1 its claim holds
 // unconfirmed, is no newer work of the architect's, and the architect's own entry 2 still is.
 func TestTheRootArchitectsRuleSupersedesNoTaskOfAnotherRole(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	held := Delivery{ID: "outbox:1", Task: "the architect's entry 1", Generation: 7, Entry: 1, QueuedAt: epoch}
 	h.m.mu.Lock()
@@ -279,6 +285,7 @@ func TestTheRootArchitectsRuleSupersedesNoTaskOfAnotherRole(t *testing.T) {
 
 // A claim holds the task of a role's entry only where the task is of that role.
 func TestHoldsEntryOfReadsTheTasksRole(t *testing.T) {
+	t.Parallel()
 	c := claimOfRole(claim.RoleTester)
 	c.Pending = &Delivery{ID: "outbox:41", Entry: 1, Role: claim.RoleReviewer}
 	if !c.HoldsEntryOf(claim.RoleReviewer, 1) {

@@ -30,6 +30,7 @@ var unansweredPrompt = fmt.Errorf("worker-stream: prompt: %w: %w", runtime.ErrPr
 // follows keeps the task as it keeps any owed task. Kept as a prompt the handoff held, the task
 // was confirmed by that unrelated turn and retired at the release, never having run.
 func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	minting, minted := make(chan struct{}, 1), make(chan struct{})
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
@@ -146,6 +147,7 @@ func sendRunsOutUnderTheHandoff(t *testing.T, h *harness, gated *gatedConn, sent
 // that turn, and the entry those calls serve is the confirmed task's. Read as lost, the send left
 // nothing to take the turn for the task's, and the task stayed unconfirmed through its own turn.
 func TestAPromptHeldPastItsWaitByTheHandoffIsConfirmedByATurnBeforeTheCompactionsEnd(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
@@ -177,6 +179,7 @@ func TestAPromptHeldPastItsWaitByTheHandoffIsConfirmedByATurnBeforeTheCompaction
 // that then starts confirms the task, and its result settles it. Read as lost, the send was made
 // again at the compaction's end.
 func TestAPromptHeldPastItsWaitByTheHandoffIsSentOnceWhenTheCompactionEndsFirst(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
@@ -213,6 +216,7 @@ func TestAPromptHeldPastItsWaitByTheHandoffIsSentOnceWhenTheCompactionEndsFirst(
 // under the same id (noTurn): the shim answers a prompt it has a record of from that record,
 // without a second turn.
 func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
@@ -267,6 +271,7 @@ func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string, *bool) {
 // prompt still outstanding, nothing is adopted or prompted again, and the onTurnTimer row allows
 // StateWorking. The prompt's own agent_start confirms the task and its result settles it.
 func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t *testing.T) {
+	t.Parallel()
 	h, gated, sent, otherInTurn := heldPhasePrompt(t)
 
 	*otherInTurn = true
@@ -329,6 +334,7 @@ func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t 
 // that unrelated turn the task's: the task was confirmed, its retry refused as confirmed, and no
 // result for it ever came.
 func TestAnUnrelatedTurnWhileAHeldPhasePromptsRetryIsHeldConfirmsNothing(t *testing.T) {
+	t.Parallel()
 	h, gated, sent, otherInTurn := heldPhasePrompt(t)
 	before := h.claim().Budgets
 
@@ -381,6 +387,7 @@ func TestAnUnrelatedTurnWhileAHeldPhasePromptsRetryIsHeldConfirmsNothing(t *test
 // nothing sends it again: taken back and sent again, as the daemon did around Oh My Pi's
 // `compact`, which aborted that turn, the task would reach the agent twice.
 func TestACompactionTakenWhileTheOwedPromptIsInFlightLeavesTheTaskToThatPromptsTurn(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.advance(promptRetryMax) // the ladder's next step sends the owed task
@@ -425,6 +432,7 @@ func TestACompactionTakenWhileTheOwedPromptIsInFlightLeavesTheTaskToThatPromptsT
 // the task was sent, and the wait for its turn holds the send (compactEnded, sendPending). The
 // turn that follows is the task's, and its result settles it.
 func TestACompactionRefusedWhileTheOwedPromptIsAcceptedSendsTheTaskNoSecondTime(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.advance(promptRetryMax) // the ladder's next step sends the owed task
@@ -460,6 +468,7 @@ func TestACompactionRefusedWhileTheOwedPromptIsAcceptedSendsTheTaskNoSecondTime(
 // Oh My Pi starts no turn while it writes the handoff document, so the turn has not been late, and the
 // claim given back does not prompt the task a second time (compactEnded).
 func TestTheWaitForTheAcceptedPromptsTurnStartsAgainWhenTheCompactionEnds(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.advance(promptRetryMax) // the ladder's next step sends the owed task
@@ -498,6 +507,7 @@ func TestTheWaitForTheAcceptedPromptsTurnStartsAgainWhenTheCompactionEnds(t *tes
 // The compaction's end gives the claim back with that turn still to start and sends the task no
 // second time; the turn that follows is the task's, and its result settles it.
 func TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()
@@ -551,6 +561,7 @@ func TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent(t *testing.T)
 // end arms no wait for a turn that has already run, and nothing is charged for a turn that did
 // not start: the result, when it comes, settles the task.
 func TestATurnThatRanUnderTheCompactionIsChargedNothingWhileItsResultIsLate(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.advance(promptRetryMax) // the ladder's next step sends the owed task
@@ -591,6 +602,7 @@ func TestATurnThatRanUnderTheCompactionIsChargedNothingWhileItsResultIsLate(t *t
 // fenceOutcome drops that late acknowledgement before acked and takeAck read it. The compaction's
 // end then retires the task: no task stays owed, the claim is idle, and no second prompt goes out.
 func TestAnAcknowledgementAfterItsPromptsResultUnderTheCompactionIsDropped(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()
@@ -645,6 +657,7 @@ func TestAnAcknowledgementAfterItsPromptsResultUnderTheCompactionIsDropped(t *te
 // compaction's end retires it (settle). The send then fails, and its refusal takes the
 // confirmation back: the task is owed again rather than retired unsent.
 func TestAForeignTurnUnderTheCompactionRetiresNothingWhileTheSendIsInFlight(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	gated := newGatedConn()
