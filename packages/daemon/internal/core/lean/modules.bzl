@@ -467,6 +467,9 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.CaseRules",
         "Cores.Workflow.Codec",
+        "Cores.Workflow.DoneOnly",
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestingApprovalRefused",
         "Cores.Workflow.Faults.AttestingFail",
@@ -482,6 +485,7 @@ MODULES = {
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
+        "Cores.Workflow.Faults.DoneByPass",
         "Cores.Workflow.Faults.DoneInputsWait",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
@@ -603,6 +607,16 @@ MODULES = {
         "Cores.Codec",
         "Cores.Workflow.Types",
     ],
+    "Cores.Workflow.DoneOnly": [
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.DoneOnlyStep": [
+        "Cores.Workflow.DoneOnlyWalk",
+    ],
+    "Cores.Workflow.DoneOnlyWalk": [
+        "Cores.Workflow.DoneOnly",
+    ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
     ],
@@ -649,6 +663,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.DeliveredDiscards": [
         "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.DoneByPass": [
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.Witnesses.RevokeInputs",
     ],
     "Cores.Workflow.Faults.DoneInputsWait": [
         "Cores.Workflow.RevokeRules",
