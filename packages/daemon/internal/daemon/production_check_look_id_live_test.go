@@ -510,18 +510,29 @@ func (f *lookIDFixture) leaveStreamEmpty() {
 // and on Dispatch's board. A root in accepting had its spec approved before its children ran, so
 // its design gate stands open (openSpecGate): a child set back to todo under it waits at admitted
 // for that gate and for a slot alone before its new run starts (record.Waiting).
-func (f *lookIDFixture) seedRoot(ctx context.Context, tx pgx.Tx) error {
-	if _, err := seedIssueAt(ctx, tx, f.records, record.Issue{
+func (f *lookIDFixture) seedRoot() {
+	f.t.Helper()
+	f.seed(record.Issue{
 		Key: f.root, Repo: liveRepo, DefaultBranch: lookIDBranch, GitHubRepo: liveRepo, Tree: f.root, Project: f.cfg.Project,
 		Title: "the tree the checked child merges in", Phase: phase.Accepting, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "M", LastDispatchSeq: 1, HandedOver: true,
-	}, phase.Accepting); err != nil {
-		return err
-	}
-	if err := f.records.PutGate(ctx, tx, f.rootGate); err != nil {
-		return err
-	}
-	return f.admit(ctx, tx, f.root)
+	})
+	f.write("the root's design gate and its slot", func(tx pgx.Tx) error {
+		if err := f.records.PutGate(context.Background(), tx, f.rootGate); err != nil {
+			return err
+		}
+		return f.admit(context.Background(), tx, f.root)
+	})
+}
+
+// seed records issue standing at its phase, as the seed of this package's tests that both the
+// tree at the head and the base commit of the negative control give with one signature does
+// (putOutboxIssue): through the workflow's one writer at the head (seedIssueAt), and through the
+// record's PutIssue at the base, which has no seedIssueAt. The driver names no Go symbol the base
+// lacks, since `--base-commit` builds this file over that tree.
+func (f *lookIDFixture) seed(issue record.Issue) {
+	f.t.Helper()
+	putOutboxIssue(f.t, f.st.Pool(), f.records, issue)
 }
 
 // child is the child's record at ph with status, under the root.
@@ -553,13 +564,9 @@ func (f *lookIDFixture) seedImplementing() {
 	ctx := context.Background()
 	f.board.show(f.root, "in_progress")
 	f.board.place(f.key, "in_progress", f.root, false)
-	f.write("the tree, the child's pull request and the root's slot", func(tx pgx.Tx) error {
-		if err := f.seedRoot(ctx, tx); err != nil {
-			return err
-		}
-		if _, err := seedIssueAt(ctx, tx, f.records, f.child(phase.Implementing, "in_progress"), phase.Implementing); err != nil {
-			return err
-		}
+	f.seedRoot()
+	f.seed(f.child(phase.Implementing, "in_progress"))
+	f.write("the child's pull request", func(tx pgx.Tx) error {
 		return f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: f.key, Repo: liveRepo, Number: f.number, Branch: claim.IssueBranch(f.key),
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},
@@ -596,14 +603,12 @@ func (f *lookIDFixture) seedTwinRoot(twin string, number int) {
 	ctx := context.Background()
 	f.issues[twin] = &lookIDIssue{title: "the twin root, whose first run leaves with no merge", rank: "W", handed: true, seq: 1}
 	f.board.show(twin, "in_progress")
-	f.write("the twin root, its pull request and its slot", func(tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, f.records, record.Issue{
-			Key: twin, Repo: liveRepo, DefaultBranch: lookIDBranch, GitHubRepo: liveRepo, Tree: twin, Project: f.cfg.Project,
-			Title: f.issues[twin].title, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			DispatchStatus: "in_progress", Rank: "W", LastDispatchSeq: 1, HandedOver: true,
-		}, phase.Implementing); err != nil {
-			return err
-		}
+	f.seed(record.Issue{
+		Key: twin, Repo: liveRepo, DefaultBranch: lookIDBranch, GitHubRepo: liveRepo, Tree: twin, Project: f.cfg.Project,
+		Title: f.issues[twin].title, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "W", LastDispatchSeq: 1, HandedOver: true,
+	})
+	f.write("the twin root's pull request and its slot", func(tx pgx.Tx) error {
 		if err := f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: twin, Repo: liveRepo, Number: number, Branch: claim.IssueBranch(twin),
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},
@@ -627,19 +632,22 @@ func (f *lookIDFixture) seedTwinChild(twin string) {
 	parent := f.root
 	f.issues[twin] = &lookIDIssue{parent: f.root, title: "the twin child, done with no check", rank: "O", seq: 1}
 	f.board.place(twin, "done", f.root, false)
-	f.write("the twin child", func(tx pgx.Tx) error {
-		_, err := seedIssueAt(context.Background(), tx, f.records, record.Issue{
-			Key: twin, Repo: liveRepo, DefaultBranch: lookIDBranch, GitHubRepo: liveRepo, Tree: f.root, Parent: &parent,
-			Project: f.cfg.Project, Title: f.issues[twin].title, Phase: phase.Done, Generation: 1, Status: "done",
-			DispatchStatus: "done", Rank: "O", LastDispatchSeq: 1,
-		}, phase.Done)
-		return err
+	f.seed(record.Issue{
+		Key: twin, Repo: liveRepo, DefaultBranch: lookIDBranch, GitHubRepo: liveRepo, Tree: f.root, Parent: &parent,
+		Project: f.cfg.Project, Title: f.issues[twin].title, Phase: phase.Done, Generation: 1, Status: "done",
+		DispatchStatus: "done", Rank: "O", LastDispatchSeq: 1,
 	})
 	f.prompts(twin)
 }
 
-// Keyless steps identify their agents by place, so both runs need the same initial plan
-// to exercise the resumption of the implementer's session rather than a start of another agent.
+// runsImplementerThenTester gives the project the default steps `implementer tester`, and at the
+// head the checked child's generation 1 the project's default plan of those steps: keyless steps
+// identify their agents by place, so both runs need the same initial plan to exercise the
+// resumption of the implementer's session rather than a start of another agent. Each step is
+// named for its role by SQL, as record.NameAgents names a keyless step and the migration
+// 20261128145833_plan_step_agent named the rows it found, since the base commit has no
+// NameAgents. The base walks those steps with no plan row of the generation, as the driver did
+// when the check was written, so the base mode writes none.
 func (f *lookIDFixture) runsImplementerThenTester() {
 	f.t.Helper()
 	steps, err := planwords.ParseSteps("implementer tester")
@@ -649,6 +657,9 @@ func (f *lookIDFixture) runsImplementerThenTester() {
 	project := f.cfg.Projects[f.cfg.Project]
 	project.DefaultSteps = steps
 	f.cfg.Projects[f.cfg.Project] = project
+	if f.r.base {
+		return
+	}
 	f.write("the checked child's initial default plan", func(tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: f.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: f.key, Generation: 1, Task: planwords.DefaultTask,
@@ -657,7 +668,11 @@ func (f *lookIDFixture) runsImplementerThenTester() {
 			{Issue: f.key, Generation: 1, Task: planwords.DefaultTask, Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: f.key, Generation: 1, Task: planwords.DefaultTask, Position: 2, Role: "tester", Type: "testing"},
 		}
-		return f.records.PutPlan(context.Background(), tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, rows))
+		if err := f.records.PutPlan(context.Background(), tx, version, []record.PlanTask{task}, rows); err != nil {
+			return err
+		}
+		_, err := tx.Exec(context.Background(), `update plan_steps set agent = role where issue = $1 and generation = 1 and agent_key = ''`, f.key)
+		return err
 	})
 }
 
@@ -828,8 +843,11 @@ func (f *lookIDFixture) awaitLogged(what string, from int, role claim.Role, pref
 
 // move publishes Dispatch's own issue.updated event of a person moving key to status, under its
 // parent as the fixture seeded it (lookIDIssue), as Dispatch publishes one, the board moving with
-// it and storing the event (publishDispatch), and answers the event's id, dispatch-<id>, which
-// awaitMoved waits on. Each move of an issue is the next event of its sequence.
+// it, and answers the event's id, which awaitMoved waits on. Each move of an issue is the next
+// event of its sequence. At the head the board stores the event, which the daemon reads back by
+// its id (publishDispatch, whose id is dispatch-<id>); the base commit's daemon reads no event
+// back and its tree has no publishDispatch, so there the envelope alone goes out, under an id of
+// the move's own, as the driver published it when the check was written (dispatchEventPublisher).
 func (f *lookIDFixture) move(key, status string) string {
 	f.t.Helper()
 	issue := f.issues[key]
@@ -845,16 +863,33 @@ func (f *lookIDFixture) move(key, status string) string {
 	if issue.parent != "" {
 		fields["parent"] = issue.parent
 	}
-	return f.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+	subject := "notifications.dispatch.issue." + key + ".issue.updated"
+	event := map[string]any{
 		"issue_key": key, "project": f.cfg.Project, "seq": issue.seq, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": fields,
-	})
+	}
+	if board, ok := any(f).(dispatchEventPublisher); ok {
+		return board.publishDispatch(subject, event)
+	}
+	event["id"] = issue.seq
+	payload, err := json.Marshal(event)
+	if err != nil {
+		f.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	}
+	return f.publish(subject, "dispatch", fmt.Sprintf("%s-%s-%d", key, status, issue.seq), string(payload))
 }
 
-// awaitMoved waits for the daemon to have applied the Dispatch event eventID, dispatch-<id>
-// (move): the intake writes its processed_events row of source dispatch in the transaction that
-// applies it.
+// dispatchEventPublisher is the publish of a Dispatch event that the board stores for the daemon
+// to read back by its id (liveProof.publishDispatch). The tree at the head has it; the base commit
+// of the negative control, whose daemon reads no event back, has not, and the driver builds over
+// both, so it asks for the method through this interface rather than by name.
+type dispatchEventPublisher interface {
+	publishDispatch(subject string, event map[string]any) string
+}
+
+// awaitMoved waits for the daemon to have applied the Dispatch event eventID (move): the intake
+// writes its processed_events row of source dispatch in the transaction that applies it.
 func (f *lookIDFixture) awaitMoved(eventID string) {
 	f.t.Helper()
 	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon to apply the Dispatch event "+eventID, func() bool {
@@ -1151,11 +1186,15 @@ func (a *lookIDAgent) begin(prompt string) {
 }
 
 // finish attempts the agent's activity report and logs any failure to post it. It sends
-// agent_end and any prompt result without waiting for the daemon to record the end.
+// agent_end and any prompt result without waiting for the daemon to record the end. The base
+// commit's daemon harness posts no activity report (activityReporter), and the driver sent none
+// when the check was written, so there it sends only the end.
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
-	if err := a.f.d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil {
-		a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
+	if d, ok := any(a.f.d).(activityReporter); ok {
+		if err := d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil {
+			a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
+		}
 	}
 	a.mu.Lock()
 	a.inTurn = false
@@ -1165,6 +1204,14 @@ func (a *lookIDAgent) finish() {
 		a.sh.send(shimwire.PromptResult{ID: a.turn, AgentInvoked: true})
 	}
 	a.turn = ""
+}
+
+// activityReporter is the post of the activity a worker's plugin reports at the end of each turn
+// (daemon.reportActivity). The tree at the head has it; the base commit of the negative control
+// has not, and the driver builds over both, so it asks for the method through this interface
+// rather than by name.
+type activityReporter interface {
+	reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error
 }
 
 // awaitIdle waits for the agent's claim to stand idle holding no task: its turn over and the task
@@ -1560,13 +1607,9 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 		mustOutboxRow(t, f.key, record.CheckLook{Look: 1, OpenedAt: opened}, opened.Add(2*time.Hour)),
 		mustOutboxRow(t, f.key, record.CheckBound{}, bound),
 	}
-	f.write("the tree, the child done on its merged pull request, and the implementer's check", func(tx pgx.Tx) error {
-		if err := f.seedRoot(ctx, tx); err != nil {
-			return err
-		}
-		if _, err := seedIssueAt(ctx, tx, f.records, f.child(phase.Done, "done"), phase.Done); err != nil {
-			return err
-		}
+	f.seedRoot()
+	f.seed(f.child(phase.Done, "done"))
+	f.write("the child's merged pull request and the implementer's check", func(tx pgx.Tx) error {
 		if err := f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestMerged, Issue: f.key, Repo: liveRepo, Number: f.number, Branch: claim.IssueBranch(f.key),
 			HeadSHA: lookIDHead, MergeSHA: lookIDMerge, Base: lookIDBranch, Failing: []string{},
@@ -2483,7 +2526,7 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	}) {
 		r.fails(who+" status-queued", "a Dispatch status write of %s still stands in the outbox after %s; want the board lane to have sent the status write that the issue's new run queued, before the move", f.key, lookIDWait)
 	}
-	writes := len(f.board.statusWritesOf(f.key))
+	writes := f.statusWrites(f.key)
 	movedAt := time.Now()
 	moved := f.move(f.key, "backlog")
 	f.awaitMoved(moved)
@@ -2504,10 +2547,31 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	f.awaitMoved(twinMoved)
 	r.sameRowsAsTheTwin(f, who+" rows", moved, twinMoved, twin)
 	time.Sleep(liveSettle)
-	if got, status := len(f.board.statusWritesOf(f.key)), f.board.statusOf(f.key); got != writes || status != "backlog" {
+	if got, status := f.statusWrites(f.key), f.boardStatus(f.key); got != writes || status != "backlog" {
 		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", got-writes, f.key, status)
 	}
 	r.note("the daemon wrote no Dispatch status on %s, which stays backlog", f.key)
+}
+
+// statusWrites is how many Dispatch statuses the daemon has written on key that the board took.
+// It reads the board's writes, which the base commit's board gives as the head's does, since the
+// driver builds over both trees.
+func (f *lookIDFixture) statusWrites(key string) int {
+	written := 0
+	for _, write := range f.board.writes() {
+		if write.Issue == key && write.Status != "" {
+			written++
+		}
+	}
+	return written
+}
+
+// boardStatus is key's status as Dispatch's board holds it, the daemon's writes and the fixture's
+// moves applied.
+func (f *lookIDFixture) boardStatus(key string) string {
+	f.board.mu.Lock()
+	defer f.board.mu.Unlock()
+	return f.board.issues[key].status
 }
 
 // freshSessionReady is the part no check numbers: look 1's task reaches the tester, which answers
