@@ -3239,8 +3239,8 @@ want(
     "1. Alpha\n2. \n      Para",
     "- Alpha\n- \n  - Charlie",
     "1. Step\n2. sub\n\n   ```py\n   def f():\n       x = 1\n       \n       return x\n   ```",
-    "- Zero\n\n  10. Alpha\n\n      1.  Bravo\n\n          ```\n          x\n              \n          ```",
-    "- Zero\n\n10. Alpha\n\n    1.  Bravo\n\n        ```\n        x\n            \n        ```",
+    "- Zero\n\n  10. Alpha\n\n      1. Bravo\n\n         ```\n         x\n             \n         ```",
+    "- Zero\n\n- Alpha\n\n  1. Bravo\n\n     ```\n     x\n         \n     ```",
     "- a\n  - b\n\n    ```\n    x\n        \n    ```",
     "1. Zero\n   1. a\n      - b\n    \n      para",
     "1. Zero\n2. a\n3. b\n    \n   para",
@@ -3296,7 +3296,7 @@ const v82Moves: readonly (readonly [text: string, spec: KeySpec, plain: string])
   ["1. Alpha\n2. Bravo\n\n   ```\n   x\n\t\n   ```", caretAt(1, "Tab"), `1. Alpha\n   1. Bravo\n\n      \`\`\`\n      x\n${" ".repeat(7)}\n      \`\`\``],
   ["1. Alpha\n2. Bravo\n\n   ```\n   x\n   \t\n   ```", caretAt(1, "Tab"), "1. Alpha\n   1. Bravo\n\n      ```\n      x\n      \t\n      ```"],
   ["1. Alpha\n   - Bravo\n\n     ```\n     x\n\t\t\n     ```", caretAt(1, "Shift-Tab"), `1. Alpha\n2. Bravo\n\n   \`\`\`\n   x\n${" ".repeat(6)}\n   \`\`\``],
-  ["1. Alpha\n   - Bravo\n\n     ```\n     x\n     \t\n     ```", caretAt(1, "Shift-Tab"), "1. Alpha\n- Bravo\n\n  ```\n  x\n  \t\n  ```"],
+  ["1. Alpha\n   - Bravo\n\n     ```\n     x\n     \t\n     ```", caretAt(1, "Shift-Tab"), "1. Alpha\n2. Bravo\n\n   ```\n   x\n   \t\n   ```"],
   [
     "1. Alpha\n   - Bravo\n   - Charlie\n\n     ```\n     x\n\t\t\n     ```",
     caretAt(1, "Shift-Tab"),
@@ -3954,22 +3954,25 @@ for (const dimension of DIMENSIONS) {
   console.log(`matrix ${dimension}: ${cells.length} cells (${cells.filter((cell) => cell.reused).length} reused), ${cells.map((cell) => cell.textId).join(", ")}`);
 }
 const dimensionSpecs = dimensionPlans.flatMap((plan) => plan.specs);
+// The seed group's cases come after every other case (`seedGroupControls`), so the dimension group
+// ends right before them.
+const seedCount = allPlans.filter(({ spec }) => spec.id.startsWith("seeds/")).reduce((count, plan) => count + plan.specs.length, 0);
 want(
   "M the dimension group's ids follow every earlier id, each once, with every key family per text",
   [
     Math.min(...dimensionSpecs.map((each) => each.id)),
     Math.max(...dimensionSpecs.map((each) => each.id)),
     new Set(dimensionSpecs.map((each) => each.id)).size,
-    total,
+    total - seedCount,
     // As `coverage` requires: selections where at least two items have places.
     dimensionPlans.filter((plan) => ![
       "Enter caret", "Tab caret", "Shift-Tab caret",
       ...(plan.items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : []),
     ].every((family) => plan.specs.some((each) => `${each.key} ${each.scope}` === family))).map((plan) => plan.spec.id),
   ],
-  [99134, total - 1, total - 99134, 99134 + dimensionSpecs.length, []]
+  [99134, total - seedCount - 1, total - seedCount - 99134, 99134 + dimensionSpecs.length, []]
 );
-console.log(`dimension group: ids 99134–${total - 1}, ${dimensionSpecs.length} cases over ${dimensionPlans.length} texts`);
+console.log(`dimension group: ids 99134–${total - seedCount - 1}, ${dimensionSpecs.length} cases over ${dimensionPlans.length} texts`);
 const pieces = pieceMatrix();
 const emptyFirst = emptyFirstMatrix();
 want("P the piece-family matrix is closed, with no repeated cell", [
@@ -7557,7 +7560,9 @@ export async function heldBlockControls(root: string) {
 // takes `1`; a numbered item that Tab puts into a numbered sublist takes its delimiter and next
 // number, into a sublist of bullets it counts from 1, and a bullet keeps its bullet, as the
 // application does; Shift+Tab over several chains puts the parent's block after each chain into
-// the item lifted from that chain. The lift and join values fail at the model before the ruling.
+// the item lifted from that chain. A respelled marker keeps the padding after it, its item's later
+// lines moving with its content column (`10. b` sunk as `1. b`), and a moved bare `[x]` takes one
+// space, as a moved empty marker does. The lift and join values fail at the model before the ruling.
 export async function ruling6Controls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   const at = (text: string, item: number, key: "Tab" | "Shift-Tab" | "Enter", to?: number) => {
@@ -7578,6 +7583,9 @@ export async function ruling6Controls(root: string) {
     at("1. a\n   1. b\n   2.\n      1. kid\n2. c", 4, "Tab"),
     at("- a\n  * b\n- c", 2, "Tab"),
     at("1. Alpha\n   1. Bravo\n   2. \n   3. Charlie\n2. Delta", 2, "Tab", 3),
+    at("9. a\n10. b\n\n    para", 1, "Tab"),
+    at("- [ ] Alpha\n- [x]\n- [ ] Bravo", 1, "Tab"),
+    at("- [ ] Alpha\n  - [x]\n- [ ] Bravo", 1, "Shift-Tab"),
   ], [
     "9. a\n\n10. ",
     "9. a\n\n10. ",
@@ -7589,6 +7597,9 @@ export async function ruling6Controls(root: string) {
     "1. a\n   1. b\n   2.\n      1. kid\n   2. c",
     "- a\n  * b\n  * c",
     "1. Alpha\n   1. Bravo\n      1. \n      1. Charlie\n2. Delta",
+    "9. a\n   1. b\n\n      para",
+    "- [ ] Alpha\n  - [x] \n- [ ] Bravo",
+    "- [ ] Alpha\n- [x] \n- [ ] Bravo",
   ]);
   const set = planSet((text) => itemPlaces(text, parse(text), isReference));
   const chains = set.plans.find(({ spec }) => spec.id === "seeds/tester/v37-line37-chains");

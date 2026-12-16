@@ -627,18 +627,21 @@ function heldBlockRefusal(
 }
 
 /** Move one item's lines by `by` (`shiftLine`), each code or HTML line at its own block's
- *  boundary. Where the item's marker follows an outer marker on its line, a lift (`split`) leaves
- *  that outer marker alone on its line, and the item's marker line goes on the next; any other
- *  move puts the item's marker where the outer one stood. Only the quotes around the item's list
- *  stay fixed: a quote inside the item moves with its blocks, so its code lines and its other
- *  lines stay one quote. */
+ *  boundary, and the lines after its marker line by `gain` more, the columns its content gains
+ *  where a move writes it a wider or narrower marker (`markerGain`): one shift, so a tab past a
+ *  code boundary stays a tab. Where the item's marker follows an outer marker on its line, a lift
+ *  (`split`) leaves that outer marker alone on its line, and the item's marker line goes on the
+ *  next; any other move puts the item's marker where the outer one stood. Only the quotes around
+ *  the item's list stay fixed: a quote inside the item moves with its blocks, so its code lines and
+ *  its other lines stay one quote. */
 function shift(
   lines: string[],
   literalLines: ReadonlyMap<number, number>,
   item: ListItem,
   by: number,
   moved: Set<number>,
-  split = false
+  split = false,
+  gain = 0
 ): void {
   const quotes = (LEAD.exec(lines[item.startLine])?.[0].match(/>/g) ?? []).length;
   const listQuotes = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${quotes}}`);
@@ -649,7 +652,7 @@ function shift(
     if (first && before.trim() !== "") {
       const marker = `${lead}${" ".repeat(Math.max(0, item.markerCol + by))}${lines[line].slice(item.markerIndex)}`;
       lines[line] = split ? `${lines[line].slice(0, item.markerIndex).trimEnd()}\n${marker}` : marker;
-    } else lines[line] = shiftLine(lines[line], by, lead, literalLines.get(line));
+    } else lines[line] = shiftLine(lines[line], first ? by : by + gain, lead, literalLines.get(line));
     moved.add(line);
   }
 }
@@ -661,25 +664,22 @@ function joinEmpty(lines: readonly string[], item: ListItem, before: number, rem
     if (indentOf(lines[line]).rest === "") removed.add(line);
 }
 
-/** R2 counts a moved first item of a new numbered sublist from 1, keeping its marker width. */
-function numberFromOne(lines: string[], item: ListItem): void {
-  const number = /^\d+/.exec(item.token)?.[0];
-  if (number === undefined || number === "1") return;
-  const line = lines[item.startLine];
-  const at = line.indexOf(item.token, indentOf(line).lead.length);
-  lines[item.startLine] = `${line.slice(0, at)}1${item.token.slice(number.length)}${" ".repeat(number.length - 1)}${line.slice(at + item.token.length)}`;
+/** R2 counts a moved first item of a new numbered sublist from 1, with its own delimiter. */
+function countedFromOne(token: string): string {
+  return /^\d/.test(token) ? `1${token.slice(-1)}` : token;
 }
 
 /** Tab's change on `movers`, consecutive items of one list, under `target`, the item before the
  *  first of them: each line of theirs moves to the column of the sublist that ends the target, or
  *  to its content column where no sublist ends it, where they start a new sublist, its first item
- *  numbered 1 where it is numbered, its width kept (`sinkListItem` appends to a sublist that is the
- *  item's last block, and else makes one). Movers that join that sublist take their markers as the
- *  editor joins a list of their kind (`sunkToken`), each counted after the one before it; the
- *  first counts on only where Dispatch reads one of the sublist's items (`dispatchReads`). In a new
+ *  numbered 1 where it is numbered (`sinkListItem` appends to a sublist that is the item's last
+ *  block, and else makes one). Movers that join that sublist take their markers as the editor
+ *  joins a list of their kind (`sunkToken`), each counted after the one before it; the first
+ *  counts on only where Dispatch reads one of the sublist's items (`dispatchReads`). In a new
  *  numbered sublist, an empty mover right under the target's paragraph (`paragraphEndLine`), or
  *  under such a mover, is more of that paragraph to CommonMark, so the next mover counts from 1
- *  again. Their own sublists keep their numbers. */
+ *  again. A respelled marker keeps the padding after it, and the item's later lines move with its
+ *  content column (`markerGain`). Their own sublists keep their numbers. */
 function sink(
   lines: string[],
   literalLines: ReadonlyMap<number, number>,
@@ -697,17 +697,15 @@ function sink(
   const sublistItems = sublist === undefined ? [] : items.filter((item) => item.list === sublist);
   const column = sublistItems[0]?.markerCol ?? host.markerCol + host.width;
   const first = items[movers[0]];
-  for (const index of movers) shift(lines, literalLines, items[index], column - first.markerCol, moved);
-  if (sublist === undefined) numberFromOne(lines, first);
+  const tokens = new Map<number, string>();
   if (sublist === undefined && /^\d/.test(first.token)) {
     let last: string | undefined;
     let follows = paragraphEndLine(host) === first.startLine - 1;
     for (const [at, index] of movers.entries()) {
       const item = items[index];
-      const token = last === undefined ? `1${item.token.slice(-1)}` : sunkToken(item.token, last, true);
-      if (at > 0) rewriteMarker(lines, literalLines, item, item.token, token);
-      const line = lines[item.startLine];
-      const continues = follows && line.slice(line.indexOf(token, indentOf(line).lead.length) + token.length).trim() === "";
+      const token = last === undefined ? countedFromOne(item.token) : sunkToken(item.token, last, true);
+      tokens.set(index, token);
+      const continues = follows && lines[item.startLine].slice(item.markerIndex + item.token.length).trim() === "";
       if (!continues) last = token;
       follows = continues && items[movers[at + 1]]?.startLine === item.endLine + 1;
     }
@@ -716,10 +714,16 @@ function sink(
     let held = sublistItems.some(dispatchReads);
     for (const index of movers) {
       const token = sunkToken(items[index].token, last, held);
-      rewriteMarker(lines, literalLines, items[index], items[index].token, token);
+      tokens.set(index, token);
       last = token;
       held = true;
     }
+  }
+  for (const index of movers) {
+    const item = items[index];
+    const token = tokens.get(index) ?? item.token;
+    shift(lines, literalLines, item, column - first.markerCol, moved, false, markerGain(item.token, token));
+    rewriteMarker(lines, item, item.token, token);
   }
   joinEmpty(lines, host, first.startLine, removed);
 }
@@ -748,27 +752,25 @@ function joinedToken(before: ListItem, step: number, fromOne: boolean): string {
   return `${fromOne ? step : Number(number) + step}${before.token.slice(number.length)}`;
 }
 
+/** The columns an item's content gains where a move writes its marker `token` in place of `from`:
+ *  the padding after a marker stays as written, so the width the marker gains (`rewriteMarker`). */
+function markerGain(from: string, token: string): number {
+  return token === from ? 0 : token.length - from.length;
+}
+
 /** `item`, whose marker line `lines` holds at its place after a move (after the outer markers a
  *  split leaves above it), with its marker `token` in place of `from`: the padding after it stays
  *  as written, as the box and the editor keep it (`- 1.` lifted out of `1. 1.`), and an empty
- *  marker takes one space; its later lines move by the columns its content gains, which this
- *  returns. */
-function rewriteMarker(lines: string[], literalLines: ReadonlyMap<number, number>, item: ListItem, from: string, token: string): number {
-  if (token === from) return 0;
+ *  marker takes one space. Its later lines move by `markerGain` in the same `shift` that moves
+ *  the item. */
+function rewriteMarker(lines: string[], item: ListItem, from: string, token: string): void {
+  if (token === from) return;
   const text = lines[item.startLine];
   const cut = text.lastIndexOf("\n") + 1;
   const line = text.slice(cut);
   const at = line.indexOf(from, indentOf(line).lead.length);
   const after = line.slice(at + from.length);
-  const empty = after.trim() === "";
-  lines[item.startLine] = `${text.slice(0, cut)}${line.slice(0, at)}${token}${empty ? " " : after}`;
-  const gained = token.length - from.length;
-  if (gained === 0) return 0;
-  const quotes = (LEAD.exec(line)?.[0].match(/>/g) ?? []).length;
-  const listQuotes = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${quotes}}`);
-  for (let each = item.startLine + 1; each <= item.endLine; each++)
-    lines[each] = shiftLine(lines[each], gained, listQuotes.exec(lines[each])?.[0] ?? "", literalLines.get(each));
-  return gained;
+  lines[item.startLine] = `${text.slice(0, cut)}${line.slice(0, at)}${token}${after.trim() === "" ? " " : after}`;
 }
 
 /** Lift the run and put its later siblings under its last item, a new numbered sublist counted
@@ -798,21 +800,30 @@ function lift(
   // key's lift on the last empty item of a sublist does the same, as R7 moves it as Shift-Tab does.
   let gained = 0;
   for (const [at, index] of run.entries()) {
-    shift(lines, literalLines, items[index], parent.markerCol - first.markerCol, moved, true);
-    gained = rewriteMarker(lines, literalLines, items[index], items[index].token, joinedToken(parent, at + 1, restart));
+    const token = joinedToken(parent, at + 1, restart);
+    gained = markerGain(items[index].token, token);
+    shift(lines, literalLines, items[index], parent.markerCol - first.markerCol, moved, true, gained);
+    rewriteMarker(lines, items[index], items[index].token, token);
   }
   const content = parent.markerCol + last.width + gained;
   const siblings = items.filter((item) => item.list === first.list);
   const listEnd = Math.max(...siblings.map((item) => item.endLine));
   const later = siblings.filter((item) => item.index > last.index);
-  for (const sibling of later) shift(lines, literalLines, sibling, content - sibling.markerCol, moved);
-  if (later.length > 0) joinEmpty(lines, last, later[0].startLine, removed);
+  // The adopted siblings open a new sublist counted from 1, and so does an item right after an
+  // empty first one under the last lifted item's words.
+  const counted = new Set<ListItem>();
   if (later.length > 0 && last.node.children?.[(last.node.children?.length ?? 0) - 1]?.type !== "list") {
-    numberFromOne(lines, later[0]);
+    counted.add(later[0]);
     const words = last.node.children?.[0]?.type === "paragraph";
     if (later.length > 1 && words && later[0].startLine === last.endLine + 1 && (later[0].node.children?.length ?? 0) === 0)
-      numberFromOne(lines, later[1]);
+      counted.add(later[1]);
   }
+  for (const sibling of later) {
+    const token = counted.has(sibling) ? countedFromOne(sibling.token) : sibling.token;
+    shift(lines, literalLines, sibling, content - sibling.markerCol, moved, false, markerGain(sibling.token, token));
+    rewriteMarker(lines, sibling, sibling.token, token);
+  }
+  if (later.length > 0) joinEmpty(lines, last, later[0].startLine, removed);
   if (elsewhere === undefined) return undefined;
   // Adopted parent blocks keep the quotes around the parent's list. A code or HTML line keeps its
   // bytes past its block's boundary; any other line moves its whole indent by `adoptedBy`.
@@ -1086,14 +1097,27 @@ function keyModel(
   const acting = (place: Place) => onMarkers(offsetOf(places, place)) ?? ownItem(place) ?? continued(place) ?? kept[place.item];
   let touched: number[];
   if (spec.scope === "selection" && spec.to !== undefined) {
-    const words = items.map((item) => {
+    // An empty task's box alone, `[ ]` or `[x]`, is no words: its one place is after the box, which
+    // a selection that ends at its line's start reaches, as the box's and the editor's do.
+    const words = items.map((item, index) => {
       const first = item.node.children?.[0];
+      if (first?.type === "paragraph" && places[kept.indexOf(index)]?.box !== undefined) {
+        const after = first.position?.end?.offset ?? item.markerAt;
+        return [after, after] as const;
+      }
       if (first?.type === "paragraph") {
         const start = first.children?.[0]?.position?.start.offset ?? first.position?.start.offset ?? item.markerAt;
         return [start, first.position?.end?.offset ?? start] as const;
       }
       return [item.markerAt, item.markerAt] as const;
     });
+    // An item's later paragraphs are its own words too: a selection that takes in part of one
+    // touches the item, as `Para` of `- Echo` / blank / `    - ` / blank / `  Para` does.
+    const laterWords = items.map((item) => (item.node.children ?? []).slice(1).flatMap((block) => {
+      const start = block.position?.start.offset;
+      const stop = block.position?.end?.offset;
+      return block.type === "paragraph" && start !== undefined && stop !== undefined ? [[start, stop] as const] : [];
+    }));
     const end = (place: Place) => {
       const offset = reading.offsetIn(r7Offset(text, places, place, spec.key, "selection"));
       // On a line where the box starts items an end stands in the item the box reads there, as a
@@ -1113,7 +1137,7 @@ function keyModel(
     touched = items.flatMap((_, index) => {
       const [start, stop] = words[index];
       const hit = start === stop ? from <= stop && start <= to : from < stop && start < to;
-      return hit ? [index] : [];
+      return hit || laterWords[index].some(([first, last]) => from < last && first < to) ? [index] : [];
     });
   } else touched = [acting(spec.from)].filter((index) => index !== -1);
   const movable = new Set(touched.filter((index) => (spec.key === "Tab" ? items[index].index > 0 : items[index].depth > 1)));
@@ -2567,14 +2591,15 @@ function keptOuterMarkers(original: string, placed: string, moved: string): stri
  *  lift leaves where it splits a line of two markers (`shift`), up to its outer marker, a tab after
  *  a quote's `>` included (table v42 line 37, plan v245). On a line the key moves to a new place, a
  *  list marker that nothing follows, as an empty item's, gets one space after it, a tab replaced
- *  too; on an empty quote line outside the literal content of a code or HTML block, the whitespace
- *  after the last `>` is written as spaces of its width before the key. A line of code or HTML
- *  content keeps its bytes past its block's boundary. */
+ *  too, and so does a bare `[ ]` or `[x]` box that nothing follows, an empty task's, which the box
+ *  reads as part of its marker; on an empty quote line outside the literal content of a code or
+ *  HTML block, the whitespace after the last `>` is written as spaces of its width before the
+ *  key. A line of code or HTML content keeps its bytes past its block's boundary. */
 function movedLine(reading: BoxReading, originalLines: readonly string[], placed: readonly string[], moved: string, index: number): string {
   if (moved === placed[index]) return originalLines[index];
   if (reading.literalLines.has(index)) return moved;
   const line = keptOuterMarkers(originalLines[index], placed[index], moved);
-  const empty = reading.items.find((item) => item.startLine === index && originalLines[index].slice(item.markerIndex + item.token.length).trim() === "");
+  const empty = reading.items.find((item) => item.startLine === index && /^(?:[ \t]*|[ \t]+\[[ x]\])$/.test(originalLines[index].slice(item.markerIndex + item.token.length)));
   if (empty !== undefined) {
     // An empty marker that ends the line at its own column with its own bytes did not move, as
     // the inner marker of a line of empty items that O3 splits under a new item.
@@ -2586,7 +2611,7 @@ function movedLine(reading: BoxReading, originalLines: readonly string[], placed
     // A new numbered sublist's first item is counted from 1, so its number may differ from the
     // token read before the key; R7's removal of an empty item's marker leaves no marker to follow.
     const endsInMarker = /^\d/.test(token) ? new RegExp(`\\d{1,9}\\${token.slice(-1)}$`).test(trimmed) : trimmed.endsWith(token);
-    return endsInMarker ? `${trimmed} ` : line;
+    return endsInMarker || /[ \t]\[[ x]\]$/.test(trimmed) ? `${trimmed} ` : line;
   }
   const original = originalLines[index];
   const { lead, rest } = indentOf(original);
