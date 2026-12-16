@@ -166,7 +166,6 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	cfg := workflowConfigOn(t, b.broker, func(*testing.T, string) string { return b.server.base })
 	cfg.Project = letter + randomSuffix(t)[:8]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
-	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = cap
 	cfg.ControllerWakeInterval = time.Hour
 	p0Bound := 1
@@ -177,18 +176,25 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	}
 	dispatchCall(t, b.server.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": cfg.Project, "name": "Delivery rank " + letter}, nil)
 	dispatchCall(t, b.server.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]string{"repo": "acme/widgets"}, nil)
-	raw, err := pgxpool.New(t.Context(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool := store.NewPool(raw)
-	t.Cleanup(pool.Close)
-	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: b.server.base, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: admissionIssuesGitHub(t), architects: map[string]rigArchitect{}, daemonLog: b.daemonLog}, board: b}
+	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: b.server.base, cfg: cfg, logs: &syncBuffer{}, github: admissionIssuesGitHub(t), architects: map[string]rigArchitect{}, daemonLog: b.daemonLog}, board: b}
+	r.useDatabase(blockersDatabase(t))
 	if setting == rankBoard {
 		r.setOrder(setting)
 	}
 	b.note("project %s: cap %d, setting %s, its own daemon database", cfg.Project, cap, setting)
 	return r
+}
+
+// useDatabase makes dsn the project's daemon database: the one its daemon's configuration names
+// and the one the rig's own reads open.
+func (r *rankProject) useDatabase(dsn string) {
+	raw, err := pgxpool.New(r.t.Context(), dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	pool := store.NewPool(raw)
+	r.t.Cleanup(pool.Close)
+	r.cfg.PostgresDSN, r.pool = dsn, pool
 }
 
 // setOrder stores the project's delivery-rank setting in Dispatch's project_rank_orders, as no
