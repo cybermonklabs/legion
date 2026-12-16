@@ -1,11 +1,13 @@
 kind: Fixed
 body: |-
   `legion leak-check credentials` refuses two kinds of credential that gitleaks' default rules
-  let through. It runs them without gitleaks' global allowlists, whose regex
-  `(?i)^true|false|null$` passed a password or token that starts with `true`, contains `false`
-  or ends with `null`. The `curl-auth-user` rule's placeholder allowlist is anchored, so it no
-  longer passes a `curl -u` password that only starts with `x`, `test`, `token`, `pass`, `pwd`,
-  `changeit` or `changeme`. A variable reference, a template and a placeholder still pass. A
+  let through. gitleaks' global allowlist regex `(?i)^true|false|null$` is anchored as
+  `(?i)^(?:true|false|null)$`, so the check no longer passes a password or token that starts with
+  `true`, contains `false` or ends with `null`; the rest of that allowlist, its stopwords among
+  them, is unchanged. The `curl-auth-user` rule's placeholder allowlist is anchored, so the check
+  no longer passes a `curl -u` password that only starts with `x`, `test`, `token`, `pass`, `pwd`,
+  `changeit` or `changeme`; a variable reference as the user with GitHub's fixed password
+  `x-oauth-basic` still passes. A variable reference, a template and a placeholder still pass. A
   short or low-entropy password, or one that holds a common word such as `admin`, is still not
   refused: gitleaks' `generic-api-key` skips it by its length and entropy bounds and its
   stopwords.

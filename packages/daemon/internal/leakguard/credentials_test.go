@@ -397,9 +397,9 @@ var plantedDocumentDigits = func() string {
 	return hex.EncodeToString(sum[:])
 }()
 
-// defaultRulesAlone is gitleaks' default rule set as the release writes it, its global allowlists
+// defaultRulesAlone is gitleaks' default rule set as the release writes it, its global allowlist
 // included, with no allowlist of this package's: what the release's own rules match, which
-// CredentialRules runs with its own allowlists in place of those global ones.
+// CredentialRules runs with two of their allowlists anchored and its own beside them.
 func defaultRulesAlone(t *testing.T) *RuleSet {
 	t.Helper()
 	rules, err := LoadRules([]byte(config.DefaultConfig))
@@ -795,21 +795,53 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsWithAPlaceholder(t *
 			})
 		}
 	}
-	for _, form := range []string{"user:changeme", "deploy:test", "deploy:xxxx", `"deploy:password"`, "'deploy:token'", `"deploy:****"`} {
+	for _, form := range []string{
+		"user:changeme", "deploy:test", "deploy:xxxx", `"deploy:password"`, "'deploy:token'", `"deploy:****"`,
+		"$GITHUB_TOKEN:x-oauth-basic", `"${GITHUB_TOKEN}:x-oauth-basic"`,
+	} {
 		if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u "+form+" https://api.example/v1\n"); err != nil {
 			t.Errorf("CheckCredentials of curl -u %s = %v, want it cleared", form, err)
 		}
 	}
+	oauth := "curl -u $DEPLOY_USER:x-oauth-basic" + hashRun("a password after the OAuth word") + " https://api.example/v1\n"
+	if err := CheckCredentials(bound(t), "the rebuilt case", oauth); err == nil {
+		t.Error("CheckCredentials cleared a curl -u password that only starts with x-oauth-basic, want it refused")
+	}
 }
 
-// A release whose curl-auth-user holds no allowlist of the unanchored placeholder regex is an
-// error of the credential rules, not a set with that allowlist left as the release wrote it. The
-// control is the release this module links, whose rule holds it.
-func TestTheCredentialRulesFailWhereTheReleaseHoldsNoCurlPlaceholderAllowlist(t *testing.T) {
+// gitleaks' global allowlist holds more than its true, false and null regex: its stopwords, the
+// lower-case alphabet and a placeholder UUID, which match any secret that holds them. The
+// credential rules keep it, so code that names an alphabet after a word such as token or key
+// passes, as two production files of this repository do, and so does the placeholder UUID.
+func TestTheCredentialRulesKeepGitleaksGlobalStopwords(t *testing.T) {
+	for _, line := range []string{
+		`if token == "" || strings.Trim(token, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {`,
+		`const TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";`,
+		`token: "dsp_abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFG",`,
+		"api_key: 014df517-39d1-4453-b7b3-9930c563627c",
+	} {
+		if err := CheckCredentials(bound(t), "the rebuilt case", line+"\n"); err != nil {
+			t.Errorf("CheckCredentials of %q = %v, want it cleared", line, err)
+		}
+	}
+}
+
+// A release that holds no allowlist of either unanchored regex, the global true, false or null
+// value or curl-auth-user's placeholder password, is an error of the credential rules, not a set
+// with that allowlist left as the release wrote it. The control is the release this module links,
+// which holds both.
+func TestTheCredentialRulesFailWhereTheReleaseHoldsNoAllowlistTheyAnchor(t *testing.T) {
+	if err := anchorGlobalBooleanValue(&config.Config{}); err == nil {
+		t.Error("anchoring the true, false or null value of a release with no global allowlist answered no error")
+	}
 	if err := anchorCurlPlaceholderPassword(map[string]config.Rule{"curl-auth-user": {RuleID: "curl-auth-user"}}); err == nil {
 		t.Error("anchoring a curl-auth-user with no allowlist answered no error")
 	}
-	if err := anchorCurlPlaceholderPassword(defaultRulesAlone(t).detector.Config.Rules); err != nil {
+	release := defaultRulesAlone(t).detector.Config
+	if err := anchorGlobalBooleanValue(&release); err != nil {
+		t.Errorf("anchoring the linked release's true, false or null value = %v, want it anchored", err)
+	}
+	if err := anchorCurlPlaceholderPassword(release.Rules); err != nil {
 		t.Errorf("anchoring the linked release's curl-auth-user = %v, want it anchored", err)
 	}
 }
