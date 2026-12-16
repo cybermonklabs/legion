@@ -3,8 +3,10 @@ package pmdoc
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -67,23 +69,76 @@ func minutesDigits(value any) string {
 	return strconv.FormatUint(uint64(n), 10)
 }
 
+// minutesUnitsPattern is the grammar of a `minutes` value written with units that
+// legion-envoy-v37.0.0 takes in a write: whole hours, whole minutes or both, in that order (45m,
+// 2h, 1h30m). That release stores every value as its total minutes followed by one `m`.
+var minutesUnitsPattern = regexp.MustCompile(`^(?:([0-9]+)h)?(?:([0-9]+)m)?$`)
+
+// parseWrittenMinutesAttribute is how a write's parse reads a `minutes` value of an attribute this
+// build creates (typedDirectiveRefusal): the plain count (90), which every rendering of this build
+// writes, or the grammar legion-envoy-v37.0.0 takes in a write (minutesUnitsPattern: 45m, 2h,
+// 1h30m, 90m), which writers and pages of that release, and the build that bridges to it, send and
+// store. It takes any whole count from 0 to maxHeldMinutes, so a write keeps a count a document
+// holds outside the bound in any of those spellings; which counts it may set or change is
+// refuseSetMinutes's to judge. It refuses every other spelling, a sign, a fraction, a space,
+// another unit, an empty value and a count past maxHeldMinutes among them, in the words of
+// minutesRefusal. A stored document's parse reads only the plain count and its total minutes
+// followed by one `m` (parseStoredTypedAttributeValue).
+func parseWrittenMinutesAttribute(_, name string, _ BlockAttributeSchema, raw any) (any, error) {
+	text, ok := raw.(string)
+	if !ok {
+		return nil, fmt.Errorf("must be encoded as a string, got %T", raw)
+	}
+	if count, err := strconv.ParseUint(text, 10, 64); err == nil {
+		minutes, ok := heldMinutesValue(float64(count))
+		if !ok {
+			return nil, minutesRefusal(name)
+		}
+		return minutes, nil
+	}
+	if text == "" || !minutesUnitsPattern.MatchString(text) {
+		return nil, minutesRefusal(name)
+	}
+	hours, minutes, hasHours := strings.Cut(text, "h")
+	if !hasHours {
+		hours, minutes = "", hours
+	}
+	var total uint64
+	for index, digits := range [2]string{hours, strings.TrimSuffix(minutes, "m")} {
+		if digits == "" {
+			continue
+		}
+		scale := uint64(1)
+		if index == 0 {
+			scale = 60
+		}
+		part, err := strconv.ParseUint(digits, 10, 64)
+		if err != nil || part > (maxHeldMinutes-total)/scale {
+			return nil, minutesRefusal(name)
+		}
+		total += part * scale
+	}
+	return float64(total), nil
+}
+
 // refuseSetMinutes is the step of refuseUncreatable that judges each `minutes` value nodes hold on
 // the block it stands on, naming the first it refuses in document order, or nil. A count the block
-// may keep (heldMinutes), in either spelling, is kept. Where this build cannot create the attribute
-// yet, every other value is refused: one on a block paired with a block of held that holds another
-// count, naming that count, which the write may give again or remove (heldMinutesRefusal), and any
-// other (uncreatableRefusal), whose words name no count and so hold for a fragment's block whose
-// place does not settle which count is its own. So until the raise that creates plan_task's size,
-// no API or markdown write sets or changes one, even in a document that holds sizes. The room
-// takes a browser's Yjs update unchecked, though, so a page of the version-16 build that stored
-// the form sets and changes sizes until it reloads. That build, which reads no size written in the
-// plain form, meets none all the same: every rendering writes a value of an attribute this build
-// cannot create as its count followed by one `m` (encodeTypedAttribute). Where this build creates
-// the attribute, a value set or changed outside 1..contracts.MinutesAttributeMax is refused as the
-// parse of a write refuses any other value (parseTypedAttributeValue). whole is whether nodes are
-// the whole document the write stores over held, rather than a fragment it puts into held's
-// document (heldMinutes). held answers nil for a write that starts from nothing, and is called
-// only where nodes hold a value to compare.
+// may keep (heldMinutes), in any spelling a write reads, is kept. Where this build cannot create
+// the attribute yet, every other value is refused: one on a block paired with a block of held that
+// holds another count, naming that count, which the write may give again or remove
+// (heldMinutesRefusal), and any other (uncreatableRefusal), whose words name no count and so hold
+// for a fragment's block whose place does not settle which count is its own. So until the raise
+// that creates plan_task's size, no API or markdown write sets or changes one, even in a document
+// that holds sizes. The room takes a browser's Yjs update unchecked, though, so a page of the
+// version-16 build that stored the form sets and changes sizes until it reloads. That build, which
+// reads no size written in the plain form, meets none all the same: every rendering writes a value
+// of an attribute this build cannot create as its count followed by one `m`
+// (encodeTypedAttribute). Where this build creates the attribute, a value set or changed outside
+// 1..contracts.MinutesAttributeMax is refused in the words the parse of a write refuses a spelling
+// it does not read with (parseWrittenMinutesAttribute, minutesRefusal), whichever spelling gave
+// the count. whole is whether nodes are the whole document the write stores over held, rather than
+// a fragment it puts into held's document (heldMinutes). held answers nil for a write that starts
+// from nothing, and is called only where nodes hold a value to compare.
 func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
 	var kept, written map[typedBlockKey][]*Node
 	var refusal error

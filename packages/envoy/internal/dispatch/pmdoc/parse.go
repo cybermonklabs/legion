@@ -56,10 +56,10 @@ var blockReader = markdownReader{md: goldmark.New(
 // writtenReader is blockReader marked as the reader of markdown a caller writes
 // (markdownReader.written): every write of markdown parses with it (parseForWriteHolding,
 // ParseWrittenAsReplacement), and every read of a stored document with blockReader. The two differ
-// in one value alone: a `minutes` value written as ASCII digits followed by one `m`
-// (parseStoredTypedAttributeValue), which a stored document's parse reads and a write's refuses
-// where this build creates the attribute (typedDirectiveRefusal). That read, and this reader with
-// it, exist for the documents parseStoredTypedAttributeValue names.
+// in one kind of value alone: a `minutes` value of an attribute this build creates, which a write
+// reads in the plain count or legion-envoy-v37.0.0's hours and minutes
+// (parseWrittenMinutesAttribute), where a stored document's parse reads the plain count and the
+// count followed by one `m` alone (parseStoredTypedAttributeValue) (typedDirectiveRefusal).
 var writtenReader = markdownReader{md: blockReader.md, written: true}
 
 func blockParsers() []util.PrioritizedValue {
@@ -271,7 +271,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // element this build cannot create (refuseUncreatable) or of such a count (refuseSetMinutes),
 // which ParseWritten over no live document makes. It is the parse a replacement makes when its
 // live document holds the same, and every refusal it makes is one every replacement of a whole
-// document makes too, the refusal of a `minutes` value written with a unit among them
+// document makes too, the refusal of a `minutes` value spelled in no form a write reads among them
 // (writtenReader). Every other step is ParseWritten's, as a replacement makes it: the write
 // budget, the schema, the ids, where a block id named twice stays on its first block and each
 // later block naming it is minted another (EnsureBlockIDs), and the read-back. The live document

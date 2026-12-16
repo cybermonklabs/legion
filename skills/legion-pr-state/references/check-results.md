@@ -7,12 +7,14 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Use `--json` for recording sessions and original controls.
    `--at` substitutes one named commit for the issue's required heads, including its supported repository scope.
    Use it only for diagnosis, then return to the ordinary read for decisions.
-   A `before_merge` check needs a pass at every open issue pull-request head.
+   A `before_merge` check needs a pass at every open pull-request head it compares with.
    With none open, it needs a pass at the final head of the last pull request to merge.
-   `ci_repo` limits a CI check to that repository's heads.
+   `ci_repo` limits a check to that repository's heads.
    No pull request is not a pass.
    An unordered merged set or a failed read leaves the answer unknown.
    Results at other heads do not decide those gates.
+   As tester or reviewer, your checks name your branch in `branches`, or, where none does, name no branch.
+   A check naming no branch is `not yet due`, and not yours, while a part of the issue is open.
    `after_merge` and `default_branch` checks run at their own times, not in a testing round.
    Copy each head's printed `Pull request line` into that head's own pull request body.
 

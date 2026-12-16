@@ -26,12 +26,10 @@ import {
   countTasks,
   entries,
   expectFormReading,
-  liveOracles,
   type Node,
   near,
   nearNames,
   pasteComparable,
-  placedOracles,
   recordedPaste,
   text,
   trees,
@@ -358,14 +356,6 @@ for (const entry of entries) {
         record.reads.paste = { errors, tree: await editorTree(page) };
         if (stagedTypes.length > 0) {
           const refusal = `this editor cannot create typed block "${stagedTypes[0]}" yet`;
-          const oracle = placedOracles.get(entry.name);
-          const live = liveOracles.get(entry.name);
-          expect(oracle).toEqual({
-            name: entry.name,
-            refused: `Error: ${refusal}`,
-            unchanged: true,
-          });
-          expect(live?.live_err).toBe(`Error: ${refusal}`);
           await expect.poll(() => errors).toContain(refusal);
           expect(await editorTree(page)).toEqual(beforePaste);
         } else {

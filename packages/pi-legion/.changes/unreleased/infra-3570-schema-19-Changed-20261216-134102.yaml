@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `legion-pr-state` skill names a tester's or reviewer's checks: those whose `branches` names
+  its branch, or, where no check names that branch, those that name no branch. A check that names
+  no branch reads `not yet due` while a part of the issue is open, and is then no check of the
+  round.
+  It says a `before_merge` check needs a pass at every open pull-request head it compares with,
+  and that `ci_repo` limits any check, not only a CI check, to that repository's heads.
+time: 2026-12-16T13:41:02Z
+custom:
+  Issue: INFRA-3570

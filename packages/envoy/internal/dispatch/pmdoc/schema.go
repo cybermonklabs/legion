@@ -515,10 +515,12 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 // (heldMinutesValue), `0m` and `12000m` among them, and refuses every other value as
 // parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The
 // version-16 build that stored the form wrote a size as its total minutes followed by one `m`,
-// any whole count from 0, and the documents it stored still exist: the read of `<n>m`, and of a
-// count outside 1..contracts.MinutesAttributeMax, is theirs. A write reads the form only for an
-// attribute this build cannot create yet, as a value it may keep but never set
-// (typedDirectiveRefusal, refuseSetMinutes), and writes a value back in it only there
+// any whole count from 0, and so do legion-envoy-v37.0.0 and the build that bridges to it; the
+// documents they stored still exist: the read of `<n>m`, and of a count outside
+// 1..contracts.MinutesAttributeMax, is theirs. A write reads the form too, where this build cannot
+// create the attribute yet as a value it may keep but never set (typedDirectiveRefusal,
+// refuseSetMinutes), and where it creates it in the grammar of parseWrittenMinutesAttribute; this
+// build writes a value back in the form only where it cannot create the attribute
 // (encodeTypedAttribute).
 func parseStoredTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
 	if text, ok := raw.(string); ok && attr.Kind == BlockAttributeMinutes {

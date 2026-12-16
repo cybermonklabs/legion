@@ -189,10 +189,11 @@ func typedDefinitionRefusal(definition *extensionast.Footnote) error {
 // attribute the markdown never carries (BlockAttributeSchema.InMarkdown) is dropped, whatever it
 // says: no rendering writes one, so its value is the writer's claim and never the server's. A
 // write's parse (typedDirective.written) reads each `minutes` value of an attribute this build
-// creates as parseTypedAttributeValue does, and every other value, and every value of every other
-// parse, as parseStoredTypedAttributeValue does, which reads every other kind as
-// parseTypedAttributeValue does: a write may keep a value of an attribute this build cannot create
-// yet in the form a stored document holds it (refuseSetMinutes).
+// creates as parseWrittenMinutesAttribute does, in the plain count or legion-envoy-v37.0.0's hours
+// and minutes, and every other value, and every value of every other parse, as
+// parseStoredTypedAttributeValue does, which reads every other kind as parseTypedAttributeValue
+// does: a write may keep a value of an attribute this build cannot create yet in the form a stored
+// document holds it (refuseSetMinutes).
 func typedDirectiveRefusal(directive *typedDirective) error {
 	if !directive.Closed && directive.Parent().Kind() == ast.KindDocument {
 		return fmt.Errorf("%w: typed block %q is unclosed at document level", ErrSchema, directive.Name)
@@ -219,7 +220,7 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 		}
 		read := parseStoredTypedAttributeValue
 		if directive.written && definition.Kind == BlockAttributeMinutes && createsElement(Element{Kind: AttributeElement, Block: directive.Name, Name: name}) {
-			read = parseTypedAttributeValue
+			read = parseWrittenMinutesAttribute
 		}
 		value, err := read(directive.Name, name, definition, raw)
 		if err != nil {
