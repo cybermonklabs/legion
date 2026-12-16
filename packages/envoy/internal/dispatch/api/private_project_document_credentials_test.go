@@ -1,20 +1,24 @@
 // private_project_document_credentials_test.go holds an agent credential's reads of a private
-// project's documents to what its own credential reads (access.Resolve), and holds a request to one
-// read of what its caller reads (withRequestViewer). The rig, the callers and the route helpers are
-// private_project_documents_test.go's.
+// project's documents to what its own credential reads (access.Resolve), a broker token's writes of
+// a private project's documents, issues, asks, comments and results to what its person reads
+// (projectScopeCovers), and a request to one read of what its caller reads (withRequestViewer). The
+// rig, the callers and the route helpers are private_project_documents_test.go's.
 package api
 
 import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // countedRequestKey marks the context of a request projectReads counts (projectReads.counted).
@@ -216,5 +220,57 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 				}
 			}
 		}
+	}
+}
+
+// TestATokenNamingAPrivateProjectWritesNoObjectItsPersonDoesNotRead: the unlisted person's broker
+// token that names the private project writes none of the project's issues, asks, comments or
+// results either. Each of those writes of addressedWrites - an issue's PATCH, an ask's resolve, a
+// comment's resolve and a result's retraction, each the retraction of a result its own session
+// recorded - answers 403 PROJECT_SCOPE, byte for byte as the same write to a target that does not
+// exist answers it, and writes nothing (refusedAsMissing). The control: the same token held by the
+// person the project's list names makes each write, on objects of its own.
+func TestATokenNamingAPrivateProjectWritesNoObjectItsPersonDoesNotRead(t *testing.T) {
+	t.Parallel()
+	rig := &privateDocumentRig{privateProjectRig: newPrivateProjectRig(t, testServerOptions{})}
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	seedMember(t, rig.database, rig.deps, listedPerson, "full", privateTestProject)
+	// seed files an issue of the private project, its ask, its comment and a result its broker
+	// session recorded, while the project is still public, as a person and the shared token write
+	// them.
+	seed := func(title string) projectFixture {
+		t.Helper()
+		fixture := projectFixture{key: privateTestProject, issue: rig.issue(t, privateTestProject, title, map[string]any{"spec": "# Spec\n\nA passage."})}
+		fixture.ask = seededID(t, rig.brokerTokenRig, "ask", "/api/v1/issues/"+fixture.issue+"/asks", map[string]any{"question": "Which way?"})
+		fixture.comment = seededID(t, rig.brokerTokenRig, "comment", "/api/v1/issues/"+fixture.issue+"/comments", map[string]any{"body": "A remark."})
+		return seedCheckResult(t, rig.brokerTokenRig, fixture)
+	}
+	hidden, held := seed("Written by no token of the unlisted person"), seed("Written by the listed person's token")
+	rig.makePrivate(t)
+	missing := projectFixture{key: missingProject, issue: missingIssue, ask: uuid.NewString(), comment: uuid.NewString(), result: missingResult}
+	unlisted, listed := rig.namingTokenOf(unlistedPerson), rig.namingTokenOf(listedPerson)
+	canonical := func(id string) string { return id }
+	walked := 0
+	for _, write := range addressedWrites() {
+		if !slices.Contains([]string{"issue key", "ask id", "comment id", "check result id"}, write.kind) {
+			continue
+		}
+		walked++
+		send := func(token string, fixture projectFixture) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.send(t, token, write.method, write.path(fixture, canonical), write.body)
+			}
+		}
+		t.Run(write.kind, func(t *testing.T) {
+			rig.refusedAsMissing(t, []string{hidden.issue}, http.StatusForbidden, apicode.ProjectScope.V1Name(),
+				write.path(hidden, canonical), write.path(missing, canonical), send(unlisted, hidden), send(unlisted, missing))
+			if taken := send(listed, held)(); taken.Code < 200 || taken.Code > 299 {
+				t.Errorf("%s %s by the listed person's token naming the private project: status=%d body=%s, want 2xx",
+					write.method, write.path(held, canonical), taken.Code, taken.Body.String())
+			}
+		})
+	}
+	if walked != 4 {
+		t.Fatalf("walked %d writes of addressedWrites, want the issue's, the ask's, the comment's and the result's", walked)
 	}
 }
