@@ -461,7 +461,7 @@ func newWorkflowAcceptanceHarness(t *testing.T, written func(ctx context.Context
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "needs_review", LastSeq: 7}}}
 	seedTree(t, h, "LEGION-208")
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Generation = phase.Accepting, 1 })
+	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
 	recordSaw(t, h, "LEGION-208", "needs_review", "needs_review", 7)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,

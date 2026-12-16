@@ -1751,8 +1751,10 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 	}
 	held := issue("LEGION-71", phase.Held, checker)
 	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
+	// The child stands at generation 2, above its tree's 1, so its run and its checker's handshake
+	// are read at the child's own generation and not the root's.
 	child := issue("LEGION-73", phase.Step, checker)
-	child.Tree = "LEGION-70"
+	child.Tree, child.Generation = "LEGION-70", 2
 	queuedAt, confirmedAt := projectedAt.Add(-20*time.Minute), projectedAt.Add(-15*time.Minute)
 	store := projectionStore{
 		issues: []record.Issue{issue("LEGION-70", phase.Step, checker), held, issue("LEGION-72", phase.Testing, claim.RoleTester), child},
@@ -1777,7 +1779,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 				token: realToken("LEGION-71", checker), entry: 4},
 			startedRun{key: "LEGION-72", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
 				token: realToken("LEGION-72", claim.RoleTester), entry: 2},
-			startedRun{key: "LEGION-73", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+			startedRun{key: "LEGION-73", generation: 2, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-73", checker), entry: 2},
 		),
 	}
@@ -1792,7 +1794,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 			Session: "ses_tester_72", GivenEntry: 2},
 		{Token: realToken("LEGION-73", checker), Issue: "LEGION-73", Role: checker, State: supervise.StateWorking,
 			Session: "ses_checker_73", GivenEntry: 2,
-			Handshake: supervise.EntryHandshake{Entry: 2, Generation: 1, QueuedAt: queuedAt, ConfirmedAt: confirmedAt}},
+			Handshake: supervise.EntryHandshake{Entry: 2, Generation: 2, QueuedAt: queuedAt, ConfirmedAt: confirmedAt}},
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})

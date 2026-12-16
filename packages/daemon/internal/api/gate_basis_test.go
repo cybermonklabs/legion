@@ -781,8 +781,9 @@ func pendingP(world *statusRecorder) {
 
 // basisEngineHarness serves the routes over world with the daemon's workflow deciding each fact
 // they apply, beside the recorder of every fact, and holds R as a recorded tree root of generation
-// 1, the run a pending basis's seed names, with its live architect. seam, nil for none, is the
-// route's GateRegistrationRead. The server logs to the harness's serverLog, which a test reads.
+// 1 (seedTree, at treeGeneration), the run a pending basis's seed names, with its live architect.
+// seam, nil for none, is the route's GateRegistrationRead. The server logs to the harness's
+// serverLog, which a test reads.
 func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.Context, string)) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
@@ -796,7 +797,6 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	seedTree(t, h, basisR)
-	setIssue(t, h, basisR, func(issue *record.Issue) { issue.Generation = 1 })
 	return h, facts, newLiveClaim(t, h, basisR, claim.RoleArchitect)
 }
 
