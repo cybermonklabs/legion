@@ -352,8 +352,11 @@ def tree_checks_targets():
     )
 
     # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-    # Docker, which pulls it from the package: requires-network. slow: it measures above 600 s
-    # uncached in .github/ci/test-times.json, so pull requests leave it out.
+    # Docker, which pulls it from the package: requires-network. The script runs one ShellCheck for
+    # each of the machine's CPUs, so the target reserves all four of a leg's runner (cpu:4): Bazel
+    # 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts beside at
+    # most one running one-CPU action and starts no other until it ends. Four at once over the
+    # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
     harness_test(
         name = "shellcheck_changed",
         timeout = "long",
@@ -370,9 +373,9 @@ def tree_checks_targets():
         ],
         env_inherit = ["LEGION_BASE_SHA"],
         tags = [
+            "cpu:4",
             "no-sandbox",
             "requires-network",
-            "slow",
         ],
     )
 
