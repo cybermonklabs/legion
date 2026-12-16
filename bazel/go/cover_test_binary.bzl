@@ -15,6 +15,10 @@ own, in the rule's package directory. -trimpath and -ldflags=-s -w keep the bina
 same from one run of the action to the next and its size down; a coverage profile names packages
 by import path, so neither changes what a profile counts. Cgo is on, as for the package's go_test:
 the action runs the host's C compiler (/usr/bin), as rules_go's compiles of the same packages do.
+
+The build compiles the package's whole closure from an empty cache whenever an input changes, four
+packages at a time (-p 4), so the action reserves what it was measured to use (_build_resources):
+4 CPUs, a hosted arm64 runner's count, and the memory of its largest compile.
 """
 
 _SCRIPT = """\
@@ -37,8 +41,17 @@ export GOROOT="${go%/bin/go}" GOMODCACHE="$work/modcache" GOCACHE="$work/cache" 
   HOME="$work/home" GOFLAGS=-modcacherw GOTOOLCHAIN=local GOPROXY="file://$proxy" GOSUMDB=off \\
   GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off GOWORK=
 cd "$work/src/$package"
-"$go" test -c -o "$out" -trimpath -ldflags='-s -w' -vet=off -covermode=atomic -coverpkg="$coverpkg" .
+"$go" test -c -p 4 -o "$out" -trimpath -ldflags='-s -w' -vet=off -covermode=atomic -coverpkg="$coverpkg" .
 """
+
+def _build_resources(_os, _inputs_size):
+    """What the action reserves from Bazel's local resources: the four CPUs of its -p 4, and 8,500
+    MB. Built cold on 4 CPUs, its process tree peaked at 6,157 MB on x86_64 (its largest process,
+    the API package's compile, at 6,029 MB), and that package's plain compile peaks 1.1 times higher
+    in CI than here (8.1 against 7.4 GB, .github/ci-notes/ci-job-test-arm64.md), so it takes the
+    8,500 MB step patches/rules_go-action-memory.patch gives the largest compiles. Above the 8,000
+    MB that build:ci leaves Bazel, it runs alone, as such a compile does."""
+    return {"cpu": 4, "memory": 8500}
 
 def _go_cover_test_binary_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
@@ -59,6 +72,7 @@ def _go_cover_test_binary_impl(ctx):
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "GoCoverTestBinary",
         progress_message = "Building the coverage test binary %{label}",
+        resource_set = _build_resources,
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
 

@@ -2216,10 +2216,11 @@ go_test(
     ],
 )
 
-# The tags of api_pg_stat_test and api_norace_test, which start their own Postgres and run at or
-# under 600 s uncached in .github/ci/test-times.json: api_test's without slow, which is only for a
-# test above 600 s. A part gives these in place of the tags it would inherit; daily-compare is each
-# target's own, so no part inherits it.
+# The tags of the parts that start their own Postgres and run in under 600 s uncached:
+# api_pg_stat_test and api_norace_test, by their rows in .github/ci/test-times.json, and
+# api_dispatch_cli_test and api_norace_counted_test, which have no row there yet. They are
+# api_test's without slow, which is only for a test above 600 s. A part gives these in place of the
+# tags it would inherit; daily-compare is each target's own, so no part inherits it.
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
@@ -2272,10 +2273,10 @@ go_test_part(
 
 # The dispatch command's test (DISPATCH_CLI) in the race build, in the sandbox on api_test's
 # Postgres (bazel/postgres:server): bun runs packages/envoy-client/bin/dispatch.ts with the
-# node_modules bun_checkout publishes into the checkout, which the sandbox mounts read-only, and
-# the publisher verifies them there without writing (bazel/tools/bun-checkout.sh). Its data is that
-# command's, so an edit to envoy-client reaches this part and the repository walks (`//:tree`), and
-# no other part of api_test.
+# node_modules bun_checkout publishes into the checkout, which the publisher verifies without
+# writing where the sandbox mounts the checkout read-only (bazel/tools/bun-checkout.sh). Its data
+# is that command's, so an edit to envoy-client reaches this part and the repository walks
+# (`//:tree`), and no other part of api_test.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",

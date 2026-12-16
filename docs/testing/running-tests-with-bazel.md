@@ -99,7 +99,8 @@ Five tools are not repositories of `bazel/ci_tools.bzl`:
   It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
   Archive creation and verification never repair the input tree.
   The wrapper runs `bazel/tools/bun-checkout.sh`, which publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.
-  That lock is an exclusive `flock(2)` on the checkout's own directory, opened for reading, so it writes nothing and a test in linux-sandbox, which mounts the checkout read-only, takes it too and verifies the install published before it; a member missing there is refused, naming `bazel run //bazel/tools:publish_bun_checkout`.
+  That lock is an exclusive `flock(2)` on the checkout's own directory, opened for reading, so it writes nothing: a test that may not write beside the checkout takes it too and verifies the install published before it, and a member missing there is refused, naming `bazel run //bazel/tools:publish_bun_checkout`.
+  linux-sandbox mounts a checkout read-only, so run that command once on a fresh checkout before such a test; a checkout under the `TMPDIR` of the shell that starts Bazel is writable inside the sandbox, and there the test publishes the missing trees itself.
   Verification includes file bytes, links, extra entries and modes, except the directory setgid bit inherited from some build volumes.
   It still detects executable-bit changes and setgid changes on regular files.
   A stale or modified developer install is refused, not trusted or overwritten.
