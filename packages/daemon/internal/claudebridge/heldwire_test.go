@@ -584,7 +584,7 @@ func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 				settleJournal(t, b)
 			}
 			if row.answered {
-				if got := testwait.Receive(t, "the Send's answer", answer); got != row.want {
+				if got := testwait.ReceiveWithin(t, 10*time.Second, "the Send's answer", "the stop's settlement answers it at once", answer); got != row.want {
 					t.Fatalf("the Send was answered %+v, want %+v", got, row.want)
 				}
 			} else {
