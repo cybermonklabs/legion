@@ -1988,10 +1988,12 @@ go_test(
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
-        # check_states_publish_test.go imports src/index.ts under Bun; srcs also holds the
-        # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
-        # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
+        # check_states_publish_test.go imports src/index.ts under the declared Bun (tools); srcs
+        # also holds the contracts manifest and tsconfig, and @bun_deps//:node_modules links the
+        # install's node_modules at the checkout's paths in the runfiles, where Bun resolves the
+        # modules' imports.
         "//packages/contracts:srcs",  # keep
+        "@bun_deps//:node_modules",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
@@ -2045,8 +2047,12 @@ go_test(
         "resources:memory:7500",
         "slow",
     ],  # keep
-    # The go the database-skip count lists the package with.
-    tools = ["go"],  # keep
+    # The go the database-skip count lists the package with, and the Bun that parses the stored
+    # payloads with @legion/contracts' schema.
+    tools = [
+        "bun",
+        "go",
+    ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs, over api_test_inner, the go_test this
     # target runs with its tools).
