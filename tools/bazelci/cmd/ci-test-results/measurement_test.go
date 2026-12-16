@@ -76,7 +76,7 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
 )
 
-# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# The one test the race build cannot run (//go:build !race), in the plain build.
 # keep
 go_test_part(
     name = "bus_norace_test",
