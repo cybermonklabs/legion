@@ -29,8 +29,8 @@ type Switches struct {
 // Its zero value is production's: every check on, no delay, no failure and production's
 // retirement hour.
 type Settings struct {
-	// CapabilityCheckOff stops the refusal of an earlier page's write of text, and of its document
-	// socket, to a document whose count of deletes is above 0.
+	// CapabilityCheckOff stops the refusal of an earlier page's document socket to a document
+	// whose count of deletes is above 0.
 	CapabilityCheckOff bool `json:"capability_check_off"`
 	// DeleteCountFenceOff stops the close of a document socket whose count of deletes is below the
 	// document's.
@@ -77,8 +77,8 @@ func (s *Switches) Set(settings Settings) {
 	s.retiredAfter.Store(int64(time.Duration(settings.RetirementAfterS) * time.Second))
 }
 
-// CapabilityCheckOn reports whether an earlier page's write of text, and its document socket, are
-// refused for a document whose count of deletes is above 0 (Settings.CapabilityCheckOff).
+// CapabilityCheckOn reports whether an earlier page's document socket is refused for a document
+// whose count of deletes is above 0 (Settings.CapabilityCheckOff).
 func (s *Switches) CapabilityCheckOn() bool { return s == nil || !s.capabilityCheckOff.Load() }
 
 // DeleteCountFenceOn reports whether a document socket behind the document's count of deletes is
