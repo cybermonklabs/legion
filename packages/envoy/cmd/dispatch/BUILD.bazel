@@ -936,6 +936,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:all_files",
     ],
     visibility = ["//visibility:public"],
 )
