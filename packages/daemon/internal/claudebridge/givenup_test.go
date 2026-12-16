@@ -1,6 +1,8 @@
 package claudebridge
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,42 +52,103 @@ func noGiveUp(t *testing.T, held *fakeHeld, why string) {
 	}
 }
 
-// A person's Send of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, that Claude
-// Code drops at every offer, by a prompt_check result or a hook's block at its turn's start, is
-// answered not taken naming the drop, and its client, which recorded the Send handled, brings the
-// frame again as a card. The line and its cards are one frame, so the card's second offer, which
-// goes under a row id of the bridge's own, is the third drop: the bridge gives the Send up there and
-// posts that drop's error reply to Dispatch once (GivenUpReply), which replaces "Delivered" with
-// the failure, and answers a later copy of the card, which the relay keeps sending after its own
-// give-up, refused, unwritten (errGivenUp). A head that counts nothing posts nothing, so the card
-// keeps "Delivered", and writes every copy to Claude Code again.
-func TestAnOlderPluginsSendDroppedAtEveryOfferIsGivenUpAtItsThirdDrop(t *testing.T) {
+// olderSendDrops are the drops of a person's Send's line that Claude Code shows at the line's own
+// step, which decide it while that line still waits for its answer: a prompt_check result naming
+// it, and a hook's block of it at its turn's start. Each is the steps of a cancel script.
+var olderSendDrops = []struct{ name, steps, drop string }{
+	{name: "a prompt_check result", steps: "queued,started,init,result:self:0:pc,cancelled", drop: droppedAtPromptCheck},
+	{name: "a hook's block at its turn's start", steps: "queued,started,init:self,blocked,result:self:0,completed", drop: droppedByHook},
+}
+
+// sameMessageUnder fails t unless the bridge wrote Claude Code the user line under row with the
+// message it wrote under uuid: the frame handed over again is the person's own line, not a card.
+func sameMessageUnder(t *testing.T, r *rig, uuid, row string) {
+	t.Helper()
+	messages := make(map[string][]json.RawMessage)
+	for _, line := range strings.Split(r.recorded(), "\n") {
+		var in struct {
+			Type    string          `json:"type"`
+			UUID    string          `json:"uuid"`
+			Message json.RawMessage `json:"message"`
+		}
+		if raw, ok := strings.CutPrefix(line, "in "); ok && json.Unmarshal([]byte(raw), &in) == nil && in.Type == "user" {
+			messages[in.UUID] = append(messages[in.UUID], in.Message)
+		}
+	}
+	if len(messages[uuid]) != 1 || len(messages[row]) != 1 || !bytes.Equal(messages[uuid][0], messages[row][0]) {
+		t.Fatalf("want the message written under %s written once under row %s too:\n%s", uuid, row, claudeRead(r.recorded()))
+	}
+}
+
+// A person's Send of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, whose line
+// Claude Code drops for good at its first offer, by a prompt_check result or a hook's block at its
+// turn's start, while that line waits for its answer, goes to Claude Code again as that same line,
+// under a row id of the bridge's own with no announcement, and runs once there as the person's own
+// turn. The line is answered taken only once that offer is taken, so its client never brings the
+// Send back as a card, and Claude Code's row of it carries the person's own message, which that
+// client links to the Send by its words. One drop gives nothing up. A head that answers the line not
+// taken at the drop has that client bring the Send back as a card, which runs as an Envoy card
+// naming its sender rather than as the person's turn.
+func TestAnOlderPluginsLineDroppedAtItsFirstOfferRunsOnceAsThePersonsTurn(t *testing.T) {
 	for _, plugin := range olderSendLines {
-		for _, drop := range []struct{ name, script, drop string }{
-			{name: "a prompt_check result", script: "cancelscript queued,started,init,result:self:0:pc,cancelled", drop: droppedAtPromptCheck},
-			{name: "a hook's block at its turn's start", script: "cancelscript queued,started,init:self,blocked,result:self:0,completed", drop: droppedByHook},
-		} {
+		for _, drop := range olderSendDrops {
 			t.Run(plugin.name+", "+drop.name, func(t *testing.T) {
 				held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
 				r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held = held })
 				inbox := r.dialInbox()
-				card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, drop.script))
-				for offer, line := range []map[string]any{plugin.line(releasedCardMessage, drop.script), card, card} {
-					if offer == 2 {
-						noGiveUp(t, held, "two drops gave the Send up")
-					}
-					inbox.writeLine(line)
-					if got := inbox.lineFor("the offer's answer"); got.OK || got.Error != errNotTaken.Error() || got.Drop != drop.drop {
-						t.Fatalf("offer %d got %+v, want not taken naming the drop %q; the bridge logged:\n%s", offer+1, got, drop.drop, r.log)
-					}
+				inbox.writeLine(plugin.line(releasedCardMessage, "cancelscript once,"+drop.steps))
+				if got := inbox.lineFor("the line's answer"); got.ID != releasedCardMessage || !got.OK {
+					t.Fatalf("the line got %+v, want taken once it ran under a row of the bridge's own; the bridge logged:\n%s", got, r.log)
 				}
+				row := unannouncedRow(t, r, releasedCardMessage)
+				attempt := heldTag(releasedCardMessage)
+				if r.journalHolds(JournalTake, attempt) == nil {
+					t.Fatalf("the line was answered taken with no durable take:\n%+v", r.journal())
+				}
+				writtenInOrder(t, r, attempt, row)
+				ranOnceUnder(t, r, attempt, row)
+				sameMessageUnder(t, r, attempt, row)
+				if n := userWritesIn(r.recorded()); n != 2 {
+					t.Fatalf("the bridge wrote Claude Code %d lines, want the line and its second offer:\n%s", n, claudeRead(r.recorded()))
+				}
+				noGiveUp(t, held, "the Send ran at its second offer")
+			})
+		}
+	}
+}
+
+// A person's Send of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, whose line
+// Claude Code drops for good at every offer, by a prompt_check result or a hook's block at its
+// turn's start, goes to Claude Code again under a new row id of the bridge's own after each drop,
+// while the line waits for its answer. The third drop gives the Send up: only then is the line
+// answered, not taken, naming that drop, and the bridge posts that drop's error reply to Dispatch
+// once (GivenUpReply), which replaces "Delivered" with the failure. The card the client then brings,
+// which its relay keeps sending after its own give-up, is refused unwritten (errGivenUp). A head
+// that answers the line not taken at its first drop leaves the Send to come back as a card; one
+// that counts nothing posts nothing and writes every copy to Claude Code again.
+func TestAnOlderPluginsSendDroppedAtEveryOfferIsGivenUpAtItsThirdDrop(t *testing.T) {
+	for _, plugin := range olderSendLines {
+		for _, drop := range olderSendDrops {
+			t.Run(plugin.name+", "+drop.name, func(t *testing.T) {
+				held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+				r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held = held })
+				inbox := r.dialInbox()
+				script := "cancelscript " + drop.steps
+				inbox.writeLine(plugin.line(releasedCardMessage, script))
+				got := inbox.lineFor("the line's answer")
+				recorded := r.recorded()
+				if got.OK || got.Error != errNotTaken.Error() || got.Drop != drop.drop || userWritesIn(recorded) != 3 || writesIn(recorded, heldTag(releasedCardMessage)) != 1 {
+					t.Fatalf("the line got %+v after %d offers, want not taken naming the drop %q after three, the last two under rows of the bridge's own; the bridge logged:\n%s\nClaude Code read:\n%s",
+						got, userWritesIn(recorded), drop.drop, r.log, claudeRead(recorded))
+				}
+				unannouncedRow(t, r, releasedCardMessage)
 				givenUpOnce(t, held, heldCall{method: "GivenUpReply", message: releasedCardMessage, why: drop.drop})
-				inbox.writeLine(card)
-				if got := inbox.lineFor("the answer of the card's copy after the give-up"); got.OK || got.Error != errGivenUp.Error() {
-					t.Fatalf("the card's copy after the give-up got %+v, want refused, given up; the bridge logged:\n%s", got, r.log)
+				inbox.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, script)))
+				if got := inbox.lineFor("the card's answer after the give-up"); got.OK || got.Error != errGivenUp.Error() {
+					t.Fatalf("the card after the give-up got %+v, want refused, given up; the bridge logged:\n%s", got, r.log)
 				}
 				if n := userWritesIn(r.recorded()); n != 3 {
-					t.Fatalf("the bridge wrote Claude Code %d lines, want the line and the card twice:\n%s", n, claudeRead(r.recorded()))
+					t.Fatalf("the bridge wrote Claude Code %d lines, want the line's three offers:\n%s", n, claudeRead(r.recorded()))
 				}
 			})
 		}
@@ -126,37 +189,71 @@ func TestAnOlderPluginsSendTheBridgeHandsOverItselfIsGivenUpWithItsReply(t *test
 	}
 }
 
+// A person's Send of claude-envoy 7.3.0 or 9.0.x whose line is undecided before the transcript
+// shows a hook's removal of it is reported held under its message (undecided_input), which
+// Dispatch shows as "Held: … may run it twice"; the bridge then hands the line over again itself
+// under a row id of its own, where it runs. The take of that offer clears the hold in Dispatch once
+// the take is durable, so the person's card reads "Delivered to …'s conversation" for a Send that
+// ran, and the session's held count returns to 0. A head that retires the hold at the removal
+// clears nothing at the take, and the card keeps its held line until a reply, a Stop or the next
+// bridge start.
+func TestTheTakeOfAnOlderSendHandedOverAgainClearsTheHoldReportedBeforeItsDrop(t *testing.T) {
+	const script = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
+	for _, plugin := range olderSendLines {
+		t.Run(plugin.name, func(t *testing.T) {
+			held := &fakeHeld{}
+			r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held = held })
+			inbox := r.dialInbox()
+			inbox.writeLine(plugin.line("dispatch-f", script))
+			if got := inbox.lineFor("the answer of dispatch-f"); got.OK || got.Error != errHeldLine.Error() {
+				t.Fatalf("dispatch-f got %+v, want refused plainly while held; the bridge logged:\n%s", got, r.log)
+			}
+			row := unannouncedRow(t, r, "dispatch-f")
+			hold := heldCall{method: "Message", message: "dispatch-f", reason: HeldUndecidedInput}
+			cleared := heldCall{method: "Message", message: "dispatch-f", reason: HeldNone}
+			if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return slices.Contains(held.taken(), cleared) }) {
+				t.Fatalf("the bridge never cleared the hold of dispatch-f, which ran under row %s, so its card keeps its held line; it reported:\n%s\nthe bridge logged:\n%s", row, heldCallsString(held.taken()), r.log)
+			}
+			if r.journalHolds(JournalTake, heldTag("dispatch-f")) == nil {
+				t.Fatalf("the hold of dispatch-f was cleared before its take was durable:\n%+v", r.journal())
+			}
+			calls := held.taken()
+			reports := slices.DeleteFunc(slices.Clone(calls), func(c heldCall) bool { return c.method != "Message" })
+			if reports[0] != hold || slices.Index(reports, cleared) != len(reports)-1 {
+				t.Fatalf("want dispatch-f held undecided_input, and that hold cleared last; it reported:\n%s", heldCallsString(calls))
+			}
+			lastSession := func() heldCall {
+				sessions := slices.DeleteFunc(held.taken(), func(c heldCall) bool { return c.method != "Session" })
+				return sessions[len(sessions)-1]
+			}
+			if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return lastSession() == heldCall{method: "Session", count: 0, reason: HeldNone} }) {
+				t.Fatalf("the session's held count did not return to 0: %s", heldCallsString(held.taken()))
+			}
+			ranOnceUnder(t, r, heldTag("dispatch-f"), row)
+		})
+	}
+}
+
 // A stop's cancel that Claude Code answers cancelled drops a frame for good, but each such drop
 // follows a person's Stop, so it counts toward no give-up. Here a claude-envoy 7.3.0 Send F goes
 // back to the queue from a stop that did not take, and then goes to Claude Code under a row id of
-// the bridge's own; a prompt_check result drops it there and its card at the next offer: two drops
-// that count and the stop's, and the Send is not given up. The card's next offer drops it a third
-// time that counts, and the bridge gives it up then and posts the prompt_check's error reply once.
-// A head that counts the stop's cancel gives the Send up a drop early; one that counts nothing
-// never posts the reply.
+// the bridge's own; a prompt_check result drops it there and at each later offer, which the bridge
+// makes itself under a new row id while F's line waits for its answer. The third prompt_check drop
+// is the third that counts, so F's line is answered then, at its fourth offer, not taken at its
+// prompt check, and the bridge posts the prompt_check's error reply once. A head that counts the
+// stop's cancel gives the Send up a drop early; one that counts nothing never posts the reply.
 func TestAStopsCancelOfAnOlderPluginsSendCountsTowardNoGiveUp(t *testing.T) {
-	const (
-		lineScript = "cancelscript once:queued;started;init;result:self:0:pc;cancelled,queued,init,line:F-queued,cancel:true,waitinterrupt,gate:no-result,aborted"
-		cardScript = "cancelscript queued,started,init,result:self:0:pc,cancelled"
-	)
+	const lineScript = "cancelscript again:queued;started;init;result:self:0:pc;cancelled,queued,init,line:F-queued,cancel:true,waitinterrupt,gate:no-result,aborted"
 	clock := &stopClock{}
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
 	r := cancelRig(t, clock, func(cfg *Config) { cfg.Held = held })
 	_, turn, fc := queueBehindOwnTurn(t, r, releasedSendLine(cancelF, lineScript))
 	stopGivesBack(t, r, clock, turn, []string{"no-result"})
 	unannouncedRow(t, r, cancelF)
-	if got := fc.lineFor("F's answer"); got.OK || got.Error != errNotTaken.Error() || got.Drop != droppedAtPromptCheck {
-		t.Fatalf("F got %+v, want not taken at its prompt check; the bridge logged:\n%s", got, r.log)
-	}
-	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, cancelF, cardScript))
-	for offer := 1; offer <= 2; offer++ {
-		if offer == 2 {
-			noGiveUp(t, held, "a stop's cancel and two prompt_check drops")
-		}
-		fc.writeLine(card)
-		if got := fc.lineFor("the card's answer"); got.OK || got.Error != errNotTaken.Error() || got.Drop != droppedAtPromptCheck {
-			t.Fatalf("the card's offer %d got %+v, want not taken at its prompt check; the bridge logged:\n%s", offer, got, r.log)
-		}
+	got := fc.lineFor("F's answer")
+	// E, the bridge's own turn, is the one other line Claude Code read.
+	if offers := userWritesIn(r.recorded()) - 1; got.OK || got.Error != errNotTaken.Error() || got.Drop != droppedAtPromptCheck || offers != 4 {
+		t.Fatalf("F got %+v after %d offers, want not taken at its prompt check after four; the bridge logged:\n%s\nClaude Code read:\n%s", got, offers, r.log, claudeRead(r.recorded()))
 	}
 	givenUpOnce(t, held, heldCall{method: "GivenUpReply", message: cancelF, why: droppedAtPromptCheck})
 }

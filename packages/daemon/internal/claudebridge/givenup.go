@@ -2,11 +2,13 @@ package claudebridge
 
 // A person's Send of claude-envoy 7.3.0 or 9.0.x has no receipts and posts nothing to Dispatch
 // when its relay gives a frame up, so the bridge counts the Send's lasting drops and gives it up
-// itself. The Send's own line and that client's cards of it are one frame (heldAttempt): the
-// client sends a Send it answered not taken again only as a card, and its relay gives the frame
-// up at its third failed delivery, line and cards together. A stop's cancel answered cancelled
-// counts toward no give-up: it follows a person's Stop, and puts the frame back in the queue
-// (giveBack), never through decideNotTaken.
+// itself. The Send's own line and that client's cards of it are one frame (heldAttempt). After
+// each lasting drop before the give-up, the bridge hands the line over once more itself, and a
+// line whose client still waits for its answer gets that answer only once the new offer is
+// decided (goesAgain). The client sends a Send it was answered not taken again only as a card, and
+// its relay gives the frame up at its third failed delivery, line and cards together. A stop's
+// cancel answered cancelled counts toward no give-up: it follows a person's Stop, and puts the
+// frame back in the queue (giveBack), never through decideNotTaken.
 
 // countDrop counts drop, a lasting drop of the frame of found that evidence decided Claude Code
 // did not take, once toward the give-up of the Send of claude-envoy 7.3.0 or 9.0.x that frame
