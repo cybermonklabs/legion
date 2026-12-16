@@ -152,6 +152,20 @@ test("three refused sends leave the entry out and say why, never a fourth send",
   expect(readRecordEntries(docs.markdown("REC", SLUG) ?? "").entries).toEqual([]);
 });
 
+test("an accepted send whose entry does not read back is reported, never counted as written", async () => {
+  const docs = new DispatchDocuments();
+  docs.put("REC", NAME, OTHERS);
+  const deps = depsOf(docs);
+  deps.dispatchDocEdit = async () => ({ ok: true, text: "" });
+  expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({
+    ok: false,
+    sends: 1,
+    reason: "the send was accepted, but the entry does not read back",
+  });
+  // Control: the real store reads the entry back.
+  expect(await appendRecordEntry(depsOf(docs), "REC", LISTED)).toEqual({ ok: true, sends: 1 });
+});
+
 test("a read Dispatch answers with no route is unreadable, never a document to make", async () => {
   const docs = new DispatchDocuments();
   const deps = depsOf(docs);

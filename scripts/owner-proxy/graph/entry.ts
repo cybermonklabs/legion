@@ -202,10 +202,19 @@ export function parseGraphEntry(value: unknown): GraphEntry {
   };
 }
 
+/**
+ * Text on the entry's one line, folded to single spaces: a judge's reason or an error message is
+ * untrusted, and on a line of its own it could open a markdown block (an ask, a code fence) in
+ * the record document. The whole text is in the entry's JSON.
+ */
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 /** The entry as the owner reads it in the day's record: one line, then the entry as JSON. */
 export function renderGraphEntry(entry: GraphEntry): string {
-  let line = `**graph_items** \`${entry.item}\` · ${entry.verdict ?? entry.state} (${entry.mode}) · ${entry.reason}`;
-  if (entry.reverse !== null) line += ` · reverse: \`${entry.reverse}\``;
+  let line = `**graph_items** \`${oneLine(entry.item)}\` · ${entry.verdict ?? entry.state} (${entry.mode}) · ${oneLine(entry.reason)}`;
+  if (entry.reverse !== null) line += ` · reverse: \`${oneLine(entry.reverse)}\``;
   const lines = [line];
   if (entry.state === "unknown") {
     lines.push(

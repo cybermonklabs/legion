@@ -186,6 +186,8 @@ async function checkEmpty(
     try {
       frontmatter = (await showRecord(path, run)).frontmatter;
     } catch (error) {
+      // A record ctx no longer finds stays unreadable: a server whose tree has not loaded answers
+      // the same way for every record, which is the case this check exists to catch.
       if (error instanceof Unreadable) throw new Unreadable(`${lead} ${error.message}`);
       throw error;
     }

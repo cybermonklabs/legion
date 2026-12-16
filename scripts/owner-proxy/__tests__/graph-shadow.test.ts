@@ -975,7 +975,7 @@ test("a report with a forbidden judge tool does not claim that no judge wrote", 
   h.output.length = 0;
   await main(["report", "--state", state], h.deps);
   expect(h.output.join("\n")).toContain("Writes: UNKNOWN");
-  expect(h.output.join("\n")).not.toContain("Writes: none.");
+  expect(h.output.join("\n")).not.toContain("Writes: only the kind's own section");
 });
 
 test("the report says the cost is a floor when a model call carried no price", async () => {

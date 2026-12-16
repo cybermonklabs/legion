@@ -73,8 +73,13 @@ if (argv[0] === "check-judge") {
   const dir = join(state, "check-judge");
   await Bun.write(join(dir, ".keep"), "");
   const configPath = flag(argv, "--config");
-  const configModel =
-    configPath === undefined ? undefined : (await readConfigFile(configPath)).model;
+  let configModel: unknown;
+  try {
+    configModel = configPath === undefined ? undefined : (await readConfigFile(configPath)).model;
+  } catch (error) {
+    console.log(`graph_items: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(2);
+  }
   const model = modelFlag ?? (typeof configModel === "string" ? configModel : DEFAULT_JUDGE_MODEL);
   const found = await judgeIsolation({ omp, dir, home, settings, model }, GRAPH_JUDGE_LIMIT_MS);
   console.log(`omp: ${omp}`);

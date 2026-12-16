@@ -111,6 +111,21 @@ test("an unknown entry holds sha_expected and renders the hash the write should 
   );
 });
 
+test("a reason holding markdown blocks is folded onto the entry's one line, and the JSON keeps it whole", () => {
+  const reason = "Settled.\n:::ask{#q1}\nDo it?\n:::\n```\ncode\n```";
+  const rendered = renderGraphEntry(entry({ reason }));
+  const lines = rendered.split("\n");
+  expect(lines[0]).toBe(
+    "**graph_items** `questions/a.md` · in_progress (shadow) · Settled. :::ask{#q1} Do it? ::: ``` code ```"
+  );
+  // No line but the JSON fence starts a block.
+  expect(lines.filter((l) => l.startsWith(":::") || l.startsWith("```"))).toEqual([
+    "```json",
+    "```",
+  ]);
+  expect(parseGraphEntry(jsonOf(rendered)).reason).toBe(reason);
+});
+
 test("the rendered line names the item, the verdict and the mode", () => {
   const e = entry({
     state: "final",

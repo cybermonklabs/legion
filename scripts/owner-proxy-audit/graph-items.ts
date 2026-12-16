@@ -255,7 +255,9 @@ async function readRecords(
       continue;
     }
     if (read === null) {
+      // A day with no document holds no entry: nothing of it is unread.
       absent += 1;
+      log.whole.add(day);
       findings.lines.push(`no record document for ${day}`);
       continue;
     }
@@ -932,10 +934,12 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
     if (!inside(c.at, start, last)) continue;
     const mine = byId.get(id);
     if (mine === undefined) {
-      // Without the day's whole document, an entry no read found may still be in it.
-      (log.whole.has(day) ? findings.faults : findings.unknown).push(
-        `commit ${c.sha} (${c.at}) names entry ${id}, which no entry holds`
-      );
+      // Without both documents whole, or with no document at all, an entry no read found may
+      // still exist.
+      (log.found > 0 && log.whole.has(day) && log.whole.has(next)
+        ? findings.faults
+        : findings.unknown
+      ).push(`commit ${c.sha} (${c.at}) names entry ${id}, which no entry holds`);
       continue;
     }
     const item = (mine[0] as GraphEntry).item;
