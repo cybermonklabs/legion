@@ -707,6 +707,22 @@ func AwaitConsumerCopies(t testing.TB, js natsgo.JetStreamContext, stream, consu
 		describeConsumer)
 }
 
+// AwaitConsumerLeader waits until stream's consumer has a leader that takes writes (leaderServes),
+// and returns its info. A consumer just made has an assignment before its Raft group has elected a
+// leader, and until it has, a member holding the assignment answers a read of the consumer with
+// the 503 of error code 10008 rather than its info (nats-server v2.15.1 jsConsumerInfoRequest,
+// isGroupLeaderless). A test that makes a consumer and then reads it, or has a command read it,
+// waits for this first.
+func AwaitConsumerLeader(t testing.TB, js natsgo.JetStreamContext, stream, consumer string) *natsgo.ConsumerInfo {
+	t.Helper()
+	return awaitInfo(t, fmt.Sprintf("consumer %s of %s to have a leader that takes writes", consumer, stream),
+		func() (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(stream, consumer, natsgo.MaxWait(readWait))
+		},
+		func(info *natsgo.ConsumerInfo) bool { return leaderServes(info.Cluster, Copies(info.Cluster)) },
+		describeConsumer)
+}
+
 // AwaitStreamLeader waits until stream has a leader other than not, the server_name of a member
 // the test stopped or "" for any, that takes a write (leaderServes), and returns its info.
 func AwaitStreamLeader(t testing.TB, js natsgo.JetStreamContext, stream, not string) *natsgo.StreamInfo {

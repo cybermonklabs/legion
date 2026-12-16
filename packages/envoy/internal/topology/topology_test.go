@@ -264,6 +264,11 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 	if err != nil {
 		t.Fatalf("make consumer %s on %s again: %v", consumer, stream, err)
 	}
+	// The meta leader answers the create once it has stored the assignment, before the consumer's
+	// Raft group has elected a leader, and a member holding the assignment answers a read of the
+	// consumer with the 503 of error code 10008 until it has (testnats.AwaitConsumerLeader). The
+	// row reads the consumer next, through check or reconcile, so the remake ends at that leader.
+	testnats.AwaitConsumerLeader(t, h.js, stream, consumer)
 }
 
 // writeSubjects are the JetStream API's subjects of every create, update and delete of a stream or
