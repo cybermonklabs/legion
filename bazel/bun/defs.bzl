@@ -60,7 +60,7 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, overlay = None, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -80,6 +80,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if not install:
             fail("%s: store_in_copy places the install's store, so it takes install = True" % name)
         options.append("--store-in-copy")
+    if overlay:
+        if checkout:
+            fail("%s: an overlay is copied onto the copy's root, and a run in the checkout has no copy" % name)
+        options += ["--overlay", "$(rlocationpath %s)" % overlay]
     for path in output_files:
         # As in bazel/sh/defs.bzl, quote one word for Bazel's tokenizing of args.
         # These paths are literal: escape $ against Make-variable expansion too.
@@ -99,7 +103,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         deadline = deadline,
         # A file a target names twice (a package glob and a shared list both holding it) is
         # named once: Bazel refuses a label given twice in one attribute.
-        data = {label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else [])}.keys(),
+        data = {label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else []) + ([overlay] if overlay else [])}.keys(),
         args = [
             "$(rlocationpath @bun//:bun)",
             "$(rlocationpath @bun_deps//:package.json)" if install else "-",
@@ -179,6 +183,7 @@ def bun_script_test(
         env = None,
         tags = None,
         deadline = None,
+        overlay = None,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -196,13 +201,16 @@ def bun_script_test(
       env: the environment the step reads beyond the runner's.
       tags: Bazel's tags.
       deadline: the hard outer deadline of the step, in whole seconds.
+      overlay: the label of a directory whose files are each at their path from the root (a
+        browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
+        copy's root in place of the directory itself; it joins data.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, **kwargs)
 
 def _bun_build_impl(ctx):
     directory = ctx.attr.directory or ctx.label.package
