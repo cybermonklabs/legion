@@ -194,13 +194,15 @@ func (d *unplaceableDeferrals) takeLocked(seq uint64) bool {
 // none: a delivery this listener never held back has no slot to return. It reports what this
 // listener last held the message back for, which its delivery reads to know the decision the
 // message is owed (heldBack): the consumer mark, which outlives the slot, before the slot itself.
+// A mark whose expiry has come counts as none. It sweeps nothing: every delivery of the durable
+// calls it, and the takes and marks that add entries sweep the set already, so a sweep here would
+// walk every mark at every delivery for no entry the next take would not remove.
 func (d *unplaceableDeferrals) release(seq uint64) heldBack {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.sweepLocked(d.now())
 	_, slot := d.held[seq]
 	delete(d.held, seq)
-	if _, marked := d.consumerHeld[seq]; marked {
+	if expiry, marked := d.consumerHeld[seq]; marked && d.now().Before(expiry) {
 		return heldForConsumer
 	}
 	if slot {
