@@ -28,15 +28,25 @@ stay green. This program holds the targets' lists, read from Bazel, to these rul
    run by another Go test target of the package by its `-test.run` and not excluded by its
    `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
    or dropped in one would run nowhere.
+5. The native legs skip exactly the counted tests of the packages they run. A counted part is a Go
+   test target whose data holds a go_cover_test_binary (bazel/go/cover_test_binary.bzl): it runs
+   the counted test binary a build action made, and in a GitHub Actions job a plain go test of one
+   of its tests fails (countedtest.Declared). Each workflow step that runs a job's legs through
+   .github/scripts/go_legs.py names, in its `run:`'s `skip_counted='A|B'`, each test a counted part
+   of a package the job's legs run runs by its `-test.run`, and no other name, and its go test's
+   skip, with skip_counted put in and every other variable left empty, takes each of them. A name
+   the BUILD file's part drops and skip_counted keeps would run nowhere, and one the part adds and
+   skip_counted lacks would fail the native leg; a counted part with no `-test.run` names nothing
+   to hold, so it fails too.
 
-The targets are read from the graph, in one query of every go_test, sh_test, service_test and
-timed_service_test of //packages/... and //tools/... (go_tests). A go_test tagged ci-inner is the
-inner test of a wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build
-scenarios), which only the wrapper's public test runs, so it is no target here: the public test
-(a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
-by its own label, read as its inner (the inner's package and race) with the arguments it passes
-the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go test,
-so it is no target here either.
+The targets are read from the graph, in one query of every go_test, sh_test, service_test,
+timed_service_test and go_cover_test_binary of //packages/... and //tools/... (go_tests). A go_test
+tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
+packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs,
+so it is no target here: the public test (a tools, tagged or deadline sh_test, or a service owner's
+service_test or timed_service_test) is, by its own label, read as its inner (the inner's package,
+race and data) with the arguments it passes the inner (its effective -test.run and -test.skip). A
+shell service test holds no inner Go test, so it is no target here either.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -44,7 +54,8 @@ module's), and a by-name file (a _test.go file whose tests a plain part's -test.
 the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
 would then run twice, in the race target and in their part, not nowhere).
 
-Usage: go_name_lists.py   (run from the repository's root)
+Usage: go_name_lists.py   (run from the repository's root, whose .github/go-legs.yaml and
+.github/workflows rule 5 reads)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
@@ -54,11 +65,15 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
+import go_legs  # noqa: E402
 from bazel_patterns import flag_value  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
+from shell_commands import commands_of  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
 # ubuntu-24.04-arm compile linux/arm64).
@@ -201,6 +216,63 @@ def declared_by_package(packages: set) -> dict:
 TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 
+# Rule 5: the rule of a counted test binary, and the line of a native leg step's `run:` that names
+# the counted tests of the packages its legs run, a single-quoted alternation alone on its line.
+COUNTED_BINARY = "go_cover_test_binary"
+COUNTED_SKIP = re.compile(r"^[ \t]*skip_counted='([^']*)'[ \t]*$", re.M)
+WORKFLOWS = Path(".github/workflows")
+
+
+class NativeStep(NamedTuple):
+    """A workflow step that runs legs of a job through go_legs.py: its workflow, the module and job
+    go_legs.py reads, the skip its go test gets as the step writes it (None when it gives none), and
+    the names of its skip_counted (None when it sets none)."""
+
+    workflow: str
+    module: str
+    job: str
+    skip: str | None
+    counted: tuple | None
+
+
+def native_steps() -> list:
+    """Each NativeStep of the workflows, once (a YAML alias repeats a job's steps). The go test is
+    the command after go_legs.py's, which pipes its packages to it."""
+    found = set()
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        for job in (yaml.safe_load(path.read_text()) or {}).get("jobs", {}).values():
+            for step in (job or {}).get("steps") or []:
+                run = step.get("run") if isinstance(step, dict) else None
+                if not isinstance(run, str) or "go_legs.py" not in run:
+                    continue
+                assigned = COUNTED_SKIP.findall(run)
+                counted = tuple(name for name in assigned[0].split("|") if name) if len(assigned) == 1 else None
+                if len(assigned) > 1:
+                    problems.append(f"{path}: a step sets skip_counted {len(assigned)} times, so which names it skips "
+                                    "cannot be read: set it once")
+                commands = commands_of(run)
+                for at, words in enumerate(commands):
+                    script = next((i for i, word in enumerate(words) if word.endswith("/go_legs.py")), None)
+                    if script is None or len(words) < script + 3:
+                        continue
+                    after = commands[at + 1] if at + 1 < len(commands) else []
+                    skip = next((after[i + 1] for i in range(len(after) - 1) if after[i] in ("-skip", "--skip")), None)
+                    found.add(NativeStep(path.as_posix(), words[script + 1], words[script + 2], skip, counted))
+    return sorted(found, key=lambda step: (step.workflow, step.module, step.job, step.skip or ""))
+
+
+def native_jobs(package: str) -> set:
+    """The jobs of .github/go-legs.yaml whose legs run `package`: those that place it, or, where none
+    does and it is not elsewhere, its module's unlisted job; none for a module the file lacks."""
+    module = module_of(Path(package))
+    try:
+        entry = go_legs.module_entry(module.as_posix(), Path(go_legs.LEGS))
+    except LookupError:
+        return set()
+    relative = Path(package).relative_to(module).as_posix()
+    placed = {place.job for place in go_legs.places(entry)[0] if place.package == relative}
+    return placed - {go_legs.ELSEWHERE} if placed else {entry.get(go_legs.UNLISTED)} - {None}
+
 
 def bazel_query(text: str, output: str = "label") -> list:
     try:
@@ -211,12 +283,14 @@ def bazel_query(text: str, output: str = "label") -> list:
 
 class GoTest(NamedTuple):
     """A Go test target as CI runs it: its package, the arguments its go test binary gets, whether
-    it is a race build, and the tag of a tagged wrapper, which runs only that tag's tests."""
+    it is a race build, the tag of a tagged wrapper, which runs only that tag's tests, and the data
+    of its go_test (a wrapper's inner's), where a counted part holds its counted test binary."""
 
     package: str
     args: list
     race: bool
     tag: str | None
+    data: frozenset
 
 
 def absolute(label: str, package: str) -> str:
@@ -243,8 +317,9 @@ def env_of(attributes: dict) -> dict:
     return {entry.get("key"): entry.get("value", "") for entry in attributes.get("env", {}).get("stringDictValue", [])}
 
 
-def go_tests() -> dict:
-    """Each Go test target CI runs, by its public label: label -> GoTest.
+def go_tests() -> tuple:
+    """Each Go test target CI runs, by its public label (label -> GoTest), and the labels of the
+    counted test binaries (go_cover_test_binary).
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
     its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
@@ -253,19 +328,22 @@ def go_tests() -> dict:
     tests are not independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
-    internal, rules = set(), {}
+    internal, rules, binaries = set(), {}, set()
     # The rig's test executables (a rig_binaries collector's binaries) are no test CI runs: the
     # skill-scenario rig runs them with its own -test.run selection (ci-targets/targets.py).
-    for line in bazel_query('kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) '
+    for line in bazel_query(f'kind("((go|sh|service|timed_service)_test|{COUNTED_BINARY}) rule", //packages/... + //tools/...) '
                             'except labels(binaries, kind("^rig_binaries rule$", //packages/...))', "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
         label = rule.get("name", "")
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
         rules[label] = rule
-        if rule.get("ruleClass") == "go_test":
+        if rule.get("ruleClass") == COUNTED_BINARY:
+            binaries.add(label)
+        elif rule.get("ruleClass") == "go_test":
             test = GoTest(package, strings(attributes, "args"),
-                          attributes.get("race", {}).get("stringValue") == "on", None)
+                          attributes.get("race", {}).get("stringValue") == "on", None,
+                          frozenset(strings(attributes, "data")))
             (inners if "ci-inner" in strings(attributes, "tags") else tests)[label] = test
         elif rule.get("ruleClass") in ("service_test", "timed_service_test"):
             kind = rule["ruleClass"]
@@ -299,7 +377,7 @@ def go_tests() -> dict:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
             inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
-            tests[label] = GoTest(inner.package, args, inner.race, None)
+            tests[label] = GoTest(inner.package, args, inner.race, None, inner.data)
             continue
         at = named[0]
         inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
@@ -309,7 +387,7 @@ def go_tests() -> dict:
             tag = before[before.index("--tagged") + 2]
         if "--test" in before and before.index("--test") + 1 < len(before):
             passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = GoTest(inner.package, passed, inner.race, tag)
+        tests[label] = GoTest(inner.package, passed, inner.race, tag, inner.data)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -351,8 +429,8 @@ def go_tests() -> dict:
                 tag = before[before.index("--tagged") + 2]
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
-        tests[label] = GoTest(inner.package, args, inner.race, tag)
-    return tests
+        tests[label] = GoTest(inner.package, args, inner.race, tag, inner.data)
+    return tests, binaries
 
 
 def alternatives(pattern: str) -> list:
@@ -378,7 +456,7 @@ def named(pattern: str, have: set) -> list:
 def main():
     if len(sys.argv) != 1:
         raise SystemExit("usage: go_name_lists.py")
-    rules = go_tests()
+    rules, binaries = go_tests()
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     needed = {
         test.package
@@ -388,7 +466,7 @@ def main():
     declared = declared_by_package(needed)
     names_of = {}
     # Rule 1.
-    for label, (package, args, _, _) in sorted(rules.items()):
+    for label, (package, args, *_) in sorted(rules.items()):
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
@@ -417,7 +495,7 @@ def main():
     else:
         problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
     # Rule 4.
-    for label, (package, args, _, _) in sorted(rules.items()):
+    for label, (package, args, *_) in sorted(rules.items()):
         pattern = flag_value(args, "-test.skip")
         if pattern is None:
             continue
@@ -464,6 +542,57 @@ def main():
             problems.append(f"//{package}: {name} runs only in a plain build (`//go:build !race`, or its body reads "
                             f"raceEnabled), the race build of {race_labels} runs the package, and no plain target "
                             "runs it: name it in a plain part of the package (its _norace_test)")
+    # Rule 5.
+    counted_names: dict = {}
+    for label, test in sorted(rules.items()):
+        held = sorted(test.data & binaries)
+        if not held:
+            continue
+        if label not in names_of:
+            problems.append(f"{label}: its data holds the counted test binary {', '.join(held)}, and its args give no "
+                            "-test.run, so which tests the native legs must skip cannot be read: name them in its "
+                            "-test.run")
+            continue
+        counted_names.setdefault(test.package, {}).update(dict.fromkeys(names_of[label], label))
+    runs: dict = {}
+    for package, names in sorted(counted_names.items()):
+        for job in native_jobs(package):
+            runs.setdefault((module_of(Path(package)).as_posix(), job), {}).update(names)
+    steps = native_steps()
+    if not counted_names:
+        problems.append(f"no Go test target of //packages/... or //tools/... holds a {COUNTED_BINARY} in its data, so "
+                        "the rule of the native legs' counted skips reads no counted part")
+    if not steps:
+        problems.append(f"no step of {WORKFLOWS} runs go_legs.py, so the rule of the native legs' counted skips reads "
+                        "no native leg")
+    for step in steps:
+        names = runs.get((step.module, step.job), {})
+        listed = set(step.counted or ())
+        where = f"{step.workflow}: the go_legs.py step of job {step.job}"
+        for name in sorted(set(names) - listed):
+            problems.append(f"{where} runs the package of {names[name]}, a counted part that runs {name}, and its "
+                            "skip_counted does not name it: a plain go test of it in a GitHub Actions job fails "
+                            "(countedtest.Declared), so add it to skip_counted")
+        for name in sorted(listed - set(names)):
+            problems.append(f"{where} names {name} in its skip_counted, which no counted part of a package its legs "
+                            "run runs by its -test.run, so the leg skips it and no target may run it: take it out of "
+                            "skip_counted, or name it in its package's counted part")
+        if not listed:
+            continue
+        if step.skip is None:
+            problems.append(f"{where} sets skip_counted and gives its go test no -skip or --skip, so the leg runs "
+                            "each of them: put ${skip_counted} in its skip")
+            continue
+        effective = re.sub(r"\$\{(\w+)\}", lambda m: "|".join(step.counted) if m.group(1) == "skip_counted" else "",
+                           step.skip)
+        try:
+            unskipped = sorted(name for name in listed if not re.search(effective, name))
+        except re.error as error:
+            problems.append(f"{where}: its skip {step.skip!r} is no pattern once its variables are put in: {error}")
+            continue
+        for name in unskipped:
+            problems.append(f"{where}: its skip {step.skip!r}, with skip_counted put in, does not take {name}: put "
+                            "${skip_counted} in the skip's alternation")
 
 
 if __name__ == "__main__":
