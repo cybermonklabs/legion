@@ -1630,7 +1630,8 @@ func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]
 // eachTranscriptFile hands each this session's transcript file in each project directory, a link
 // to a directory included, in the order of their names, as Claude Code's own lookup finds them
 // (packages/claude-envoy's readClaudeProject), opened with open and closed after; a regular file,
-// and a link to one, is no project. It ends at the first error, an open's or each's.
+// and a link to one, is no project, and a file open answers with neither a file nor an error is
+// passed over. It ends at the first error, an open's or each's.
 func (cfg Config) eachTranscriptFile(open func(string) (*os.File, error), each func(path, project string, file *os.File) error) error {
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
 		return errors.New("the native transcript needs this session's id")
@@ -1666,6 +1667,9 @@ func (cfg Config) eachTranscriptFile(open func(string) (*os.File, error), each f
 		if err != nil {
 			return err
 		}
+		if file == nil {
+			continue
+		}
 		err = each(path, project, file)
 		if closeErr := file.Close(); err == nil {
 			err = closeErr
@@ -1679,16 +1683,13 @@ func (cfg Config) eachTranscriptFile(open func(string) (*os.File, error), each f
 
 // transcriptTails is where each of this session's transcript files ends now, in the order of their
 // paths (JournalTail): the files a read of the transcript reads (eachTranscriptFile), each read
-// back from its end (fileTail). A file that is no regular file fails it, unopened, and the open
-// waits for no writer, so a pipe that takes a file's place meanwhile holds nothing up either.
+// back from its end (fileTail). A file that is no regular file is passed over, unopened, and the
+// open waits for no writer, so a pipe that takes a file's place meanwhile holds nothing up either:
+// no gap bounds the rows such a file gives a read, so none of them is the first-start rule's.
 func (cfg Config) transcriptTails() ([]JournalTail, error) {
 	var tails []JournalTail
 	open := func(path string) (*os.File, error) {
-		info, err := os.Stat(path)
-		if err == nil && !info.Mode().IsRegular() {
-			err = fmt.Errorf("%s is no regular file", path)
-		}
-		if err != nil {
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			return nil, err
 		}
 		return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
@@ -1700,7 +1701,7 @@ func (cfg Config) transcriptTails() ([]JournalTail, error) {
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		if !info.Mode().IsRegular() || !ok {
-			return fmt.Errorf("%s is no regular file", path)
+			return nil
 		}
 		end, row, err := fileTail(file, info.Size())
 		if err != nil {
