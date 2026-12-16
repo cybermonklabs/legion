@@ -166,7 +166,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The three binaries envoy-e2e-local and envoy-session-stall build.
+      # The three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
@@ -267,7 +267,7 @@ jobs:
         working-directory: packages/envoy
 
       # The API's counted coverage binary, in spec_form_terms_counted_test.go's command.
-      # Only arm64: its reader, api_norace_test, runs in ci.yaml's test-arm64 legs.
+      # Only arm64: its reader, api_norace_counted_test, runs in ci.yaml's test-arm64 legs.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
       - name: Build the counted test binary of internal/dispatch/api, running no test
         if: runner.arch == 'ARM64'
@@ -369,11 +369,87 @@ jobs:
           KEY: ${{ steps.go-envoy-race.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-race-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
+  # go-envoy-darwin-vet: the build cache of //packages/envoy:go_vet_darwin alone, in a directory of
+  # its own, on ubuntu-24.04, the runner of the test-x86_64 legs that run that vet.
+  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
+  envoy-darwin-vet:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04
+    # Cold, from an empty darwin build cache: the vet 519 s, the job 578 s (scratch run 49633076529).
+    timeout-minutes: 30
+    outputs:
+      go-envoy-darwin-vet-x64: ${{ steps.saved.outputs.go-envoy-darwin-vet-x64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # go-envoy's module cache, to which the envoy job's x64 leg adds every darwin tag set's module
+      # sources. Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      # The newest entry of the family, which the vet below compiles on.
+      - id: go-envoy-darwin-vet
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin
+          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      - name: Mark the restored darwin build cache's entries unused until the vet uses them
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
+
+      # The command of //packages/envoy:go_vet_darwin (bazel/go/defs.bzl, go_vet_darwin), on the
+      # GOCACHE that the leg's LEGION_DARWIN_VET_GOCACHE names.
+      - name: Vet the envoy module for darwin, as //packages/envoy:go_vet_darwin does
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        run: |
+          tool=$(go env GOTOOLDIR)/vet
+          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
+          while IFS= read -r flag; do
+            echo "Vetting for darwin with $flag"
+            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+          done <<< "$flags"
+        working-directory: packages/envoy
+
+      - name: Delete the darwin build cache's entries the vet did not use
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin
+          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the key this job saved by its architecture
+        id: saved
+        env:
+          KEY: ${{ steps.go-envoy-darwin-vet.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-envoy-darwin-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [daemon, envoy, envoy-test, envoy-race]
+    needs: [daemon, envoy, envoy-test, envoy-race, envoy-darwin-vet]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
@@ -386,6 +462,7 @@ jobs:
           - { job: envoy-test, family: go-envoy-test, arch: x64 }
           - { job: envoy-test, family: go-envoy-test, arch: arm64 }
           - { job: envoy-race, family: go-envoy-race, arch: arm64 }
+          - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

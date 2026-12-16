@@ -423,6 +423,10 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 // stream acknowledgement (PendingForward.Wait) the drop of its connection lost answers
 // bus.ErrRequestLostWithConnection while the client is still disconnected, and sending the same
 // forward again under the same Nats-Msg-Id once the connection is back recovers the stored copy.
+// The flush row withholds the stream's acknowledgement as well as the flush's PONG, so nothing of
+// the server's answer reaches the client: a forward whose acknowledgement is already in its inbox
+// when its flush is lost answers that acknowledgement instead (bus's
+// TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt).
 func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 
@@ -435,6 +439,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		forward := startRoleForward(client, clock.Real())
 
 		heldFlush := hold.HoldFlush(subject)
+		hold.Hold(subject)
 		answers := make(chan error, 1)
 		go func() {
 			wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})

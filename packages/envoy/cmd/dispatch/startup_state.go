@@ -151,6 +151,7 @@ type startupLeases struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
+	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, writeReceipts      <-chan struct{}
 	checkStates                                       <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
