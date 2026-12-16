@@ -49,6 +49,10 @@ import {
   observePairPage,
   type PairIdentity,
   readEventReceipt,
+  readQuietly,
+  SETTLE_AFTER_RELEASE_MS,
+  SETTLE_BOUND_MS,
+  waitForSettledReads,
 } from "./inbox-thread-pair-observations";
 import { BASE_BASE, seatOf } from "./inbox-thread-pair-seats";
 import {
@@ -641,6 +645,8 @@ interface ReplyWitnessWindow extends Window {
       observation: ConversationObservation;
       rect: { x: number; y: number; width: number; height: number } | null;
       change: { shown: boolean; inView: boolean };
+      /** The page's turns as the comparison reads them, at the frame this read is made in. */
+      content: Turn[];
     };
     stop: () => void;
   };
@@ -740,7 +746,13 @@ async function writeChange(
   return (await createComment(thread.issue, input, writer)).id;
 }
 
-async function settledTurns(page: Page, selector: string): Promise<Turn[]> {
+/** The page's turns once two reads agree, with the page's API reads in flight at the read that
+ *  gave them, counted in the same evaluate. */
+async function settledTurns(
+  page: Page,
+  selector: string
+): Promise<{ value: Turn[]; inFlight: number }> {
+  let inFlight = 0;
   let last = "";
   let turns: Turn[] = [];
   let waiting = "the thread was not read";
@@ -769,17 +781,22 @@ async function settledTurns(page: Page, selector: string): Promise<Turn[]> {
             if (identity === undefined || !identity.known || identity.inFlight > 0)
               waiting = "the reader's identity is not known on the page";
           }
+          const reads = Reflect.get(window, "__pairReads") as { inFlight: number } | undefined;
+          if (reads === undefined) throw new Error("the paired page observer is not installed");
           return {
             waiting,
             turns: waiting === null ? (host.__threadParity?.read().turns ?? []) : [],
             top: body?.getBoundingClientRect().top ?? null,
+            inFlight: reads.inFlight,
           };
         }, selector);
-        const json = JSON.stringify(state);
+        const { inFlight: readsOut, ...shown } = state;
+        const json = JSON.stringify(shown);
         const agreed = state.waiting === null && json === last;
         last = json;
         waiting = state.waiting ?? "the thread changed between two reads";
         turns = state.turns;
+        inFlight = readsOut;
         return agreed;
       },
       { timeout: 30_000, message: "the paired thread settles" }
@@ -788,7 +805,7 @@ async function settledTurns(page: Page, selector: string): Promise<Turn[]> {
     .catch((error: unknown) => {
       throw new Error(`the paired thread never settled: ${waiting}`, { cause: error });
     });
-  return turns;
+  return { value: turns, inFlight };
 }
 
 async function prepareReplyWitness(
@@ -861,7 +878,10 @@ async function prepareReplyWitness(
       document.body.append(marker);
       const alias = (id: string) => aliases[id] ?? id;
       let contentAt: number | null = null;
-      let state: ReturnType<NonNullable<ReplyWitnessWindow["__paintWitness"]>["read"]>;
+      let state: Omit<
+        ReturnType<NonNullable<ReplyWitnessWindow["__paintWitness"]>["read"]>,
+        "content"
+      >;
       const update = () => {
         const nodes = turns();
         const drawn = bodies().length > 0;
@@ -924,7 +944,7 @@ async function prepareReplyWitness(
       });
       update();
       host.__paintWitness = {
-        read: () => state,
+        read: () => ({ ...state, content: host.__threadParity?.read().turns ?? [] }),
         stop: () => {
           observer.disconnect();
           marker.remove();
@@ -964,9 +984,21 @@ async function measureReplyUpdate(
   const label = `Paired ${opened.kind} reply ${opened.fixture}`;
   const text = `${label} ${update === "add" ? "added" : "edited"}.`;
   const previous = update === "edit" ? `${label} added.` : null;
+  // The content before the change is judged as the content after it is, once the reads settle;
+  // with no release before it, this wait's bound runs from its own start.
+  const beforeFrom = Date.now();
+  const settledBefore = await pair.stages.run(
+    `${stage}/before-settle`,
+    () => waitForSettledReads(pair.pages, beforeFrom, beforeFrom + SETTLE_BOUND_MS),
+    SETTLE_BOUND_MS + 5_000
+  );
   const before = await Promise.all(
     pair.pages.map((page, side) =>
-      pair.stages.run(`${stage}/${side}/before`, () => settledTurns(page, selectors[side]), 35_000)
+      pair.stages.run(
+        `${stage}/${side}/before`,
+        () => readQuietly(() => settledTurns(page, selectors[side]), beforeFrom + SETTLE_BOUND_MS),
+        50_000
+      )
     )
   );
   const retiredReadiness = opened.retiredReadiness;
@@ -1160,9 +1192,27 @@ async function measureReplyUpdate(
       info.outputPath(`${key}-native.json`),
       JSON.stringify(normalizedJson(measured, aliases), null, 2)
     );
+    const settledAt = await pair.stages.run(
+      `${stage}/after-settle`,
+      () =>
+        waitForSettledReads(
+          pair.pages,
+          measured.releasedAt + SETTLE_AFTER_RELEASE_MS,
+          measured.releasedAt + SETTLE_BOUND_MS
+        ),
+      SETTLE_BOUND_MS + 5_000
+    );
     const after = await Promise.all(
       pair.pages.map((page, side) =>
-        pair.stages.run(`${stage}/${side}/after`, () => settledTurns(page, selectors[side]), 35_000)
+        pair.stages.run(
+          `${stage}/${side}/after`,
+          () =>
+            readQuietly(
+              () => settledTurns(page, selectors[side]),
+              measured.releasedAt + SETTLE_BOUND_MS
+            ),
+          50_000
+        )
       )
     );
     for (const id of ids) aliases[id] = `${opened.kind}/paired-${opened.fixture}`;
@@ -1235,8 +1285,24 @@ async function measureReplyUpdate(
         selectedEvents: delivered[0],
         controlEvents: delivered[1],
         arrivals: { selected: arrivals[0], control: arrivals[1] },
-        before: { selected: named_(before[0]), control: named_(before[1]) },
-        after: { selected: named_(after[0]), control: named_(after[1]) },
+        before: { selected: named_(before[0].value), control: named_(before[1].value) },
+        after: { selected: named_(after[0].value), control: named_(after[1].value) },
+        ...(measured.applications.every((application) => application.paintedFrame !== null)
+          ? {
+              witness: {
+                selected: named_(measured.states[0].content ?? []),
+                control: named_(measured.states[1].content ?? []),
+              },
+            }
+          : {}),
+        beforeSettledMs:
+          settledBefore === null || before.some(({ quiet }) => !quiet)
+            ? null
+            : settledBefore - beforeFrom,
+        settledMs:
+          settledAt === null || after.some(({ quiet }) => !quiet)
+            ? null
+            : settledAt - measured.releasedAt,
         nativePaint: { selected: measured.evidence[0], control: measured.evidence[1] },
         readSetup: measured.readSetup,
         retired:

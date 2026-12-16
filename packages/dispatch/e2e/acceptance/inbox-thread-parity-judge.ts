@@ -6,11 +6,14 @@
  *  (`inbox-thread-parity-launch.json`), a one-sided Fisher exact test compares the candidate/base
  *  count of later pairs with the base/base count of the same launch, with Holm's correction
  *  across the list at the fixed family level, and the same test must fail both controls' kinds.
- *  The verdict is that of the first step of `VERDICT_STEPS` with a finding. */
+ *  A second family of the same tests compares how often each pairing's pages drew different
+ *  content in the frame both had painted in (the witness safeguard). The verdict is that of the
+ *  first step of `VERDICT_STEPS` with a finding. */
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { seededDelay } from "../../web/src/lib/seeded-delay";
+import { SETTLE_BOUND_MS } from "../inbox-thread-pair-observations";
 import {
   type PaintedPair,
   type PairSeats,
@@ -18,8 +21,12 @@ import {
   paintFramesFromRelease,
   relativeUpdateContentDifferences,
   relativeUpdateDifferences,
+  relativeUpdateSettled,
+  relativeUpdateWitnessDifferences,
   replyPairContentDifferences,
   replyPairDifferences,
+  replyPairSettled,
+  replyPairWitnessDifferences,
   SEAT_CHECK,
 } from "./inbox-thread-parity-compare";
 
@@ -51,6 +58,8 @@ export interface ParityLaunchConfig {
   kinds: string[];
   pairs: Record<PairingKey, number>;
   familyLevel: number;
+  /** The witness safeguard's own Holm family level, apart from the frame tests' `familyLevel`. */
+  witnessFamilyLevel: number;
   /** The share of any pairing's pairs, over the run (`pairing`) and in any one kind (`kind`),
    *  that may be unavailable; more makes the run no pass. */
   unavailableCaps: { pairing: number; kind: number };
@@ -119,10 +128,15 @@ export interface BlockRecord extends StartedBlock {
 /** One pair as its run recorded it, or one run that recorded no pair of its kind: its pairing's
  *  index where known, its first paint frames from the release (null where a page's paint was not
  *  captured), the hook's own count of the draws it held on the selected page and on its partner,
- *  where the pages' drawn states read after the change differ (`content`, from
+ *  where the pages' drawn states read once their reads settled differ (`content`, from
  *  `*ContentDifferences` in `inbox-thread-parity-compare.ts`, with its row's own drawn
- *  differences), why the frozen oracle's read holds nothing to compare (`oracle`), the error of a
- *  step after the drawn state was read, and the pair's failed checks, with its row's own. */
+ *  differences), whether the reads did not settle within `SETTLE_BOUND_MS` or a retention page
+ *  applied no registry answer requested after the release before its content was read
+ *  (`unsettled`), where the pages drew different content in the frame both had painted in
+ *  (`witness`, null where the pair recorded no such frame), why the frozen oracle's read holds
+ *  nothing to compare
+ *  (`oracle`), the error of a step after the drawn state was read, and the pair's failed checks,
+ *  with its row's own. */
 export interface PairSummary {
   kind: string;
   run: string;
@@ -132,6 +146,8 @@ export interface PairSummary {
   hookDelays: number | null;
   partnerHookDelays: number | null;
   content: string[];
+  unsettled: boolean;
+  witness: string[] | null;
   oracle: string[];
   crashedAfterRead: string | null;
   checks: string[];
@@ -159,13 +175,14 @@ export const COLUMNS = [
 export type Column = (typeof COLUMNS)[number];
 
 /** The states a pair's record can show, in the order `pairState` tests them: a pair is in the
- *  first state that holds. Content is judged wherever the drawn state was read, so the content
- *  states come before every state with no usable answer. */
+ *  first state that holds. Content is judged wherever the settled drawn state was read, so the
+ *  content states come before every state with no usable answer. */
 export const PAIR_STATES = [
   "no record",
   "hook count wrong",
   "content differs",
   "unpainted, content differs",
+  "unsettled",
   "oracle unread",
   "crash after read",
   "paint not captured",
@@ -183,6 +200,7 @@ export const STATE_PHRASES: Record<PairState, string> = {
   "content differs": "whose painted pages drew different content",
   "unpainted, content differs":
     "with a page that never painted the change, whose drawn states differ",
+  unsettled: `whose pages' reads did not settle within ${SETTLE_BOUND_MS / 1_000} s of the release, or whose retention page applied no registry answer requested after it, so its content has no usable answer`,
   "oracle unread": "whose frozen oracle read holds nothing to compare the page with",
   "crash after read": "whose run failed after the drawn state was read, with equal content",
   "paint not captured": "with equal content but a first paint the capture did not hold",
@@ -196,12 +214,15 @@ export const STATE_PHRASES: Record<PairState, string> = {
  *  report lists every finding of every step. `harness` is a fault of the harness or the builds,
  *  `content` content the candidate drew unlike its partner's, `instrument` a launch whose pair
  *  counts, controls or caps cannot show what it claims, `frames` a kind the candidate paints
- *  later than base/base beyond chance, and `seats` pairs not balanced by seat. */
+ *  later than base/base beyond chance, `witness` a kind whose candidate/base pages drew
+ *  different content in the frame both had painted in more often than base/base's beyond
+ *  chance, and `seats` pairs not balanced by seat. */
 export const VERDICT_STEPS = [
   { step: "harness", verdict: "no pass" },
   { step: "content", verdict: "fail" },
   { step: "instrument", verdict: "no pass" },
   { step: "frames", verdict: "fail" },
+  { step: "witness", verdict: "fail" },
   { step: "seats", verdict: "no pass" },
 ] as const;
 export type VerdictStep = (typeof VERDICT_STEPS)[number]["step"];
@@ -248,6 +269,7 @@ export const SCORING: Record<PairState, Record<Column, Cell>> = {
   "hook count wrong": row(HARNESS, HARNESS, HARNESS, INSTRUMENT, INSTRUMENT, INSTRUMENT),
   "content differs": row(FAIL, HARNESS, FAIL, EXCLUDED, INSTRUMENT, EXCLUDED),
   "unpainted, content differs": row(FAIL, HARNESS, FAIL, EXCLUDED, INSTRUMENT, EXCLUDED),
+  unsettled: row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
   "oracle unread": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
   "crash after read": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
   "paint not captured": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
@@ -320,6 +342,11 @@ export function validateConfig(config: ParityLaunchConfig): void {
   }
   if (!(config.familyLevel > 0 && config.familyLevel < 1))
     throw new Error("the family level is not between 0 and 1");
+  if (
+    typeof config.witnessFamilyLevel !== "number" ||
+    !(config.witnessFamilyLevel > 0 && config.witnessFamilyLevel < 1)
+  )
+    throw new Error("the witness family level is missing or not a number between 0 and 1");
   for (const cap of [config.unavailableCaps.pairing, config.unavailableCaps.kind])
     if (!(cap >= 0 && cap < 1)) throw new Error("an unavailable-pair cap is not in [0, 1)");
   for (const [name, kind] of [
@@ -419,6 +446,8 @@ export function summarizeBlock(
         pair: PaintedPair;
         check: () => string[];
         content: () => string[];
+        witness: () => string[] | null;
+        unsettled: boolean;
         oracle: string[];
         crashedAfterRead: string | null;
       }[] = [];
@@ -431,6 +460,8 @@ export function summarizeBlock(
             pair: update,
             check: () => relativeUpdateDifferences(update, "alice", at),
             content: () => relativeUpdateContentDifferences(update, at),
+            witness: () => relativeUpdateWitnessDifferences(update, at),
+            unsettled: !relativeUpdateSettled(update),
             oracle: update.oracleFailure ?? [],
             crashedAfterRead: update.crashedAfterRead ?? null,
           });
@@ -443,10 +474,22 @@ export function summarizeBlock(
           pair: reply,
           check: () => replyPairDifferences(reply, record.key, seats.selected === seats.control),
           content: () => replyPairContentDifferences(reply, record.key),
+          witness: () => replyPairWitnessDifferences(reply, record.key),
+          unsettled: !replyPairSettled(reply),
           oracle: [],
           crashedAfterRead: reply.crashedAfterRead ?? null,
         });
-      for (const { kind, at, pair, check, content, oracle, crashedAfterRead } of measured) {
+      for (const {
+        kind,
+        at,
+        pair,
+        check,
+        content,
+        witness,
+        unsettled,
+        oracle,
+        crashedAfterRead,
+      } of measured) {
         if (
           pair.seats?.selected !== seats.selected ||
           pair.seats.control !== seats.control ||
@@ -464,6 +507,8 @@ export function summarizeBlock(
           hookDelays: pair.hookDelays?.[0] ?? null,
           partnerHookDelays: pair.hookDelays?.[1] ?? null,
           content: [...content(), ...(record.row?.content ?? [])],
+          unsettled,
+          witness: witness(),
           oracle: [...oracle, ...(record.row?.oracle ?? [])],
           crashedAfterRead,
           checks: [...check(), ...(record.row?.checks ?? [])],
@@ -493,6 +538,8 @@ export function summarizeBlock(
         hookDelays: null,
         partnerHookDelays: null,
         content: [],
+        unsettled: false,
+        witness: null,
         oracle: [],
         crashedAfterRead: null,
         checks: [],
@@ -599,6 +646,12 @@ export interface PairingCounts {
   /** Measured pairs in which the first browser's page painted later, and the second's. */
   firstLater: number;
   secondLater: number;
+  /** Pairs whose frame both pages had painted in was recorded, and of them those whose pages
+   *  drew different content in it, whatever the pair's state. */
+  witnessRead: number;
+  witnessDiffers: number;
+  /** The pairs in each state with no usable answer (`UNAVAILABLE_STATES`). */
+  unavailable: Partial<Record<PairState, number>>;
 }
 
 export function allPairs(counts: PairingCounts): number {
@@ -615,6 +668,9 @@ export interface KindJudgement {
   threshold: number;
   /** Holm's correction rejects the kind: its selected page paints later than chance allows. */
   later: boolean;
+  /** The same test and correction, in a family of their own, of the arm's `ab` count of pairs
+   *  whose pages drew different content in the frame both had painted in, against base/base's. */
+  witness: { p: number | null; rank: number; threshold: number; differs: boolean };
 }
 
 export interface PositionJudgement {
@@ -684,6 +740,8 @@ export interface JudgeReport {
   };
   builds: JobBuilds[];
   outsideKinds: string[];
+  /** The pairings whose pairs went past either cap. */
+  capsExceeded: string[];
   unmeasured: ListedPair[];
 }
 
@@ -733,6 +791,7 @@ export function pairState(pair: PairSummary, hook: "some" | "none"): PairState {
     return "hook count wrong";
   if (pair.content.length > 0)
     return pair.frames === null ? "unpainted, content differs" : "content differs";
+  if (pair.unsettled) return "unsettled";
   if (pair.oracle.length > 0) return "oracle unread";
   if (pair.crashedAfterRead !== null) return "crash after read";
   if (pair.frames === null) return "paint not captured";
@@ -768,6 +827,31 @@ const MEASURED_STATES: readonly PairState[] = [
   "not later",
 ];
 
+/** The states with no usable answer, which count toward the caps in every pairing. */
+export const UNAVAILABLE_STATES: readonly PairState[] = [
+  "no record",
+  "unsettled",
+  "oracle unread",
+  "crash after read",
+  "paint not captured",
+  "check failed",
+];
+
+/** Where a no-pass run's excess toward the caps lies, as `judge.md` says it. */
+export function capsExcessLine(exceeded: readonly string[]): string {
+  const candidate = exceeded.includes("candidate/base");
+  const base = exceeded.includes("base/base");
+  const others = exceeded.filter((name) => name !== "candidate/base" && name !== "base/base");
+  const where = candidate
+    ? base
+      ? "in candidate/base and also in base/base"
+      : "in candidate/base alone, not in base/base"
+    : base
+      ? "in base/base, not in candidate/base"
+      : "in neither candidate/base nor base/base";
+  return `The excess toward the caps is ${where}${others.length === 0 ? "" : `; other pairings past a cap: ${others.join(", ")}`}.`;
+}
+
 function stateReasons(pair: PairSummary, state: PairState): string[] {
   switch (state) {
     case "hook count wrong":
@@ -781,6 +865,7 @@ function stateReasons(pair: PairSummary, state: PairState): string[] {
       return pair.oracle;
     case "crash after read":
       return [pair.crashedAfterRead ?? ""];
+    case "unsettled":
     case "paint not captured":
     case "check failed":
       return pair.checks;
@@ -831,6 +916,9 @@ export function judgeLaunch(
           controlFirst: 0,
           firstLater: 0,
           secondLater: 0,
+          witnessRead: 0,
+          witnessDiffers: 0,
+          unavailable: {},
         });
   const states = Object.fromEntries(COLUMNS.map((column) => [column, {}])) as Record<
     Column,
@@ -877,6 +965,12 @@ export function judgeLaunch(
     if (first === "selected") counted.selectedFirst += 1;
     else if (first === "control") counted.controlFirst += 1;
     if (cell.cap) counted.capped += 1;
+    if (UNAVAILABLE_STATES.includes(state))
+      counted.unavailable[state] = (counted.unavailable[state] ?? 0) + 1;
+    if (pair.witness !== null) {
+      counted.witnessRead += 1;
+      if (pair.witness.length > 0) counted.witnessDiffers += 1;
+    }
     if (cell.outcome === "later") counted.later += 1;
     else if (cell.outcome === "not later") {
       counted.notLater += 1;
@@ -1035,6 +1129,8 @@ export function judgeLaunch(
             hookDelays: null,
             partnerHookDelays: null,
             content: [],
+            unsettled: false,
+            witness: null,
             oracle: [],
             crashedAfterRead: null,
             checks: [],
@@ -1043,21 +1139,27 @@ export function judgeLaunch(
     }
   const arms = ARMS.map((arm) => {
     const measured = new Set(rowKinds(config, ARM_PLAN[arm].rows));
-    const pValues = config.kinds.map((kind) => {
-      if (!measured.has(kind)) return null;
-      const selected = counts.get(key(arm, "ab", kind));
-      const reference = counts.get(key("candidate", "bb", kind));
-      if (selected === undefined || reference === undefined) return null;
-      return fisherOneSided(
-        selected.later,
-        selected.later + selected.notLater,
-        reference.later,
-        reference.later + reference.notLater
+    const familyOf = (sample: (counted: PairingCounts) => [number, number], level: number) => {
+      const pValues = config.kinds.map((kind) => {
+        if (!measured.has(kind)) return null;
+        const selected = counts.get(key(arm, "ab", kind));
+        const reference = counts.get(key("candidate", "bb", kind));
+        if (selected === undefined || reference === undefined) return null;
+        return fisherOneSided(...sample(selected), ...sample(reference));
+      });
+      const steps = holm(
+        pValues.map((p) => p ?? 1),
+        level
       );
-    });
-    const steps = holm(
-      pValues.map((p) => p ?? 1),
+      return config.kinds.map((_, index) => ({ p: pValues[index], ...steps[index] }));
+    };
+    const frames = familyOf(
+      (counted) => [counted.later, counted.later + counted.notLater],
       config.familyLevel
+    );
+    const witness = familyOf(
+      (counted) => [counted.witnessDiffers, counted.witnessRead],
+      config.witnessFamilyLevel
     );
     const judged = config.kinds.map(
       (kind, index): KindJudgement => ({
@@ -1071,10 +1173,16 @@ export function judgeLaunch(
             }
           )
         ),
-        p: pValues[index],
-        rank: steps[index].rank,
-        threshold: steps[index].threshold,
-        later: steps[index].rejected,
+        p: frames[index].p,
+        rank: frames[index].rank,
+        threshold: frames[index].threshold,
+        later: frames[index].rejected,
+        witness: {
+          p: witness[index].p,
+          rank: witness[index].rank,
+          threshold: witness[index].threshold,
+          differs: witness[index].rejected,
+        },
       })
     );
     return { arm, kinds: judged };
@@ -1177,6 +1285,7 @@ export function judgeLaunch(
     });
   // The caps make a run no pass before its frame verdict: past them a broken instrument, not
   // the builds, would decide. They hold for every pairing, candidate/candidate included.
+  const overCaps = new Set<string>();
   for (const arm of ARMS)
     for (const pairing of ARM_PLAN[arm].pairings) {
       const declared = launch.pairs[pairingKey(arm, pairing)];
@@ -1185,23 +1294,34 @@ export function judgeLaunch(
         return counted === undefined ? [] : [{ kind, counted }];
       });
       const capped = measured.reduce((sum, { counted }) => sum + counted.capped, 0);
-      if (capped > config.unavailableCaps.pairing * declared * measured.length)
+      if (capped > config.unavailableCaps.pairing * declared * measured.length) {
+        overCaps.add(PAIRING_NAMES[arm][pairing]);
         findings.push({
           step: "instrument",
           reason: `${PAIRING_NAMES[arm][pairing]}: ${capped} of ${declared * measured.length} pairs count toward the caps, more than ${config.unavailableCaps.pairing * 100}%`,
         });
+      }
       for (const { kind, counted } of measured)
-        if (counted.capped > config.unavailableCaps.kind * declared)
+        if (counted.capped > config.unavailableCaps.kind * declared) {
+          overCaps.add(PAIRING_NAMES[arm][pairing]);
           findings.push({
             step: "instrument",
             reason: `${PAIRING_NAMES[arm][pairing]} ${kind}: ${counted.capped} of ${declared} pairs count toward the caps, more than ${config.unavailableCaps.kind * 100}%`,
           });
+        }
     }
-  for (const entry of arms.find((item) => item.arm === "candidate")?.kinds ?? [])
+  const candidateKinds = arms.find((item) => item.arm === "candidate")?.kinds ?? [];
+  for (const entry of candidateKinds)
     if (entry.later)
       findings.push({
         step: "frames",
         reason: `${entry.kind}: the candidate paints later than the base beyond chance (p ${figure(entry.p)} at Holm threshold ${figure(entry.threshold)})`,
+      });
+  for (const entry of candidateKinds)
+    if (entry.witness.differs)
+      findings.push({
+        step: "witness",
+        reason: `${entry.kind}: the candidate's and the base's pages drew different content in the frame both had painted in more often than two base pages beyond chance (p ${figure(entry.witness.p)} at Holm threshold ${figure(entry.witness.threshold)})`,
       });
   for (const entry of position)
     if (!entry.balanced && entry.beyondChance)
@@ -1250,6 +1370,7 @@ export function judgeLaunch(
     },
     builds: [...builds].sort((left, right) => left.job - right.job),
     outsideKinds: [...outsideKinds].sort(),
+    capsExceeded: [...overCaps],
     unmeasured,
   };
 }
@@ -1281,6 +1402,9 @@ export function judgeMarkdown(report: JudgeReport): string {
     "",
     `No-pass causes found:${report.noPassCauses.length === 0 ? " none" : ""}`,
     ...report.noPassCauses.map((cause) => `- ${cause}`),
+    ...(report.verdict === "no pass" && report.capsExceeded.length > 0
+      ? ["", capsExcessLine(report.capsExceeded)]
+      : []),
     "",
     `Fail causes found:${report.failCauses.length === 0 ? " none" : ""}`,
     ...report.failCauses.map((cause) => `- ${cause}`),
@@ -1315,6 +1439,66 @@ export function judgeMarkdown(report: JudgeReport): string {
       );
     }
   }
+  const unavailableColumns = report.arms.flatMap(({ arm, kinds }) =>
+    (arm === "candidate" ? ARM_PLAN.candidate.pairings : (["ab"] as const)).map((pairing) => ({
+      name: PAIRING_NAMES[arm][pairing],
+      counts: new Map(kinds.map(({ kind, pairings }) => [kind, pairings[pairing]])),
+    }))
+  );
+  lines.push(
+    "",
+    "## Unavailable pairs",
+    "",
+    `Each count is the pairs of the kind with no usable answer in the pairing, by state (${UNAVAILABLE_STATES.join(", ")}).`,
+    "",
+    `| Kind | ${unavailableColumns.map(({ name }) => name).join(" | ")} |`,
+    `| --- | ${unavailableColumns.map(() => "---").join(" | ")} |`,
+    ...fixed.kinds.map(
+      (kind) =>
+        `| ${kind} | ${unavailableColumns
+          .map(({ counts }) => {
+            const counted = counts.get(kind);
+            if (counted === undefined) return "";
+            const entries = UNAVAILABLE_STATES.flatMap((state) => {
+              const count = counted.unavailable[state] ?? 0;
+              return count === 0 ? [] : [`${count} ${state}`];
+            });
+            const total = Object.values(counted.unavailable).reduce(
+              (sum, count) => sum + (count ?? 0),
+              0
+            );
+            return entries.length === 0 ? "0" : `${total} (${entries.join(", ")})`;
+          })
+          .join(" | ")} |`
+    )
+  );
+  const candidate = report.arms.find(({ arm }) => arm === "candidate")?.kinds ?? [];
+  const witnessPairings = ARM_PLAN.candidate.pairings;
+  lines.push(
+    "",
+    "## The witness safeguard",
+    "",
+    `Each count is the pairs whose pages drew different content in the frame both had painted in, of the pairs that recorded that frame. Its test and Holm's correction over the ${fixed.kinds.length} kinds at family level ${fixed.witnessFamilyLevel} are a family apart from the frame counts', which are at ${fixed.familyLevel}.`,
+    "",
+    `| Kind | ${witnessPairings.map((pairing) => PAIRING_NAMES.candidate[pairing]).join(" | ")} | p | Holm threshold | Verdict |`,
+    `| --- | ${witnessPairings.map(() => "---").join(" | ")} | --- | --- | --- |`,
+    ...candidate.flatMap(({ kind, pairings, witness }) =>
+      witness.p === null
+        ? []
+        : [
+            `| ${kind} | ${witnessPairings
+              .map((pairing) => {
+                const counted = pairings[pairing];
+                return counted === undefined
+                  ? ""
+                  : `${counted.witnessDiffers} of ${counted.witnessRead}`;
+              })
+              .join(
+                " | "
+              )} | ${figure(witness.p)} | ${figure(witness.threshold)} | ${witness.differs ? "differs" : "within chance"} |`,
+          ]
+    )
+  );
   lines.push(
     "",
     "## Position effect in base/base",

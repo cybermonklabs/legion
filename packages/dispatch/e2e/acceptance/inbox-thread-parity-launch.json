@@ -46,6 +46,7 @@
     "positive-control": 450
   },
   "familyLevel": 0.05,
+  "witnessFamilyLevel": 0.01,
   "unavailableCaps": {
     "pairing": 0.02,
     "kind": 0.05

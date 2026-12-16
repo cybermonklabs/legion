@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Page } from "@playwright/test";
 import { Window } from "happy-dom";
 import {
   type AnchoredOpenGeometry,
@@ -44,9 +45,13 @@ import {
   refetchIntervalWaitMs,
   relativeUpdateContentDifferences,
   relativeUpdateDifferences,
+  relativeUpdateSettled,
+  relativeUpdateWitnessDifferences,
   replyPairContentDifferences,
   replyPairDifferences,
   replyPairKeys,
+  replyPairSettled,
+  replyPairWitnessDifferences,
   retentionRowFailures,
   reversePinDifferences,
   rowRecord,
@@ -62,11 +67,20 @@ import {
 } from "../acceptance/inbox-thread-parity-compare";
 import {
   type BlockRecord,
+  type PairSummary,
   type ParityLaunchConfig,
   pairState,
   summarizeBlock,
 } from "../acceptance/inbox-thread-parity-judge";
-import type { PairBrowserObservation } from "../inbox-thread-pair-observations";
+import {
+  freshRegistryAnswer,
+  observePairPage,
+  type PageReads,
+  type PairBrowserObservation,
+  readQuietly,
+  readsSettled,
+  waitForSettledReads,
+} from "../inbox-thread-pair-observations";
 import { BASE_BASE, CANDIDATE_BASE } from "../inbox-thread-pair-seats";
 
 const browserObservation = (registry = false): PairBrowserObservation => ({
@@ -857,6 +871,11 @@ function frozenProofs(): SelectedConversationProof[] {
           },
         }
       : {}),
+    settledMs: 3_200,
+    registryAnswers: {
+      selected: { startedAt: 1_000, landedAt: 1_040 },
+      control: { startedAt: 1_000, landedAt: 1_050 },
+    },
   }));
   const common = { reader: "alice", root: "agent/root", scope };
   return [
@@ -1029,6 +1048,9 @@ function replyPair(key: ReplyPairKey): ReplyUpdatePair {
           },
     before: { selected: structuredClone(before), control: structuredClone(before) },
     after: { selected: structuredClone(after), control: structuredClone(after) },
+    witness: { selected: structuredClone(after), control: structuredClone(after) },
+    settledMs: 3_200,
+    beforeSettledMs: 900,
     nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
   };
 }
@@ -1208,6 +1230,271 @@ describe("the frozen selected-conversation proof", () => {
       crashedAfterRead: refresh.crashedAfterRead,
     });
     expect(summary("withdrawal")).toMatchObject({ content: [], oracle, crashedAfterRead: null });
+  });
+
+  test("judge a retention pair's content once its pages' reads settled, compare the frame both painted in apart from ids, and leave a pair that never settled no content result but a failed check", () => {
+    const [retention] = frozenProofs();
+    const refresh = retention.updates?.find((entry) => entry.kind === "refresh");
+    if (refresh === undefined) throw new Error("missing refresh fixture");
+    const drawnOf = (turns: ConversationStage["drawn"]["turns"], root: string) => ({
+      drawn: {
+        reader: "alice",
+        root,
+        selected: true,
+        unavailable: false,
+        pending: false,
+        expanded: true,
+        turns: structuredClone(turns),
+      },
+      title: null,
+    });
+    expect(relativeUpdateWitnessDifferences(refresh, "refresh")).toBeNull();
+    refresh.witness = {
+      selected: drawnOf(refresh.selectedContent.turns, "agent/root"),
+      control: drawnOf(
+        refresh.controlContent.turns.map((turn) => ({ ...turn, id: `control/${turn.id}` })),
+        "agent/control-root"
+      ),
+    };
+    expect(relativeUpdateWitnessDifferences(refresh, "refresh")).toEqual([]);
+    refresh.witness.selected.drawn.turns[1].body = "A reply only the candidate drew.";
+    const witness = relativeUpdateWitnessDifferences(refresh, "refresh") ?? [];
+    expect(witness).toHaveLength(1);
+    expect(witness[0]).toStartWith("refresh.witness.turns.1.body");
+    expect(relativeUpdateContentDifferences(refresh, "refresh")).toEqual([]);
+    expect(relativeUpdateDifferences(refresh, "alice", "refresh")).toEqual([]);
+    refresh.mismatch = ['selected-agent-current:refresh.drawn.turns.1.body: "x" -> expected "y"'];
+    expect(relativeUpdateContentDifferences(refresh, "refresh")).toEqual(refresh.mismatch);
+    refresh.settledMs = null;
+    expect(relativeUpdateContentDifferences(refresh, "refresh")).toEqual([]);
+    expect(relativeUpdateDifferences(refresh, "alice", "refresh")).toContain(
+      "refresh: the pages' reads did not settle within 15000 ms of the release"
+    );
+  });
+
+  test("leave a retention page with no registry answer requested after the release and landed before its content read no usable answer, and record each page's answer", () => {
+    const fetch = (path: string, calledAt: number, fetchFulfilledAt: number | null) => ({
+      calledAt,
+      path,
+      event: null,
+      timer: null,
+      fetchFulfilledAt,
+      registryTitles: [],
+    });
+    const releasedAt = 100;
+    const readAt = 300;
+    const stale = [fetch("/api/v1/agents/states", 50, 120)];
+    expect(freshRegistryAnswer(stale, releasedAt, readAt)).toBeNull();
+    const fetches = [
+      ...stale,
+      fetch("/api/v1/agents/states", 110, 160),
+      fetch("/api/v1/agents", 210, 260),
+      fetch("/api/v1/agents/states", 250, null),
+      fetch("/api/v1/agents/states", 270, 301),
+      fetch("/api/v1/conversations/agent", 280, 290),
+    ];
+    expect(freshRegistryAnswer(fetches, releasedAt, readAt)).toEqual({
+      startedAt: 210,
+      landedAt: 260,
+    });
+    expect(freshRegistryAnswer(fetches.slice(0, 2), releasedAt, readAt)).toEqual({
+      startedAt: 110,
+      landedAt: 160,
+    });
+    const [retention] = frozenProofs();
+    const rename = retention.updates?.find((entry) => entry.kind === "registry-rename");
+    if (rename === undefined) throw new Error("missing rename fixture");
+    rename.settledMs = 3_200;
+    rename.registryAnswers = {
+      selected: freshRegistryAnswer(fetches, releasedAt, readAt),
+      control: freshRegistryAnswer(stale, releasedAt, readAt),
+    };
+    rename.mismatch = ['selected-agent-current:registry-updated.drawn.turns.1.body: "x" -> "y"'];
+    expect(relativeUpdateSettled(rename)).toBe(false);
+    expect(relativeUpdateContentDifferences(rename, "registry-rename")).toEqual([]);
+    expect(relativeUpdateDifferences(rename, "alice", "registry-rename")).toContain(
+      "registry-rename: the control page applied no registry answer requested after the release before its content was read"
+    );
+    const fixed = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL("../acceptance/inbox-thread-parity-launch.json", import.meta.url)),
+        "utf8"
+      )
+    ) as ParityLaunchConfig;
+    const block: BlockRecord = {
+      job: 1,
+      arm: "candidate",
+      pairing: "ab",
+      first: "selected",
+      round: 1,
+      runs: 1,
+      rows: "selected-conversation",
+      offset: 0,
+      configSha256: "",
+      exit: 0,
+    };
+    const summarize = () =>
+      summarizeBlock(fixed, block, [
+        {
+          path: "run/parity.json",
+          snapshot: {
+            records: [{ key: "agent/selected-proof/retention", selectedProof: retention }],
+          } as unknown as ParitySnapshot,
+        },
+      ]).find((pair) => pair.kind === "selected-conversation/registry-rename") as PairSummary;
+    expect(summarize()).toMatchObject({ unsettled: true, content: [] });
+    expect(pairState(summarize(), "none")).toBe("unsettled");
+    rename.registryAnswers.control = { startedAt: 120, landedAt: 180 };
+    expect(relativeUpdateSettled(rename)).toBe(true);
+    expect(summarize()).toMatchObject({ unsettled: false, content: rename.mismatch });
+  });
+
+  test("settle a pair's pages once no read is in flight on either for 1.2 s and at least the given time has passed", () => {
+    const quiet = { inFlight: 0, quietSince: 1_800 };
+    expect(readsSettled([quiet, quiet], 3_000, 3_000)).toBe(true);
+    expect(readsSettled([quiet, quiet], 2_999, 0)).toBe(false);
+    expect(readsSettled([quiet, quiet], 3_000, 3_001)).toBe(false);
+    expect(readsSettled([quiet, { inFlight: 1, quietSince: 0 }], 3_000, 3_000)).toBe(false);
+    expect(readsSettled([quiet, { inFlight: 0, quietSince: 1_801 }], 3_000, 3_000)).toBe(false);
+  });
+
+  test("leave a pair with no usable answer where its settle time is missing or past the 15 s bound, a retention page's fresh registry answer is missing, or the reads before a reply change did not settle, and record no witness where a page never painted", () => {
+    const [retention] = frozenProofs();
+    const refresh = retention.updates?.find((entry) => entry.kind === "refresh");
+    if (refresh === undefined) throw new Error("missing refresh fixture");
+    expect(relativeUpdateSettled(refresh)).toBe(true);
+    refresh.settledMs = 15_000;
+    expect(relativeUpdateSettled(refresh)).toBe(true);
+    refresh.settledMs = 15_001;
+    expect(relativeUpdateSettled(refresh)).toBe(false);
+    expect(relativeUpdateDifferences(refresh, "alice", "refresh")).toContain(
+      "refresh: the pages' reads did not settle within 15000 ms of the release"
+    );
+    delete refresh.settledMs;
+    expect(relativeUpdateSettled(refresh)).toBe(false);
+    refresh.settledMs = 3_200;
+    const answers = refresh.registryAnswers;
+    delete refresh.registryAnswers;
+    expect(relativeUpdateSettled(refresh)).toBe(false);
+    refresh.registryAnswers = { selected: answers?.selected ?? null } as typeof answers;
+    expect(relativeUpdateSettled(refresh)).toBe(false);
+    expect(relativeUpdateDifferences(refresh, "alice", "refresh")).toContain(
+      "refresh: the control page applied no registry answer requested after the release before its content was read"
+    );
+    refresh.registryAnswers = answers;
+    refresh.witness = {
+      selected: { drawn: retention.stages[0].drawn, title: null },
+      control: { drawn: retention.stages[0].drawn, title: null },
+    };
+    expect(relativeUpdateWitnessDifferences(refresh, "refresh")).toEqual([]);
+    refresh.control.paintedFrame = null;
+    expect(relativeUpdateWitnessDifferences(refresh, "refresh")).toBeNull();
+    const key = "issue-comment/edit";
+    const reply = replyPair(key);
+    reply.after.selected = structuredClone(reply.before.selected);
+    expect(replyPairSettled(reply)).toBe(true);
+    expect(replyPairContentDifferences(reply, key)).not.toEqual([]);
+    reply.settledMs = 15_001;
+    expect(replyPairContentDifferences(reply, key)).toEqual([]);
+    reply.settledMs = 3_200;
+    reply.beforeSettledMs = null;
+    expect(replyPairContentDifferences(reply, key)).toEqual([]);
+    expect(replyPairDifferences(reply, key)).toContain(
+      `${key}: the pages' reads before the change did not settle within 15000 ms of the wait's start`
+    );
+    expect(replyPairDifferences(reply, key)).not.toContain(
+      `${key}: the pages' reads did not settle within 15000 ms of the release`
+    );
+    delete reply.beforeSettledMs;
+    expect(replyPairSettled(reply)).toBe(false);
+    const unpainted = replyPair(key);
+    expect(replyPairWitnessDifferences(unpainted, key)).toEqual([]);
+    unpainted.selected.paintedFrame = null;
+    expect(replyPairWitnessDifferences(unpainted, key)).toBeNull();
+  });
+
+  test("settle only within the bound: a wait that starts past it is unsettled however quiet the pages are, and one that starts before the release floor waits for it", async () => {
+    const page = (reads: PageReads) =>
+      ({ evaluate: async () => ({ ...reads }) }) as unknown as Pick<Page, "evaluate">;
+    const quiet = page({ inFlight: 0, quietSince: 0 });
+    const now = Date.now();
+    expect(await waitForSettledReads([quiet, quiet], now - 20_000, now - 5_000)).toBeNull();
+    const floor = Date.now() + 250;
+    expect(await waitForSettledReads([quiet, quiet], floor, floor + 5_000)).toBeGreaterThanOrEqual(
+      floor
+    );
+    const busy = page({ inFlight: 1, quietSince: 0 });
+    expect(await waitForSettledReads([quiet, busy], 0, Date.now() + 250)).toBeNull();
+  });
+
+  test("read content again while a read is in flight on its page, within the bound, and say whether the last read was quiet", async () => {
+    const reads = [
+      { value: "while a read answers", inFlight: 1 },
+      { value: "settled", inFlight: 0 },
+    ];
+    let index = 0;
+    expect(await readQuietly(async () => reads[index++], Date.now() + 5_000)).toEqual({
+      value: "settled",
+      quiet: true,
+    });
+    expect(index).toBe(2);
+    expect(await readQuietly(async () => ({ value: "busy", inFlight: 2 }), Date.now() - 1)).toEqual(
+      { value: "busy", quiet: false }
+    );
+  });
+
+  test("count every API read and the identity read toward the quiet time, and let a registry poll keep a page from settling while in flight without restarting it", async () => {
+    let script: ((polls: readonly string[]) => void) | undefined;
+    let polls: readonly string[] = [];
+    await observePairPage({
+      addInitScript: async (run: (polls: readonly string[]) => void, value: readonly string[]) => {
+        script = run;
+        polls = value;
+      },
+    } as unknown as Page);
+    const win = new Window({ url: "http://localhost/" });
+    const pending: ((response: Response) => void)[] = [];
+    Object.assign(win, {
+      fetch: () => {
+        const { promise, resolve } = Promise.withResolvers<Response>();
+        pending.push(resolve);
+        return promise;
+      },
+    });
+    const saved = Object.fromEntries(
+      (["window", "document", "location"] as const).map((name) => [
+        name,
+        Reflect.get(globalThis, name),
+      ])
+    );
+    Object.assign(globalThis, { window: win, document: win.document, location: win.location });
+    try {
+      script?.(polls);
+      const reads = Reflect.get(win, "__pairReads") as PageReads;
+      const call = (path: string) =>
+        (win.fetch as unknown as (path: string) => Promise<Response>)(path);
+      reads.quietSince = 0;
+      const whoami = call("/auth/whoami");
+      expect(reads.inFlight).toBe(1);
+      pending.shift()?.(new Response("{}"));
+      await whoami;
+      expect(reads.inFlight).toBe(0);
+      expect(reads.quietSince).toBeGreaterThan(0);
+      reads.quietSince = 0;
+      const poll = call("/api/v1/agents/states");
+      expect(reads.inFlight).toBe(1);
+      expect(readsSettled([reads], 10_000, 0)).toBe(false);
+      pending.shift()?.(new Response("[]"));
+      await poll;
+      expect(reads).toEqual({ inFlight: 0, quietSince: 0 });
+      expect(readsSettled([reads], 10_000, 0)).toBe(true);
+      const read = call("/api/v1/conversations/agent");
+      pending.shift()?.(new Response("{}"));
+      await read;
+      expect(reads.quietSince).toBeGreaterThan(0);
+    } finally {
+      Object.assign(globalThis, saved);
+    }
   });
 
   test("check that the other reader's page and the edit attempt reached the selected seat's build, and give that check to every pair of the row", () => {
@@ -1643,6 +1930,74 @@ describe("equal-delivery reply pairs", () => {
     expect(summary("open-ask/add")?.content).toContain("row: a drawn difference");
     expect(summary("open-ask/add")?.checks).toContain("row: a failed check");
     expect(summary("open-ask/add")).toMatchObject({ hookDelays: 0, partnerHookDelays: 2 });
+  });
+
+  test("judge a reply pair's content once its pages' reads settled: a difference only in the frame both painted in is the witness's, a settled one is content, and a pair that never settled has none and a failed check", () => {
+    const key = "issue-comment/edit";
+    const transient = replyPair(key);
+    transient.witness = {
+      selected: structuredClone(transient.before.selected),
+      control: structuredClone(transient.after.control),
+    };
+    expect(replyPairContentDifferences(transient, key)).toEqual([]);
+    expect(replyPairDifferences(transient, key)).toEqual([]);
+    const witness = replyPairWitnessDifferences(transient, key) ?? [];
+    expect(witness).toHaveLength(1);
+    expect(witness[0]).toStartWith(`${key}.witness.1.text`);
+    const settled = replyPair(key);
+    settled.after.selected = structuredClone(settled.before.selected);
+    const content = replyPairContentDifferences(settled, key);
+    expect(content).toHaveLength(1);
+    expect(content[0]).toStartWith(`${key}.after.1.text`);
+    expect(replyPairWitnessDifferences(settled, key)).toEqual([]);
+    const unsettled = replyPair(key);
+    unsettled.after.selected = structuredClone(unsettled.before.selected);
+    unsettled.settledMs = null;
+    expect(replyPairContentDifferences(unsettled, key)).toEqual([]);
+    expect(replyPairDifferences(unsettled, key)).toContain(
+      `${key}: the pages' reads did not settle within 15000 ms of the release`
+    );
+    const unrecorded = replyPair(key);
+    delete unrecorded.witness;
+    expect(replyPairWitnessDifferences(unrecorded, key)).toBeNull();
+    const fixed = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL("../acceptance/inbox-thread-parity-launch.json", import.meta.url)),
+        "utf8"
+      )
+    ) as ParityLaunchConfig;
+    const block: BlockRecord = {
+      job: 1,
+      arm: "candidate",
+      pairing: "ab",
+      first: "selected",
+      round: 1,
+      runs: 1,
+      rows: "all",
+      offset: 0,
+      configSha256: "",
+      exit: 0,
+    };
+    unsettled.thread = "spec-comment";
+    unrecorded.thread = "answered-ask";
+    unrecorded.beforeSettledMs = 15_001;
+    const records = [transient, unsettled, unrecorded].map((replyPair) => ({
+      key: `reply-pair/${replyPair.thread}/${replyPair.update}`,
+      replyPair,
+    }));
+    const pairs = summarizeBlock(fixed, block, [
+      { path: "run/parity.json", snapshot: { records } as unknown as ParitySnapshot },
+    ]);
+    const summary = (kind: string) => pairs.find((pair) => pair.kind === kind);
+    expect(summary(key)).toMatchObject({
+      content: [],
+      unsettled: false,
+      witness: replyPairWitnessDifferences(transient, `reply-pair/${key}`),
+    });
+    expect(pairState(summary(key) as PairSummary, "none")).toBe("not later");
+    expect(summary("spec-comment/edit")).toMatchObject({ content: [], unsettled: true });
+    expect(pairState(summary("spec-comment/edit") as PairSummary, "none")).toBe("unsettled");
+    expect(summary("answered-ask/edit")).toMatchObject({ unsettled: true, witness: null });
   });
 
   test("judge the retired document candidate/candidate captures, as candidate/base's is judged", () => {

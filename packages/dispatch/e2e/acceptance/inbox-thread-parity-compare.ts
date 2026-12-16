@@ -1,7 +1,12 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInflate, deflateSync, inflateSync } from "node:zlib";
-import { eventReceipt, type PairBrowserObservation } from "../inbox-thread-pair-observations";
+import {
+  eventReceipt,
+  type PairBrowserObservation,
+  type RegistryAnswer,
+  SETTLE_BOUND_MS,
+} from "../inbox-thread-pair-observations";
 import {
   assertBaseStages,
   compareStages,
@@ -264,6 +269,10 @@ export interface PaintedPair {
    *  selected page, then the control page, while this update landed: its own marker of the pairs
    *  it delayed, 0 on a build without it. */
   hookDelays?: [number, number];
+  /** How long after the release both pages' reads settled (`readsSettled`) with none in flight
+   *  at the content read; null, missing or over `SETTLE_BOUND_MS` where they did not settle in
+   *  time, so the pair has no usable answer and its content is not judged. */
+  settledMs?: number | null;
 }
 export interface RelativeConversationUpdate extends PaintedPair {
   kind: "refresh" | "withdrawal" | "registry-rename";
@@ -273,7 +282,15 @@ export interface RelativeConversationUpdate extends PaintedPair {
   controlContent: ConversationStage["authoritative"];
   selectedResponsePolicy: "unheld" | "held";
   controlResponsePolicy: "unheld" | "held";
+  /** The name each page drew for the renamed session once both pages' reads settled. */
   titles?: { expected: string; selected: string; control: string };
+  /** What each page drew, ids aliased, in the frame in which both pages had painted the change,
+   *  before they settled: what only the witness safeguard reads. */
+  witness?: { selected: WitnessDrawn; control: WitnessDrawn };
+  /** Each page's last registry poll answer requested after the release that landed before its
+   *  content was read (`freshRegistryAnswer`), null where none did: the poll is the read that
+   *  carries a rename, so a page with none has no usable answer. */
+  registryAnswers?: { selected: RegistryAnswer | null; control: RegistryAnswer | null };
   registryDelivery?: {
     selected: RegistrySideDelivery;
     control: RegistrySideDelivery;
@@ -292,6 +309,41 @@ export interface RelativeConversationUpdate extends PaintedPair {
   /** The error of the control page's stage read after the selected page's was read: the pair
    *  keeps the selected page's content result. */
   crashedAfterRead?: string;
+}
+
+/** A page's conversation and session name as drawn in the frame both pages had painted in. */
+export interface WitnessDrawn {
+  drawn: ConversationStage["drawn"];
+  title: string | null;
+}
+
+/** Where the two pages of a retention pair drew different content in the frame in which both
+ *  had painted the change, apart from ids, which differ between the two conversations; null
+ *  where the pair recorded no such frame. Only the witness safeguard reads it. */
+export function relativeUpdateWitnessDifferences(
+  update: RelativeConversationUpdate,
+  at: string
+): string[] | null {
+  if (
+    update.witness === undefined ||
+    update.selected.paintedFrame === null ||
+    update.control.paintedFrame === null
+  )
+    return null;
+  const comparable = ({ drawn, title }: WitnessDrawn) => ({
+    ...drawn,
+    root: drawn.root !== null,
+    turns: drawn.turns.map(({ id: _id, ...turn }) => turn),
+    title,
+  });
+  const out: string[] = [];
+  differences(
+    comparable(update.witness.control),
+    comparable(update.witness.selected),
+    `${at}.witness`,
+    out
+  );
+  return out;
 }
 
 export type ReplyUpdate = "add" | "edit" | "delete";
@@ -336,7 +388,15 @@ export interface ReplyUpdatePair extends PaintedPair {
   answeredAt: number;
   arrivals: { selected: number[]; control: number[] };
   before: { selected: Turn[]; control: Turn[] };
+  /** Each page's turns once both pages' reads settled after the change: the content judged. */
   after: { selected: Turn[]; control: Turn[] };
+  /** Each page's turns in the frame in which both pages had painted the change, before they
+   *  settled: what only the witness safeguard reads. */
+  witness?: { selected: Turn[]; control: Turn[] };
+  /** How long after the wait before the change began both pages' reads settled with none in
+   *  flight at the read of the turns before it; null, missing or over `SETTLE_BOUND_MS` where they
+   *  did not, so the pair has no usable answer. */
+  beforeSettledMs?: number | null;
   retired?: RetiredTimingProof;
   /** The error of a step after both pages' drawn turns were read (the retired oracle after the
    *  change, the stored reply's check): the pair keeps its content result. */
@@ -683,6 +743,25 @@ export function conversationStageDifferences(
       out.push(`${at}.body: ${JSON.stringify(got.body)} -> expected ${JSON.stringify(want.body)}`);
   }
   return out;
+}
+
+/** Whether a settle time is one: recorded, and within `SETTLE_BOUND_MS`. */
+function settledInTime(ms: number | null | undefined): boolean {
+  return typeof ms === "number" && ms <= SETTLE_BOUND_MS;
+}
+
+/** A pair whose pages did not settle within `SETTLE_BOUND_MS` of the release, a check. */
+function settleDifferences(pair: PaintedPair, at: string): string[] {
+  return settledInTime(pair.settledMs)
+    ? []
+    : [`${at}: the pages' reads did not settle within ${SETTLE_BOUND_MS} ms of the release`];
+}
+
+/** Whether a reply pair's content can be judged: both pages' reads settled within
+ *  `SETTLE_BOUND_MS` before the change, from the start of that wait, and after it, from the
+ *  release. */
+export function replyPairSettled(pair: ReplyUpdatePair): boolean {
+  return settledInTime(pair.beforeSettledMs) && settledInTime(pair.settledMs);
 }
 
 /** Whether the frozen oracle's read at `stage` holds an answer to compare the page with. The
@@ -1114,11 +1193,13 @@ function retiredDrawnDifferences(stage: RetiredQuestionStage, at: string, out: s
   if (menu !== null) differences(expectedMenu, menu, `${at}.menu`, out);
 }
 
-/** Where a reply pair's pages drew different content: the thread before and after the change,
- *  and a retired document against its independent oracle. These are the pair's content result,
- *  which no frame count judges (`inbox-thread-parity-judge.ts`). */
+/** Where a reply pair's pages drew different content once their reads settled: the thread before
+ *  and after the change, and a retired document against its independent oracle. These are the
+ *  pair's content result, which no frame count judges (`inbox-thread-parity-judge.ts`). A pair
+ *  whose pages did not settle has none. */
 export function replyPairContentDifferences(pair: ReplyUpdatePair, at: string): string[] {
   const out: string[] = [];
+  if (!replyPairSettled(pair)) return out;
   pairTurnDifferences(pair, at, out);
   const proof = pair.retired;
   if (
@@ -1135,6 +1216,21 @@ export function replyPairContentDifferences(pair: ReplyUpdatePair, at: string): 
 function pairTurnDifferences(pair: ReplyUpdatePair, at: string, out: string[]): void {
   differences(pair.before.control, pair.before.selected, `${at}.before`, out);
   differences(pair.after.control, pair.after.selected, `${at}.after`, out);
+}
+
+/** Where a reply pair's pages drew different turns in the frame in which both had painted the
+ *  change, before their reads settled; null where the pair recorded no such turns. Only the
+ *  witness safeguard reads it. */
+export function replyPairWitnessDifferences(pair: ReplyUpdatePair, at: string): string[] | null {
+  if (
+    pair.witness === undefined ||
+    pair.selected.paintedFrame === null ||
+    pair.control.paintedFrame === null
+  )
+    return null;
+  const out: string[] = [];
+  differences(pair.witness.control, pair.witness.selected, `${at}.witness`, out);
+  return out;
 }
 
 /** A reply pair's equal delivery, the same content on both pages before and after the change, a
@@ -1205,6 +1301,11 @@ export function replyPairDifferences(
   }
   if (pair.crashedAfterRead !== undefined)
     out.push(`${at}: a step after the drawn turns were read failed: ${pair.crashedAfterRead}`);
+  if (!settledInTime(pair.beforeSettledMs))
+    out.push(
+      `${at}: the pages' reads before the change did not settle within ${SETTLE_BOUND_MS} ms of the wait's start`
+    );
+  out.push(...settleDifferences(pair, at));
   out.push(...relativeUpdatePaintDifferences(pair, at));
   return out;
 }
@@ -1362,7 +1463,24 @@ export function relativeUpdateDifferences(
   );
   if (update.crashedAfterRead !== undefined)
     out.push(`${at}: the control page's stage read failed: ${update.crashedAfterRead}`);
+  out.push(...settleDifferences(update, at));
+  for (const side of ["selected", "control"] as const)
+    if ((update.registryAnswers?.[side] ?? null) === null)
+      out.push(
+        `${at}: the ${side} page applied no registry answer requested after the release before its content was read`
+      );
   return out;
+}
+
+/** Whether a retention pair's content can be judged: its pages' reads settled within
+ *  `SETTLE_BOUND_MS` of the release, and each page applied a registry poll answer requested after
+ *  the release before its content was read; a missing record of either is no answer. */
+export function relativeUpdateSettled(update: RelativeConversationUpdate): boolean {
+  return (
+    settledInTime(update.settledMs) &&
+    (update.registryAnswers?.selected ?? null) !== null &&
+    (update.registryAnswers?.control ?? null) !== null
+  );
 }
 
 /** Where a selected-conversation update's pages drew different content: what each page drew
@@ -1374,6 +1492,7 @@ export function relativeUpdateContentDifferences(
   update: RelativeConversationUpdate,
   at: string
 ): string[] {
+  if (!relativeUpdateSettled(update)) return [];
   const out = [...(update.mismatch ?? []), ...(update.controlMismatch ?? [])];
   if (update.titles !== undefined)
     differences(update.titles.control, update.titles.selected, `${at}.title`, out);

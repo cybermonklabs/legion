@@ -1,5 +1,61 @@
+import { setTimeout as pause } from "node:timers/promises";
 import type { Page } from "@playwright/test";
 import type { PairReceipt } from "./acceptance/inbox-thread-parity-compare";
+
+/** How long both pages must have had no API read in flight before a pair's content is read. */
+export const SETTLE_QUIET_MS = 1_200;
+/** The least time after the release before a pair's content is read: past the app's one-second
+ *  floor between two fetches of one query, so a read held by that floor has run. */
+export const SETTLE_AFTER_RELEASE_MS = 3_000;
+/** How long after the release a pair's pages may take to settle before it has no usable answer. */
+export const SETTLE_BOUND_MS = 15_000;
+/** The agent registry poll's reads, which the retention row's pages start every second
+ *  (`pollAgentListEvery`), so they never leave `SETTLE_QUIET_MS` free: one in flight keeps a page
+ *  from settling, but its end does not restart the quiet time. */
+export const REGISTRY_POLL_PATHS: readonly string[] = ["/api/v1/agents", "/api/v1/agents/states"];
+
+/** One page's API reads: how many are in flight, and when the last read outside
+ *  `REGISTRY_POLL_PATHS` ended. */
+export interface PageReads {
+  inFlight: number;
+  quietSince: number;
+}
+
+/** Whether every page has settled at `now`: no API read in flight, none outside
+ *  `REGISTRY_POLL_PATHS` for `SETTLE_QUIET_MS`, and `now` no earlier than `notBefore`. */
+export function readsSettled(pages: readonly PageReads[], now: number, notBefore: number): boolean {
+  return (
+    now >= notBefore &&
+    pages.every((page) => page.inFlight === 0 && now - page.quietSince >= SETTLE_QUIET_MS)
+  );
+}
+
+/** A registry poll answer a page applied: when its request started and when it landed (the
+ *  fetch promise's callback), on the page's clock. */
+export interface RegistryAnswer {
+  startedAt: number;
+  landedAt: number;
+}
+
+/** The last registry poll answer among a page's `fetches` whose request started at or after
+ *  `releasedAt` and that landed by `readAt`, or null where none did. */
+export function freshRegistryAnswer(
+  fetches: PairBrowserObservation["fetches"],
+  releasedAt: number,
+  readAt: number
+): RegistryAnswer | null {
+  let found: RegistryAnswer | null = null;
+  for (const { path, calledAt, fetchFulfilledAt } of fetches)
+    if (
+      REGISTRY_POLL_PATHS.includes(path) &&
+      calledAt >= releasedAt &&
+      fetchFulfilledAt !== null &&
+      fetchFulfilledAt <= readAt &&
+      (found === null || fetchFulfilledAt > found.landedAt)
+    )
+      found = { startedAt: calledAt, landedAt: fetchFulfilledAt };
+  return found;
+}
 
 /** What one paired page itself observed, on its own clock: the reader's row presses, each live
  *  event the page's socket handed to the app, short app timers, and the app's API reads from the
@@ -37,11 +93,21 @@ export interface PairIdentity {
 
 /** Installs the observer before the page's first navigation. */
 export async function observePairPage(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+  await page.addInitScript((polls: readonly string[]) => {
     const observed: PairBrowserObservation = { inputs: [], events: [], timers: [], fetches: [] };
     Object.defineProperty(window, "__pairObservation", { value: observed });
     const identity: PairIdentity = { inFlight: 0, known: false };
     Object.defineProperty(window, "__pairIdentity", { value: identity });
+    const reads: PageReads = { inFlight: 0, quietSince: Date.now() };
+    Object.defineProperty(window, "__pairReads", { value: reads });
+    const reading = (answer: Promise<Response>, path: string) => {
+      reads.inFlight += 1;
+      const done = () => {
+        reads.inFlight -= 1;
+        if (!polls.includes(path)) reads.quietSince = Date.now();
+      };
+      void answer.then(done, done);
+    };
     let activeEvent: string | null = null;
     let activeTimer: number | null = null;
     for (const kind of ["pointerdown", "keydown", "click"])
@@ -119,6 +185,7 @@ export async function observePairPage(page: Page): Promise<void> {
         if (url.pathname === "/auth/whoami") {
           identity.inFlight += 1;
           const answer = Reflect.apply(target, receiver, args) as Promise<Response>;
+          reading(answer, url.pathname);
           void answer.then(
             (response) => {
               identity.inFlight -= 1;
@@ -143,6 +210,7 @@ export async function observePairPage(page: Page): Promise<void> {
         };
         observed.fetches.push(record);
         const answer = Reflect.apply(target, receiver, args) as Promise<Response>;
+        reading(answer, url.pathname);
         void answer.then(
           (response) => {
             record.fetchFulfilledAt = Date.now();
@@ -175,7 +243,7 @@ export async function observePairPage(page: Page): Promise<void> {
         return answer;
       },
     });
-  });
+  }, REGISTRY_POLL_PATHS);
 }
 
 export async function readPairObservation(page: Page): Promise<PairBrowserObservation> {
@@ -184,6 +252,50 @@ export async function readPairObservation(page: Page): Promise<PairBrowserObserv
     if (observed === undefined) throw new Error("the paired page observer is not installed");
     return structuredClone(observed) as PairBrowserObservation;
   });
+}
+
+/** The time at which both `pages` had settled (`readsSettled`) at or after `notBefore` and no
+ *  later than `deadline`, or null where they had not; a wait that starts past `deadline` is
+ *  null however quiet the pages are. */
+export async function waitForSettledReads(
+  pages: readonly Pick<Page, "evaluate">[],
+  notBefore: number,
+  deadline: number
+): Promise<number | null> {
+  for (;;) {
+    const now = Date.now();
+    if (now > deadline) return null;
+    // Each poll reads both pages' counters afresh; one answer decides only this turn of the loop.
+    const reads = await Promise.all(
+      pages.map((page) =>
+        page.evaluate(() => {
+          const counted = Reflect.get(window, "__pairReads") as PageReads | undefined;
+          if (counted === undefined) throw new Error("the paired page observer is not installed");
+          return { ...counted };
+        })
+      )
+    );
+    if (readsSettled(reads, now, notBefore)) return now;
+    // Polls a tenth of a second apart, well under the quiet time the rule asks for.
+    await pause(100);
+  }
+}
+
+/** Runs `read`, whose one page evaluate returns content with the page's reads then in flight,
+ *  again while any read is in flight and the time is no later than `deadline`; the last value,
+ *  with whether no read was in flight when it was read. */
+export async function readQuietly<T>(
+  read: () => Promise<{ value: T; inFlight: number }>,
+  deadline: number
+): Promise<{ value: T; quiet: boolean }> {
+  for (;;) {
+    // Each read is fresh content with its own count; one answer decides only this turn.
+    const { value, inFlight } = await read();
+    if (inFlight === 0) return { value, quiet: true };
+    if (Date.now() > deadline) return { value, quiet: false };
+    // Reads again a tenth of a second later, while the page's read is still answering.
+    await pause(100);
+  }
 }
 
 export async function readEventReceipt(

@@ -19,6 +19,7 @@ import {
   COLUMN_NAMES,
   COLUMNS,
   type Column,
+  capsExcessLine,
   chosenPairs,
   columnOf,
   expectedHook,
@@ -167,6 +168,15 @@ describe("the fixed inputs", () => {
       validateConfig({ ...config, pairs: { ...config.pairs, "base/base": 271 } })
     ).toThrow();
     expect(() => validateConfig({ ...config, familyLevel: 1 })).toThrow();
+    expect(config.witnessFamilyLevel).toBe(0.01);
+    const { witnessFamilyLevel: _level, ...unlevelled } = config;
+    expect(() => validateConfig(unlevelled as ParityLaunchConfig)).toThrow(
+      "the witness family level"
+    );
+    for (const witnessFamilyLevel of [0, 1, "0.01"])
+      expect(() =>
+        validateConfig({ ...config, witnessFamilyLevel } as unknown as ParityLaunchConfig)
+      ).toThrow("the witness family level");
     expect(() =>
       validateConfig({ ...config, unavailableCaps: { pairing: 1, kind: 0.05 } })
     ).toThrow();
@@ -429,6 +439,8 @@ function launchOf(
                   control: 2,
                 },
                 content: [],
+                unsettled: false,
+                witness: [],
                 oracle: [],
                 crashedAfterRead: null,
                 checks: [],
@@ -485,6 +497,19 @@ const markContent = (
     pair.content = [`${kind}.after: other turns`];
 };
 
+/** Marks the last `count` pairs of `kind` in `arm`'s `pairing` as drawing different content in
+ *  the frame both pages had painted in, and the same content once settled. */
+const markWitness = (
+  blocks: BlockPairs[],
+  arm: Arm,
+  pairing: Pairing,
+  kind: string,
+  count: number
+) => {
+  for (const pair of lastPairs(blocks, arm, pairing, kind).slice(0, count))
+    pair.witness = [`${kind}.witness: other turns`];
+};
+
 describe("the scoring table", () => {
   /** Each state's expected cell in each column, in `COLUMNS` order, as the approved rules give
    *  it: `later`, `not later`, `excluded`, `fail` or `no pass@<step>`, with `+cap` for a pair
@@ -518,6 +543,14 @@ describe("the scoring table", () => {
       "fail",
       "no pass@harness",
       "fail",
+      "excluded+cap",
+      "no pass@instrument",
+      "excluded+cap",
+    ],
+    unsettled: [
+      "later+cap",
+      "excluded+cap",
+      "excluded+cap",
       "excluded+cap",
       "no pass@instrument",
       "excluded+cap",
@@ -633,6 +666,10 @@ describe("the scoring table", () => {
     "unpainted, content differs": (pair) => {
       pair.content = ["after: other turns"];
       pair.frames = null;
+    },
+    unsettled: (pair) => {
+      pair.unsettled = true;
+      pair.checks = ["at: the pages' reads did not settle within 15000 ms of the release"];
     },
     "oracle unread": (pair) => {
       pair.oracle = ["authoritative.admitted: true -> false"];
@@ -750,7 +787,7 @@ describe("the scoring table", () => {
         );
       });
 
-  test("reads a pair's state in order: no record, the hook's count, content, the oracle, a crash after the read, the paint, the checks, then the frames", () => {
+  test("reads a pair's state in order: no record, the hook's count, content, the settle, the oracle, a crash after the read, the paint, the checks, then the frames", () => {
     const pair: PairSummary = {
       kind: REFRESH,
       run: "run 1",
@@ -760,6 +797,8 @@ describe("the scoring table", () => {
       hookDelays: 1,
       partnerHookDelays: 1,
       content: ["after: other turns"],
+      unsettled: true,
+      witness: ["witness: other turns"],
       oracle: ["authoritative.admitted: true -> false"],
       crashedAfterRead: "Error: a later step failed",
       checks: ['delivery.events: [] -> ["message.created"]'],
@@ -770,6 +809,7 @@ describe("the scoring table", () => {
       ["hook count wrong", { partnerHookDelays: 0 }],
       ["unpainted, content differs", { frames: { selected: 4, control: 2 } }],
       ["content differs", { content: [], frames: null }],
+      ["unsettled", { unsettled: false }],
       ["oracle unread", { oracle: [] }],
       ["crash after read", { crashedAfterRead: null }],
       ["paint not captured", { frames: { selected: 4, control: 2 } }],
@@ -873,6 +913,84 @@ describe("the two-build judge", () => {
     expect(entry.p).toBeCloseTo(0.036248862494817506, 12);
     expect(entry.p ?? 1).toBeLessThan(config.familyLevel);
     expect(entry.later).toBe(false);
+    expect(report.verdict).toBe("pass");
+  });
+
+  test("scores a pair whose pages differ only in the frame both painted in as measured", () => {
+    const { launch, blocks } = launchOf(healthy);
+    markWitness(blocks, "candidate", "ab", "issue-comment/add", 1);
+    const [pair] = lastPairs(blocks, "candidate", "ab", "issue-comment/add");
+    expect(pairState(pair, "none")).toBe("not later");
+    const report = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+    expect(judged(report, "candidate", "issue-comment/add").pairings.ab).toMatchObject({
+      later: 4,
+      notLater: 266,
+      witnessRead: 270,
+      witnessDiffers: 1,
+    });
+    expect(report.verdict).toBe("pass");
+  });
+
+  test("fails a kind whose candidate/base pages differ in the frame both painted in more often than base/base's, by Holm's correction at the witness family's own level 0.01, apart from the frame counts'", () => {
+    const { launch, blocks } = launchOf(healthy);
+    markWitness(blocks, "candidate", "ab", "issue-comment/add", 12);
+    const report = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+    const entry = judged(report, "candidate", "issue-comment/add");
+    expect(entry.witness.p).toBeCloseTo(0.00021547673040392003, 15);
+    expect(entry.witness.threshold).toBeCloseTo(0.01 / config.kinds.length, 15);
+    expect(entry.witness.p ?? 1).toBeGreaterThan(0.01 / (2 * config.kinds.length));
+    expect(entry.witness.differs).toBe(true);
+    expect(entry.later).toBe(false);
+    expect(report.findings).toEqual([
+      {
+        step: "witness",
+        reason:
+          "issue-comment/add: the candidate's and the base's pages drew different content in the frame both had painted in more often than two base pages beyond chance (p 0.000215 at Holm threshold 0.000270)",
+      },
+    ]);
+    expect(report.verdict).toBe("fail");
+    expect(judgeMarkdown(report)).toContain(
+      "| issue-comment/add | 12 of 270 | 0 of 270 | 0 of 270 | 0.000215 | 0.000270 | differs |"
+    );
+  });
+
+  test("passes a witness count that the frame tests' level 0.05 would fail but the witness family's 0.01 does not", () => {
+    const { launch, blocks } = launchOf(healthy);
+    markWitness(blocks, "candidate", "ab", "issue-comment/add", 10);
+    const report = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+    const entry = judged(report, "candidate", "issue-comment/add");
+    expect(entry.witness.p).toBeCloseTo(0.0008971370790516979, 15);
+    expect(entry.witness.p ?? 1).toBeLessThan(0.05 / config.kinds.length);
+    expect(entry.witness.threshold).toBeCloseTo(0.01 / config.kinds.length, 15);
+    expect(entry.witness.differs).toBe(false);
+    expect(report.verdict).toBe("pass");
+  });
+
+  test("passes a kind whose candidate/base and base/base pages differ in the frame both painted in equally often, or more often only before the correction", () => {
+    const equal = launchOf(healthy);
+    markWitness(equal.blocks, "candidate", "ab", "issue-comment/add", 20);
+    markWitness(equal.blocks, "candidate", "bb", "issue-comment/add", 20);
+    const even = judgeLaunch(equal.launch, equal.blocks, BUILDS, startedOf(equal.blocks));
+    expect(judged(even, "candidate", "issue-comment/add").witness.p).toBeCloseTo(
+      0.5651421075110294,
+      12
+    );
+    expect(even.verdict).toBe("pass");
+    const few = launchOf(healthy);
+    markWitness(few.blocks, "candidate", "ab", "issue-comment/add", 9);
+    const uncorrected = judgeLaunch(few.launch, few.blocks, BUILDS, startedOf(few.blocks));
+    const entry = judged(uncorrected, "candidate", "issue-comment/add");
+    expect(entry.witness.p).toBeCloseTo(0.0018252099194494204, 12);
+    expect(entry.witness.p ?? 1).toBeLessThan(config.witnessFamilyLevel);
+    expect(entry.witness.differs).toBe(false);
+    expect(uncorrected.verdict).toBe("pass");
+  });
+
+  test("lets candidate/candidate differences in the frame both painted in decide nothing", () => {
+    const { launch, blocks } = launchOf(healthy);
+    markWitness(blocks, "candidate", "aa", "issue-comment/add", 40);
+    const report = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+    expect(judged(report, "candidate", "issue-comment/add").pairings.aa?.witnessDiffers).toBe(40);
     expect(report.verdict).toBe("pass");
   });
 
@@ -1078,6 +1196,46 @@ describe("the two-build judge", () => {
     expect(report.reasons).toEqual([
       "base/base agent/add: 14 of 270 pairs count toward the caps, more than 5%",
     ]);
+  });
+
+  test("counts each pairing's unavailable pairs of a kind by state, and says on a no pass whether the excess toward the caps is in candidate/base alone or also in base/base", () => {
+    const { launch, blocks } = launchOf(healthy);
+    markNoRecord(blocks, "candidate", "ab", [REFRESH], 14);
+    const [unsettled] = lastPairs(blocks, "candidate", "ab", REFRESH).slice(14);
+    unsettled.unsettled = true;
+    const alone = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+    expect(judged(alone, "candidate", REFRESH).pairings.ab?.unavailable).toEqual({
+      "no record": 14,
+      unsettled: 1,
+    });
+    expect(judged(alone, "candidate", REFRESH).pairings.bb?.unavailable).toEqual({});
+    expect(alone.verdict).toBe("no pass");
+    expect(alone.capsExceeded).toEqual(["candidate/base"]);
+    const aloneText = judgeMarkdown(alone);
+    expect(aloneText).toContain(
+      "The excess toward the caps is in candidate/base alone, not in base/base."
+    );
+    expect(aloneText).toContain("## Unavailable pairs");
+    expect(aloneText).toContain(`| ${REFRESH} | 15 (14 no record, 1 unsettled) | 0 | 0 |`);
+    markNoRecord(blocks, "candidate", "bb", [REFRESH], 14);
+    const both = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+    expect(both.capsExceeded).toEqual(["candidate/base", "base/base"]);
+    expect(judgeMarkdown(both)).toContain(
+      "The excess toward the caps is in candidate/base and also in base/base."
+    );
+    expect(capsExcessLine(["base/base", "delay/base"])).toBe(
+      "The excess toward the caps is in base/base, not in candidate/base; other pairings past a cap: delay/base."
+    );
+    expect(
+      judgeMarkdown(
+        judgeLaunch(
+          launchOf(healthy).launch,
+          launchOf(healthy).blocks,
+          BUILDS,
+          startedOf(launchOf(healthy).blocks)
+        )
+      )
+    ).not.toContain("The excess toward the caps");
   });
 
   test("reports no pass when more than 2% of a pairing's pairs over the run count toward the caps", () => {
@@ -1452,6 +1610,8 @@ describe("the two-build judge", () => {
       partnerHookDelays: null,
       frames: { selected: 9, control: 2 },
       content: [],
+      unsettled: false,
+      witness: [],
       oracle: [],
       crashedAfterRead: null,
       checks: [],

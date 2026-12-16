@@ -264,6 +264,8 @@ For each compared update kind, a one-sided Fisher exact test compares the candid
 Holm's correction runs across the fixed list of update kinds at a family level of 0.05.
 The candidate fails a kind whose test Holm's correction rejects: its page paints that update later than an identical build does by chance.
 Candidate/candidate frames are counted and decide nothing.
+A pair's content is judged once both pages have settled, while its frames stay those of its first paint.
+A second family of the same tests holds the candidate to base/base's rate of pairs whose pages drew different content in the frame both had painted in.
 
 ### Scoring each pair
 
@@ -273,12 +275,22 @@ A pair is in the first state of the table, read from the top, that holds.
 "Later" and "not later" count in the pairing's frame count, "excluded" leaves the count, "fail" fails the candidate's kind, and "no pass" makes the run no pass at the verdict step named.
 "Cap" counts the pair toward both caps: more than 2% of a pairing's pairs over the run, or more than 5% of one kind's, makes the run no pass.
 
+A pair's content is read once both pages have settled: no API read in flight on either page, none for 1.2 seconds, and at least 3 seconds since the release (`readsSettled` in `e2e/inbox-thread-pair-observations.ts`).
+The reads counted are each page's API GETs and its `/auth/whoami` reads, from which an ask's turn line names its reader.
+The read of the content itself, its turns, conversation or session name, counts the page's reads in flight in the same evaluate, and is made again while any is, up to the bound (`readQuietly`).
+The agent registry poll's reads (`GET /api/v1/agents` and `/api/v1/agents/states`, `REGISTRY_POLL_PATHS`) are the one exception to the 1.2 seconds: the retention row's pages start one every second, so their end does not restart the quiet time, though one in flight still keeps a page from settling.
+The poll is also the read that carries a rename, so in the retention row each page must have applied a registry poll answer whose request started after the release and that landed before its content was read (`freshRegistryAnswer`); a page with none has no usable answer, and the pair is **unsettled**.
+A reply pair's content before the change is read the same way, once the reads have settled, except that no release comes before it: its wait has no 3-second floor, and its 15-second bound runs from the wait's start (`beforeSettledMs`).
+A pair whose pages have not settled 15 seconds after the release, or before the change 15 seconds after that wait's start, has no usable answer and is **unsettled**, as is a pair whose record lacks either settle time.
+The settle decides only when content is read; it moves no frame.
+
 | State | candidate/base | base/base | candidate/candidate | delay control | seeded chosen | seeded unchosen |
 | --- | --- | --- | --- | --- | --- | --- |
 | no record | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
 | hook count wrong | no pass (harness) | no pass (harness) | no pass (harness) | no pass (instrument) | no pass (instrument) | no pass (instrument) |
 | content differs | fail | no pass (harness) | fail | excluded, cap | no pass (instrument) | excluded, cap |
 | unpainted, content differs | fail | no pass (harness) | fail | excluded, cap | no pass (instrument) | excluded, cap |
+| unsettled | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
 | oracle unread | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
 | crash after read | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
 | paint not captured | later, cap | excluded, cap | excluded, cap | excluded, cap | no pass (instrument) | excluded, cap |
@@ -293,9 +305,11 @@ The states:
 
 - **hook count wrong:** the hook's own count on either page disagrees with the build and the seed.
 
-- **content differs:** both pages painted, and their drawn states, read after the change, differ, or a drawn state the pair's row read after its pairs differs.
+- **content differs:** both pages painted, and their drawn states, read once the pages settled, differ, or a drawn state the pair's row read after its pairs differs.
 
-- **unpainted, content differs:** a page never painted the change, and the drawn states read after it differ, the expected change being absent.
+- **unpainted, content differs:** a page never painted the change, and the drawn states read once the pages settled differ, the expected change being absent.
+
+- **unsettled:** the pages' reads did not settle within 15 seconds of the release, or, for a reply pair, within 15 seconds of the start of the wait before the change, or a retention page applied no registry poll answer requested after the release before its content was read, so the pair's content is not judged.
 
 - **oracle unread:** the drawn state was read, but the frozen oracle's read, at the pair's stage or at a stage of the pair's row, holds no answer to compare the page with, by its reader's column of the oracle table below; at the pair's own stage, an oracle message with no rendered words holds none too, unless the page drew another difference from the oracle, which makes the pair **content differs**.
 
@@ -306,6 +320,7 @@ The states:
 - **check failed:** both pages painted the same content, but a delivery, setup or paint-evidence check, or a check of the pair's row after its pairs, failed, so the frames are no answer.
 
 - **later by one frame**, **later by two or more frames** and **not later:** both pages painted the same content with every check passing, and the selected page painted that many frames after its partner, or in the same or an earlier frame.
+  Pages that drew different content in the frame both had painted in, and the same content once settled, are scored this way too; only the witness safeguard below reads that difference.
 
 The frozen oracle's read holds an answer to compare the page with only where every row of its reader's column holds (`oracleHoldsAnswer` in `e2e/acceptance/inbox-thread-parity-compare.ts`).
 The selecting reader's stages are selected, read, edit-refused, refresh, withdrawn and registry-updated; the other reader's is other-reader.
@@ -352,6 +367,13 @@ The cells follow these rules:
 
 - One frame later and two or more frames later both count as later; the seeded control's chosen pairs keep the two apart for the exact-lag share and its record-only count (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
 
+The witness safeguard keeps a difference that only lasts until the pages settle from hiding behind the settle.
+Each pair whose two pages both painted the change records whether they drew different content in the frame in which both had painted it, read before they settled; a pair with a page that never painted records no witness.
+For each kind, a one-sided Fisher exact test compares candidate/base's count of such pairs with base/base's, over every pair that recorded that frame, whatever its state.
+Holm's correction runs across the same fixed kind list, as a family of its own, at the witness family level of 0.01, while the frame tests stay at 0.05 (dispatch://LINUX-3826/comment/d8e5a1c2-82fd-4ef1-9e38-f49dd3345370).
+Joining the frame tests' family would lower each of their thresholds after the list and the level were fixed, and the controls show the frame test's power at those thresholds.
+The candidate fails a kind whose witness test Holm's correction rejects; candidate/candidate's count decides nothing.
+
 The verdict is that of the first of these steps that finds anything, and the report lists every finding of every step (`VERDICT_STEPS`):
 
 1. **Harness, no pass:** a base/base pair whose content differs, a hook count wrong in the candidate's pairings, a block whose other reader's page or edit attempt reached another build than its selected seat's, or a build record that is missing, of another ref, shows the hook in the candidate's bundle, lacks a control's own markers, or differs between Jobs.
@@ -362,13 +384,17 @@ The verdict is that of the first of these steps that finds anything, and the rep
 
 4. **Frames, fail:** a kind the candidate paints later than base/base beyond Holm's correction.
 
-5. **Seats, no pass:** a pairing not balanced by seat where base/base's position effect is beyond chance.
+5. **Witness, fail:** a kind whose candidate/base pages drew different content in the frame both had painted in more often than base/base's, beyond the witness family's correction.
+
+6. **Seats, no pass:** a pairing not balanced by seat where base/base's position effect is beyond chance.
 
 The launch's own rules are these steps, not pair states, since none of them belongs to one pair (dispatch://LINUX-3826/comment/54f29768-d480-4d33-948d-8bf67a7bed05).
 
 ### Recording each pair
 
-A pair's content result is recorded with the pair: the thread before and after the change, a retired document against its oracle in candidate/base and candidate/candidate, and the name drawn for a renamed session.
+A pair's content result is recorded with the pair: the thread before and after the change, a retired document against its oracle in candidate/base and candidate/candidate, and the name drawn for a renamed session, each read once the pages settled.
+Each pair also records `settledMs`, how long after the release the reads settled, null where they did not within 15 seconds, and, where both pages painted, `witness`, each page's turns, or for a retention pair each page's drawn conversation and name, in the frame both had painted in.
+A retention pair records each page's registry poll answer as `registryAnswers`: when its request started and when it landed, or null where no answer requested after the release landed before the content read.
 For refresh, withdrawal and rename, the retention proof's stage after each update, read on both pages, writes where a page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` for the selected page and `controlMismatch` for its partner (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
 A stage that disagrees with no drawn difference records the oracle's failure as `oracleFailure` instead, and the row goes on.
 A retention pair enters the record once its selected page's stage was read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
@@ -388,7 +414,7 @@ A Job stores each block's `started.json` before the block runs, so a block whose
 
 ### Fixed inputs and controls
 
-The kind list, each pairing's pair count, the family level, both caps and the positive control's rate, seed and exact-lag share are fixed before the launch in `e2e/acceptance/inbox-thread-parity-launch.json`.
+The kind list, each pairing's pair count, the family level, the witness family level, both caps and the positive control's rate, seed and exact-lag share are fixed before the launch in `e2e/acceptance/inbox-thread-parity-launch.json`.
 The file holds 450 candidate/base, base/base and positive-control pairs, and 90 full-frame delay control and candidate/candidate pairs.
 A kind added after the counts are seen does not enter the correction.
 The launcher runs only the file whose sha256 its `--expect-sha256` names, so the file posted before a launch cannot change after it.
@@ -662,6 +688,6 @@ The judge alone is:
 bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>]
 ```
 
-It writes `judge.json` and `judge.md`: the verdict, every finding with its verdict step whichever step decided the verdict, the fixed inputs and their sha256, how many pairs of each pairing were in each state, per kind every pairing's counts, p, the Holm threshold and the verdict, each chosen pair of the positive control with its state and their exact-lag share, every pair in a state the frame count does not measure with its reasons, and each Job's builds.
+It writes `judge.json` and `judge.md`: the verdict, every finding with its verdict step whichever step decided the verdict, on a no pass whether the excess toward the caps is in candidate/base alone or also in base/base, the fixed inputs and their sha256, how many pairs of each pairing were in each state, per kind every pairing's counts, p, the Holm threshold and the verdict, per kind and pairing the unavailable pairs by state (no record, unsettled, oracle unread, crash after read, paint not captured, check failed), per kind the witness safeguard's counts, p, threshold and verdict, each chosen pair of the positive control with its state and their exact-lag share, every pair in a state the frame count does not measure with its reasons, and each Job's builds.
 It exits 0 on pass, 1 on fail, 3 on no pass and 2 on missing or malformed input.
 `bun test e2e/__tests__/inbox-thread-parity-judge.test.ts` holds the judge's arithmetic and rules, with one row for each cell of the scoring table.

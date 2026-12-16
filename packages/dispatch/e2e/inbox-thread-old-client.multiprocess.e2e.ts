@@ -6,6 +6,7 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type { Browser, BrowserContext, Page, Request, Response, TestInfo } from "@playwright/test";
 import {
+  aliasConversationDrawn,
   type CalibrationPair,
   type ConversationObservation,
   type ConversationStage,
@@ -35,6 +36,7 @@ import {
   stageContentDifferences,
   summarizeCalibration,
   threadRegistryHasTitle,
+  type WitnessDrawn,
 } from "./acceptance/inbox-thread-parity-compare";
 import { pollAgentListEvery, setLiveSessions } from "./agents";
 import { baseUrl, replyToMessageDelivery, rotateLiveSockets } from "./api";
@@ -49,9 +51,15 @@ import {
 } from "./harness-processes";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
+  freshRegistryAnswer,
   observePairPage,
   readEventReceipt,
+  readPairObservation,
+  readQuietly,
   readRegistryReceipt,
+  SETTLE_AFTER_RELEASE_MS,
+  SETTLE_BOUND_MS,
+  waitForSettledReads,
 } from "./inbox-thread-pair-observations";
 import { BASE_BASE, CANDIDATE_BASE, pairSeatsOf, seatOf } from "./inbox-thread-pair-seats";
 import {
@@ -72,6 +80,7 @@ import {
   conversationMembership,
   conversationObservation,
   conversationObservations,
+  drawnConversationTitle,
   expandThread,
   frozenConversationWindow,
   frozenRegistryTitle,
@@ -1313,35 +1322,85 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         )) as [number, number];
         if (kind === "refresh")
           await paint.stages.run("retention/trace-stop", () => paint.stopTrace(), 45_000, true);
-        const after = await recordConversationStage(
-          kind === "withdrawal"
-            ? "withdrawn"
-            : kind === "registry-rename"
-              ? "registry-updated"
-              : "refresh",
-          view.page,
-          view.context,
-          "alice",
-          view.thread,
-          seed.aliases,
-          BASE
+        const settledAt = await paint.stages.run(
+          `retention/${kind}-settle`,
+          () =>
+            waitForSettledReads(
+              paint.pages,
+              update.releasedAt + SETTLE_AFTER_RELEASE_MS,
+              update.releasedAt + SETTLE_BOUND_MS
+            ),
+          SETTLE_BOUND_MS + 5_000
         );
+        update.settledMs = settledAt === null ? null : settledAt - update.releasedAt;
+        const observed = await paint.stages.run(`retention/${kind}-registry-answers`, () =>
+          Promise.all(paint.pages.map((tab) => readPairObservation(tab)))
+        );
+        const readAt = settledAt ?? Date.now();
+        update.registryAnswers = {
+          selected: freshRegistryAnswer(observed[0].fetches, update.releasedAt, readAt),
+          control: freshRegistryAnswer(observed[1].fetches, update.releasedAt, readAt),
+        };
+        const quietBy = update.releasedAt + SETTLE_BOUND_MS;
+        const quiet: boolean[] = [];
+        if (title !== undefined) {
+          const names = await paint.stages.run(
+            `retention/${kind}-names`,
+            () =>
+              Promise.all(
+                paint.pages.map((tab) => readQuietly(() => drawnConversationTitle(tab), quietBy))
+              ),
+            50_000
+          );
+          quiet.push(...names.map((name) => name.quiet));
+          update.titles = { expected: title, selected: names[0].value, control: names[1].value };
+        }
+        const afterRead = await readQuietly(
+          async () =>
+            countedStage(
+              await recordConversationStage(
+                kind === "withdrawal"
+                  ? "withdrawn"
+                  : kind === "registry-rename"
+                    ? "registry-updated"
+                    : "refresh",
+                view.page,
+                view.context,
+                "alice",
+                view.thread,
+                seed.aliases,
+                BASE
+              )
+            ),
+          quietBy
+        );
+        quiet.push(afterRead.quiet);
+        const after = afterRead.value;
         stages.push(after.stage);
         // A control read that fails after the selected page's stage was read keeps that stage's
         // content result: the pair enters the record with the failure, and the row ends.
         let controlFailure: unknown;
-        const controlAfter = await recordConversationStage(
-          after.stage.key,
-          control.page,
-          control.context,
-          "alice",
-          shown[1],
-          seed.aliases,
-          BASE
+        const controlRead = await readQuietly(
+          async () =>
+            countedStage(
+              await recordConversationStage(
+                after.stage.key,
+                control.page,
+                control.context,
+                "alice",
+                shown[1],
+                seed.aliases,
+                BASE
+              )
+            ),
+          quietBy
         ).catch((error: unknown) => {
           controlFailure = error;
           return null;
         });
+        const controlAfter = controlRead?.value ?? null;
+        if (controlRead !== null) quiet.push(controlRead.quiet);
+        if (quiet.includes(false)) update.settledMs = null;
         // What each page drew after the update, where it is not the frozen oracle's, is the
         // pair's content result: the row records it and goes on, so the judge reads it apart
         // from a crash. A disagreement with no drawn difference is the oracle's read holding
@@ -1791,15 +1850,34 @@ async function measureConversationUpdate(
     selectedResponsePolicy: kind === "registry-rename" ? "held" : "unheld",
     controlResponsePolicy: kind === "registry-rename" ? "held" : "unheld",
     nativePaint: { selected: measured.evidence[0], control: measured.evidence[1] },
-    ...(title === undefined
-      ? {}
-      : {
-          titles: {
-            expected: title,
-            selected: measured.states[0].observation.title ?? "",
-            control: measured.states[1].observation.title ?? "",
+    ...(measured.applications.every((application) => application.paintedFrame !== null)
+      ? {
+          witness: {
+            selected: witnessDrawn(measured.states[0].observation, aliases),
+            control: witnessDrawn(measured.states[1].observation, aliases),
           },
-        }),
+        }
+      : {}),
+  };
+}
+
+/** A paired page's stage read as `readQuietly` takes it: the read, with its page's reads then in
+ *  flight. */
+function countedStage(read: Awaited<ReturnType<typeof recordConversationStage>>): {
+  value: Awaited<ReturnType<typeof recordConversationStage>>;
+  inFlight: number;
+} {
+  if (read.inFlight === null) throw new Error("the paired page observer is not installed");
+  return { value: read, inFlight: read.inFlight };
+}
+
+function witnessDrawn(
+  observation: ConversationObservation,
+  aliases: Record<string, string>
+): WitnessDrawn {
+  return {
+    drawn: aliasConversationDrawn(observation.drawn, aliases),
+    title: observation.title ?? null,
   };
 }
 

@@ -41,6 +41,7 @@ import type {
   RegistrySideDelivery,
   ReversePinStage,
   Surface,
+  Turn,
 } from "./acceptance/inbox-thread-parity-compare";
 import {
   aliasConversationDrawn,
@@ -1262,6 +1263,21 @@ export async function conversationObservation(page: Page): Promise<ConversationO
   });
 }
 
+/** The name the page draws for the selected conversation's session, "" where it draws none, with
+ *  the paired page's API reads in flight, counted in the same evaluate. It does not add to the
+ *  observer's list of observations, which other checks read. */
+export async function drawnConversationTitle(
+  page: Page
+): Promise<{ value: string; inFlight: number }> {
+  return page.evaluate(() => {
+    const state = (window as ConversationWindow).__selectedConversation;
+    if (state === undefined) throw new Error("the selected conversation observer is not installed");
+    const reads = Reflect.get(window, "__pairReads") as { inFlight: number } | undefined;
+    if (reads === undefined) throw new Error("the paired page observer is not installed");
+    return { value: state.read().title ?? "", inFlight: reads.inFlight };
+  });
+}
+
 export async function conversationObservations(page: Page): Promise<ConversationObservation[]> {
   return page.evaluate(async () => {
     const frame = Promise.withResolvers<void>();
@@ -1274,18 +1290,28 @@ export async function conversationObservations(page: Page): Promise<Conversation
   });
 }
 
+/** The page's drawn conversation, with the paired page's API reads in flight counted in the same
+ *  evaluate (null on a page with no pair observer). */
 async function readDrawnConversation(
   page: Page,
   thread: ParityThread,
   aliases: Record<string, string>
-): Promise<ConversationStage["drawn"]> {
+): Promise<{ drawn: ConversationStage["drawn"]; inFlight: number | null }> {
   // Whether this page already watches the row is a fact of this instant, not a state that settles.
   const installed = await page.evaluate(
     (row) => (window as ConversationWindow).__selectedConversation?.row === row,
     thread.row
   );
   if (!installed) await watchConversation(page, thread, aliases);
-  return aliasConversationDrawn((await conversationObservation(page)).drawn, aliases);
+  const read = await page.evaluate(() => {
+    const state = (window as ConversationWindow).__selectedConversation;
+    if (state === undefined) throw new Error("the selected conversation observer is not installed");
+    const observation = state.read();
+    state.observations.push(observation);
+    const reads = Reflect.get(window, "__pairReads") as { inFlight: number } | undefined;
+    return { drawn: observation.drawn, inFlight: reads?.inFlight ?? null };
+  });
+  return { drawn: aliasConversationDrawn(read.drawn, aliases), inFlight: read.inFlight };
 }
 
 /**
@@ -1301,8 +1327,9 @@ export async function recordConversationStage(
   thread: ParityThread,
   aliases: Record<string, string>,
   frozenCommit: string
-): Promise<{ stage: ConversationStage; agreed: boolean }> {
+): Promise<{ stage: ConversationStage; agreed: boolean; inFlight: number | null }> {
   let stage: ConversationStage | undefined;
+  let inFlight: number | null = null;
   const read = async () => {
     await expandConversation(page);
     const authoritative = await readAuthoritativeConversation(
@@ -1312,7 +1339,9 @@ export async function recordConversationStage(
       aliases,
       frozenCommit
     );
-    stage = { key, authoritative, drawn: await readDrawnConversation(page, thread, aliases) };
+    const drawn = await readDrawnConversation(page, thread, aliases);
+    inFlight = drawn.inFlight;
+    stage = { key, authoritative, drawn: drawn.drawn };
     return conversationStageDifferences(stage, "alice", aliases[thread.id] ?? thread.id);
   };
   const agreed = await expect
@@ -1323,7 +1352,7 @@ export async function recordConversationStage(
       () => false
     );
   if (stage === undefined) throw new Error(`the ${key} stage was never read`);
-  return { stage, agreed };
+  return { stage, agreed, inFlight };
 }
 
 /**
@@ -1795,6 +1824,8 @@ interface WitnessWindow extends Window {
       contentAt: number | null;
       observation: ConversationObservation;
       rect: { x: number; y: number; width: number; height: number } | null;
+      /** The page's turns as the comparison reads them, from a witness that reads them. */
+      content?: Turn[];
     };
     stop: () => void;
   };
