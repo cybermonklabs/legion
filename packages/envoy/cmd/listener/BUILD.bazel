@@ -350,6 +350,8 @@ go_test(
         "followed_wake_inventory_test.go",
         "forced_order_dedupe_window_test.go",
         "forced_order_mode_test.go",
+        "forced_order_old_pod_lives_on_test.go",
+        "forced_order_old_pod_terms_test.go",
         "forced_order_restart_handover_test.go",
         "forced_order_test.go",
         "frame_fields_test.go",
