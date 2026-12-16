@@ -78,12 +78,12 @@ var checkStatesTwoChecks = checkStatesBlock("k1", ciCheckOrdinary, "The server r
 var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 	checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server at the head.")
 
-// checkStatesTestSchedule is the production schedule with a short gap and a short poll, so a loop
-// a test runs is quick to answer; the retry and its ceiling are production's, which the test of a
-// failed read reads back.
+// checkStatesTestSchedule is the production schedule with a short gap, so a loop a test runs is
+// quick to answer; the retry and its ceiling are production's, which the test of a failed read
+// reads back.
 var checkStatesTestSchedule = checkStatesSchedule{
 	minGap: 50 * time.Millisecond, sweep: time.Minute, retry: 30 * time.Second, retryMax: 10 * time.Minute,
-	fenceWait: 30 * time.Second, fencePoll: 20 * time.Millisecond, batch: 20, rounds: 5,
+	batch: 20, rounds: 5,
 }
 
 // gitHubTrap is a stand-in for GitHub's API that serves every path, answers each request 500 and

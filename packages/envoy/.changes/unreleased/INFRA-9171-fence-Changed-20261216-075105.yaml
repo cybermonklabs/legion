@@ -1,13 +1,12 @@
 kind: Changed
 body: |-
-  The check states settler settles first each issue a `test` handoff its process serves waits on,
-  the earliest deadline first, and then the issue of the oldest mark, and that wait wakes it. So
-  the handoff's wait lasts about the rest of the pass running when it began, a second and its
-  issue's own settle, however many issues hold older marks: before, a `test` handoff whose issue
-  stood far down the queue of the backfill migration's marks (about 880 issues in production) or
-  of the marks a rollback leaves answered `503 CHECK_STATES_UNSETTLED` after 30 s and recorded
-  nothing, where `legion-envoy-v37.0.0` records the handoff. An issue's settle still runs under
-  its lease, so where another process holds it, that process settles the issue.
+  A `test` handoff waits for no check state and is never refused `503 CHECK_STATES_UNSETTLED`, as
+  in `legion-envoy-v37.0.0`. This release stores no `check_states_serial`, so the wait would guard
+  nothing, while its refusal, which the keyed layer keeps under the request's `Idempotency-Key`,
+  would leave a handoff unrecorded that `legion-envoy-v37.0.0` records: that release's clients ask
+  again under the same key after every 5xx. The code stays declared and this release never
+  answers it. A release that appends `check.state_changed` and stores the serial again restores
+  the wait with them.
 time: 2026-12-16T07:51:05.162897108Z
 custom:
     Issue: INFRA-9171

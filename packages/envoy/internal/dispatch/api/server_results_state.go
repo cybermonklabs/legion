@@ -87,9 +87,6 @@ type serverResultsState struct {
 	// checkStatesHooks hold the settler of the loop this process runs at fixed points in a test;
 	// nil in production.
 	checkStatesHooks checkStatesHooks
-	// checkStatesFences is the waits of this process's test handoffs (awaitCheckStatesSettled),
-	// whose issues the settler loop this process runs settles before every other.
-	checkStatesFences checkStatesFences
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
 	// (8, shared with ciHeadReadConcurrency) reads at once, so results account for at most 64

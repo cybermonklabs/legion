@@ -69,25 +69,22 @@ const checkStatesLeasePrefix = "check-states:"
 // full batch or left a due mark tries again; sweep the longest time between two passes, so a mark
 // whose notification no process received is settled within it; retry the wait after a pass that
 // failed, and the first wait of the mark a settle leaves after a failed read of the CI record,
-// which doubles with each failure up to retryMax; fenceWait and fencePoll the wait of a test
-// handoff for the settles its results caused; batch the most issues one pass reads; rounds the
+// which doubles with each failure up to retryMax; batch the most issues one pass reads; rounds the
 // most rounds one settle runs.
 type checkStatesSchedule struct {
-	minGap, sweep, retry, retryMax, fenceWait, fencePoll time.Duration
-	batch, rounds                                        int
+	minGap, sweep, retry, retryMax time.Duration
+	batch, rounds                  int
 }
 
 // checkStatesProduction is the schedule a server runs. An idle pass reads check_states_owed
 // alone, so a sweep of a second costs one small read a second and settles a mark whose wake was
-// lost within two seconds. The fence waits 30 s, half the minute the dispatch command's client
-// waits for an answer, so the client reads the fence's refusal.
+// lost within two seconds.
 var checkStatesProduction = checkStatesSchedule{
 	minGap: time.Second, sweep: time.Second, retry: 30 * time.Second, retryMax: 10 * time.Minute,
-	fenceWait: 30 * time.Second, fencePoll: 100 * time.Millisecond, batch: 20, rounds: 5,
+	batch: 20, rounds: 5,
 }
 
-// checkStatesHooks hold a settle, the loop or a test handoff's wait at fixed points in a test; nil
-// in production.
+// checkStatesHooks hold a settle or the loop at fixed points in a test; nil in production.
 type checkStatesHooks struct {
 	afterMarks   func(issue string) // the due marks are read, the compute has not started
 	afterCompute func(issue string) // the compute is done, the transaction has not begun
@@ -97,21 +94,13 @@ type checkStatesHooks struct {
 	// waiting is the loop's duty.WokenLoop.Waiting: told each time the loop is about to wait, so a
 	// test knows when a pass has ended.
 	waiting func(at time.Time, ok bool)
-	// fenceWaits is told once by each wait of a test handoff that finds a mark it waits for still
-	// owed (awaitCheckStatesSettled); afterFence once that wait has ended with every mark settled,
-	// before the handoff's transaction opens; afterOwnerLock once the handoff's transaction holds
-	// the issue's owner lock (recordHandoff). A server's own hooks
-	// (server.checkStatesHooks) are the ones its handoffs call.
-	fenceWaits, afterFence, afterOwnerLock func(issue string)
 }
 
 // checkStatesSettler settles the issues whose check states are owed. ciRecords is the read
 // interface of the listener's CI record and nothing that writes it; heads reads the stored pull
 // request heads alone (Attributor.HeadsAttributedTo with no answers). currentHeadExpiry is on in a
 // process that runs no CI reconcile pass (Deps.CheckStatesCurrentHeadExpiry), where the settler
-// itself wakes when the record of a current head leaves the bucket. fences is the waits of its
-// process's test handoffs, whose issues its passes settle first (checkStatesFences); nil for a
-// settler no server runs.
+// itself wakes when the record of a current head leaves the bucket.
 type checkStatesSettler struct {
 	pool              *store.Pool
 	events            *events.Broker
@@ -122,7 +111,6 @@ type checkStatesSettler struct {
 	leases            duty.Leases
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
-	fences            *checkStatesFences
 }
 
 // newCheckStatesSettler is the settler of a server of deps, on leases, the process's reservation
@@ -140,33 +128,27 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 }
 
 // runCheckStates is the settler's loop (Background.RunCheckStates), which every process runs on
-// its reservation of the lease pool and its wake on CheckStatesOwedChannel, and which settles
-// first the issues the process's own test handoffs wait on (server.checkStatesFences).
+// its reservation of the lease pool and its wake on CheckStatesOwedChannel.
 func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	settler := newCheckStatesSettler(s.deps, leases, s.checkStatesSchedule, s.checkStatesHooks)
-	settler.fences = &s.checkStatesFences
-	settler.run(ctx, wake)
+	newCheckStatesSettler(s.deps, leases, s.checkStatesSchedule, s.checkStatesHooks).run(ctx, wake)
 }
 
 // run is a woken loop (duty.RunWoken) with no lease of its own, since each issue has its lease:
 // one pass at start, which settles what a process that stopped left owed, and at its first start
-// every issue the backfill migration marked; one on each wake, of wake or of a test handoff's wait
-// that registers (checkStatesFences); and one at each due time a pass answers, at most sweep after
-// the pass before it, which settles a mark whose notification no process received. The passes run
-// on this goroutine, under the issues' leases, so the loop needs one connection of the lease pool
-// and no more.
+// every issue the backfill migration marked; one on each wake; and one at each due time a pass
+// answers, at most sweep after the pass before it, which settles a mark whose notification no
+// process received. The passes run on this goroutine, under the issues' leases, so the loop needs
+// one connection of the lease pool and no more.
 func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 	ctx = store.WithTransactionTracking(ctx)
-	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake: duty.MergeWakes(ctx, wake, c.fences.wakes()), MinGap: c.schedule.minGap, Waiting: c.hooks.waiting, Pass: c.pass,
-	})
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.minGap, Waiting: c.hooks.waiting, Pass: c.pass})
 }
 
-// pass settles up to batch issues that hold a due mark, in owedIssues' order, each under its own
-// lease, and answers when the loop next runs with no wake: minGap from now where it skipped an
-// issue another process held, read a full batch or left a due mark after an issue's last round;
-// retry from now where a settle failed; else the earliest due time of a mark not due yet, and
-// sweep from now at the latest. A pass with nothing due reads check_states_owed alone.
+// pass settles up to batch issues that hold a due mark, the issue of the oldest mark first, each
+// under its own lease, and answers when the loop next runs with no wake: minGap from now where it
+// skipped an issue another process held, read a full batch or left a due mark after an issue's
+// last round; retry from now where a settle failed; else the earliest due time of a mark not due
+// yet, and sweep from now at the latest. A pass with nothing due reads check_states_owed alone.
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
@@ -206,15 +188,11 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	return time.Now().Add(wait)
 }
 
-// owedIssues is up to batch issues that hold a due mark: first each one a test handoff of this
-// process waits on (checkStatesFences), the earliest deadline first, then the issue of the oldest
-// mark first. A waited-on issue that holds no due mark, as one another process has just settled,
-// is not read.
+// owedIssues is up to batch issues that hold a due mark, the issue of the oldest mark first.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from check_states_owed where due_at <= now()
-		group by issue_key order by array_position($2::text[], issue_key) nulls last, min(id) limit $1`,
-		c.schedule.batch, c.fences.issues())
+		group by issue_key order by min(id) limit $1`, c.schedule.batch)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose check states are owed: %w", err)
 	}
@@ -317,10 +295,8 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 
 // dueMarksOf is the ids of issue's due marks (due_at <= now() on the database's own clock, so the
 // snapshot of the read alone decides which marks are due) and the most failures any of them
-// counts. A settle deletes exactly the marks it read here, and the wait of a test handoff reads
-// its marks here too, so it waits for exactly the marks a settle deletes. A mark due later, such
-// as the one a settle leaves to read a record again once it leaves the bucket, is no mark of
-// either until it falls due.
+// counts. A settle deletes exactly the marks it read here. A mark due later, such as the one a
+// settle leaves to read a record again once it leaves the bucket, is not read until it falls due.
 func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
 	var marks []int64
 	var failures int64
