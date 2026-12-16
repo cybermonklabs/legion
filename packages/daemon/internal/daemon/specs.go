@@ -504,6 +504,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// role's launch inputs are merged into whatever map the launch holds by then. The stall limits
 	// are merged after the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
+	if resolved.source == stepplan.SourcePlan {
+		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
+	}
 	return spec, nil
 }
 
