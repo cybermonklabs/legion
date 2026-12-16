@@ -312,17 +312,15 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
-    # Bun build an image stage runs, with the pinned Bun and the install the Bun runner puts in the
-    # target's copy of the tree, and reads every Dockerfile of the tree.
-    bun_script_test(
+    # Bun build an image stage runs, with the bun on PATH and the node_modules that the leg's bun
+    # install writes into the checkout, and reads every Dockerfile of the tree.
+    harness_test(
         name = "check_image_build_inputs",
         timeout = "long",
-        command = [
-            "bash",
-            ".github/scripts/check-image-build-inputs.sh",
-        ],
+        src = "check-image-build-inputs.sh",
+        checkout = True,
         data = ["//:tree"],
-        directory = "",
+        tags = ["no-sandbox"],
     )
 
     # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says
