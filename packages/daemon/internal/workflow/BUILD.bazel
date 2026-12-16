@@ -123,6 +123,7 @@ go_test(
     name = "workflow_test",
     timeout = "eternal",  # keep
     srcs = [
+        "acceptance_only_ancestor_merge_test.go",
         "accepted_parent_test.go",
         "accepting_test.go",
         "adopt_member_test.go",
