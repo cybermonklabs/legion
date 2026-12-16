@@ -2292,7 +2292,12 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 		run := famClientRunSDK(t, sdk, sent, tokens)
 		attempts := proxy.recordedAttempts()
 		if len(attempts) != 1 || !attempts[0].Forwarded {
-			t.Fatalf("%s: %s got %d SDK attempts, want exactly one, forwarded", label, stack.Role, len(attempts))
+			var each []string
+			for index, a := range attempts {
+				each = append(each, fmt.Sprintf("attempt %d: forwarded=%t dropped=%t status=%d code=%q replayed=%q at %s for %s",
+					index+1, a.Forwarded, a.Dropped, a.Status, a.Code, a.Replayed, a.Window.Start.UTC().Format(time.RFC3339Nano), a.Window.End.Sub(a.Window.Start)))
+			}
+			t.Fatalf("%s: %s got %d SDK attempts, want exactly one, forwarded (SDK outcome %s):\n  %s", label, stack.Role, len(attempts), run.Outcome.Kind, strings.Join(each, "\n  "))
 		}
 		return run, attempts[0]
 	}
