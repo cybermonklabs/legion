@@ -23,14 +23,30 @@ import (
 type guardFixture struct {
 	t          *testing.T
 	base, head map[string][]byte
-	diffCode   int
-	builds     int
-	baseTooOld bool
+	// readmePatch is what `git diff <base> -- README` prints: empty for a tree that does not edit
+	// the README. Its default adds a line that names each identity the row adds, since a row that
+	// edits the README while adding an identity is a row about documenting that identity.
+	readmePatch string
+	// readmeDiffFails is that `git diff -- README` itself failed, which the guard answers 2.
+	readmeDiffFails bool
+	builds          int
+	baseTooOld      bool
+}
+
+// readmePatchNaming is a patch that deletes one README line naming an identity that is gone and
+// adds one line for each of tokens.
+func readmePatchNaming(tokens ...string) string {
+	patch := "diff --git a/" + readme + " b/" + readme + "\n--- a/" + readme + "\n+++ b/" + readme + "\n@@ -1,2 +1,2 @@\n" +
+		"-The setting DISPATCH_GONE_SETTING is read no more.\n"
+	for _, token := range tokens {
+		patch += "+Dispatch reads " + token + " at each start.\n"
+	}
+	return patch
 }
 
 func newGuardFixture(t *testing.T) *guardFixture {
 	t.Helper()
-	f := &guardFixture{t: t, base: map[string][]byte{}, head: map[string][]byte{}, diffCode: 1}
+	f := &guardFixture{t: t, base: map[string][]byte{}, head: map[string][]byte{}, readmePatch: readmePatchNaming()}
 	for _, name := range []string{"settings", "openapi-v1", "openapi-v2", "mounted-paths"} {
 		data, err := os.ReadFile(filepath.Join("testdata", name+".json"))
 		if err != nil {
@@ -54,7 +70,17 @@ func (f *guardFixture) runCommand(dir, name string, args ...string) ([]byte, str
 		case slices.Equal(args, []string{"-C", "/repo", "rev-parse", "--verify", "--quiet", "--end-of-options", "base-ref^{commit}"}):
 			return []byte("base-sha\n"), "", 0
 		case slices.Equal(args, []string{"-C", "/repo", "diff", "--quiet", "base-sha", "--", readme}):
-			return nil, "", f.diffCode
+			// The guard before this release asked only whether the README changed. The fixture
+			// answers that too, so a control can run a row against that guard and see it refuse.
+			if f.readmePatch == "" {
+				return nil, "", 0
+			}
+			return nil, "", 1
+		case slices.Equal(args, []string{"-C", "/repo", "diff", "base-sha", "--", readme}):
+			if f.readmeDiffFails {
+				return nil, "fatal: bad revision", 128
+			}
+			return []byte(f.readmePatch), "", 0
 		}
 	} else {
 		binary := filepath.Base(name)
@@ -100,12 +126,14 @@ func (f *guardFixture) addRoute(version, method, path string, operation map[stri
 	f.editHead("openapi-"+version, func(doc map[string]any) {
 		doc["paths"].(map[string]any)[path] = map[string]any{method: operation}
 	})
+	f.readmePatch = readmePatchNaming(path)
 }
 
 func (f *guardFixture) addSetting(name string) {
 	f.editHead("settings", func(doc map[string]any) {
 		doc["settings"] = append(doc["settings"].([]any), map[string]any{"name": name})
 	})
+	f.readmePatch = readmePatchNaming(name)
 }
 
 func (f *guardFixture) addMountedPath(mux, method, pattern string) {
@@ -114,6 +142,7 @@ func (f *guardFixture) addMountedPath(mux, method, pattern string) {
 			"package": "cmd/dispatch", "mux": mux, "method": method, "pattern": pattern,
 		})
 	})
+	f.readmePatch = readmePatchNaming(pattern)
 }
 
 func (f *guardFixture) check(wantCode int, wantText ...string) {
@@ -179,23 +208,41 @@ func TestRemovedRouteDoesNotHideNewRoute(t *testing.T) {
 
 func TestNewRouteWithoutREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
-	f.diffCode = 0
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
+	f.readmePatch = ""
 	f.checkWithoutBuild(0, "ok")
 }
 
 func TestNewSettingWithoutREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
-	f.diffCode = 0
 	f.addSetting("DISPATCH_NEW_SETTING")
+	f.readmePatch = ""
 	f.checkWithoutBuild(0, "ok")
 }
 
 func TestNewMountedPathWithoutREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
-	f.diffCode = 0
 	f.addMountedPath("process", "GET", "/new-mounted-path")
+	f.readmePatch = ""
 	f.checkWithoutBuild(0, "ok")
+}
+
+// A tree that adds a setting may still delete the README's text about a setting it removes: that
+// text documents a thing that is gone, and the generated settings table cannot hold it. The edit
+// names the removed setting and never the added one.
+func TestREADMEDeletionOfARemovedSettingWithNewSetting(t *testing.T) {
+	f := newGuardFixture(t)
+	f.addSetting("DISPATCH_NEW_SETTING")
+	f.readmePatch = readmePatchNaming()
+	f.check(0, "ok")
+}
+
+// An edit that adds a line naming the new setting is still refused, whatever else it deletes.
+func TestREADMEEditNamingTheNewSettingBesideADeletion(t *testing.T) {
+	f := newGuardFixture(t)
+	f.addSetting("DISPATCH_NEW_SETTING")
+	f.readmePatch = readmePatchNaming("DISPATCH_NEW_SETTING") + "-One more line about DISPATCH_GONE_SETTING.\n"
+	f.check(1, readme, "DISPATCH_NEW_SETTING")
 }
 
 func TestREADMEEditAlone(t *testing.T) {
@@ -247,8 +294,9 @@ func gitForTest(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func scratchRepository(t *testing.T) string {
-	t.Helper()
+// scratchRepository is a real git repository holding the README, committed, and then edited with
+// the one line edited gives, which the row that calls it writes to name its added identity.
+func scratchRepository(t *testing.T, edited string) string {
 	contents, err := os.ReadFile(filepath.Join("..", "dispatch", "README.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +312,7 @@ func scratchRepository(t *testing.T) string {
 	gitForTest(t, root, "add", "--", readme)
 	gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "base")
 	base := gitForTest(t, root, "rev-parse", "HEAD")
-	if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, readme), []byte(edited), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(filepath.Join(root, "packages/envoy"))
@@ -283,7 +331,7 @@ func gitWithFixtures(f *guardFixture) commandRunner {
 func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
-	base := scratchRepository(t)
+	base := scratchRepository(t, "This release adds GET /api/v1/new-route.\n")
 	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
 	gitForTest(t, "", "checkout", "--", "cmd/dispatch/README.md")
 	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
@@ -301,7 +349,7 @@ func TestBasePredatesMountedPaths(t *testing.T) {
 
 func TestUnreadableBase(t *testing.T) {
 	f := newGuardFixture(t)
-	scratchRepository(t)
+	scratchRepository(t, "Edited README.\n")
 	assertRun(t, []string{"--base", "no-such-commit"}, gitWithFixtures(f), f.build, 2, "no-such-commit")
 	if f.builds != 0 {
 		t.Errorf("invoked the builder %d times, want 0", f.builds)
@@ -310,7 +358,7 @@ func TestUnreadableBase(t *testing.T) {
 
 func TestGitDiffError(t *testing.T) {
 	f := newGuardFixture(t)
-	f.diffCode = 128
+	f.readmeDiffFails = true
 	f.checkWithoutBuild(2, "git diff")
 }
 

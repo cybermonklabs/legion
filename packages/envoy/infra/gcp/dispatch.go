@@ -328,9 +328,12 @@ type DispatchArgs struct {
 	// a create or a move of an open issue under a closed issue of such a project; a reopen moves
 	// the closed issues above it to in_progress; and at each start Dispatch reopens each closed
 	// issue of such a project with an open issue below it. List a project only once each Legion
-	// daemon that writes to it runs the engine that reads the rule. Dispatch refuses to start with
-	// a key that no project has. Unset or empty renders nothing, so a deployment that leaves it
-	// unset renders what it always rendered.
+	// daemon that writes to it runs the engine that reads the rule. Each entry must be a project key
+	// as written (contracts.ProjectKeyPattern), checked at preview, since Dispatch refuses to start
+	// on one that is not, and at one replica the app's Recreate strategy has removed the old pod by
+	// then; Dispatch also refuses to start with a key that no project has, which no preview can see.
+	// Unset or empty renders nothing, so a deployment that leaves it unset renders what it always
+	// rendered.
 	ParentStatusRuleProjects []string `pulumi:"parentStatusRuleProjects,optional"`
 	// IssueCreateScope renders DISPATCH_ISSUE_CREATE_SCOPE=on, requiring person or issue-create
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
@@ -937,6 +940,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, domain := range args.SignInWorkspaceDomains {
 		if bus.HoldsSeed(domain) {
 			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
+		}
+	}
+	for i, key := range args.ParentStatusRuleProjects {
+		if bus.HoldsSeed(key) {
+			return fmt.Sprintf("parentStatusRuleProjects[%d]", i), true
 		}
 	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
@@ -1887,6 +1895,26 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 	return nil
 }
 
+// dispatchProjectKey is contracts.ProjectKeyPattern compiled: the rule Dispatch's boot holds each
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS key to.
+var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
+// refuseDispatchParentStatusRuleProjects judges parentStatusRuleProjects, which every mode that
+// runs the app takes, so no pod is rendered with a list its boot refuses (parentStatusRuleProjects
+// in packages/envoy/cmd/dispatch/boot_config_features.go): each entry must be a project key as
+// written. The boot trims each key and splits the setting at commas, so an entry with whitespace
+// around its key or holding a comma is refused too, and the list renders the keys as given. Each
+// refusal is a core.InputError naming the input, whose message names the entry by its index;
+// dispatchSeededInput has refused a seed in any entry already, so a refusal may quote one.
+func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
+	for i, key := range args.ParentStatusRuleProjects {
+		if !dispatchProjectKey.MatchString(key) {
+			return core.InputErrorf("parentStatusRuleProjects", "parentStatusRuleProjects[%d] %q is not a project key: %s", i, key, contracts.ProjectKeyRule)
+		}
+	}
+	return nil
+}
+
 // refuseDispatchIAP judges what the IAP door, which iapAudience turns on, needs beside it. It needs
 // publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch there, and
 // no request through the tailnet front door or into the sandbox carries IAP's signed header. It
@@ -2448,6 +2476,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchParentStatusRuleProjects(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	// The app's two images, which the app's pod runs in either mode: they belong to no group, so

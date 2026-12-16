@@ -31,14 +31,17 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 // server's one recursive ancestor walk: an issue event's ancestors (api's issueAncestors), a
 // reparent's cycle refusal (api's validateIssueParent, which reads it from the proposed parent),
 // a block pointer's ancestor rule (docs' refuseBlockPointers) and the issues above a reopened issue
-// that the parent status rule may move (api's lockPatchOwnersAndChain) are all this query.
+// that the parent status rule may move (api's lockPatchOwnersAndChains, and the plan of a status
+// change, which names those issues in its answer) are all this query.
 //
 // It binds no visibility predicate and takes no acting person, because every caller is a rule of
 // a write - those four, the near-copy gate's exclusion of the new issue's chain and the scope a
 // result's check resolves in - and a rule that skipped an issue it may not see would let a cycle
 // through that issue, route an event short of its root, or leave a closed issue above a reopened
-// one. The issues a reopen moves are named to nobody in its answer; each gets a comment of
-// Dispatch's system actor.
+// one. A status change names the issues its reopen moves, in its answer and in its dry run, to
+// the caller who reopens; it leaves out an issue of a private project that the caller's
+// credential does not name, after this walk has judged it, as every other answer of such an
+// issue does (api's seenBy). Each moved issue gets a comment of Dispatch's system actor.
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {

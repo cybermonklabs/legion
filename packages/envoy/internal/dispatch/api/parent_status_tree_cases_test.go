@@ -1,6 +1,6 @@
 // parent_status_tree_cases_test.go holds the table cases of the issue tree's proved model
-// (INFRA-6532, packages/daemon/internal/core/lean/Cores/Tree/Cases.lean at 79da489176e9) that
-// Dispatch's writes and its start-up repair answer. Project 1 of the model is ruleProject, which
+// (packages/daemon/internal/core/lean/Cores/Tree/Cases.lean) that Dispatch's writes and its
+// start-up repair answer. Project 1 of the model is ruleProject, which
 // DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, and project 2 is ruleUnlistedProject; issue n of the
 // model is the issue numbered n of its project. A row of the model that Dispatch cannot express
 // is named where it is left out: a create of a closed issue (a create files the issue in triage),

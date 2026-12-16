@@ -164,16 +164,20 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 	}, nil
 }
 
-// refuseRemovedStatusChangeOptions refuses a status change whose body, raw, still sends
-// include_parent true, an option a release removed, so a client built before the removal gets a
-// clear answer rather than a status change that leaves out what it asked for: 400
-// STATUS_CHANGE_INPUT, which says what to send instead. One sent false asks for nothing, as any
-// option sent false does, and is taken as absent.
+// refuseRemovedStatusChangeOptions refuses a status change whose body, raw, still names
+// include_parent, an option a release removed, with anything but false or null: a client built
+// before the removal gets a clear answer rather than a status change that leaves out what it
+// asked for, 400 STATUS_CHANGE_INPUT saying what to send instead. One sent false asks for
+// nothing, as any option sent false does, and is taken as absent, and so is one sent null; a
+// value that is no boolean is refused as the option itself is, since a body that names it means
+// to use it. A body that is no JSON object is left to the decoder that reads it.
 func refuseRemovedStatusChangeOptions(body []byte) error {
-	var removed struct {
-		IncludeParent *bool `json:"include_parent"`
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return nil
 	}
-	if json.Unmarshal(body, &removed) != nil || removed.IncludeParent == nil || !*removed.IncludeParent {
+	switch value := strings.TrimSpace(string(members["include_parent"])); value {
+	case "", "false", "null":
 		return nil
 	}
 	return errorf(apicode.StatusChangeInput,
@@ -260,18 +264,22 @@ type statusChangeStep struct {
 }
 
 // statusChangePlan is a status change as its planning transaction read it under its owner locks:
-// the issue the call names, every step in the order the steps run, and the rule's conflict with
-// the whole plan, nil when the plan keeps the rule.
+// the issue the call names, every step in the order the steps run, the closed issues that the
+// named issue's reopen would move (reopens, empty for every other call), and the rule's conflict
+// with the whole plan, nil when the plan keeps the rule.
 type statusChangePlan struct {
 	named    model.Issue
 	steps    []statusChangeStep
+	reopens  []statusChangeEntry
 	conflict *parentStatusConflict
 }
 
 // dryRunAnswer is what a dry run answers: each issue the call would change with the status and
-// the parent the call would leave and its last_seq now.
+// the parent the call would leave and its last_seq now, the steps' issues first and then the
+// closed issues that the reopen of the named issue would move, nearest first, as the write moves
+// them (reopenAbove).
 func (plan statusChangePlan) dryRunAnswer() statusChangeAnswer {
-	changed := make([]statusChangeEntry, 0, len(plan.steps))
+	changed := make([]statusChangeEntry, 0, len(plan.steps)+len(plan.reopens))
 	for _, step := range plan.steps {
 		entry := statusChangeEntry{Key: step.key, Status: step.statusBefore, Parent: step.parentBefore, PreviousLastSeq: step.lastSeq}
 		if step.statusAfter != nil {
@@ -282,6 +290,7 @@ func (plan statusChangePlan) dryRunAnswer() statusChangeAnswer {
 		}
 		changed = append(changed, entry)
 	}
+	changed = append(changed, plan.reopens...)
 	return statusChangeAnswer{Issue: plan.named, Changed: changed}
 }
 
@@ -547,7 +556,37 @@ func (s *server) planStatusChangeUnderLocks(
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
-	return statusChangePlan{named: named, steps: steps, conflict: conflict}, nil, nil
+	// The closed issues that the named issue's reopen will move to in_progress (reopenAbove),
+	// which the answer and the dry run name beside the steps' own issues, so that a caller sees
+	// every issue the call changes. The walk follows the setting, as the write does, also for a
+	// dry run, which judges the refusals as the rule would in every project (rule above): the
+	// write of a project no setting lists moves nothing.
+	var reopens []statusChangeEntry
+	if named.ClosedAt != nil && change.status != "done" && s.deps.ParentStatusRule.On() {
+		above, err := refs.IssueAncestors(ctx, tx, named.Key)
+		if err != nil {
+			return statusChangePlan{}, nil, err
+		}
+		rows, err := readIssueWriteRows(ctx, tx, above)
+		if err != nil {
+			return statusChangePlan{}, nil, err
+		}
+		for _, key := range above {
+			row, read := rows[key]
+			if !read || row.status != "done" || !s.deps.ParentStatusRule.holds(row.project) {
+				continue
+			}
+			if len(seenBy(writer.callerProject, []issueWriteRow{row}, func(row issueWriteRow) (string, bool) {
+				return row.project, row.private
+			})) == 0 && writer.callerProject != "" {
+				// A closed issue of a private project that the credential does not name: the
+				// write moves it, and neither the dry run nor the answer names it.
+				continue
+			}
+			reopens = append(reopens, statusChangeEntry{Key: key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
+		}
+	}
+	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil, nil
 }
 
 // statusChangeRun is one attempt of a status change that runs its steps. callerName is the caller
@@ -611,6 +650,16 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 			}
 		}
 		ran = append(ran, answeredStatusChangeEntry(written.issue, written.previousLastSeq))
+		// The closed issues that this step's reopen moved, as the write left them: the call
+		// changed them, so its answer names them beside the steps' own issues. One of a private
+		// project that the request's credential does not name is left out, as every other issue
+		// of such a project is (seenBy): the write moved it, since the rule judges every issue,
+		// and the answer does not name it.
+		for _, moved := range seenBy(run.writer.callerProject, written.reopenedAbove, func(moved reopenedIssue) (string, bool) {
+			return moved.project, moved.private
+		}) {
+			ran = append(ran, answeredStatusChangeEntry(moved.issue, moved.previousLastSeq))
+		}
 		if written.moved != nil {
 			run.moved = append(run.moved, *written.moved)
 		}

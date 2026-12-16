@@ -394,6 +394,26 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// R24 while it holds in some project: a new issue is in triage and so open, which a closed
+	// parent refuses when it, or an issue above it, is a closed issue of such a project
+	// (createParentConflict). A create holds no owner lock of its parent or of the issues above
+	// it, and takes no row lock of them, so it takes their owner locks in shared mode
+	// (lockRuleChainShared), which every writer of one of them takes in exclusive mode: a close
+	// of one of them runs before this create or after it, never beside it, and the one that runs
+	// second reads what the first left. The locks hold until this transaction commits, and the
+	// chain is read again under them. With the rule off the create takes nothing and reads
+	// nothing here.
+	if parentKey != "" && s.deps.ParentStatusRule.On() {
+		chain, err := lockRuleChainShared(r.Context(), tx, parentKey)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if conflict := createParentConflict(chain, s.deps.ParentStatusRule); conflict != nil {
+			s.writeHandlerError(w, r, conflict)
+			return
+		}
+	}
 	p0Role, err := refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -543,25 +563,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// R24 while it holds in some project: a new issue is in triage and so open, which a closed
-	// parent refuses when it, or an issue above it, is a closed issue of such a project
-	// (createParentConflict). A create holds no owner lock of its parent or of the issues above
-	// it, so it reads their rows `for share`, as the statement just before the insert. A close of
-	// one of them whose update ran first makes this read wait for its commit and read it done. A
-	// close whose update comes after this read waits for this create to commit, and its second
-	// read sees the new issue (openBelowAClose). With the rule off the create reads nothing here.
-	if parentKey != "" && s.deps.ParentStatusRule.On() {
-		conflict, err := createParentConflict(r.Context(), tx, parentKey, s.deps.ParentStatusRule)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if conflict != nil {
-			s.writeHandlerError(w, r, conflict)
-			return
-		}
-	}
-
 	// The issue's node and its spec's node go in before the two rows, in one write that takes
 	// them in the store's order, each in the issue's project; what that write states waits for
 	// the issue.created event below (graphstore.QueueCaused). It is one of the create's inline

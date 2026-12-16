@@ -436,22 +436,38 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named 
 		"%s's parent changed at each of %d attempts while this request waited to lock it, so nothing was applied: read the issue and retry", key, parentLockAttempts)
 }
 
-// lockPatchOwnersAndChain is lockPatchOwnersAndParent for a status write other than a close while
-// R24 holds in some project. When the issue is closed, the write is a reopen, which moves the
-// closed issues of such a project above it to in_progress in its own transaction (reopenAbove), so
-// it locks every issue above it, in the same one lock order, and answers them, parent first.
-// Every writer of parent_key holds the issue's lock, so under those locks the chain stands until
-// the write commits, and so does the status of each issue of it: a close of one of them waits for
-// this write, and then reads the reopened issue below it. The issue's closed_at and its chain can
-// only be read before the locks, and a write can change either in between, so the attempt reads
-// them again under the locks: one that changed releases every lock the attempt took (a savepoint)
-// and the attempt starts over with what stands, as lockPatchOwnersAndParent does with the parent.
-// An issue that is open under the locks answers no chain: the write is no reopen. Each attempt
-// changing is 409 PARENT_CONTENDED, with nothing applied.
-func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, named ...string) ([]string, error) {
+// lockPatchOwnersAndChains is lockPatchOwnersAndParent for a write that R24 judges while the rule
+// holds in some project, which needs the owner lock of issues above the ones a PATCH names.
+//
+// A status write other than a close of a closed issue is a reopen, which moves the closed issues
+// of a listed project above it to in_progress in its own transaction (reopenAbove), so it locks
+// every issue above the issue and answers them, parent first; the answer is nil for an issue that
+// is open, which no write reopens. A write that gives the issue the parent newParent names is a
+// move, which the rule judges against that parent and the issues above it (readRuleChain), so it
+// locks them too and reads them plainly afterwards.
+//
+// Every writer of parent_key and of a status holds the issue's own owner lock, so under these
+// locks each chain stands until the write commits, and so does the status of each issue of it: a
+// close of one of them waits for this write, and then reads what it left below. A chain can only
+// be read before the locks, and a write can change it in between, so the attempt reads each again
+// under the locks: one that changed releases every lock the attempt took (a savepoint) and the
+// attempt starts over with what stands, as lockPatchOwnersAndParent does with the parent. Each
+// attempt changing is 409 PARENT_CONTENDED, with nothing applied.
+func lockPatchOwnersAndChains(ctx context.Context, tx pgx.Tx, key string, newParent *string, named ...string) ([]string, error) {
 	rows := make([]string, 0, len(named)+1)
+	readChains := func(q queryer) (parent *string, closed bool, chain, above []string, err error) {
+		if parent, closed, chain, err = readLockChain(ctx, q, key); err != nil {
+			return nil, false, nil, nil, err
+		}
+		if newParent != nil {
+			if above, err = refs.IssueAncestors(ctx, q, *newParent); err != nil {
+				return nil, false, nil, nil, err
+			}
+		}
+		return parent, closed, chain, above, nil
+	}
 	for range parentLockAttempts {
-		parent, closed, chain, err := readLockChain(ctx, tx, key)
+		parent, closed, chain, above, err := readChains(tx)
 		if err != nil {
 			return nil, err
 		}
@@ -462,6 +478,7 @@ func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, named .
 		case parent != nil:
 			rows = append(rows, *parent)
 		}
+		rows = append(rows, above...)
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
 			return nil, err
@@ -470,12 +487,13 @@ func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, named .
 			_ = attempt.Rollback(ctx)
 			return nil, err
 		}
-		lockedParent, lockedClosed, lockedChain, err := readLockChain(ctx, attempt, key)
+		lockedParent, lockedClosed, lockedChain, lockedAbove, err := readChains(attempt)
 		if err != nil {
 			_ = attempt.Rollback(ctx)
 			return nil, err
 		}
-		if stringPointersEqual(parent, lockedParent) && (!lockedClosed || (closed && slices.Equal(chain, lockedChain))) {
+		if stringPointersEqual(parent, lockedParent) && slices.Equal(above, lockedAbove) &&
+			(!lockedClosed || (closed && slices.Equal(chain, lockedChain))) {
 			if !lockedClosed {
 				lockedChain = nil
 			}

@@ -12,14 +12,17 @@ body: |-
   it, a closed issue of a listed project is refused too (`parent`), and its message says to
   reopen that parent first or to file the issue under an open parent or none. A reopen of an
   issue moves each closed issue of a listed project above it to `in_progress` in the same
-  transaction, with a comment of Dispatch's system actor `parent-status-rule` on each. A hold
-  (`triage`, `icebox`, `backlog`) of a parent is no longer refused, nothing moves an ancestor
-  into work, and no write under a parent is refused for the parent's status. At each start,
-  under the lease `parent-status-repair`, Dispatch reopens to `in_progress` each closed issue of
-  a listed project with an open issue below it, through the same reopen, logs how many it
-  reopened, changes no link and moves no open issue; the one-time fix at boot, its unlinks and
-  its moves into work are gone, and no process reads or writes its record `parent_status_fix`.
+  transaction, with a comment of Dispatch's system actor `parent-status-rule` on each. That is the
+  one write that moves an issue above the issue it writes, and it moves only closed ones: no write
+  moves an ancestor that has not started into work. A hold (`triage`, `icebox`, `backlog`) of a
+  parent is no longer refused, and no write under a parent is refused for the parent's status.
+  At each start, under the lease `parent-status-repair`, Dispatch reopens to `in_progress` each
+  closed issue of a listed project with an open issue below it, through the same reopen, logs how
+  many it reopened, changes no link and moves no open issue; the one-time fix at boot, its unlinks
+  and its moves into work are gone, and no process reads or writes its record `parent_status_fix`.
   The status change's `include_parent` is removed: `POST /api/v1/issues/{key}/status-change` and
   `PATCH /api/v2/issues/{key}` refuse a body that sends it `true` with `400 STATUS_CHANGE_INPUT`,
   and one that sends it `false` asks for nothing. The component `envoy-infra:gcp:Dispatch` takes
-  `parentStatusRuleProjects` in place of `parentStatusRule`.
+  `parentStatusRuleProjects` in place of `parentStatusRule`, and refuses at preview an entry that
+  is not a project key as written, so a malformed key fails the preview rather than Dispatch's
+  start.

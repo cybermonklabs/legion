@@ -2235,7 +2235,7 @@ the migrations the Database migrations section below marks as deployed with no s
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
 and the release that moves live updates to `/ws/live` and adds keyed writes (INFRA-258, immediately below), which deploys with no server of the earlier release running because of its API.
 An exception still to come rather than past is named where it belongs too: an upgrade of ygo that changes its update encoding (Two builds at once, Stored documents, below), which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
-Adding a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` is a crossing of its own, which a setting makes rather than a release (below).
+Listing a project in the parent-status rule's setting (the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)) is a crossing of its own, which a setting makes rather than a release (below).
 
 **A build keeps the earlier build's requests answerable while both serve** (Two builds at once, below, states this surface by surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead, but for the exceptions that Two builds at once, Request bodies, names.
@@ -2262,7 +2262,7 @@ the earlier build's broadcast send reads and writes the table `0141` drops, so e
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
-**Adding a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` (INFRA-3570) deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
+**Listing a project in the parent-status rule's setting deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
 In a listed project, a process keeps the parent-status rule: a closed issue has no open issue below it (`409 PARENT_STATUS_CONFLICT`, see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), a reopen moves the closed issues above it to `in_progress`, and each start repairs the closed issues with an open issue below them (below).
 A process whose list lacks the project still takes a write that leaves a closed issue of it over an open one, and only the next start repairs it.
 So no process of the earlier setting may serve once a process of the new one does, whether the deploy changes the setting or first brings an image that reads it.
@@ -2413,7 +2413,7 @@ What the two processes share, and what each keeps to itself:
   The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
 - The parent status repair runs at each start, before the server listens.
-  With `DISPATCH_PARENT_STATUS_RULE_PROJECTS` naming a project, the boot first refuses a key that no project has, naming it (`api.NewParentStatusRule`), and then, after it builds the app context and before it starts the events outbox, any background loop or the HTTP listener, runs the repair (`api.RunParentStatusRepairAtBoot`, `cmd/dispatch/startup_application.go`).
+  With a project listed in the parent-status rule's setting, the boot first refuses a key that no project has, naming it (`api.NewParentStatusRule`), and then, after it builds the app context and before it starts the events outbox, any background loop or the HTTP listener, runs the repair (`api.RunParentStatusRepairAtBoot`, `cmd/dispatch/startup_application.go`).
   So the process takes no write, and no loop writes, until the repair ends.
   One process takes the lease `parent-status-repair` and runs it: it reopens to `in_progress` each closed issue of a listed project that has an open issue below it, at any depth and in any project, the one nearest an open issue first.
   Each reopen is one write through the `PATCH`'s write core, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue that names the open issue below it, and it moves each closed issue of a listed project above it in the same transaction, as a person's reopen does (`reopenAbove`, `api/parent_status_rule.go`).

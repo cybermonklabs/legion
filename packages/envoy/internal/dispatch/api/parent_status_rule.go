@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// R24, the parent-status rule, is rule 1 of the issue tree (INFRA-3570; the model, proved, in
-// packages/daemon/internal/core/lean/Cores/Tree): a closed issue of a project the rule holds in has
-// no open issue below it, at any depth and in any project. Dispatch keeps it with three refusals
-// and one move:
+// R24, the parent-status rule, is rule 1 of the issue tree, as the proved model in
+// packages/daemon/internal/core/lean/Cores/Tree states it: a closed issue of a project the rule
+// holds in has no open issue below it, at any depth and in any project. Dispatch keeps it with
+// three refusals and one move:
 //
 //   - the close of an issue of such a project is refused while an issue below it is open
 //     (parentStatusConflictOf, openBelowAClose);
@@ -366,10 +367,11 @@ func readRuleSubtrees(ctx context.Context, q queryer, roots []string) ([]*planne
 }
 
 // readRuleChain reads the issue key and each issue above it, key first, bounded by
-// refs.IssueDepthCap, each row `for share`: a close of one of them, whose update of its row comes
-// after this read, waits for the reader's commit, and its second read (openBelowAClose) sees what
-// the reader put below it; a close whose update came first makes this read wait for its commit and
-// read it done. It answers [] for a key no row has.
+// refs.IssueDepthCap, with a plain read. Its caller holds what makes the read stand: a move holds
+// the owner lock of each issue of the chain (lockPatchOwnersAndChains), which every writer of one
+// of them takes, and a create, which holds no owner lock, reads the chain `for share` itself in
+// its write phase (createIssueFrom, issue_create.go) and hands it to createParentConflict. It
+// answers [] for a key no row has.
 func readRuleChain(ctx context.Context, q queryer, key string) ([]*plannedIssue, error) {
 	rows, err := q.Query(ctx, `
 		with recursive chain as (
@@ -384,7 +386,6 @@ func readRuleChain(ctx context.Context, q queryer, key string) ([]*plannedIssue,
 		join issues i on i.key = c.key
 		join projects p on p.key = i.project_key
 		order by c.depth
-		for share of i
 	`, key, refs.IssueDepthCap)
 	if err != nil {
 		return nil, fmt.Errorf("read %s and the issues above it: %w", key, err)
@@ -398,6 +399,45 @@ func readRuleChain(ctx context.Context, q queryer, key string) ([]*plannedIssue,
 		return nil, fmt.Errorf("read %s and the issues above it: %w", key, err)
 	}
 	return chain, nil
+}
+
+// lockRuleChainShared takes, in shared mode, the owner lock of the issue key and of every issue
+// above it, and answers that chain as a plain read under those locks gives it, parent first. A
+// write that puts an open issue under key - a create, a move - takes them so that a close of any
+// issue of the chain, which takes that issue's owner lock in exclusive mode, runs before it or
+// after it and never beside it: the one that runs second reads what the first committed. A shared
+// lock does not conflict with another shared one, so two creates under one chain still run
+// together (store.LockOwnersShared).
+//
+// The chain can only be read before the locks, and a reparent can change it in between, so it is
+// read again under them, and an attempt whose chain changed starts over with what stands, as
+// lockPatchOwnersAndChains does. Each attempt changing is 409 PARENT_CONTENDED, with nothing
+// applied. An issue no row has answers an empty chain, which holds the rule against nothing: the
+// caller's own read of that parent refuses it.
+func lockRuleChainShared(ctx context.Context, tx pgx.Tx, key string) ([]*plannedIssue, error) {
+	for range parentLockAttempts {
+		chain, err := readRuleChain(ctx, tx, key)
+		if err != nil {
+			return nil, err
+		}
+		owners := make([]store.Owner, 0, len(chain))
+		for _, issue := range chain {
+			owners = append(owners, store.IssueOwner(issue.key))
+		}
+		if err := store.LockOwnersShared(ctx, tx, owners...); err != nil {
+			return nil, err
+		}
+		locked, err := readRuleChain(ctx, tx, key)
+		if err != nil {
+			return nil, err
+		}
+		if slices.EqualFunc(chain, locked, func(a, b *plannedIssue) bool { return a.key == b.key }) {
+			return locked, nil
+		}
+	}
+	return nil, errorf(apicode.ParentContended,
+		"the issues above %s changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
+		key, parentLockAttempts)
 }
 
 // closedUnderTheRule reports whether chain, an issue and the issues above it (readRuleChain), puts
@@ -464,8 +504,8 @@ func openBelow(key string, children map[string][]*plannedIssue) []parentStatusCo
 //     below it (openBelow).
 //   - A step that puts an issue under a new parent, while that issue or an issue below it is open,
 //     conflicts with that parent when it is closed and it, or an issue above it, is a closed issue
-//     of a project the rule holds in (closedUnderTheRule). It reads that parent and the issues
-//     above it `for share` (readRuleChain).
+//     of a project the rule holds in (closedUnderTheRule). The write holds the owner lock of each
+//     issue of that chain, which the step's own lock call took (lockPatchOwnersAndChains).
 //
 // A step that reopens an issue conflicts with nothing: its write moves the closed issues above it
 // (reopenAbove). A plan with no such step reads nothing. The rule judges every issue, an issue that
@@ -577,42 +617,27 @@ func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) [
 	return seen
 }
 
-// openBelowAClose is the second read of a close that the rule judges: the open issues below key,
-// read in the close's write phase after its own update of key's row. A create or a move under an
-// issue below key holds no owner lock of key, so the close's first check cannot see an issue whose
-// write has not committed. Such a write reads key's row `for share` (readRuleChain), which makes
-// the close's update wait for its commit, so this read, the statement after the update, sees the
-// issue. caller is the one project the request's credential names, empty for one that names none:
-// the answer leaves out each issue that caller cannot see (seenConflictIssues).
-func openBelowAClose(ctx context.Context, tx pgx.Tx, key, caller string) (*parentStatusConflict, error) {
-	below, err := readRuleSubtrees(ctx, tx, []string{key})
-	if err != nil {
-		return nil, err
-	}
-	found := openBelow(key, childrenOf(below))
-	if len(found) == 0 {
-		return nil, nil
-	}
-	return &parentStatusConflict{issues: seenConflictIssues(found, caller)}, nil
-}
+// A close needs no second read of the issues below it. A create takes the owner lock of each
+// issue above its parent in shared mode (lockRuleChainShared), and a move takes them in exclusive
+// mode (lockPatchOwnersAndChains), while a close holds the exclusive lock of the issue it closes.
+// So neither runs beside a close of an issue above the new issue's place, and whichever runs
+// second reads what the first committed: the close's one check (parentStatusConflictOf) sees a
+// create that committed before it, and a create that waited for the close reads the parent done
+// and is refused.
 
 // createParentConflict is the conflict of a new issue, which is in triage and so open, with its
-// parent parentKey: the parent is closed, and it or an issue above it is a closed issue of a
-// project rule holds in. It reads the parent and the issues above it `for share`
-// (readRuleChain), as the create's statement just before its insert.
-func createParentConflict(ctx context.Context, tx pgx.Tx, parentKey string, rule ParentStatusRule) (*parentStatusConflict, error) {
-	chain, err := readRuleChain(ctx, tx, parentKey)
-	if err != nil {
-		return nil, err
-	}
+// parent: the parent is closed, and it or an issue above it is a closed issue of a project rule
+// holds in. chain is the parent and the issues above it, parent first, which the create read
+// `for share` in its write phase (createIssueFrom, issue_create.go).
+func createParentConflict(chain []*plannedIssue, rule ParentStatusRule) *parentStatusConflict {
 	if !closedUnderTheRule(chain, rule) {
-		return nil, nil
+		return nil
 	}
 	parent := chain[0]
 	return &parentStatusConflict{issues: []parentStatusConflictIssue{{
 		Key: parent.key, Title: parent.title, Status: parent.status, Relation: relationParent, reason: "is done",
 		project: parent.project, private: parent.private,
-	}}}, nil
+	}}}
 }
 
 // The relations of an issue that holds R24 against a write to the issue that the write judged.
@@ -712,22 +737,42 @@ type reopenAbove struct {
 }
 
 // reopenMove is one issue that reopenAbove moves: the issue as the write read it under its owner
-// lock, and its asks' restoration, planned before the write's first write.
+// lock, whether its project is private, which decides whether an answer names it
+// (reopenedIssue), and its asks' restoration, planned before the write's first write.
 type reopenMove struct {
 	before   model.Issue
+	private  bool
 	restore  restoration
 	restored []*model.Event
 }
 
+// reopenedIssue is one issue that a reopen's walk moved, as the answer of a status change names
+// it (statusChangeRun.steps): the issue as the write left it, its last_seq before the write, and
+// its project with whether that project is private, so that a caller whose credential names one
+// project is told of it only where access.CredentialCovers covers it (seenBy).
+type reopenedIssue struct {
+	issue           model.Issue
+	previousLastSeq int
+	project         string
+	private         bool
+}
+
 // planReopenAbove plans reopenAbove for the reopen of cause, whose write holds the owner locks of
-// cause and of each issue of chain, the issues above it, parent first (lockPatchOwnersAndChain). It
-// reads each issue of chain under those locks and plans the move of each closed one of a project
-// rule holds in: its asks' restoration, whose document work runs here, before the write's first
-// write, as the reopen's own does (prepareRestoration, recordRestoredAsksTx).
+// cause and of each issue of chain, the issues above it, parent first (lockPatchOwnersAndChains).
+// It reads each issue of chain under those locks and plans the move of each closed one of a
+// project rule holds in: its asks' restoration, whose document work runs here, before the write's
+// first write, as the reopen's own does (prepareRestoration, recordRestoredAsksTx).
 func (s *server) planReopenAbove(
 	documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, rule ParentStatusRule, cause string, chain []string,
 ) (reopenAbove, error) {
 	above := reopenAbove{cause: cause}
+	if len(chain) == 0 {
+		return above, nil
+	}
+	rows, err := readIssueWriteRows(documentCtx, tx, chain)
+	if err != nil {
+		return reopenAbove{}, err
+	}
 	for _, key := range chain {
 		before, err := s.loadIssue(documentCtx, tx, key)
 		if err != nil {
@@ -744,7 +789,7 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		above.moves = append(above.moves, reopenMove{before: before, restore: restore, restored: restored})
+		above.moves = append(above.moves, reopenMove{before: before, private: rows[key].private, restore: restore, restored: restored})
 	}
 	return above, nil
 }
@@ -776,68 +821,66 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 	return restored
 }
 
-// writeRows writes each moved issue's row in one statement, in the reopen's write phase, after the
-// reopened issue's own update: status in_progress, no closed_at, updated_at the statement's own
-// moment (issueUpdatedNow).
-func (above reopenAbove) writeRows(ctx context.Context, tx pgx.Tx) error {
-	if len(above.moves) == 0 {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `
-		update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
-		where key = any($1)
-	`, above.keys()); err != nil {
-		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
-	}
-	return nil
-}
+// writeRowsStatement moves each issue of the walk: status in_progress, no closed_at, updated_at
+// the statement's own moment (issueUpdatedNow). The judged writer runs it (writeReopenedAbove,
+// issue_patch.go), in the reopen's write phase after the reopened issue's own update, as it runs
+// every other write of an issue's status, so the census of those writers names one file
+// (statusLabelsOrParentWriters).
+const writeRowsStatement = `
+	update issues set status = 'in_progress', closed_at = null, updated_at = ` + issueUpdatedNow + `
+	where key = any($1)
+`
 
 // queueEvents queues, after the reopened issue's own events, what each move writes beside its row:
 // its issue.updated, which names the logins of its open asks as a reopen's does, the child.status
-// on its parent, and the comment of Dispatch's system actor. It answers the events it queued and
-// each comment's body as its row holds it, by issue, for the write to store their display trees
-// after its commit.
+// on its parent, and the comment of Dispatch's system actor. It answers each issue it moved, as
+// the write leaves it, with its last_seq before the write, the events it queued, and each
+// comment's body as its row holds it, by issue, for the write to store their display trees after
+// its commit. The last_seq of each moved issue is the one its own events reach, which the caller
+// fills in once every event of the write is queued (appendedIssueLastSeq).
 func (s *server) queueReopenAboveEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove,
-) ([]*model.Event, map[string]string, error) {
+) ([]reopenedIssue, []*model.Event, map[string]string, error) {
 	var appended []*model.Event
+	moved := make([]reopenedIssue, 0, len(above.moves))
 	comments := make(map[string]string, len(above.moves))
 	for _, move := range above.moves {
 		key := move.before.Key
 		after, err := s.loadIssue(ctx, tx, key)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		changes, err := issueEdgeChanges(ctx, tx, move.before, after, false)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		payload, err := newIssueEventPayload(ctx, tx, after, changes, issueChangedFields(move.before, after))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		updated, err := s.queueLoggedEvent(ledger, issueOwner(key).event("issue.updated", parentStatusRuleActor, payload), events.IssueLoginsOf(key), "", "")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		appended = append(appended, updated)
 		if after.Parent != nil {
-			moved, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
+			child, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
 				"child.status", parentStatusRuleActor, map[string]any{"child_key": key, "from": move.before.Status, "to": after.Status},
 			))
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
-			appended = append(appended, moved)
+			appended = append(appended, child)
 		}
 		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, parentStatusRuleActor, fmt.Sprintf(
 			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
 			move.before.Status, above.cause, statusChangeRuleSentence))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		appended = append(appended, commented)
 		comments[key] = stored
+		moved = append(moved, reopenedIssue{issue: after, previousLastSeq: move.before.LastSeq, project: after.Project, private: move.private})
 	}
-	return appended, comments, nil
+	return moved, appended, comments, nil
 }

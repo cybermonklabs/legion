@@ -24,31 +24,76 @@ import (
 // processes that start together do not both walk the same issues.
 const parentStatusRepairLease = "parent-status-repair"
 
+// parentStatusRepairRetries is how many times a start tries the repair's lease when the try
+// itself fails - no connection of the lease pool, a lease statement that failed - and
+// parentStatusRepairRetryWait is how long it waits between tries, on deps' poll clock. A start
+// that fails every try refuses to serve: the repair of a listed project must run, here or in the
+// process that holds the lease.
+const (
+	parentStatusRepairRetries   = 3
+	parentStatusRepairRetryWait = time.Second
+)
+
 // RunParentStatusRepairAtBoot runs the repair of R24 once, at a start, with deps' rule
 // (Deps.ParentStatusRule, which NewParentStatusRule made), before the server takes any write.
 // deps is the API's own dependencies, as the routes run on them, since each reopen restores asks as
 // a person's reopen does. leases is the lease pool's connection that the boot reserved for it.
 //
-// With the rule off it reads and writes nothing. Else it tries the lease once: a process that finds
-// it held leaves the repair to the process that holds it, which duty.Exclusive logs. Under the lease
-// it reads each closed issue of a project the rule holds in that has an open issue below it, and
-// reopens each, the one nearest an open issue first, in a transaction of its own: a reopen also
-// moves the closed issues of such projects above it, so the later reopens of those find them open
-// and write nothing. It logs how many issues it reopened. A reopen that fails answers its error;
-// what committed before it stays, and the next start finds the rest.
+// With the rule off it reads and writes nothing. Else it takes the lease and runs the repair. A
+// process that finds the lease held leaves the repair to the process that holds it. A try that
+// fails is neither: duty.Exclusive answers false for both, so the start reads the lease again
+// (duty.LeaseHeld) and, where nobody holds it, tries again, up to parentStatusRepairRetries times
+// with parentStatusRepairRetryWait between tries. A start that still cannot take it answers an
+// error, which ends the boot: a process must not serve a listed project with its breaches
+// unrepaired and nobody repairing them.
+//
+// Under the lease it reads each closed issue of a project the rule holds in that has an open issue
+// below it, and reopens each, the one nearest an open issue first, in a transaction of its own: a
+// reopen also moves the closed issues of such projects above it, so the later reopens of those
+// find them open and write nothing. A reopen that fails is logged with its issue and skipped, and
+// the pass goes on; it logs how many issues it reopened and how many it could not, and answers no
+// error, so one issue that keeps failing never holds a start back.
 func RunParentStatusRepairAtBoot(ctx context.Context, deps Deps, leases duty.Leases) error {
 	if !deps.ParentStatusRule.On() {
 		return nil
 	}
 	s := &server{deps: deps}
-	var failed error
-	duty.Exclusive(ctx, s.log(), leases, parentStatusRepairLease, time.Time{}, 0, func(ctx context.Context) {
-		failed = s.repairParentStatuses(ctx)
-	})
-	if failed != nil && ctx.Err() != nil {
-		return ctx.Err()
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
 	}
-	return failed
+	polls := s.pollClock()
+	for try := 1; ; try++ {
+		var failed error
+		ran := duty.Exclusive(ctx, s.log(), leases, parentStatusRepairLease, time.Time{}, 0, func(ctx context.Context) {
+			failed = s.repairParentStatuses(ctx)
+		})
+		switch {
+		case failed != nil && ctx.Err() != nil:
+			return ctx.Err()
+		case failed != nil:
+			return failed
+		case ran:
+			return nil
+		}
+		held, err := duty.LeaseHeld(ctx, pool, parentStatusRepairLease)
+		if err != nil {
+			return err
+		}
+		if held {
+			// Another process runs the repair under the lease; it is not this one's to run.
+			return nil
+		}
+		if try == parentStatusRepairRetries {
+			return fmt.Errorf("the parent status repair's lease %s could not be taken at any of %d tries, and no process holds it: this process will not serve a listed project unrepaired",
+				parentStatusRepairLease, parentStatusRepairRetries)
+		}
+		s.log().Warn("dispatch: the parent status repair could not take its lease; trying again",
+			"lease", parentStatusRepairLease, "try", try, "tries", parentStatusRepairRetries)
+		if err := polls.Sleep(ctx, parentStatusRepairRetryWait); err != nil {
+			return err
+		}
+	}
 }
 
 // parentStatusRepair is one closed issue that the repair reopens: its key, the nearest open issue
@@ -94,7 +139,9 @@ func readParentStatusRepairs(ctx context.Context, q queryer, rule ParentStatusRu
 	return repairs, nil
 }
 
-// repairParentStatuses is the repair's pass under its lease.
+// repairParentStatuses is the repair's pass under its lease. A reopen that fails is logged with
+// its issue and skipped: the pass goes on with the rest, and the start serves, so one issue that
+// keeps failing never holds a start back. It answers an error only where it could read nothing.
 func (s *server) repairParentStatuses(ctx context.Context) error {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -104,24 +151,31 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	reopened := 0
+	reopened, failed := 0, 0
 	for _, repair := range repairs {
 		written, err := s.writeIssue(ctx, repair.call(ctx))
 		if err != nil {
-			return fmt.Errorf("the parent status repair's reopen of %s: %w", repair.key, err)
+			failed++
+			s.log().Error("dispatch: the parent status repair could not reopen an issue; the next start tries it again",
+				"issue", repair.key, "open", repair.open, "error", err)
+			continue
 		}
 		if written.wrote {
 			reopened++
 		}
 		reopened += len(written.reopenedAbove)
 	}
-	s.log().Info("dispatch: the parent status repair reopened each closed issue above an open one", "reopened", reopened)
+	s.log().Info("dispatch: the parent status repair reopened each closed issue above an open one",
+		"reopened", reopened, "failed", failed)
 	return nil
 }
 
 // call is the reopen of the repair's issue through the PATCH's write core, as Dispatch's system
-// actor, with the comment that says why. It leaves an issue that is no longer closed as it stands:
-// an earlier reopen of the pass, or another writer, reopened it.
+// actor, with the comment that says why. Under the issue's owner lock it leaves the issue as it
+// stands when the issue is open already - an earlier reopen of the pass, or another writer,
+// reopened it - and when no issue below it is open any more: while this pass runs, every other
+// process serves, so the close or the unlink of the last open issue below it can commit between
+// the pass's read and this write.
 func (repair parentStatusRepair) call(ctx context.Context) issueWriteCall {
 	inProgress := "in_progress"
 	open := repair.open
@@ -137,7 +191,16 @@ func (repair parentStatusRepair) call(ctx context.Context) issueWriteCall {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
 				before.Status, open, statusChangeRuleSentence)
 		}},
-		step: &issueWriteCallStep{leaves: func(before model.Issue) bool { return before.ClosedAt == nil }},
+		step: &issueWriteCallStep{leavesUnder: func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
+			if before.ClosedAt == nil {
+				return true, nil
+			}
+			below, err := readRuleSubtrees(ctx, tx, []string{before.Key})
+			if err != nil {
+				return false, err
+			}
+			return len(openBelow(before.Key, childrenOf(below))) == 0, nil
+		}},
 	}
 	call.fields.Status = &inProgress
 	return call
