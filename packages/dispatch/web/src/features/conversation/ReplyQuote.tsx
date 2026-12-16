@@ -16,6 +16,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
+import { BylineCutsLine } from "../refs/SessionName";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { type AgentNames, CachedAuthor } from "./CachedAuthor";
@@ -150,7 +151,9 @@ export function ReplyQuote({
     author === undefined ? null : (
       <span className={`min-w-0 truncate ${CUT_LINE_HOST} ${ink}`}>
         <span className={CUT_LINE_WORDS}>{"Replying to "}</span>
-        <AgentName actor={author} inline />
+        <BylineCutsLine value>
+          <AgentName actor={author} inline />
+        </BylineCutsLine>
         <span {...{ [BYLINE_TAIL_ATTRIBUTE]: "" }}>
           {passage ? "'s passage" : ""}
           <EditedMark at={edited} deleted={deleted} />

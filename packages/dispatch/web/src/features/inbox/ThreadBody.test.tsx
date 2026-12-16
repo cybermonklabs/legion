@@ -59,6 +59,11 @@ import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { agentStatesQuery } from "../refs/agent-registry";
+import {
+  BYLINE_LINK_GROUP,
+  BYLINE_TAIL_ATTRIBUTE,
+  WRAPPING_NAME_CLASS,
+} from "../refs/byline-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
@@ -1448,6 +1453,34 @@ test("an Inbox open whose names the registry has already settled waits for none,
       "dispatch.inbox.open",
       expect.objectContaining({ duration_ms: 60, render_source: "element" })
     );
+  } finally {
+    opened.restore();
+  }
+});
+
+// A turn head wraps its line, so inside an Inbox result the byline's name is an inline box, which
+// breaks across lines as the name's words do, inside the link it keeps, with the link's colour and
+// underline as the words take them; Chromium times a positioned inline box apart from its block.
+// happy-dom lays out nothing, so this reads the element and its classes, and the facts row reads
+// the drawing.
+test("a turn head's byline name inside an Inbox result is an inline positioned box in its link, which breaks as its words do", async () => {
+  heldStates([session]);
+  const client = new QueryClient(NO_RETRY);
+  client.setQueryData(agentStatesQuery(["session:planner"]).queryKey, [stateRow(session)]);
+  const opened = openThread(commentThread, client);
+  try {
+    const box = opened.nameBox();
+    const link = opened.byline()?.querySelector("a");
+    expect(box?.parentElement === link).toBe(true);
+    expect(box?.localName).toBe("span");
+    expect(box?.className).toBe(WRAPPING_NAME_CLASS);
+    expect(box?.getAttribute("elementtiming")).toStartWith(opened.prefix);
+    expect(box?.textContent).toBe(link?.textContent);
+    // The name's words stand in the box itself, with no box of their own, so the link's
+    // underline and colour reach them, as they reach the link's own words outside an Inbox result.
+    expect(box?.children.length).toBe(0);
+    expect(link?.className).not.toContain(BYLINE_LINK_GROUP);
+    expect(opened.byline()?.querySelector(`[${BYLINE_TAIL_ATTRIBUTE}]`)).toBeNull();
   } finally {
     opened.restore();
   }

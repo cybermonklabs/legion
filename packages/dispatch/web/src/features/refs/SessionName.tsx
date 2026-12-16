@@ -4,7 +4,7 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import { type MouseEventHandler, type ReactNode, useState } from "react";
+import { createContext, type MouseEventHandler, type ReactNode, useContext, useState } from "react";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
@@ -30,6 +30,7 @@ import {
   NAME_BOX_CLASS,
   PAGE_LINK_CLASS,
   PAGE_LINK_WORDS_CLASS,
+  WRAPPING_NAME_CLASS,
 } from "./byline-classes";
 import { buildAgentLivePath } from "./page-routes";
 import { relativeTimeLabel } from "./relative-time";
@@ -144,6 +145,12 @@ export type AgentVariant =
       onNavigate?: never;
       replace?: never;
     };
+
+/** Whether the byline's host cuts its one line around the name (`CUT_LINE_HOST`), as AskHeader's
+ *  "Asked by" and ReplyQuote's "Replying to" do inside an Inbox result: the name is then drawn in
+ *  a box that cuts its own words (`NAME_BOX_CLASS`). A host that wraps its line provides nothing,
+ *  and the name is drawn in an inline box that breaks as its words do (`WRAPPING_NAME_CLASS`). */
+export const BylineCutsLine = createContext(false);
 
 /** Filled, amber-ringed, hollow and dashed: the states read apart without colour. */
 const STATE_MARK_CLASS: Record<AgentState, string> = {
@@ -266,15 +273,26 @@ export function SessionAgentName({
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
   const words = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
+  const cuts = useContext(BylineCutsLine);
   const linked = variant.kind !== "static" && variant.kind !== "control";
   // Inside an Inbox result the name is a box of its own, built again for each name and state it
-  // shows, so Chromium times the paint of what it shows now. An inline-block takes neither its
-  // link's colour and underline nor its host's ellipsis: the box cuts its own words in the ink of
-  // the host that cuts the line (`NAME_BOX_CLASS`), while the words carry the link's colour, its
-  // hover and its underline, as the link's own words do.
+  // shows, so Chromium times the paint of what it shows now. Where the host wraps its line, the
+  // box is inline and positioned (`WRAPPING_NAME_CLASS`): the name breaks across lines and takes
+  // its link's colour and underline, as its words do. Where the host cuts the line, the box is
+  // an inline-block (`NAME_BOX_CLASS`), which takes neither its link's colour and underline nor
+  // its host's ellipsis: it cuts its own words in the ink of the host, while the words carry the
+  // link's colour, its hover and its underline, as the link's own words do.
   const shownName =
     identifier === undefined ? (
       words
+    ) : !cuts ? (
+      <span
+        className={WRAPPING_NAME_CLASS}
+        key={`${identifier}\0${state}\0${name}`}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+      >
+        {words}
+      </span>
     ) : (
       <span
         className={NAME_BOX_CLASS}
@@ -292,6 +310,7 @@ export function SessionAgentName({
         )}
       </span>
     );
+  const cutBox = identifier !== undefined && cuts;
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
 
@@ -320,9 +339,7 @@ export function SessionAgentName({
     const sentenceClass = inline ? `${linkClass} ${INLINE_LINK_CLASS}` : linkClass;
     named = (
       <WorkspaceLink
-        className={
-          identifier === undefined ? sentenceClass : `${sentenceClass} ${BYLINE_LINK_GROUP}`
-        }
+        className={cutBox ? `${sentenceClass} ${BYLINE_LINK_GROUP}` : sentenceClass}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
         to={to}
@@ -359,9 +376,9 @@ export function SessionAgentName({
         </span>
       ) : attribution === "" ? (
         attribution
-      ) : identifier !== undefined ? (
-        // Inside an Inbox result the attribution is a part of its own, which a host that cuts
-        // its line gives up before the name (`CUT_LINE_HOST`).
+      ) : cutBox ? (
+        // In a host that cuts its line the attribution is a part of its own, which the host
+        // gives up before the name (`CUT_LINE_HOST`).
         <span
           {...{ [BYLINE_TAIL_ATTRIBUTE]: "" }}
           {...(fallbackMark === undefined ? undefined : page?.authorText)}

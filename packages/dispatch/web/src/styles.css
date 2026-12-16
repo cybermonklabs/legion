@@ -786,7 +786,9 @@ html:has([data-issue-page]) {
      because padding on an inline element does not move the line. Dispatch's own inline links
      (`view`, a components line, a backlink) sit on their own row at 12px, where 6px is what
      reaches the 24px of WCAG 2.5.8. Both 2.5.8 and 2.5.5 exempt a link inside a sentence in
-     any case.
+     any case. Where a byline's host cuts its line into a row (`CUT_LINE_HOST` in
+     `features/refs/byline-classes.ts`), the link is a flex item, whose padding would grow the
+     row; there a negative margin of the same 6px takes back the layout and keeps the hit box.
 
      A markdown link's padding is sized from its own line pitch, since a `.dispatch-markdown`
      inherits its text size and line height from its call site. `1lh` is the link's computed

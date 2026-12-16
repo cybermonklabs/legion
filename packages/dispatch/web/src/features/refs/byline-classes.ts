@@ -28,13 +28,19 @@ export const INLINE_LINK_CLASS = "dispatch-inline-link underline";
  *  (`LINK_WORDS_CLASS`). Named, so a row's own `group` hover reaches none of them. */
 export const BYLINE_LINK_GROUP = "group/byline";
 
-/** The box a session's name is drawn in inside an Inbox result: an inline-block, so Chromium
- *  times it apart, lined up on the text's top as the words were. It cuts its own words, and its
- *  ellipsis takes the ink of the host that cuts the line (`--byline-cut-ink`), as the host's own
- *  ellipsis does where the name is plain words. Where no host sets that ink, there is no such
- *  host, and the box takes its link's colour. */
+/** The box a session's name is drawn in inside an Inbox result where its host cuts the line
+ *  (`CUT_LINE_HOST`): an inline-block, so Chromium times it apart, lined up on the text's top as
+ *  the words were. It cuts its own words, and its ellipsis takes the ink of the host
+ *  (`--byline-cut-ink`), as the host's own ellipsis does where the name is plain words. Where no
+ *  host sets that ink, there is no such host, and the box takes its link's colour. */
 export const NAME_BOX_CLASS =
   "inline-block max-w-full overflow-hidden text-ellipsis align-top [color:var(--byline-cut-ink,currentColor)]";
+
+/** The box a session's name is drawn in inside an Inbox result where its host wraps the line: an
+ *  inline span, so the name breaks across lines as its words do, which Chromium times apart from
+ *  its line's block because it is positioned (Chromium 156; a plain inline span is credited to
+ *  the block). It takes its link's colour, underline and hover as the name's words do. */
+export const WRAPPING_NAME_CLASS = "relative";
 
 /** The name's words in its box, in its link's colour and hover (`LINK_CLASS`), since the box
  *  carries the host's ink. */
@@ -55,10 +61,12 @@ export const BYLINE_TAIL_ATTRIBUTE = "data-byline-tail";
  * midpoint half an x-height above the baseline; what follows the name (`BYLINE_TAIL_ATTRIBUTE`)
  * gives up its width first, cut with an ellipsis of its own; then the name's root and its link
  * shrink, and the box draws the ellipsis where the host's line ends. The host's ink for that
- * ellipsis is the host's own (`CUT_LINE_INK_*`).
+ * ellipsis is the host's own (`CUT_LINE_INK_*`). On a touch screen narrower than 80rem the link
+ * takes 6px of padding above and below for its hit box (`styles.css`), which in a row would grow
+ * the row, so it takes the same margin back.
  */
 export const CUT_LINE_HOST =
-  "flex items-baseline [&>[data-agent-name]]:flex [&>[data-agent-name]]:items-baseline [&>[data-agent-name]>[role=img]]:relative [&>[data-agent-name]>[role=img]]:top-[calc(0.25rem_-_0.5ex)] [&>[data-agent-name]>a]:min-w-0 [&_[data-byline-tail]]:min-w-0 [&_[data-byline-tail]]:shrink-[1000000000] [&_[data-byline-tail]]:overflow-hidden [&_[data-byline-tail]]:text-ellipsis [&_[data-byline-tail]]:whitespace-pre";
+  "flex items-baseline [&>[data-agent-name]]:flex [&>[data-agent-name]]:items-baseline [&>[data-agent-name]>[role=img]]:relative [&>[data-agent-name]>[role=img]]:top-[calc(0.25rem_-_0.5ex)] [&>[data-agent-name]>a]:min-w-0 [&>[data-agent-name]>a]:max-[80rem]:any-pointer-coarse:-my-[6px] [&_[data-byline-tail]]:min-w-0 [&_[data-byline-tail]]:shrink-[1000000000] [&_[data-byline-tail]]:overflow-hidden [&_[data-byline-tail]]:text-ellipsis [&_[data-byline-tail]]:whitespace-pre";
 
 /** A cut host's own words before the name: they keep their width and their trailing space. */
 export const CUT_LINE_WORDS = "shrink-0 whitespace-pre";

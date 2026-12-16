@@ -31,6 +31,7 @@ import { askResolutionBadge } from "../refs/actor";
 import { CUT_LINE_HOST, CUT_LINE_INK_MUTED_STRONG, CUT_LINE_WORDS } from "../refs/byline-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
+import { BylineCutsLine } from "../refs/SessionName";
 import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
@@ -459,7 +460,9 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
                     ) : (
                       `${ASK_LINE_WORDS.asked_by} `
                     )}
-                    <AgentName actor={author} inline />
+                    <BylineCutsLine value={cutsName}>
+                      <AgentName actor={author} inline />
+                    </BylineCutsLine>
                   </TruncatedText>
                   <Dot />
                 </>

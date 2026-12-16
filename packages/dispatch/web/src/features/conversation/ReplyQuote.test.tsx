@@ -206,8 +206,8 @@ test("inside an Inbox result a long \"Replying to\" name is cut in a box of its 
     act(() => link.focus());
     view.rerender(draw("2"));
     // A new generation builds the box again, tagged for it, inside the link the reader holds.
-    expect(named(view.container)).toBe(link);
-    expect(document.activeElement).toBe(link);
+    expect(named(view.container) === link).toBe(true);
+    expect(document.activeElement === link).toBe(true);
     const rebuilt = link.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);
     expect(rebuilt === box).toBe(false);
     expect(rebuilt?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("2", "comment-1"));
