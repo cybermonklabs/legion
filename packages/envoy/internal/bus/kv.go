@@ -1005,19 +1005,16 @@ func earlyWatchOf(client *Client, conn *nats.Conn) earlyWatch {
 		early.terminal = life.quit
 		return early
 	}
-	publication := make(chan (<-chan struct{}), 1)
-	early.publication = publication
-	go func() {
-		client.terminalWorkerBeginsForTest()
-		life := lifeOf(conn)
-		if conn.IsClosed() {
-			closed := make(chan struct{})
-			close(closed)
-			publication <- closed
-			return
-		}
-		publication <- life.quit
-	}()
+	// Mutant (inline first follow): the follow and the closed read run on the caller's goroutine
+	// before the call, with no terminal worker.
+	life := lifeOf(conn)
+	if conn.IsClosed() {
+		closed := make(chan struct{})
+		close(closed)
+		early.terminal = closed
+		return early
+	}
+	early.terminal = life.quit
 	return early
 }
 
