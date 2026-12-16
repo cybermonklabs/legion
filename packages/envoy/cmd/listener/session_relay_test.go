@@ -2100,14 +2100,14 @@ const framesAtOneInstant = 16
 // never passes, so the relay neither pauses nor sends anything more on its own.
 //
 // The session registers before rig gains the binding, so no wake waits on the relay's run, and a
-// pull of the run that fails waits out its retry backoff on fake, which nothing moves
+// pull of the run that fails waits on fake for its retry backoff, which never passes
 // (relayRun.waitRetry). A wake would end that wait at once and restart the run at the ack floor.
 // Registered on a rig that relays already, the session's entry write starts the run, and the loop
-// can hear the registration only after that run's restart started its pull
-// (TestSessionConsumerNewEpochHeardAfterTheRunRestartedRestartsNothing), which leaves the
-// registration's wake waiting on the run (relayRun.wake). Registered first, the loop applies the
-// registration before the gain or with it, while the session has no run, and the run the gain
-// starts takes no wake (sessionRelays.apply).
+// can hear the registration after that run's restart started its pull and dropped the wakes
+// waiting then (relayRun.dropWake); the registration's wake then stays waiting on the run
+// (relayRun.wake). Registered first, the loop applies the registration's notice before the gain or
+// with it, while the session has no run, and whichever of that notice and the gain starts the run,
+// the run takes no wake (sessionRelays.apply).
 func holdFramesAtOneInstant(t *testing.T, rig *relayRig, fake *clocktest.Fake, sessionID string) (*sessionStandIn, []uint64) {
 	t.Helper()
 	if rig.relays.owned.Load() {
