@@ -87,7 +87,7 @@ func TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwait
 }
 
 // clearStatistics takes member's JetStream configuration and statistics out of srv's record of it,
-// as a route's registration that is the only connection to member stores that record
+// as a route's registration that is the only pool connection to member stores that record
 // (server/route.go:2371-2389, v2.15.1): the record stays, online, and holds neither until member's
 // next STATSZ. nats-server exports neither the record nor its fields, so the record is copied and
 // changed through reflect and unsafe, as nodeToInfo reads it through reflect.

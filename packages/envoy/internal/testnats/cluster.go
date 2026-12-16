@@ -273,14 +273,15 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // JetStream for anything that needs the meta group, a three-copy create, raise or restore
 // included.
 //
-// The settled routes keep a later three-copy create or raise placeable: a pool connection that
-// registers as the only one between two members makes each store the other's record with no
-// JetStream statistics until the other's next STATSZ, up to 10 s later, and a meta leader holding
-// such a record refuses the create, "no suitable peers for placement, peer offline"
-// (statisticsHeld). Routes still forming when the records are read can register so after the wait
-// returns; routes that have stood routeSettle and did not change while the records were read are
-// done forming. A drop of every pool connection between two members after the wait still clears
-// the record.
+// The settled routes keep a later three-copy create, raise or restore placeable: a pool connection
+// that registers as the only pool connection between two members makes each store the other's
+// record with no JetStream statistics until the other's next STATSZ, up to 10 s later, and a meta
+// leader holding such a record refuses the create, "no suitable peers for placement, peer offline"
+// (statisticsHeld). A duplicate route nats-server drops while the cluster forms registers so about
+// 1 s later (routeSettle); routes that have each stood routeSettle, with a pool connection between
+// every two members, and did not change while the records were read have no such registration
+// pending. A drop of every pool connection between two members after the wait still clears the
+// record.
 // The cost: each call waits until every route has stood routeSettle, so a call right after a member
 // restarts takes at least routeSettle.
 //
