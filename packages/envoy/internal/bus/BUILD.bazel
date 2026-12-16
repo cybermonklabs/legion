@@ -152,6 +152,7 @@ go_test(
         "handle_move_wait_test.go",
         "held_send_gate_test.go",
         "held_send_inbox_test.go",
+        "held_send_reads_test.go",
         "held_send_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",

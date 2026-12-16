@@ -4570,7 +4570,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		Header:  headers,
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
-	replies, owned, err := c.sendConfirmedOn(ctx, requestCtx, watch, forward, subscribe, nil)
+	replies, err := c.sendConfirmedOn(ctx, requestCtx, watch, forward, subscribe, nil)
 	stopWatching()
 	if replies == nil {
 		return nil, err
@@ -4581,12 +4581,10 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		// its inbox goes to Wait, which answers that acknowledgement over the loss, as
 		// requestConfirmedOn answers a reply already queued. That holds for a held send its caller
 		// left once its publish had begun, whose inbox the caller owns (heldSend.leave).
-		if queued, _, pendingErr := replies.Pending(); owned && errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
+		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
 			return &PendingForward{replies: replies, watch: watch, unconfirmed: err, held: held}, nil
 		}
-		if owned {
-			endReplies(replies, false)
-		}
+		endReplies(replies, false)
 		return nil, err
 	}
 	return &PendingForward{replies: replies, watch: watch, unconfirmed: err, held: held}, nil

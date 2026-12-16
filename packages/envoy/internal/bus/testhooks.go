@@ -1,6 +1,10 @@
 package bus
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
+)
 
 // firstConnectGate holds the channel the first-connect callback of a client that connects in the
 // background waits on, once it has recorded the connection's report for the connected flag
@@ -51,3 +55,20 @@ const (
 // streamReadStepHook runs before the stream read and connection wait take a lock. Only tests set
 // it so they can end a live context at that step while holding the lock themselves.
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
+
+// heldStateReadBegins, when set, runs on the caller's goroutine right before a read of nats.go's
+// state that a call whose caller holds a lock across it (lockHeld) gives ConnLockWait
+// (readHeldWithin), where the read follows a wait that has just read the connection up:
+// UpdateExistingConsumer's read of the server's version, after connForRequest, and
+// RequestConfirmedMsgOnConn's watch of its connection, after awaitConnectedFor. conn is the
+// connection the read is of. Only tests set it, to take nats.go's connection lock at that moment:
+// taken any earlier, the wait before the read would read the connection down and answer first. It
+// is nil otherwise, and the read waits for nothing more (beforeHeldStateRead).
+var heldStateReadBegins atomic.Pointer[func(conn *nats.Conn)]
+
+// beforeHeldStateRead runs heldStateReadBegins on conn when a test has set it.
+func beforeHeldStateRead(conn *nats.Conn) {
+	if begins := heldStateReadBegins.Load(); begins != nil {
+		(*begins)(conn)
+	}
+}
