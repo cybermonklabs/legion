@@ -49,6 +49,7 @@ go_test(
         "step_merger_test.go",
         "step_review_test.go",
         "step_settle_test.go",
+        "step_signoff_test.go",
         "step_techread_test.go",
         "step_test.go",
         "step_tree_test.go",

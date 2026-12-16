@@ -313,7 +313,12 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // Every other report is a row whose work stands as the core reads it: a completion the record
 // holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
 // moves the task on before the reviewer completes, as the engine's settle did (its transition on
-// the reviewer's row). A report the record does not hold is an error.
+// the reviewer's row). A report that carries nothing of a row (rowlessHandoff), which no completed
+// row of the record holds, is the empty row of its role at that role's place on the task's line,
+// as the engine's phaseRowOn gives a role whose row holds nothing (engine.go:5300-5313): the core
+// reads a row the record holds nothing in as that empty row (its rowAt), so the sign-off of an
+// acceptance whose accepted step completed nothing carries such a report. Any other report the
+// record does not hold is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
@@ -341,6 +346,14 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 		}
 	}
 	if place == 0 {
+		if rowlessHandoff(h) {
+			at := on.line.placeOfRole(claim.Role(h.Role))
+			left := phase.Phase("")
+			if at != 0 {
+				left = on.line.phases[at-1]
+			}
+			return record.PhaseRow{Issue: on.issue.Key, Role: claim.Role(h.Role)}, left, nil
+		}
 		return record.PhaseRow{}, "", fmt.Errorf("start the step after %s's report on task %s of %s: the record holds no completed row of that report",
 			h.Role, on.line.task.Task, on.issue.Key)
 	}
@@ -348,11 +361,16 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 }
 
 // acceptanceHandoff says whether h is the report of the owner's acceptance: the architect's, with
-// nothing of a handoff in it (no word, record version, session, body, head, verdict or summary),
-// since the acceptance writes no completion. A worker's report always carries its completion.
+// no word and nothing of a row in it (rowlessHandoff), since the acceptance writes no completion. A
+// worker's report always carries its completion.
 func acceptanceHandoff(h workflow.Handoff) bool {
-	return h.Role == string(claim.RoleArchitect) && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" &&
-		h.Verdict == "" && h.Summary == ""
+	return h.Role == string(claim.RoleArchitect) && h.Word == "" && rowlessHandoff(h)
+}
+
+// rowlessHandoff says whether h carries nothing of a row: no record version, session, body, head,
+// verdict or summary. Its word is its step's phase's, not the row's.
+func rowlessHandoff(h workflow.Handoff) bool {
+	return h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" && h.Verdict == "" && h.Summary == ""
 }
 
 // ownApproval says whether row holds a review's approval no person gave, the reviewer's own: the

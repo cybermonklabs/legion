@@ -1033,7 +1033,9 @@ var s4SignOffCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffC
 	"Workflow.SignOffCases.no_step_before_stays", "Workflow.SignOffCases.attesting_left",
 	"Workflow.SignOffCases.attesting_moves_silently")
 
-func TestLean_SignOffCases_moves_on(t *testing.T) { s4SignOffCases.Check(t, "Workflow.SignOffCases.moves_on") }
+func TestLean_SignOffCases_moves_on(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.moves_on")
+}
 
 func TestLean_SignOffCases_beneath_refuses(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.beneath_refuses")
@@ -1063,7 +1065,9 @@ func TestLean_SignOffCases_last_step_done(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.last_step_done")
 }
 
-func TestLean_SignOffCases_held_stays(t *testing.T) { s4SignOffCases.Check(t, "Workflow.SignOffCases.held_stays") }
+func TestLean_SignOffCases_held_stays(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.held_stays")
+}
 
 func TestLean_SignOffCases_no_step_before_stays(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.no_step_before_stays")
