@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The controller's prompt says what reaches it: daemon wakes, escalations, persons' requests, agents' requests addressed to it and the events of the topics it subscribed to itself, such as a push to a lock branch.
+  Other agents' messages, other GitHub events and alerts do not reach it.
+time: 2026-12-16T05:41:23Z
+custom:
+    Issue: INFRA-6331

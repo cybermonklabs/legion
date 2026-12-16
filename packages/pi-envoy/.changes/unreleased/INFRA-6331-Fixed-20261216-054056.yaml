@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A Legion controller is told only the requests addressed to it again, and the events of the
+  topics it subscribed to itself. Daemon wakes and escalations, a person's requests, an agent's
+  request addressed to the controller (a message to its session or on its role topic, and a
+  Dispatch event that targets, mentions or names its role or session) and every event on a topic
+  the controller subscribed to itself, such as a push to a lock branch, reach it. A GitHub event
+  on a topic it did not subscribe to, Envoy's own notices, a Slack post that is no person's new
+  message, a daemon notice marked as an alert, and an agent's message or Dispatch event not
+  addressed to it are dropped before any card, turn or side turn. The controller renders frames as
+  every other session does, so a quiet Dispatch event, its own event and a malformed targeted
+  delivery with no reply address show no card.
+time: 2026-12-16T05:40:56Z
+custom:
+  Issue: INFRA-6331
