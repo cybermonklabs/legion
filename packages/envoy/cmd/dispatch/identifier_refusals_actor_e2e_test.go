@@ -1648,7 +1648,7 @@ func TestActorRowSeedTimesBindInSeedOrder(t *testing.T) {
 			"id": json.Number(m.eventID), "type": "comment.created", "created_at": m.eventAt.Format(time.RFC3339Nano),
 			"payload": map[string]any{"id": m.commentID, "created_at": m.commentAt.Format(time.RFC3339Nano)},
 		}})
-		data, _ := json.Marshal(map[string]string{"payload": string(event)})
+		data, _ := json.Marshal(map[string]string{"event_id": strings.Repeat("e", 32), "payload": string(event)})
 		message := map[string]any{
 			"stream": "S", "sequence": json.Number("1"), "subject": "notifications.agent." + actorRowOtherSession,
 			"headers": map[string]any{}, "data": identifierEffectPayload(data),
