@@ -30,7 +30,7 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 				shown[index] = fmt.Sprintf("join %q", run.join)
 				continue
 			}
-			shown[index] = fmt.Sprintf("%q %+v %t %t", run.text.Markdown(), run.text.RenderingRead(), run.cut, run.continues)
+			shown[index] = fmt.Sprintf("%+v %t %t", run.text, run.cut, run.continues)
 		}
 		return shown
 	}
@@ -61,7 +61,11 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 		if !split {
 			t.Fatalf("%s: %q does not split by its answer", read.name, read.text)
 		}
-		if runs := answerPartRuns(pieces, read.labels); !slices.Equal(show(runs), show(read.want)) {
+		runs := answerPartRuns(pieces, read.labels)
+		same := slices.EqualFunc(runs, read.want, func(got, want answerPartRun) bool {
+			return got.join == want.join && got.text == want.text && got.cut == want.cut && got.continues == want.continues
+		})
+		if !same {
 			t.Errorf("%s: answerPartRuns = %q, want %q", read.name, show(runs), show(read.want))
 		}
 	}

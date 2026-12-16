@@ -24,6 +24,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The display reader registers only texts that carry their origin, the grammar they are read in (`pmdoc.Text`), and a test holds every origin choice outside `pmdoc` to a reason (`api/origin_census_test.go`).
   A row of `model` or `refs` that records a text's origin as flags is turned into a `pmdoc.Text` in `api` before the reader takes it.
+  A copy of a block ask's text is the one exception: `askCopy`, `blockAsk` and `chosenLabels` take the row's string and its flags, and the reader picks the copy's origin when it resolves, once the ask's document has been read.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
