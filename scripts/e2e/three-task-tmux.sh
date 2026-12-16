@@ -230,16 +230,18 @@ dispatch_cli() {
     DISPATCH_SESSION_ID="ses_records_$ptoken" DISPATCH_URL="$dispatch_base" DISPATCH_TOKEN_FILE="$work/dispatch-token" \
     LEGION_E2E_RUN="$LEGION_E2E_RUN" dispatch "$@"
 }
-# record NAME COMMAND... writes COMMAND's output to $evidence/records/NAME with a first line naming
-# the time it was read; a failed read keeps its output and says so.
+# record NAME COMMAND... writes COMMAND's stdout to $evidence/records/NAME below a first line naming
+# the time it was read, and its stderr, with its exit status when that is not 0, to NAME.stderr
+# beside it. stderr stays out of the record because the readers below parse the record's body as
+# JSON or as lines: a devbox's gh writes notices to stderr on calls that succeed, and those lines
+# in the body made jq refuse it.
 record() {
   local name=$1 out=$evidence/records/$1 status=0
   shift
-  {
-    printf '# read %s: %s\n' "$(date -u +%FT%T.%3NZ)" "$*"
-    "$@" 2>&1 || status=$?
-    [ "$status" = 0 ] || printf '# the read exited %s\n' "$status"
-  } >"$out"
+  printf '# read %s: %s\n' "$(date -u +%FT%T.%3NZ)" "$*" >"$out"
+  "$@" >>"$out" 2>"$out.stderr" || status=$?
+  [ "$status" = 0 ] || printf '# the read exited %s\n' "$status" >>"$out.stderr"
+  [ -s "$out.stderr" ] || rm -f "$out.stderr"
   return 0
 }
 
@@ -259,7 +261,7 @@ remove_run_branches() {
     return 0
   }
   for ref in $refs; do
-    if timeout 60 gh api -X DELETE "repos/$repo/git/${ref#refs/}" >/dev/null 2>&1; then
+    if timeout 60 gh api -X DELETE "repos/$repo/git/$ref" >/dev/null 2>&1; then
       printf 'deleted %s %s\n' "$repo" "$ref" >&2
     else
       printf 'could not delete %s %s\n' "$repo" "$ref" >&2
@@ -267,6 +269,19 @@ remove_run_branches() {
   done
   refs=$(timeout 60 gh api "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref' 2>/dev/null) || refs="(unread)"
   printf "branches of the run left on %s after the teardown: %s\n" "$repo" "${refs:-none}" >&2
+}
+
+# dump_database NAME writes the run's Postgres database NAME to $evidence/records/NAME.dump in
+# pg_dump's custom format (pg_restore reads it), and says so; a dump that fails leaves no file.
+dump_database() {
+  local file=$evidence/records/$1.dump
+  if docker exec "$pg_container" pg_dump -U legion -Fc "$1" >"$file" 2>"$file.stderr"; then
+    rm -f "$file.stderr"
+    printf 'dumped the database %s to %s\n' "$1" "$file" >&2
+  else
+    rm -f "$file"
+    printf 'could not dump the database %s (see %s.stderr)\n' "$1" "$file" >&2
+  fi
 }
 
 cleanup() {
@@ -285,11 +300,18 @@ cleanup() {
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
+  # The daemon's and Dispatch's databases, both in the one container, are dumped once every
+  # service that writes them has stopped, before the container and its tmpfs go.
+  dump_database legion
+  dump_database dispatch
   docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
   stop_marked_processes "$work" || {
     swept=$?
     echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept), so a process of the run may still be running" >&2
   }
+  # The panes' GitHub credential files: a run that fails keeps $work for debugging, and nothing in
+  # it may keep a token.
+  rm -rf "$work/state/secrets" || true
   release_nats_host
   collect_transcripts
   remove_run_branches
@@ -627,7 +649,7 @@ collect_records() {
   record close-wait dispatch_cli doc-read --issue "$issue" --artifact close-wait.md
   record pulls run_pulls
   record refs timeout 60 gh api "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[] | "\(.ref) \(.object.sha)"'
-  for n in $(sed 1d "$evidence/records/pulls" | jq -r '.[]?.number' 2>/dev/null); do
+  for n in $(sed 1d "$evidence/records/pulls" | jq -r '.[]?.number' 2>/dev/null || true); do
     record "pr-$n.json" timeout 60 gh pr view "$n" -R "$repo" --json number,title,body,author,headRefName,headRefOid,baseRefName,state,createdAt,closedAt,mergedAt,mergedBy,mergeCommit,commits,comments,statusCheckRollup
     record "pr-$n-reviews.json" timeout 60 gh api "repos/$repo/pulls/$n/reviews" --jq '[.[] | {id, user: .user.login, state, commit_id, submitted_at}]'
     record "pr-$n-comments.json" timeout 60 gh api "repos/$repo/issues/$n/comments" --jq '[.[] | {user: .user.login, body, created_at}]'
@@ -903,7 +925,7 @@ fi
 [ -n "$both_running" ] && verdict ok P3-one-time "one state sample held go-empty-name and py-trim running (timeline)" ||
   verdict FAIL P3-one-time "no state sample held both implementing tasks running"
 # P5-P7 from GitHub.
-c_pr=$(body pulls | jq -r --arg head "legion/$issue.check-both" '[.[] | select(.head == $head)][0].number // empty' 2>/dev/null)
+c_pr=$(body pulls | jq -r --arg head "legion/$issue.check-both" '[.[] | select(.head == $head)][0].number // empty' 2>/dev/null) || c_pr=
 if [ -z "$c_pr" ]; then
   verdict UNKNOWN P5-check-both-pr "no pull request from legion/$issue.check-both was read"
   verdict UNKNOWN P6-approval "no check-both pull request"
