@@ -249,7 +249,15 @@ build=$PWD/$3
 remote=$4
 commit=$5
 output=$PWD/$6
-work=$(mktemp -d "$PWD/dispatch-release-build.XXXXXX")
+# A fixed path, the output's with .work added, never mktemp's: Bun writes each bundled module's path,
+# relative to the directory it runs in (this action's), into dispatch.js as a comment, and with a
+# random name two builds of one commit differed in those comments alone, so a rebuild changed the
+# key of every test that holds the build. The output's path is the target's own, so no two release
+# builds share it.
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work"
 # Go's module cache and a package can hold directories without their write bit, which rm needs.
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp"
