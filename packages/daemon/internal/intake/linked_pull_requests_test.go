@@ -204,6 +204,16 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			{name: "the linked pull request synchronized", file: "pr-synchronized.json", fields: linked,
 				want: PullRequestSynchronized{Repo: "acme/deploy", Number: 6990, Branch: linkedHead, Before: "head-before", Sender: "legion-implementer[bot]",
 					HeadSHA: "head-captured", Base: "main", Body: "The second half of the change.", UpdatedAt: updatedAt}},
+			{name: "a linked draft opened", file: "pr-opened.json", fields: with(linked, map[string]string{"draft": "true"}),
+				want: PullRequestOpened{Repo: "acme/deploy", Number: 6990, Branch: linkedHead, Base: "main", HeadSHA: "head-captured", Draft: new(true),
+					Body: "The second half of the change.", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+			{name: "a ready linked pull request synchronized", file: "pr-synchronized.json", fields: with(linked, map[string]string{"draft": "false"}),
+				want: PullRequestSynchronized{Repo: "acme/deploy", Number: 6990, Branch: linkedHead, Before: "head-before", Sender: "legion-implementer[bot]",
+					HeadSHA: "head-captured", Base: "main", Body: "The second half of the change.", UpdatedAt: updatedAt, Draft: new(false)}},
+			{name: "a linked pull request converted to draft", file: "pr-opened.json", fields: with(linked, map[string]string{"action": "converted_to_draft", "draft": "true"}),
+				want: PullRequestDraft{Repo: "acme/deploy", Number: 6990, HeadSHA: "head-captured", Draft: true, UpdatedAt: updatedAt}},
+			{name: "a linked pull request ready with no head", file: "pr-opened.json", fields: with(linked, map[string]string{"action": "ready_for_review", "draft": "false", "head_sha": ""}),
+				want: PullRequestDraft{Repo: "acme/deploy", Number: 6990, UpdatedAt: updatedAt}},
 			{name: "the linked pull request closed", file: "pr-closed.json", fields: linked,
 				want: PullRequestClosed{Repo: "acme/deploy", Number: 6990, HeadSHA: "head-captured", UpdatedAt: updatedAt}},
 			{name: "the linked pull request merged", file: "pr-merged.json", fields: linked,
@@ -240,6 +250,8 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 				fields: onBranch("fix/other", map[string]string{"head_subject": linkedIssue + ": the second half of the change"}),
 				want:   BasePush{Repo: "acme/deploy", Branch: "fix/other", After: "head-captured"}},
 			{name: "one whose commit message names the issue: its synchronize", file: "pr-synchronized.json", fields: unlinked},
+			{name: "an unlinked converted_to_draft", file: "pr-opened.json", fields: with(unlinked, map[string]string{"action": "converted_to_draft"})},
+			{name: "an unlinked ready_for_review", file: "pr-opened.json", fields: with(unlinked, map[string]string{"action": "ready_for_review"})},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				decoded, err := decodeMessage("notifications.github.acme.deploy.pr.6990", "ACME", linkedRepositories, links,
@@ -348,17 +360,20 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			}
 			return pull
 		}
-		const answer = `{"number":6990,"state":%q,"merged":%t,"merge_commit_sha":"merge-6990","html_url":"https://github.com/acme/deploy/pull/6990",` +
+		const answer = `{"number":6990,"state":%q,"merged":%t,"draft":%t,"merge_commit_sha":"merge-6990","html_url":"https://github.com/acme/deploy/pull/6990",` +
 			`"base":{"ref":"main","repo":{"full_name":%q}},"head":{"ref":"fix/several-pull-requests","sha":"head-6990","repo":{"full_name":%q}},"updated_at":"2026-11-25T03:50:00Z"}`
 		updatedAt := time.Date(2026, 11, 25, 3, 50, 0, 0, time.UTC)
 		for _, tc := range []struct {
 			name, state, baseRepo, headRepo string
-			merged                          bool
+			merged, draft                   bool
 			want                            PullRequestLinkReadDone
 		}{
 			// GitHub's merge_commit_sha of an open pull request is its test merge, no merge.
 			{name: "open", state: "open", baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy", Number: 6990,
 				State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main",
+				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+			{name: "draft", state: "open", draft: true, baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy", Number: 6990,
+				State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main", Draft: true,
 				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
 			{name: "merged", state: "closed", merged: true, baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy",
 				Number: 6990, State: record.PullRequestMerged, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main",
@@ -379,10 +394,19 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 				Branch: linkedHead, Base: "main", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				pull := read(t, fmt.Sprintf(answer, tc.state, tc.merged, tc.baseRepo, tc.headRepo))
+				pull := read(t, fmt.Sprintf(answer, tc.state, tc.merged, tc.draft, tc.baseRepo, tc.headRepo))
 				fact, id := LinkRead("ACME", linkedIssue, "acme/deploy", pull)
 				if !reflect.DeepEqual(fact, tc.want) {
 					t.Fatalf("the read's fact = %#v, want %#v", fact, tc.want)
+				}
+				if tc.name == "open" || tc.name == "draft" {
+					wantID := "link-read:ACME:ACME-5768:acme/deploy#6990:open:head-6990:2026-11-25T03:50:00Z"
+					if tc.draft {
+						wantID += ":draft"
+					}
+					if id != wantID {
+						t.Fatalf("the %s read's id = %q, want %q", tc.name, id, wantID)
+					}
 				}
 				if again, sameID := LinkRead("ACME", linkedIssue, "acme/deploy", pull); !reflect.DeepEqual(again, fact) || sameID != id {
 					t.Fatalf("the same answer read again is %#v under %q, want the same fact under %q", again, sameID, id)

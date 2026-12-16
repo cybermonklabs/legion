@@ -172,11 +172,32 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 		{name: "operator-claim", file: "state-operator-claim.json", seed: seedOperatorClaim},
 		{name: "last-pause", file: "state-last-pause.json", seed: seedLastPause},
 		{name: "controller-claim", file: "state-controller-claim.json", seed: seedDaemonController},
+		{name: "tasks", file: "state-tasks.json", seed: seedTaskState},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSeeding(t)
-			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(tc.seed(s))), "daemon", "caller")
+			composed := tc.seed(s)
+			if tc.name == "populated" {
+				project, err := claim.ProjectToken(composed.cfg.Project)
+				s.must("the project token", err)
+				claims, err := s.st.EveryClaimOfProject(s.ctx, project)
+				s.must("the claims", err)
+				prepared := false
+				for _, c := range claims {
+					if c.Locator == nil || c.Locator.Sandbox == nil {
+						continue
+					}
+					hold := supervise.PodReplacementHold{Operation: "internal-preparation", Incarnation: c.Locator.Incarnation, PodUID: c.Locator.Sandbox.PodUID}
+					held, err := s.st.HoldPodReplacement(s.ctx, c.Token, supervise.PodRound(hold.PodUID), time.Time{}, hold)
+					s.must("the internal preparation", err)
+					prepared = prepared || held
+				}
+				if !prepared {
+					t.Fatal("the populated state has no prepared claim, so it cannot prove preparations stay off the wire")
+				}
+			}
+			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(composed)), "daemon", "caller")
 			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
@@ -417,18 +438,15 @@ func (s *seeding) published(project string, at time.Time) {
 }
 
 // ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders,
-// read for the line's keys in waiting, the first of which in the decision's line is first. The
-// fixtures' returned issues stand in one band, so the bands give them in the line's own order.
+// read for the line's keys in waiting, the first of which in the decision's line is first. Each
+// band lists its returned issues in the line's own order, which the decision must keep to stand
+// read for the line (record.RankDecision.CoversReturned).
 func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
 	s.t.Helper()
-	var returned []string
-	for _, band := range bands {
-		returned = append(returned, band.Returned...)
-	}
 	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
 			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
-			Waiting: waiting, Returned: returned,
+			Waiting: waiting,
 		}})
 	})
 }
@@ -461,7 +479,8 @@ type recorded struct {
 	moved  time.Time
 }
 
-// putRecorded writes each of rs: the mirror row first, then the record and its movement.
+// putRecorded writes each of rs: the mirror row first, then the record standing at its Phase on
+// the rows the daemon computes it from (seedIssueAt), and its movement.
 func (s *seeding) putRecorded(rs ...recorded) {
 	s.t.Helper()
 	for _, r := range rs {
@@ -469,7 +488,7 @@ func (s *seeding) putRecorded(rs ...recorded) {
 			if err := s.records.PutDispatchIssue(ctx, tx, r.mirror); err != nil {
 				return err
 			}
-			if err := s.records.PutIssue(ctx, tx, r.issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, s.records, r.issue, r.issue.Phase); err != nil {
 				return err
 			}
 			return s.records.MarkIssueMoved(ctx, tx, r.issue.Key, r.moved)

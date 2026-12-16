@@ -1,11 +1,11 @@
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/go:required_cases.bzl", "required_cases_check")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
-# operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud), each
-# part under OPERATOR_MINTERS_TEST_SLOTS=1: harness.sh runs each part --parts prints, spread over
-# eight shards. The harness holds this directory's files: the script, its row files and fakes,
-# and its fixture report.
+# Job test-x86_64: the verdict test for operator-token-minters.sh (fakes kubectl, gcloud and
+# agent-secrets; no cluster or cloud), each part under OPERATOR_MINTERS_TEST_SLOTS=1: harness.sh
+# runs each part --parts prints, spread over eight shards. The harness holds this directory's files:
+# the script, its row files and fakes, and its fixture report.
 harness_test(
     name = "operator_token_minters_test",
     timeout = "long",
@@ -17,10 +17,43 @@ harness_test(
             "*.test.sh",
         ],
     ),
+    deadline = 900,
     env = {"OPERATOR_MINTERS_TEST_SLOTS": "1"},
     parts = "--parts",
     shard_count = 8,
     tags = ["x86_64"],
+)
+
+# Job test-arm64: "Check Go formatting", as the step runs it: `gofmt -l packages/envoy/infra` from
+# the root, which fails naming each file gofmt would change. The host gofmt is setup-go's, the
+# release go.mod names. Its data are the module's tree, every file gofmt reads.
+step_test(
+    name = "gofmt",
+    command = [
+        "bash",
+        "-c",
+        "unformatted=$$(gofmt -l packages/envoy/infra); if [ -n \"$$unformatted\" ]; then " +
+        "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:'; " +
+        "echo \"$$unformatted\"; exit 1; fi",
+    ],
+    data = ["//packages/envoy/infra:tree"],
+    tags = ["no-sandbox"],
+)
+
+# The check //packages/envoy/infra/gcp:gcp_test and //packages/envoy/infra/provider:provider_test
+# run after their tests pass (their `check`, bazel/go/defs.bzl): the complete component-input
+# proof, over the target's own test.xml. component-inputs.json declares each target's required
+# cases, the ones that hold the component's assertions. It also refuses a run with
+# PRODUCTION_RENDER_OUT set, under which TestProductionRender writes its document rather than
+# comparing it.
+required_cases_check(
+    name = "component_inputs_check",
+    cases = "component-inputs.json",
+    refuse_test_env = ["PRODUCTION_RENDER_OUT"],
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
+        "//packages/envoy/infra/provider:__pkg__",
+    ],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

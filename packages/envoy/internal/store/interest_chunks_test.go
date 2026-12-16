@@ -16,7 +16,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
@@ -60,27 +59,13 @@ func sortedTopics(sets ...[]string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(sets...))))
 }
 
-// smallPayloadConn is the connection of a bus client of the test's own (bustest.HeldClient) to a
-// NATS server of the test's own whose max payload is kvchunktest.MaxPayload
-// (kvchunktest.SmallPayloadURL), so the deadlines the bus arms for the bucket calls of a registry
-// opened on it run on that client's clock, held to the test's give-up. The client closes when the
-// test ends. It is marked as a fixture's connection so stores may create their copied buckets.
-func smallPayloadConn(t *testing.T) *natsgo.Conn {
-	t.Helper()
-	conn := bustest.Fixture(bustest.HeldClient(t, kvchunktest.SmallPayloadURL(t)).Connection())
-	if got := conn.MaxPayload(); got != kvchunktest.MaxPayload {
-		t.Fatalf("the server's max payload is %d bytes, want %d", got, kvchunktest.MaxPayload)
-	}
-	return conn
-}
-
 // A record whose encoding is past the server's max payload is stored in chunks a manifest under the
 // session's key names, each chunk under that max payload, and every reader gets the record whole:
 // the writer's own bucket read, its cache, and another listener's cache, which its watcher fills
 // from the bucket alone.
 func TestARecordPastTheMaxPayloadIsStoredInChunksAndReadWhole(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	topics := kvchunktest.Topics("wide", 600)
 	want := sortedTopics(topics)
@@ -140,7 +125,7 @@ func TestARecordPastTheMaxPayloadIsStoredInChunksAndReadWhole(t *testing.T) {
 // earlier build stores it, with no chunk.
 func TestARecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	topics := kvchunktest.Topics("narrow", 10)
 
@@ -168,7 +153,7 @@ func TestARecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T) {
 // no record names.
 func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
 	base := kvchunktest.Topics("base", 400)
@@ -227,7 +212,7 @@ func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T
 // them cannot pass for having seen no mix.
 func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	writer := openRegistry(t, conn)
 	other := openRegistry(t, conn)
 	base, extra := kvchunktest.Topics("base", 400), kvchunktest.Topics("extra", 400)
@@ -373,7 +358,7 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 // grace and not before, and which no collection runs while the cache does not follow its bucket.
 func TestAWriteStoppedAtAnyStepLeavesTheOldRecordServedAndItsChunksCollected(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
 	reg := openRegistry(t, conn, WithClock(clock.Now))
 	other := openRegistry(t, conn)
@@ -465,7 +450,7 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	t.Parallel()
 	const id = "ses_interest_chunk_stalled"
 	ctx := testwait.Context(t)
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
 	logs := &lockedBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
@@ -578,7 +563,7 @@ func TestAChunkedRecordWithAMissingOrChangedChunkIsUnreadableNotPartial(t *testi
 	} {
 		t.Run(damage.what, func(t *testing.T) {
 			t.Parallel()
-			conn := smallPayloadConn(t)
+			conn := kvchunktest.SmallPayloadNATS(t)
 			reg := openRegistry(t, conn)
 			if _, err := reg.Upsert(Interest{SessionID: "ses_damaged", MachineID: "m1"}, kvchunktest.Topics("damaged", 400)); err != nil {
 				t.Fatalf("store the record: %v", err)
@@ -604,7 +589,7 @@ func TestAChunkedRecordWithAMissingOrChangedChunkIsUnreadableNotPartial(t *testi
 // id outside it is the control.
 func TestAnInterestWriteForASessionIDInTheChunkKeysIsRefused(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	if _, err := reg.Upsert(Interest{SessionID: "ses_ordinary", MachineID: "m1"}, []string{"notifications.team.a"}); err != nil {
 		t.Fatalf("store an ordinary session's record: %v", err)
@@ -641,7 +626,7 @@ func (kv *racingHeadKeyValue) Update(key string, value []byte, revision uint64) 
 // bucket holds the chunks of the one record stored and of no write it refused.
 func TestAWriteTheBucketRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	other := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
@@ -675,7 +660,7 @@ func TestAWriteTheBucketRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 // TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk).
 func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
 	reg := openRegistry(t, conn, WithClock(clock.Now))
 	kv := rawInterests(t, conn)
@@ -742,7 +727,7 @@ func (kv laggingCopyKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
 // chunk at all, cannot make the record read as damaged.
 func TestAChunkedRecordReadsWholeWhereADirectGetOfItsChunksWouldMissThem(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	topics := kvchunktest.Topics("lagging", 400)
 	if _, err := reg.Upsert(Interest{SessionID: "ses_lagging", MachineID: "m1"}, topics); err != nil {
@@ -778,7 +763,7 @@ func (kv deleteFailingKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) err
 // one this holds.
 func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	fake := clocktest.New(registryClockStart)
 	logs, logger := ownLogs()
 	reg := openRegistry(t, conn, WithClock(fake.Now), WithTimerClock(fake), WithLogger(logger))
@@ -851,7 +836,7 @@ func (kv headRefusingKeyValue) Update(key string, value []byte, revision uint64)
 // short keys did not meet). The write's error is the refusal itself.
 func TestAWriteWhoseHeadTheBusRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
 	legacy := reg.watcher.KV().Legacy()
@@ -891,7 +876,7 @@ func TestAWriteWhoseHeadTheBusRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 // mutation survey's fence-forgets-chunk-deletes run shows growing with the rewrites.
 func TestTheChunkCopysFenceStaysBoundedAcrossRewrites(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
 	const rewrites = 40
