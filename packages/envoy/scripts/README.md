@@ -863,7 +863,7 @@ for a new test's.
 legs run as `//packages/envoy/scripts:backend_count_test`: a named test with no memory pass fails naming memory,
 and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
-The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with `go tool test2json` and passes the stream to `backend-count.sh --report` ([What the backend count counts](../../../.github/ci-notes/envoy-go-tests.md#what-the-backend-count-counts)).
+The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report` ([What the backend count counts](../../../.github/ci-notes/envoy-go-tests.md#what-the-backend-count-counts)).
 Where `RUNNER_TEMP` is set, a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run.
 Elsewhere it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -878,7 +878,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 ```
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
-`database-skips-check.sh`, the `check` of a Go target whose tests open a database, converts the target's own `test.log` with `go tool test2json` and reads it so, in the target's sandbox.
+`database-skips-check.sh`, the `check` of the Go targets [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests) names, converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and reads it so, in the target's sandbox, with no `go` command.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
@@ -895,6 +895,8 @@ A failure prints, on stderr, each failed test, each test a failed package never 
 Its CI callers are in [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests).
 `database-skips-report.test.sh`, which a `test-arm64` leg runs as `//packages/envoy/scripts:database_skips_report_test`, holds it to its contract over the recorded test2json reports in `fixtures/database-skips/`, with no `go` command: a passing report passes; a planted unexpected skip fails, naming it; an expected skip passes, and a copy of the script without its line counts it; a report with no test of the package that passed or failed, or an empty, missing or broken one, is UNKNOWN; a failed test fails and is printed, also in a test run twice under one name; `-run=` and `-skip=` narrow which lines a report must hold; and a `go` first on `PATH` is never run.
 Each fixture is `go tool test2json -p github.com/sjawhar/envoy/internal/dispatch/api` of a `-v` log, whose lines its `Output` fields hold.
+`go-test-checks.test.sh`, which a `test-arm64` leg runs as `//packages/envoy/scripts:go_test_checks_test`, runs `database-skips-check.sh`, `backend-count-check.sh` and `require-one-go-test-pass.sh` as `bazel/go/wrapper.sh` runs a check, from the runfiles of their targets, over the logs in `fixtures/check-logs/`: an expected skip passes and a planted one fails, a test that passed on every store passes and one with a store skipped fails, the one test passed passes and skipped fails; each check exits 2 in runfiles without `test2json`, and none runs a `go` first on `PATH`.
+Each log is the output of a planted test binary that ran with `-test.v=test2json`, as `rules_go`'s wrapper runs a Go test under `--config=ci`: the package built with `go test -c`, then the binary run with `-test.v=test2json -test.run <the case's tests>`, its stdout and stderr together, as `wrapper.sh` keeps `inner.log`; each is a `.txt` file, since the repository ignores `*.log`.
 
 ## forced-order.sh
 
@@ -2023,7 +2025,8 @@ each entry by the commit the targets look for.
 `dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
 runs the scenario's inner test binary (the package's `go_test` compiled with the scenario's build
 tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over one named test, which
-`require-one-go-test-pass.sh` then requires to have passed alone, from the test2json events it
+`require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which holds the Go SDK's
+`test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the test2json events it
 writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds four:
 `dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
 `dispatch_basebuild_test` and `dispatch_twobuild_same_test`.

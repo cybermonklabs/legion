@@ -1,4 +1,5 @@
 load("//bazel/sh:defs.bzl", "harness_test")
+load(":test2json.bzl", "go_test2json")
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
@@ -52,6 +53,14 @@ harness_test(
     name = "required_cases_check_test",
     src = "required-cases-check.test.sh",
     data = ["required-cases-check.sh"],
+)
+
+# The Go SDK's test2json, built from that SDK's source (test2json.bzl): the checks of
+# packages/envoy/scripts (database_skips_check, backend_count_check and require_one_go_test_pass)
+# hold it in their data and convert a Go test's log with it, so none runs a go command.
+go_test2json(
+    name = "test2json",
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # The test each go_test with services runs inside its service_test (defs.bzl): a src of the

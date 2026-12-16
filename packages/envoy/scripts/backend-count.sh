@@ -16,7 +16,8 @@
 #   go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|...)$' [-skip "$GO_TEST_SKIP"] PACKAGE...
 #
 # or `--report FILE -- TEST...`, which reads a go test -json event stream from FILE (for example
-# Bazel's test.log converted by `go tool test2json -p ...`) instead of running go test.
+# Bazel's test.log converted by the Go SDK's `test2json -p ...`, as backend-count-check.sh converts
+# it) instead of running go test.
 #
 # It prints one line per named test, `TEST aws=N gcp=M memory=K`, each count the `pass` events
 # of `TEST/<store>` in any of the packages, then `go_test_exit=E` (for a run of its own). It

@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/database-skips-check.sh
 #
-# The check a Go target of packages/envoy whose tests open a database runs after its tests pass
-# (its `check`; bazel/go/defs.bzl runs it): database-skips.sh's count, taken over this run of the
-# one target. The Dispatch API's race targets run it (//packages/envoy/internal/dispatch/api:api_test,
-# :api_group1_test, :api_group2_test and :api_dispatch_cli_test), and so does each target of the
-# broker's packages (internal/cipher/..., cmd/cipherd and internal/holdrecord) whose tests open
-# the broker's Postgres. It converts the test's log with `go tool test2json -p <package>` and runs
-# database-skips.sh --report over those events with --package <package> and with -run= and -skip=
-# the target's own -test.run and -test.skip, so a database skip that EXPECTED_SKIPS does not name,
-# or a log that shows no test ran, fails the target.
+# The check a Go target of packages/envoy runs after its tests pass (its `check`; bazel/go/defs.bzl
+# runs it): database-skips.sh's count, taken over this run of the one target. Which targets run it,
+# .github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests says. It converts the
+# test's log with the Go SDK's test2json, `test2json -p <package>`, and runs database-skips.sh
+# --report over those events with --package <package> and with -run= and -skip= the target's own
+# -test.run and -test.skip, so a database skip that EXPECTED_SKIPS does not name, or a log that
+# shows no test ran, fails the target.
 #
 # Usage (the wrapper's call): database-skips-check.sh <test log> <the arguments the test ran with>...
 # TEST_TARGET, which Bazel sets, names the target, and so its package under packages/envoy, whose
 # import path is the envoy module's, github.com/sjawhar/envoy, then the package's directory.
-# Neither command reads the checkout, so a target that starts its own servers runs it in the
-# sandbox: database-skips.sh runs from the target's runfiles (this check's data) and runs no go
-# command; go tool test2json runs in TEST_TMPDIR, outside any module, with the go of the PATH the
-# test runs with (.bazelrc: test --test_env=PATH), as backend-count-check.sh runs it.
+# Both programs run from the target's runfiles, which this check's own data puts there: test2json,
+# //bazel/go:test2json, built from the SDK go.work selects, and database-skips.sh. Neither reads
+# the checkout or runs a go command, so a target that starts its own servers runs it in the
+# sandbox.
 #
 # The log holds each test's events only when rules_go's wrapper ran the test with
 # -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
@@ -25,7 +23,7 @@
 # says so and passes.
 #
 # Exits with database-skips.sh's status, or 2 when it could not run (no log, no TEST_TARGET, a
-# target outside packages/envoy).
+# target outside packages/envoy, no test2json in the runfiles).
 set -euo pipefail
 
 say() { printf 'database-skips-check: %s\n' "$*" >&2; }
@@ -74,8 +72,13 @@ selection=()
 [[ -z $skip_set ]] || selection+=("-skip=$skip")
 
 import="github.com/sjawhar/envoy/$package"
+test2json="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}/_main/bazel/go/test2json"
+[[ -x $test2json ]] || {
+  say "no test2json at $test2json: the check's target holds //bazel/go:test2json in its data"
+  exit 2
+}
 events=$(mktemp)
 trap 'rm -f "$events"' EXIT
-(cd "$TEST_TMPDIR" && go tool test2json -p "$import") <"$log" >"$events"
+"$test2json" -p "$import" <"$log" >"$events"
 echo "database-skips-check: //packages/envoy/$package:${label##*:}"
 "$TEST_SRCDIR/_main/packages/envoy/scripts/database-skips.sh" --report "$events" "${selection[@]}" --package "$import"

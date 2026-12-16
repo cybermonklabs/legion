@@ -2045,12 +2045,10 @@ go_test(
         "slow",
     ],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree); go, whose
-    # test2json the database-skip check runs.
+    # packages/contracts' schema in the tree of the declared files (source_tree).
     tools = [
         "bun",
         "bun_checkout",
-        "go",
         "source_tree",
     ],  # keep
     deps = [
@@ -2246,7 +2244,6 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
-        "go",
         "source_tree",
     ],
 )
@@ -2269,7 +2266,6 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
-        "go",
         "postgresql",
         "source_tree",
     ],
@@ -2301,7 +2297,6 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
-        "go",
         "source_tree",
     ],
 )
