@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # Tests for check-go-work-sum.sh over fixture workspaces. A file proxy serves their requirements,
-# so no case reaches the network. Each download uses GOTOOLCHAIN=local and a cold module cache.
+# so no case reaches the network. Each check uses GOTOOLCHAIN=local and a cold module cache.
 #
-# With every hash committed and each go.mod at the workspace's resolution, the check passes. It
-# names a missing content hash, a missing go.mod hash of an unselected version, a hash held only
-# outside the workspace, and a go.mod that requires a version below the one the workspace
-# resolves, with the diff go work sync makes to it, also where the caller's GOCACHE is read-only.
+# Each workspace uses ./packages/envoy/infra, the module the check drops for the worker image's
+# workspace. With every hash committed and each go.mod at the workspace's resolution, the check
+# passes. It names a missing content hash, once, for the root workspace alone, a missing go.mod
+# hash of an unselected version, a hash held only outside the workspace, and a go.mod that requires
+# a version below the one the workspace resolves, with the diff go work sync makes to it, also
+# where the caller's GOCACHE is read-only.
 # A used module that commits a go.sum passes when that go.sum is tidy with no workspace, and is
 # named, with the diff, when it lacks a go.mod hash that go.work.sum holds.
+# Where only infra raises a module's version, the worker image's workspace selects the lower one:
+# the check names that version's content hash, which a download in the root workspace never
+# writes, and passes once go.work.sum holds it. It fails, naming go.work, when go.work does not
+# use ./packages/envoy/infra.
 # Each case checks that the checkout's sum files stay unchanged. The fifth case kills the check
 # with SIGKILL while a stand-in Go is writing to the copy.
 #
@@ -50,13 +56,13 @@ for name, version, directives in (
         z.writestr(f"{module}@{version}/{name}.go", f"package {name}\n")
 PY
 
-# tree <name>: create a workspace using ./a and echo its root. It keeps a Git index, as a
-# checkout does.
+# tree <name>: create a workspace using ./a and ./packages/envoy/infra, a module that requires
+# nothing, and echo its root. It keeps a Git index, as a checkout does.
 tree() {
   local root="$work/$1"
-  mkdir -p "$root/.github/scripts" "$root/a"
+  mkdir -p "$root/.github/scripts" "$root/a" "$root/packages/envoy/infra"
   cp "$script_dir/check-go-work-sum.sh" "$root/.github/scripts/"
-  printf 'go 1.21\n\nuse ./a\n' > "$root/go.work"
+  printf 'go 1.21\n\nuse (\n\t./a\n\t./packages/envoy/infra\n)\n' > "$root/go.work"
   cat > "$root/a/go.mod" <<'MOD'
 module example.com/a
 
@@ -68,8 +74,25 @@ require (
 )
 MOD
   printf 'package a\n\nimport (\n\t_ "example.com/dep"\n\t_ "example.com/other"\n)\n' > "$root/a/a.go"
+  printf 'module example.com/infra\n\ngo 1.21\n' > "$root/packages/envoy/infra/go.mod"
+  printf 'package infra\n' > "$root/packages/envoy/infra/infra.go"
   : > "$root/go.work.sum"
   git -C "$root" init -q && git -C "$root" add -A
+  echo "$root"
+}
+
+# image_tree <name>: a workspace in which only packages/envoy/infra raises dep to v1.1.0: a
+# requires and imports other v1.0.0 alone, whose go.mod requires dep v1.0.0, and infra requires
+# and imports dep v1.1.0. Its go.work.sum holds what a download in that workspace writes. Echoes
+# its root.
+image_tree() {
+  local root
+  root=$(tree "$1")
+  printf 'module example.com/a\n\ngo 1.21\n\nrequire example.com/other v1.0.0\n' > "$root/a/go.mod"
+  printf 'package a\n\nimport _ "example.com/other"\n' > "$root/a/a.go"
+  printf 'module example.com/infra\n\ngo 1.21\n\nrequire example.com/dep v1.1.0\n' > "$root/packages/envoy/infra/go.mod"
+  printf 'package infra\n\nimport _ "example.com/dep"\n' > "$root/packages/envoy/infra/infra.go"
+  (cd "$root" && GOMODCACHE="$work/seed-cache" GOSUMDB=off go mod download all >&2)
   echo "$root"
 }
 
@@ -79,6 +102,15 @@ selected=$(grep '^example\.com/dep v1\.1\.0 h1:' "$seed/go.work.sum" || true)
 unselected=$(grep '^example\.com/dep v1\.0\.0/go\.mod h1:' "$seed/go.work.sum" || true)
 check "the seed has the selected dep content hash" "$(is "${selected:+present}" present)"
 check "the seed has the unselected dep go.mod hash" "$(is "${unselected:+present}" present)"
+# The image seed: the same download again with infra dropped from go.work, as the worker image's
+# go-modules stage drops it, adds dep v1.0.0's content hash.
+image_seed=$(image_tree image-seed)
+image_only=$(grep '^example\.com/dep v1\.0\.0 h1:' "$image_seed/go.work.sum" || true)
+check "the image seed's root workspace download writes no dep v1.0.0 content hash" "$(is "${image_only:-absent}" absent)"
+(cd "$image_seed" && go work edit -dropuse=./packages/envoy/infra &&
+  GOMODCACHE="$work/seed-cache" GOSUMDB=off go mod download all)
+image_only=$(grep '^example\.com/dep v1\.0\.0 h1:' "$image_seed/go.work.sum" || true)
+check "the image seed's download without infra writes dep v1.0.0's content hash" "$(is "${image_only:+present}" present)"
 if ((FAIL > 0)); then
   summary "fixture seed"
 fi
@@ -108,8 +140,9 @@ root=$(tree complete)
 cp "$seed/go.work.sum" "$root/go.work.sum"
 run_check "$root"
 check "exits 0 (got $status)" "$(is "$status" 0)"
-check "prints the three success lines" \
+check "prints the four success lines" \
   "$(is "$out" 'no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum
+no checksum is missing for the worker image: go mod download all in a copy of go.work without packages/envoy/infra, as the image'"'"'s go-modules stage builds it, added nothing to go.work.sum
 each go.mod holds the workspace resolution: go work sync in the copy changed no go.mod
 no used module commits a go.sum, so no module was tidied with no workspace')"
 assert_unchanged "$root"
@@ -121,7 +154,9 @@ run_check "$root"
 check "exits 1 (got $status)" "$(is "$status" 1)"
 check "counts one missing checksum" \
   "$(contains "$out" '^::error file=go\.work\.sum::no committed file holds 1 of the checksums a download in the root workspace needs')"
-check "names the selected content hash verbatim" "$(grep -Fxq -- "  $selected" <<< "$out" && echo true || echo false)"
+check "names the selected content hash verbatim, once" "$(is "$(grep -Fxc -- "  $selected" <<< "$out" || true)" 1)"
+check "names it for the root workspace alone" \
+  "$(is "$(contains "$out" '^::error file=go\.work\.sum::no committed file holds [0-9]* of the checksums a download in the worker image'"'"'s workspace needs')" false)"
 assert_unchanged "$root"
 
 echo "case 3: an unselected version's go.mod hash is missing"
@@ -157,7 +192,7 @@ cat > "$work/stand-in-root/bin/go" <<'SH'
 #!/usr/bin/env bash
 set -e
 case "$1 $2" in
-  'work edit') echo '{"Go":"1.21","Use":[{"DiskPath":"./a"}]}' ;;
+  'work edit') echo '{"Go":"1.21","Use":[{"DiskPath":"./a"},{"DiskPath":"./packages/envoy/infra"}]}' ;;
   'mod download')
     echo 'example.com/planted v1.0.0 h1:unverified=' >> ./go.work.sum
     touch "$STAND_IN_WROTE"
@@ -184,13 +219,13 @@ wait "$pid" 2> /dev/null || status=$?
 check "the check ends on SIGKILL" "$(is "$status" 137)"
 assert_unchanged "$root"
 
-# behind_tree <name>: a workspace using ./a and ./b, whose b requires dep v1.0.0, below the v1.1.0
-# a requires and the workspace resolves, and imports it. Echoes its root.
+# behind_tree <name>: a workspace using ./a, ./b and ./packages/envoy/infra, whose b requires dep
+# v1.0.0, below the v1.1.0 a requires and the workspace resolves, and imports it. Echoes its root.
 behind_tree() {
   local root
   root=$(tree "$1")
   cp "$seed/go.work.sum" "$root/go.work.sum"
-  printf 'go 1.21\n\nuse (\n\t./a\n\t./b\n)\n' > "$root/go.work"
+  printf 'go 1.21\n\nuse (\n\t./a\n\t./b\n\t./packages/envoy/infra\n)\n' > "$root/go.work"
   mkdir "$root/b"
   printf 'module example.com/b\n\ngo 1.21\n\nrequire example.com/dep v1.0.0\n' > "$root/b/go.mod"
   printf 'package b\n\nimport _ "example.com/dep"\n' > "$root/b/b.go"
@@ -228,14 +263,14 @@ check "shows the requirement the sync raised" \
   "$(grep -Fxq -- '  +require example.com/dep v1.1.0' <<< "$out" && echo true || echo false)"
 assert_unchanged "$root"
 
-# standalone_tree <name>: a workspace using ./a and ./b, whose b requires the dep version the
-# workspace resolves, imports it, and commits the go.sum that go mod tidy with no workspace
-# writes. Echoes its root.
+# standalone_tree <name>: a workspace using ./a, ./b and ./packages/envoy/infra, whose b requires
+# the dep version the workspace resolves, imports it, and commits the go.sum that go mod tidy with
+# no workspace writes. Echoes its root.
 standalone_tree() {
   local root
   root=$(tree "$1")
   cp "$seed/go.work.sum" "$root/go.work.sum"
-  printf 'go 1.21\n\nuse (\n\t./a\n\t./b\n)\n' > "$root/go.work"
+  printf 'go 1.21\n\nuse (\n\t./a\n\t./b\n\t./packages/envoy/infra\n)\n' > "$root/go.work"
   mkdir "$root/b"
   printf 'module example.com/b\n\ngo 1.21\n\nrequire example.com/dep v1.1.0\n' > "$root/b/go.mod"
   printf 'package b\n\nimport _ "example.com/dep"\n' > "$root/b/b.go"
@@ -267,6 +302,40 @@ check "shows the go.mod hash tidy adds" "$(grep -Fxq -- "  +$dep_mod" <<< "$out"
 check "finds no checksum missing from go.work.sum" "$(is "$(contains "$out" '^::error file=go\.work\.sum')" false)"
 check "b/go.sum is still the committed file, byte for byte" \
   "$(cmp -s "$root/b/go.sum" "$root.b.go.sum" && echo true || echo false)"
+assert_unchanged "$root"
+
+echo "case 10: the worker image's workspace needs a content hash the root workspace does not"
+root=$(image_tree image-missing)
+check "go.work.sum lacks dep v1.0.0's content hash" \
+  "$(grep -Fxq -- "$image_only" "$root/go.work.sum" && echo false || echo true)"
+run_check "$root"
+check "exits 1 (got $status)" "$(is "$status" 1)"
+check "counts one checksum missing for the worker image's workspace" \
+  "$(contains "$out" '^::error file=go\.work\.sum::no committed file holds 1 of the checksums a download in the worker image'"'"'s workspace needs')"
+check "names dep v1.0.0's content hash verbatim" "$(grep -Fxq -- "  $image_only" <<< "$out" && echo true || echo false)"
+check "says how to write it" \
+  "$(contains "$out" 'run `go work edit -dropuse=\./packages/envoy/infra`, then `go mod download all`, then `git checkout go\.work`')"
+check "finds no checksum missing for the root workspace" \
+  "$(is "$(contains "$out" '^::error file=go\.work\.sum::no committed file holds [0-9]* of the checksums a download in the root workspace needs')" false)"
+assert_unchanged "$root"
+
+echo "case 11: go.work.sum holds the content hash the worker image's workspace needs"
+root=$(image_tree image-complete)
+cp "$image_seed/go.work.sum" "$root/go.work.sum"
+run_check "$root"
+check "exits 0 (got $status)" "$(is "$status" 0)"
+check "prints the worker image's success line" \
+  "$(contains "$out" '^no checksum is missing for the worker image: go mod download all in a copy of go\.work without packages/envoy/infra')"
+assert_unchanged "$root"
+
+echo "case 12: go.work does not use packages/envoy/infra"
+root=$(tree no-infra)
+cp "$seed/go.work.sum" "$root/go.work.sum"
+printf 'go 1.21\n\nuse ./a\n' > "$root/go.work"
+run_check "$root"
+check "exits 1 (got $status)" "$(is "$status" 1)"
+check "names go.work and the edit that drops nothing" \
+  "$(contains "$out" '^::error file=go\.work::go work edit -dropuse=\./packages/envoy/infra, the edit the go-modules stage of packages/daemon/docker/worker\.Dockerfile makes to go\.work, drops no module from it')"
 assert_unchanged "$root"
 
 summary "check-go-work-sum.sh and the checkout's unchanged sum files"

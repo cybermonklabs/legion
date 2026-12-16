@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Fails when a download in the root Go workspace needs a checksum that neither go.work.sum
-# nor the go.sum files of the modules it uses hold, when the go.mod of a module go.work uses
-# does not hold the versions the workspace resolves, and when a used module that commits a go.sum
-# is not tidy with no workspace: go mod tidy would change its go.mod or go.sum.
+# Fails when a download in the root Go workspace, or in the worker image's workspace (go.work
+# without packages/envoy/infra), needs a checksum that neither go.work.sum nor the go.sum files of
+# the modules it uses hold, when the go.mod of a module go.work uses does not hold the versions the
+# workspace resolves, and when a used module that commits a go.sum is not tidy with no workspace:
+# go mod tidy would change its go.mod or go.sum.
 #
 # Why the checksums: the worker image's go mod download (the go-modules stage of
 # packages/daemon/docker/worker.Dockerfile) once died after 864 s on `stream error INTERNAL_ERROR`
@@ -14,6 +15,17 @@
 # module-mode downloads such as the listener image's go mod download, the GOWORK=off builds that
 # .github/scripts/build-envoy-command.sh runs in packages/envoy for the architecture-check and
 # spec-check actions, and the heldport wrapper image's build of packages/envoy/infra.
+#
+# Why the worker image's workspace too: the go-modules stage drops packages/envoy/infra from its
+# go.work (its `go work edit -dropuse` RUN) and copies only the go.mod and go.sum of the modules
+# left. Without infra's requirements the workspace selects lower versions of some modules, and its
+# download needs their checksums, which a download in the root workspace never reads. So a second
+# copy holds that workspace: go.work with the same edit, the go.work.sum the first download left
+# (so a line both workspaces need is named once, for the root workspace), and the go.mod and go.sum
+# of each module left. go mod download all runs there, as the stage's go mod download does: with no
+# argument in a workspace it downloads all. Any line it adds to go.work.sum fails the check. The
+# check also fails when the edit drops no module from go.work: the second download would then read
+# the root workspace again and say nothing about the image's.
 #
 # Why each module's go.sum: those module-mode builds read one module's go.mod and go.sum alone,
 # and with -mod=readonly a hash missing there, such as a raised version's go.mod hash, fails them
@@ -111,36 +123,92 @@ copy_inputs() {
   exit 1
 }
 
-compare_workspace_sum() {
-  if [[ -e go.work.sum && -e "$copy/go.work.sum" ]]; then
-    if cmp -s -- go.work.sum "$copy/go.work.sum"; then
+# The worker image's workspace, as the go-modules stage of packages/daemon/docker/worker.Dockerfile
+# builds it: image_drop is the module its `go work edit -dropuse` RUN drops, and image_uses the
+# modules left, relative to the repository's root.
+image_drop=packages/envoy/infra
+image="$scratch/image"
+image_uses=()
+
+copy_image_inputs() {
+  local dir
+  mkdir -- "$image" && cp -- go.work "$image/go.work" || return
+  if [[ -e "$copy/go.work.sum" ]]; then
+    cp -- "$copy/go.work.sum" "$image/go.work.sum" || return
+  fi
+  GOTOOLCHAIN=local "$goroot/bin/go" work edit -dropuse="./$image_drop" "$image/go.work" &&
+    GOTOOLCHAIN=local "$goroot/bin/go" work edit -json "$image/go.work" > "$scratch/image.json" &&
+    jq -j '.Use[]? | .DiskPath + "\u0000"' "$scratch/image.json" > "$scratch/image-uses" || return
+  while IFS= read -r -d '' dir; do
+    image_uses+=("${dir#./}")
+  done < "$scratch/image-uses"
+  for dir in "${image_uses[@]}"; do
+    mkdir -p -- "$image/$dir" && cp -- "./$dir/go.mod" "$image/$dir/go.mod" || return
+    if [[ -e "$dir/go.sum" ]]; then
+      cp -- "./$dir/go.sum" "$image/$dir/go.sum" || return
+    fi
+  done
+}
+
+copy_image_inputs 2> "$scratch/image.err" || {
+  echo '::error::Could not copy the worker image'"'"'s workspace, so this check says nothing about the checksums its download needs:' >&2
+  cat -- "$scratch/image.err" >&2
+  exit 1
+}
+in_root=false
+in_image=false
+for dir in "${uses[@]}"; do
+  [[ "$dir" != "$image_drop" ]] || in_root=true
+done
+for dir in "${image_uses[@]}"; do
+  [[ "$dir" != "$image_drop" ]] || in_image=true
+done
+if [[ "$in_root" != true || "$in_image" = true ]]; then
+  printf '::error file=go.work::go work edit -dropuse=./%s, the edit the go-modules stage of packages/daemon/docker/worker.Dockerfile makes to go.work, drops no module from it, so a download in the edited copy would read the root workspace again and say nothing about the worker image'"'"'s. Make this check'"'"'s image_drop the module that stage drops now.\n' "$image_drop" >&2
+  exit 1
+fi
+(cd "$image" && GOWORK="$image/go.work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all) > "$scratch/image.err" 2>&1 || {
+  echo '::error::Could not download the worker image'"'"'s workspace in a copy, so this check says nothing about the checksums its download needs:' >&2
+  cat -- "$scratch/image.err" >&2
+  exit 1
+}
+
+# compare_sum <before> <after> <workspace> <remedy>: name each line the download in <workspace>
+# added to go.work.sum, <after> being what it left and <before> what it started from.
+compare_sum() {
+  local before=$1 after=$2 workspace=$3 remedy=$4
+  if [[ -e "$before" && -e "$after" ]]; then
+    if cmp -s -- "$before" "$after"; then
       return 0
     elif [[ $? -ne 1 ]]; then
       echo '::error file=go.work.sum::Could not compare the checksum files.' >&2
       return 1
     fi
-  elif [[ ! -e go.work.sum && ! -e "$copy/go.work.sum" ]]; then
+  elif [[ ! -e "$before" && ! -e "$after" ]]; then
     return 0
   fi
 
-  if [[ -e go.work.sum ]]; then
-    LC_ALL=C sort -- go.work.sum
+  if [[ -e "$before" ]]; then
+    LC_ALL=C sort -- "$before"
   fi > "$scratch/before"
-  if [[ -e "$copy/go.work.sum" ]]; then
-    LC_ALL=C sort -- "$copy/go.work.sum"
+  if [[ -e "$after" ]]; then
+    LC_ALL=C sort -- "$after"
   fi > "$scratch/after"
   LC_ALL=C comm -13 "$scratch/before" "$scratch/after" > "$scratch/added"
   if [[ -s "$scratch/added" ]]; then
     local count
     count=$(wc -l < "$scratch/added")
-    printf '::error file=go.work.sum::no committed file holds %d of the checksums a download in the root workspace needs, so that download asks sum.golang.org for each of them and fails when that request fails. Run `go mod download all` at the repository root with the checksum database on, and commit what it writes. The lines:\n' "$count" >&2
+    printf '::error file=go.work.sum::no committed file holds %d of the checksums a download in %s needs, so that download asks sum.golang.org for each of them and fails when that request fails. %s The lines:\n' "$count" "$workspace" "$remedy" >&2
     printf 'go.work.sum:\n' >&2
     sed 's/^/  /' "$scratch/added" >&2
   else
-    echo '::error file=go.work.sum::Go rewrote go.work.sum in the copy without adding a checksum line. Run `go mod download all` at the repository root with the checksum database on, and commit what it writes.' >&2
+    printf '::error file=go.work.sum::Go rewrote go.work.sum in the copy of %s without adding a checksum line. %s\n' "$workspace" "$remedy" >&2
   fi
   return 1
 }
+
+root_remedy='Run `go mod download all` at the repository root with the checksum database on, and commit what it writes.'
+image_remedy='A line a download in the root workspace needs too is not in this list: the error for the root workspace names it. At the repository root, with the checksum database on, run `go work edit -dropuse=./'"$image_drop"'`, then `go mod download all`, then `git checkout go.work`, and commit what the download wrote to go.work.sum.'
 
 # compare_module_files: name each used module's go.mod that go work sync changed in the copy,
 # with the diff.
@@ -189,7 +257,8 @@ compare_module_sums() {
 }
 
 status=0
-compare_workspace_sum || status=1
+compare_sum go.work.sum "$copy/go.work.sum" 'the root workspace' "$root_remedy" || status=1
+compare_sum "$copy/go.work.sum" "$image/go.work.sum" "the worker image's workspace" "$image_remedy" || status=1
 compare_module_sums || status=1
 
 if ! (cd "$copy" && GOWORK="$copy/go.work" GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" work sync) > "$scratch/sync.err" 2>&1; then
@@ -203,6 +272,7 @@ if ((status != 0)); then
   exit 1
 fi
 printf 'no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum\n'
+printf 'no checksum is missing for the worker image: go mod download all in a copy of go.work without %s, as the image'"'"'s go-modules stage builds it, added nothing to go.work.sum\n' "$image_drop"
 printf 'each go.mod holds the workspace resolution: go work sync in the copy changed no go.mod\n'
 if ((tidied == 0)); then
   printf 'no used module commits a go.sum, so no module was tidied with no workspace\n'
