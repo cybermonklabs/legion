@@ -681,14 +681,14 @@ export interface UserTurnRouter {
   answerGivenUp?(delivery: DispatchDelivery, drop: InboxDrop): Promise<boolean>
   /** Posts the cannot-tell reply (`NATIVE_WRITE_UNKNOWN_REPLY`, reason `transcript_unread`) of the
    *  person's Send `delivery` names, which this session kept as its card and whose card the Legion
-   *  bridge answered `transcript_unread`, never writing it, and records that Dispatch holds the
-   *  attempt's answer: only where Dispatch's thread shows the attempt never accepted and
-   *  unanswered, as a card's give-up reply posts. Answers whether Dispatch holds the attempt's
-   *  answer; false, posting nothing, for an attempt this session did not keep as its card. A read
-   *  or a post that fails is a warning, and the reply is saved owed
+   *  bridge answered `transcript_unread` or held back `legacy_unknown`, never writing it, and
+   *  records that Dispatch holds the attempt's answer: only where Dispatch's thread shows the
+   *  attempt never accepted and unanswered, as a card's give-up reply posts. Answers whether
+   *  Dispatch holds the attempt's answer; false, posting nothing, for an attempt this session did
+   *  not keep as its card. A read or a post that fails is a warning, and the reply is saved owed
    *  (`UserTurnState.oweCardReply`), which each recovery pass posts until Dispatch holds it. A
    *  host whose Sends never reach a bridge has none. */
-  answerCardUnread?(delivery: DispatchDelivery): Promise<boolean>
+  answerCardCannotTell?(delivery: DispatchDelivery): Promise<boolean>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
@@ -2066,7 +2066,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * Answers the attempt `target` names, which this session kept as its card (`keptAsCard`), with
    * the error reply it is owed (`CardReply`): its give-up's, which names the lasting drop
    * (`GIVEN_UP_REPLIES`) and fails the attempt, or the cannot-tell reply of a card the Legion
-   * bridge answered `transcript_unread` (`NATIVE_WRITE_UNKNOWN_REPLY` with that reason), which
+   * bridge answered `transcript_unread` or held back `legacy_unknown` (`NATIVE_WRITE_UNKNOWN_REPLY`
+   * with reason `transcript_unread`, as a Send's line answered either way gets), which
    * leaves the attempt's state as it is. It posts as the session `actorId` and as the attempt's
    * action its caller holds: one error reply, then its record (`UserTurnState.confirmRefusal`),
    * only where Dispatch's thread of the message shows the attempt never accepted and unanswered.
@@ -2596,7 +2597,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
       })
     },
-    answerCardUnread(delivery) {
+    answerCardCannotTell(delivery) {
       const key = handledAttemptKey(delivery.id, delivery.attempt)
       return actOnAttempt(
         key,

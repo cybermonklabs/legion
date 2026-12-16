@@ -1587,14 +1587,15 @@ export function createChannelDelivery(input: {
                 input.deliveryWritten?.(deliveryKey)
                 return input.notifier.notification(notification(rendered, rendered.content))
               }).catch(async (error: unknown) => {
-                // The bridge never wrote a card it answered transcript_unread, and cannot tell
-                // whether Claude Code has the Send: only Dispatch's cannot-tell reply says so.
+                // The bridge never wrote a card it answered transcript_unread or held back
+                // legacy_unknown, and cannot tell whether Claude Code has the Send: only
+                // Dispatch's cannot-tell reply says so.
                 if (
                   error instanceof InboxLegacyConflictError &&
-                  error.code === "transcript_unread" &&
+                  (error.code === "transcript_unread" || error.code === "legacy_unknown") &&
                   isUserTurnCandidate(rendered) &&
                   recipient === input.identity.id &&
-                  (await routing?.router.answerCardUnread?.(rendered.delivery)) === true
+                  (await routing?.router.answerCardCannotTell?.(rendered.delivery)) === true
                 ) {
                   return "refused" as const
                 }
