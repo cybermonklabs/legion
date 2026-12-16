@@ -94,14 +94,14 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 
 // readsDocumentProjectOf holds the documents r's path names to the rule readsProjectOf holds a
 // comment to: where resolve answers the project they belong to and the caller of r does not read it
-// now, it writes missing(r), the answer of documents that do not exist, and answers false. A path
+// now, it writes refuse's answer, the answer of documents that do not exist, and answers false. A path
 // that resolves to no project - a file of an agent's conversation, which no project owns, or a
 // document, an issue or a project that no row holds - is the handler's to answer, as it always
 // was. resolve reads the rows as they stand now (asof.WithoutCut), since nothing moves a document
 // between projects and the viewer is today's (viewerOf). A failed read of the project is a 500. The
 // request it answers carries the caller it resolved (withResolvedCaller), so the handler resolves
 // none again. withinSeenDocument asks it for every route whose path names a document.
-func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, missing func(*http.Request) error) (*http.Request, bool) {
+func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, refuse http.HandlerFunc) (*http.Request, bool) {
 	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
@@ -116,7 +116,7 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		return r, false
 	}
 	if !viewerReads(viewer, project) {
-		s.writeHandlerError(w, r, missing(r))
+		refuse(w, r)
 		return r, false
 	}
 	return r, true

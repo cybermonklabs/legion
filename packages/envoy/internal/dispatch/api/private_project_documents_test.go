@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -130,9 +131,13 @@ func probeAs(t *testing.T, route apiRoute, path, login string) *http.Request {
 	return request
 }
 
-// isHiddenAnswer says whether response is the not-found route answers for a document its caller does
-// not read (hiddenDocumentCode).
+// isHiddenAnswer says whether response is the answer route gives a document its caller does not
+// read: the route's not-found (hiddenDocumentCode), and for GET /api/v1/issues/{key}/artifacts, which
+// answers an issue that does not exist 200 [], that empty list.
 func isHiddenAnswer(route apiRoute, response *httptest.ResponseRecorder) bool {
+	if route.Method+" "+route.Pattern == "GET /api/v1/issues/{key}/artifacts" {
+		return response.Code == http.StatusOK && strings.TrimSpace(response.Body.String()) == "[]"
+	}
 	code, status, _ := codePair(route.Version, hiddenDocumentCode(route))
 	return response.Code == status && gateRefusalOf(response).Code == code
 }
@@ -234,10 +239,9 @@ func TestEveryRouteThatNamesADocumentHoldsItToItsProject(t *testing.T) {
 
 // TestAPrivateProjectsDocumentAnswersAsAMissingOne: each GET of the table that names a document,
 // test hooks out, answers the unlisted person's read of the private project's document exactly as
-// it answers a read of a document, an issue or a project that does not exist, once the missing
-// target is read as the private one in its body. GET /api/v1/issues/{key}/artifacts answers an issue
-// that does not exist 200 [], and answers the private project's issue the 404 ISSUE_NOT_FOUND its
-// /api/v2 successor answers an issue that does not exist.
+// it answers a read of a document, an issue or a project that does not exist: the status, every
+// header and the body, once the missing target is read as the private one in them. The ETag is
+// compared where the two bodies are the same bytes, since it is a hash of the body.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -250,18 +254,28 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		hidden := dispatchRequest(t, rig.handler, route.Method, rig.private.path(route.Pattern), nil, unlistedPerson)
 		missing := dispatchRequest(t, rig.handler, route.Method, missingPlace.path(route.Pattern), nil, unlistedPerson)
-		if name == "GET /api/v1/issues/{key}/artifacts" {
-			if missing.Code != http.StatusOK || strings.TrimSpace(missing.Body.String()) != "[]" || !isHiddenAnswer(route, hidden) {
-				t.Errorf("%s: the private project's issue answers %d %s, and a missing one %d %s, want 404 ISSUE_NOT_FOUND and 200 []",
-					name, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
-			}
-			continue
-		}
-		want := strings.NewReplacer(missingDocument, rig.private.document, missingIssue, rig.private.issue,
-			missingProject, rig.private.project).Replace(missing.Body.String())
-		if hidden.Code != missing.Code || hidden.Body.String() != want {
+		private := strings.NewReplacer(missingDocument, rig.private.document, missingIssue, rig.private.issue,
+			missingProject, rig.private.project)
+		if want := private.Replace(missing.Body.String()); hidden.Code != missing.Code || hidden.Body.String() != want {
 			t.Errorf("%s: the private project's document answers %d %s, and a missing one %d %s, want one answer",
 				name, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
+		}
+		sameBody := hidden.Body.String() == missing.Body.String()
+		keys := map[string]bool{}
+		for key := range hidden.Header() {
+			keys[key] = true
+		}
+		for key := range missing.Header() {
+			keys[key] = true
+		}
+		for _, key := range slices.Sorted(maps.Keys(keys)) {
+			if key == "Etag" && !sameBody {
+				continue
+			}
+			got, want := strings.Join(hidden.Header().Values(key), ", "), private.Replace(strings.Join(missing.Header().Values(key), ", "))
+			if got != want {
+				t.Errorf("%s: the private project's document answers the header %s %q, and a missing one %q, want one answer", name, key, got, want)
+			}
 		}
 	}
 	if compared == 0 {
