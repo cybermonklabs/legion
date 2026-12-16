@@ -506,8 +506,9 @@ filegroup(
 )
 
 # The files a browser spec group reads that are no module of its import graph: the harness's
-# configuration and the workspace packages it imports. Each group adds its specs, their import
-# closure (e2e/browser-imports.bzl) and the fixtures they open.
+# configuration (e2e/tsconfig.json and the three web programs it references, which Playwright's
+# TypeScript loader opens) and the workspace packages it imports. Each group adds its specs, their
+# import closure (e2e/browser-imports.bzl) and the fixtures they open.
 filegroup(
     name = "e2e_group_inputs",
     srcs = [
@@ -518,6 +519,9 @@ filegroup(
         "package.json",
         "tsconfig.base.json",
         "tsconfig.json",
+        "web/tsconfig.app.json",
+        "web/tsconfig.scripts.json",
+        "web/tsconfig.test.json",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
