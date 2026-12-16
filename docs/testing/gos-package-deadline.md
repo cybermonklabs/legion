@@ -118,11 +118,13 @@ rule 1 of `.github/scripts/go_name_lists.py`, which the `targets` job runs, fail
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
 Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.
-On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`:
+On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.
+Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them servers (`internal/testnats`), so such a command also names a running nats-server with JetStream, 2.15.3 or later, in both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; without them each of those tests fails naming the services and the variables:
 
 ```sh
 cd packages/daemon
-go test -race -timeout 30m ./internal/daemon/
+LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
+  go test -race -timeout 30m ./internal/daemon/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

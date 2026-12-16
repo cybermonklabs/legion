@@ -661,17 +661,25 @@ jobs:
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
       # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact.
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - &upload
         name: Keep this leg's evidence
+        id: upload
         if: always()
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
+        with: &upload-with
           name: bazel-bep-${{ github.job }}-${{ matrix.leg }}
           path: ${{ runner.temp }}/leg
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
           overwrite: true
+      - &upload-warning
+        name: Warn that this leg's evidence was not kept
+        if: always() && steps.upload.outcome != 'success'
+        run: echo "::warning::bazel-bep-${{ github.job }}-${{ matrix.leg }} was not kept, its upload ended ${{ steps.upload.outcome }}"
       - &verdict
         name: Judge this leg
         if: always()
@@ -876,12 +884,11 @@ jobs:
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
-            packages/daemon/internal/testnats/nats.go Image
-            packages/daemon/internal/testnats/nats.go SkippingImage
             packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
             packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
       # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
       # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix;
       # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.
@@ -900,6 +907,7 @@ jobs:
       - *evidence
       - *daily
       - *upload
+      - *upload-warning
       - *verdict
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
@@ -941,7 +949,11 @@ jobs:
       - *ordinary
       - *evidence
       - *daily
-      - *upload
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
+      - name: Keep this leg's evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: *upload-with
       - *verdict
 
   # The five native envoy-go legs, kept native until their port lands. Its display name keeps the
