@@ -39,8 +39,9 @@ import (
 // Controls, each a scratch change that fails the test:
 //   - drop one trigger of the migration (for example session_projects_answer_names_insert,
 //     session_owners_answer_names_delete or session_reached_projects_answer_names_insert): the
-//     write it follows announces nothing, and its line fails with the next notification read in
-//     its place;
+//     write it follows announces nothing, and no write runs between that write and its line's
+//     read, so its line fails once next's 30-second wait for a notification runs out, not with
+//     the next notification read in its place;
 //   - drop route_roster_answer_names_update: no update of the roster announces anything, so the
 //     first one that moves a session's projects fails, at "a session's listed projects", once
 //     next's 30-second wait for a notification runs out;

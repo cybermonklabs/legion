@@ -373,6 +373,15 @@ func qmNewDocument(t *testing.T, handler http.Handler, db *store.Store, issueKey
 // every source shape answers 304 from one statement touching the three revision tables alone,
 // every input change invalidates to match a tagless read, every non-input write stays 304,
 // and every ineligible shape answers 200 (or 404) with no ETag.
+//
+// Controls of arm 3c (bob out of the group a private project lists), each a scratch change that
+// fails the test:
+//   - make questionMapSightAAD answer aad unchanged (its first statement `return aad`): bob's tag
+//     then binds no sight and opens once he is out of the group, so every repeat answers 304,
+//     failing "bob's tag once he is out of the group STAY1 lists: status=304";
+//   - drop the arm's new version of issueStayA's spec, which declares sq1: the spec declares no
+//     question block, so bob reads no question while his group is listed, failing "bob read ...
+//     while his group was listed".
 func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{buildCommit: "build-v1"})
@@ -846,9 +855,27 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 
 		// 3c. PutGroup removing reader from the one group a private project lists. Bob reads the
 		// map while his group is listed, and the removal takes STAY1 from what he sees.
-		// STAY1 goes to alice, the caller of 3d and 3e: 3d uploads a document onto STAY1's issue,
-		// and the sight gate holds a write to the issue its path names to what its caller sees
-		// (sightPath), which a private project gives its owner and the people its list names.
+		//
+		// The map he reads holds a question of its own, sq1 and its ask, written as the arms above
+		// write a block's ask: issueStayA's spec declares no question block, so its map answers no
+		// question to anyone, and the guard below failed whatever bob saw. STAY1 goes to alice,
+		// the caller of 3d and 3e: the route holds its reads to what its caller sees
+		// (sightFiltered), 3d uploads a document onto STAY1's issue, which the gate holds to what
+		// its caller sees (sightPath), and a private project reaches its owner and the people its
+		// list names.
+		//
+		// This process holds no viewer of bob before his first read, which resolves it. His
+		// removal moves no revision his tag names (a group's members carry none), only what he
+		// sees, which PutGroup announces (store.AnnounceAccessChange). Until this process has read
+		// that notification it still holds the viewer bob had in the group, and his tag opens under
+		// it: the window questionMapSightAAD documents. So his tag is polled until it answers other
+		// than 304, and the arm fails if it never does.
+		qmInsertVersion(t, db, issueStayA.PrimaryArtifactID, "# Stay A\n\n"+questionBlockText("sq1", "Seen?"))
+		stayAsk := uuid.NewString()
+		seedExec(t, db, "ask of sq1 on STAY1's spec", `
+			insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Seen?', $3::uuid, 'sq1')
+		`, stayAsk, issueStayA.Key, issueStayA.PrimaryArtifactID)
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
 		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY1'`)
 		ctx := context.Background()
@@ -866,8 +893,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
 		}
-		if len(bobBefore.Questions) == 0 {
-			t.Fatalf("bob read no question while his group was listed, so his removal from it proves nothing: %+v", bobBefore)
+		if len(bobBefore.Questions) != 1 || bobBefore.Questions[0].Ask != stayAsk {
+			t.Fatalf("bob read %+v while his group was listed, want sq1's ask %s, so his removal from it proves nothing", bobBefore, stayAsk)
 		}
 		// Taking bob out of the group takes STAY1 from what he sees, so this is no non-input
 		// write for him: the tag he holds is answered the map anew, and that answer carries no
@@ -876,6 +903,10 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// read this answer here before, and reported its empty ETag rather than its status, which
 		// it refuses first.
 		invalidated, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
+		for attempt := 1; invalidated.Code == http.StatusNotModified && attempt < 50; attempt++ {
+			time.Sleep(20 * time.Millisecond)
+			invalidated, _ = srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
+		}
 		if invalidated.Code != http.StatusOK {
 			t.Fatalf("bob's tag once he is out of the group STAY1 lists: status=%d body=%s, want 200", invalidated.Code, invalidated.Body.String())
 		}
