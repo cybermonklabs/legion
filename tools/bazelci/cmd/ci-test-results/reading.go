@@ -665,12 +665,14 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	started := time.Now()
 	readCtx, cancel := ctx, context.CancelFunc(func() {})
 	if o.limit > 0 {
-		readCtx, cancel = context.WithTimeout(ctx, o.limit)
+		readCtx, cancel = context.WithTimeoutCause(ctx, o.limit, errReadingLimit)
 	}
-	// The limit also bounds the window's merge inventory, which reads after the reader.
+	// The limit also bounds the window's merge inventory, which reads after the reader. Whether the
+	// limit ended the reading is readCtx's cause, which the first end of readCtx sets for good: the
+	// group stop the limit starts can outlast ctx's own end, and ctx ending then is no limit.
 	defer cancel()
 	run, env, err := runScript(readCtx, work, cache, state, script, arguments, shims, env, seed)
-	limited := readCtx.Err() == context.DeadlineExceeded
+	limited := errors.Is(context.Cause(readCtx), errReadingLimit)
 	if err != nil && !limited {
 		return -1, err
 	}
@@ -712,7 +714,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	}
 	if status == 0 && !limited {
 		if summary.Merges, err = windowMerges(readCtx, gh, state, env, summary.WindowStart, summary.WindowEnd, mergeFloor); err != nil {
-			if readCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			if errors.Is(context.Cause(readCtx), errReadingLimit) {
 				return status, fmt.Errorf("the reading's time limit ended during the window's merges into main; nothing is published")
 			}
 			return status, fmt.Errorf("the window's merges into main: %w", err)
@@ -845,6 +847,9 @@ const stoppedMark = "stopped"
 
 // errReadingStopped is record's answer for a call the reading's stop interrupted.
 var errReadingStopped = errors.New("the reading stopped; this call is not recorded")
+
+// errReadingLimit is the cause of a reading's context that its own --reading-limit ended.
+var errReadingLimit = errors.New("the reading's time limit")
 
 // setStopped writes or clears the stopped mark of state under the lock record commits each call
 // under, so a call committed before the mark is whole and none commits after it. With no state,
