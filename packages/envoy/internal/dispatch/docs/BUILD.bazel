@@ -540,11 +540,15 @@ go_test(
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    # resources:memory: the race build of the whole package peaked at 5,264,676 kB (5,391 MB) in
-    # throwaway run 45669988563 (job 139402324250), and persistence_test.go records peaks of
-    # 4.77-5.31 GB; 5,800 MB holds that peak with the margin the listener's tag keeps.
+    # resources:memory, of each race target of this package, is its measured peak plus a tenth,
+    # rounded up to 100 MB: the largest resident set of any process of the target, run alone and
+    # uncached on a 16-CPU build pod (RUSAGE_CHILDREN's ru_maxrss, Job
+    # infra-legion-envoygo-proof-xksg8): docs_test 2,223,272 kB (2,277 MB), docs_group1_test
+    # 3,123,920 kB (3,199 MB), docs_group2_test 3,252,432 kB (3,331 MB), docs_walks_test
+    # 1,319,676 kB (1,351 MB), docs_block_path_test 1,973,140 kB (2,020 MB). The reservation
+    # schedules the target; it does not cap it. docs_walks_test takes docs_test's.
     tags = [
-        "resources:memory:5800",
+        "resources:memory:2600",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -628,7 +632,7 @@ go_test_part(
     race = "on",
     tags = [
         "merge-group-placement",
-        "resources:memory:5800",
+        "resources:memory:3600",
     ],
 )
 
@@ -645,7 +649,7 @@ go_test_part(
     race = "on",
     tags = [
         "merge-group-placement",
-        "resources:memory:5800",
+        "resources:memory:3700",
     ],
 )
 
@@ -691,7 +695,7 @@ go_test_part(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     race = "on",
-    tags = [],
+    tags = ["resources:memory:2300"],
     tools = [
         "go",
         "source_tree",
