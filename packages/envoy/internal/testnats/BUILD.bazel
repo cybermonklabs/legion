@@ -42,6 +42,7 @@ go_library(
         "stream_delete_cleanup.go",
         "streams.go",
         "timing.go",
+        "transport_tls.go",
         "unanswered_relay.go",
     ],
     embedsrcs = [

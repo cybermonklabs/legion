@@ -396,6 +396,7 @@ go_test(
         "twobuild_transition_test.go",
         "twobuild_typed_nodes_test.go",
         "typed_document_test.go",
+        "unfollowed_leased_pass_test.go",
         "upload_base_test.go",
         "window_off_test.go",
         "window_settings_test.go",

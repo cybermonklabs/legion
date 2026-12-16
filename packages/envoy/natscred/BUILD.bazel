@@ -20,6 +20,8 @@ go_library(
 go_test(
     name = "natscred_test",
     srcs = [
+        "epoch_export_test.go",
+        "epoch_probe_test.go",
         "export_test.go",
         "keeper_test.go",
         "printed_test.go",
@@ -27,6 +29,8 @@ go_test(
         "rig_test.go",
         "service_test.go",
         "session_test.go",
+        "transport_export_test.go",
+        "transport_probe_test.go",
     ],
     embed = [":natscred"],
     deps = [

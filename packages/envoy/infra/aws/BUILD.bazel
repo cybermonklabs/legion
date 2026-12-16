@@ -91,6 +91,7 @@ go_test(
         "taskalarm_test.go",
         "taskparts_test.go",
         "topic_test.go",
+        "transport_scheme_test.go",
         "webhooklistener_alarms_test.go",
         "webhooklistener_defaults_test.go",
         "webhooklistener_test.go",

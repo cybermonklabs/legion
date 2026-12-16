@@ -55,6 +55,7 @@ go_test(
         "retired_hold_bucket_test.go",
         "seedinputs_test.go",
         "task_bucket_grants_test.go",
+        "transport_supplied_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
