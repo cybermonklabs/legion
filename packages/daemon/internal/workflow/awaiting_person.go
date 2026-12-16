@@ -15,7 +15,7 @@ import (
 // Unresumable is the one rule for whether a root that waits on a person, holding the admission
 // slot it took when the daemon started it, may run again in its own architect session: it
 // returns why it may not, or "" when it may.
-// Its hand-over label gone, or its leaving the workflow, ends that, and so does a Dispatch claim
+// Its leaving the workflow ends that, and so does a Dispatch claim
 // held by a person or by a session outside its tree, which owns the issue instead; the daemon's own
 // session and a session of its tree are legitimate holders. The daemon's own session is the
 // session of project, the daemon's own Dispatch project (dispatch.DaemonSession). A session of its
@@ -29,8 +29,6 @@ import (
 // answered one, that it answers no for.
 func Unresumable(ctx context.Context, store record.Store, tx pgx.Tx, project string, issue record.Issue) (string, error) {
 	switch {
-	case !issue.HandedOver:
-		return "the legion label was removed", nil
 	case issue.Lingers() || !record.InWorkflow(issue):
 		return "it left the workflow", nil
 	}

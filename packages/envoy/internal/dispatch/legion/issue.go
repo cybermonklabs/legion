@@ -39,6 +39,15 @@ const Label = "legion"
 // walk up a chain and prclose's Legion ancestor), so no answer folds the case another way.
 const LabelSQL = `lower(label collate "C") = '` + Label + `'`
 
+// HoldStatuses are the statuses that hold the work at and below an issue for the Legion daemon
+// (rule 2 of INFRA-6532's tree model): an issue in one of them stops every issue below it, in any
+// project. A closed issue holds nothing. The daemon holds the same list
+// (packages/daemon/internal/record's HoldStatus), changed together with this one.
+var HoldStatuses = []string{"triage", "backlog", "icebox"}
+
+// Held says whether status is one of HoldStatuses.
+func Held(status string) bool { return slices.Contains(HoldStatuses, status) }
+
 // IssueState is one issue's newest observations, each taken through Observe: its phase and when
 // Dispatch stored it, its slot, what it waits on, and every claim of its roles. The zero value is
 // an issue nothing was observed of.

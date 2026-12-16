@@ -341,9 +341,10 @@ func freshSessionWorkflow(t *testing.T) (*harness, record.Store) {
 // until a start is written again, no promotion can ever reach it.
 func stoppedWaitingImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
+	// A root the daemon runs carries the legion label: without it, it would stop its tree (rule 2).
 	root := "LEGION-208"
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-		Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+		Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
 	token, _ := h.launchIn(root, "LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
 	workingIssue(t, h, phase.Implementing)

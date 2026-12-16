@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Only a person or the project's registered controller, on its own broker credential, can take
+  the `legion` label off an issue. Taking it off stops Legion's work on the issue and on every
+  issue below it, as a move to `backlog` does. A labels write by any other agent session that
+  leaves the label out is refused `403 LEGION_LABEL_WRITER` and writes nothing. A write that keeps
+  the label, and `labels_add`, are taken as before.
+time: 2026-12-15T19:53:58Z
+custom:
+  Issue: INFRA-3570

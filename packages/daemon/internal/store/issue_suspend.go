@@ -28,9 +28,10 @@ type IssueClose struct {
 // IssueSuspension decides whether a workflow close may suspend its issue's Sandbox now, in one
 // short transaction under the shared serializer: false, finishing the close without acting, once
 // the run it closed is over (the root no longer lingers at its generation, the issue is no child
-// that left the workflow done, and no move to backlog paused it with its work saved), a start that
-// will start the issue was written, or the tree's
-// cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's
+// that left the workflow done, and no pause it has not come back from holds it with its work saved:
+// a move to backlog, or the legion label taken off a root, record.Issue.ReturnsFromBacklog), a
+// start that will start the issue was written, or the tree's cleanup is reserved, which deletes
+// the Sandbox this close would; a wait while one of the close's
 // role stops (a suspend, an issue close, or a role stop of an idle release) is unfinished or a
 // stored claim of the issue may still hold a process. The close deletes the issue's Sandbox once
 // its pod is gone, which costs a claim of the issue nothing it still holds: the role Secrets go
@@ -71,11 +72,11 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		}
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
-		var lingering, saved bool
+		var lingering, saved, labelOff bool
 		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null,
-				i.backlog_saved_at is not null
+				i.backlog_saved_at is not null, i.key = i.tree and not i.handed_over
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
-			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering, &saved)
+			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering, &saved, &labelOff)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -83,7 +84,12 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 			return err
 		}
 		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
-		paused := saved && outOfWorkflow(status)
+		paused := saved && (outOfWorkflow(status) || labelOff)
+		if saved && !paused {
+			if paused, err = ancestorHolds(ctx, tx, close.Issue, outOfWorkflow); err != nil {
+				return err
+			}
+		}
 		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone || paused) {
 			return nil
 		}
@@ -121,6 +127,30 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		return false, fmt.Errorf("authorize issue suspension: %w", err)
 	}
 	return act, nil
+}
+
+// ancestorHolds is whether an issue of issue's parent chain stops it (record.Issue.StopsBelow): its
+// status holds work (outOfWorkflow, the workflow's rule, done excepted, since a closed issue stops
+// nothing below it), or it is a root whose legion label is off. The issue's own pause then holds it
+// too, whatever its own status.
+func ancestorHolds(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
+	rows, err := tx.Query(ctx, `with recursive up(key) as (select parent from issues where key = $1
+		union select p.parent from issues p join up on p.key = up.key)
+		select a.status, a.key = a.tree and not a.handed_over from up join issues a on a.key = up.key`, issue)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	holds := false
+	for rows.Next() {
+		var status string
+		var labelOff bool
+		if err := rows.Scan(&status, &labelOff); err != nil {
+			return false, err
+		}
+		holds = holds || labelOff || (outOfWorkflow(status) && status != "done")
+	}
+	return holds, rows.Err()
 }
 
 // IssueStopsLanded is whether every role stop of close's issue has landed and no stored claim of

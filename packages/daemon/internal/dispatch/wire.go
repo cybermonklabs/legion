@@ -26,6 +26,8 @@ type issueSummaryResponse struct {
 	Claim            *claimResponse  `json:"claim"`
 	// PrimaryArtifactID is the issue's spec, "" for an issue that holds none.
 	PrimaryArtifactID string `json:"primary_artifact_id"`
+	// AncestorStates is the row's chain under `ancestor_states=true` (IssueSummary.AncestorStates).
+	AncestorStates []AncestorState `json:"ancestor_states"`
 }
 
 // summary is the row as IssueSummary: one issue of Dispatch's listing.
@@ -46,6 +48,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		BlockedBy:         r.BlockedBy,
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
+		AncestorStates:    r.AncestorStates,
 	}
 }
 

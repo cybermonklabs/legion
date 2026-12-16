@@ -1647,6 +1647,11 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		return fmt.Errorf("record admitted root %s: %w", observation.Key, err)
 	}
 	a.engine.HearRepository(ctx, issue.GitHubRepo)
+	if observation.AncestorStatesKnown {
+		if err := a.store.PutChainStopped(ctx, tx, issue.Key, record.ChainStops(observation.AncestorStates, a.engine.RunsProject)); err != nil {
+			return err
+		}
+	}
 	if err := a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue); err != nil {
 		return err
 	}
@@ -1782,6 +1787,14 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
 	}
+	// The verdict of rule 2 over the chain the listing shows, with the projects the deployment runs
+	// now: the boot listing writes it for every recorded issue it lists, whatever else the listing
+	// leaves, so a start after a change of the run projects rewrites each cached verdict.
+	if summary.AncestorStatesKnown {
+		if err := a.store.PutChainStopped(ctx, tx, stored.Key, record.ChainStops(summary.AncestorStates, a.engine.RunsProject)); err != nil {
+			return err
+		}
+	}
 	// The record's repository follows the one Dispatch resolves the issue to, as it does for a
 	// live event (the engine's ApplyRepositoryChange). A recorded issue reaches this from the boot
 	// listing, and from the retry after the boot of an issue the boot's listing left out (the
@@ -1798,7 +1811,8 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
-	if summary.Status != stored.Status && stored.Behind(summary.Seq) {
+	labelMoved := workflow.LabelMoves(*stored, summary)
+	if (summary.Status != stored.Status || labelMoved) && stored.Behind(summary.Seq) {
 		// A snapshot that changes a recorded issue's status, strictly newer than what is stored
 		// (record.Issue.Behind), is the fact a live Dispatch event of the same change would carry,
 		// so it runs through the engine's own transition table first — leave/beginLinger out of
@@ -1815,9 +1829,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		// echoed back by a boot listing taken before the daemon's own reassert landed — is level,
 		// not a change to apply: status stays what recordObservation below already knows, an
 		// admitted root's or a live tree's own state, not the record it briefly showed on
-		// Dispatch. Re-read afterward: the engine's own write (phase, hold, linger) must not be
-		// clobbered by recordObservation writing back the stale copy this call fetched before the
-		// engine ran.
+		// Dispatch. A snapshot that takes the legion label off a root or puts it back is such a
+		// change too, whatever its status (workflow.LabelMoves): the engine pauses the root or
+		// brings it back as the label's event would. Re-read afterward: the engine's own write
+		// (phase, hold, linger) must not be clobbered by recordObservation writing back the stale
+		// copy this call fetched before the engine ran.
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)
 		}
@@ -1839,6 +1855,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	o := observed{
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
+		AncestorStates: summary.AncestorStates, AncestorStatesKnown: summary.AncestorStatesKnown,
 	}
 	// An equal-sequence listing can refresh observations, but cannot authorize re-admission.
 	// The event fence still permits an unsequenced listing.
@@ -1855,8 +1872,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// and the listing can be the one read that carries them: the first boot after Dispatch resolves
 	// priorities lists a member's inherited P0 at the member's own sequence, with no event of the
 	// member's (C1 of dispatch://INFRA-5636). So the echo writes the own and the resolved priority it
-	// shows, and nothing else of the record.
-	if summary.Status == "todo" && stored.Status == "in_progress" {
+	// shows, and nothing else of the record. A listing that moves a root's legion label is no echo:
+	// the engine paused the root or brought it back above, and the pause keeps the status and the
+	// label Dispatch shows, so the observation is recorded whole.
+	if summary.Status == "todo" && stored.Status == "in_progress" && !labelMoved {
 		if _, running := live[stored.Tree]; running {
 			if stored.Priority == o.Priority && stored.Resolved == o.Resolved {
 				return nil
@@ -1910,6 +1929,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
+		AncestorStates: observation.AncestorStates, AncestorStatesKnown: observation.AncestorStatesKnown,
 	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
 		if handover, err := a.store.Handover(ctx, tx, stored.Key); err != nil || handover == nil {
@@ -2055,6 +2075,10 @@ type observed struct {
 	Ancestry                           []string
 	HandedOver                         bool
 	Seq                                int64
+	// AncestorStates is the chain Dispatch showed above the issue, and AncestorStatesKnown whether
+	// the observation carried it (intake.DispatchIssue's): recordObservation writes its verdict.
+	AncestorStates      []record.AncestorState
+	AncestorStatesKnown bool
 }
 
 // recordObservation is where admission writes a Dispatch observation to an issue record: a live
@@ -2067,6 +2091,14 @@ type observed struct {
 // here: the only path that does is adoption, which the same fact's promote runs next
 // (adoptQueuedRoots) for a todo root that never ran and whose new parent is in a live tree.
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
+	// The verdict of rule 2 over the chain the observation carries, with the projects the
+	// deployment runs now (record.ChainStops): a cache of a rule whose input changes only at a
+	// start, whose boot listing writes it again. An observation that carries no chain keeps it.
+	if o.AncestorStatesKnown {
+		if err := a.store.PutChainStopped(ctx, tx, stored.Key, record.ChainStops(o.AncestorStates, a.engine.RunsProject)); err != nil {
+			return err
+		}
+	}
 	ancestry, err := a.engine.Ancestry(ctx, tx, stored, o.Ancestry)
 	if err != nil {
 		return fmt.Errorf("read whether %s ran as a tree of its own: %w", stored.Key, err)
@@ -2136,6 +2168,15 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, carry bool) error {
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
+	}
+	// A re-admission starts a new generation, so a pause that held the old one (a move to backlog,
+	// or a stop from above while that generation ran) holds nothing of it: its claims are stopped
+	// below, and the line must not take the new run for that pause's return.
+	if stored.Backlog != nil {
+		if err := a.store.EndBacklogPause(ctx, tx, stored.Key); err != nil {
+			return err
+		}
+		stored.Backlog = nil
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
@@ -3240,6 +3281,27 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
+	// An issue whose run started below an issue whose pause holds it is paused as that issue is
+	// (workflow's PauseBelowStop): a move to backlog, or the legion label taken off a root, stops
+	// every issue below it, whenever that issue's run started. The records are read again where
+	// one was paused, so the releases and the line read its pause.
+	pausedBelow, err := a.pauseBelowStops(ctx, tx, issues)
+	if err != nil {
+		return 0, nil, err
+	}
+	// A paused issue a person brought back that needs no slot where it stands — a root waiting on
+	// its children, or one released for a wait — is no admission: its pause ends here and its
+	// claims start where they stopped (resumeUnslottedReturns).
+	resumedBack, err := a.resumeUnslottedReturns(ctx, tx, issues, facts)
+	if err != nil {
+		return 0, nil, err
+	}
+	if pausedBelow || resumedBack {
+		if read, err = a.readPass(ctx, tx); err != nil {
+			return 0, nil, err
+		}
+		issues, slots, facts = read.issues, read.slots, read.facts
+	}
 	released, err = a.releaseSlots(ctx, tx, issues, facts, &moves)
 	if err != nil {
 		return 0, nil, err
@@ -3601,6 +3663,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					issue.Status = "in_progress"
 				}
 				issue.Ancestry = nil
+				// A root answered while a pause held it comes back by its answer once a person
+				// brought the pause back (the line places it so only then): the pause ends with
+				// the resume, so the architect's start below is no start of a paused issue.
+				if issue.Backlog != nil {
+					if err := a.store.EndBacklogPause(ctx, tx, issue.Key); err != nil {
+						return admitted, released, err
+					}
+					issue.Backlog = nil
+				}
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 				}
@@ -4107,10 +4178,53 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 	return released, nil
 }
 
+// pauseBelowStops pauses each issue of issues whose run started below an issue that stops it
+// (record.Issue.AncestorStopped, workflow's PauseBelowStop), and reports whether it paused any.
+func (a *Admission) pauseBelowStops(ctx context.Context, tx pgx.Tx, issues []record.Issue) (bool, error) {
+	paused := false
+	for _, issue := range issues {
+		done, err := a.engine.PauseBelowStop(ctx, tx, issue)
+		if err != nil {
+			return paused, fmt.Errorf("pause %s below a stopped issue: %w", issue.Key, err)
+		}
+		paused = paused || done
+	}
+	return paused, nil
+}
+
+// resumeUnslottedReturns ends the pause of each issue a person brought back that needs no slot
+// where it stands (record.ReturnsWithNoSlot) and starts its claims where they stopped, as the
+// line's LineReturnedFromBacklog promotion does with the slot such an issue does not need. It
+// reports whether it resumed any.
+func (a *Admission) resumeUnslottedReturns(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) (bool, error) {
+	returns := record.ReturnsWithNoSlot(issues, facts)
+	byKey := make(map[string]record.Issue, len(issues))
+	for _, issue := range issues {
+		byKey[issue.Key] = issue
+	}
+	now := a.now()
+	for _, issue := range returns {
+		back, err := a.engine.ResumeFromBacklog(ctx, tx, issue)
+		if err != nil {
+			return false, fmt.Errorf("resume %s from its pause: %w", issue.Key, err)
+		}
+		root := back
+		if !claim.IsTreeRoot(back.Key, back.Tree) {
+			root = byKey[back.Tree]
+		}
+		if err := a.startMidPhaseMembers(ctx, tx, root, issues, facts.OwedRows, false, now, back.Key); err != nil {
+			return false, err
+		}
+		a.logOnCommit(ctx, "admission resumes an issue brought back from its pause that needs no slot where it stands", "issue", back.Key, "phase", back.Phase)
+	}
+	return len(returns) > 0, nil
+}
+
 // awaitingUnresumable returns why an awaiting root of this project may not resume (workflow's
 // Unresumable, the one rule ReconcileAwaiting also asks) and whether this pass must remove it. It
 // asks nothing of the slots because a row answers none of what it asks: the question is whether
-// this root may come back at all, which its label and its Dispatch claim decide, and the root
+// this root may come back at all, which its Dispatch claim decides (its label's removal pauses it
+// instead, workflow's labelMove), and the root
 // keeps its row through the whole wait either way (record.KeepsSlot).
 func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {

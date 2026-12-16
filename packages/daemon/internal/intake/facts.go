@@ -72,6 +72,13 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
+	// AncestorStates is each issue above the issue as the observation showed it, parent first, of
+	// any project (Dispatch's ancestor_states): admission applies rule 2 over it with the projects
+	// the deployment runs (record.ChainStops). AncestorStatesKnown is whether the observation
+	// carried the field at all: an event of a Dispatch before it carries none, and says nothing of
+	// the chain.
+	AncestorStates      []record.AncestorState
+	AncestorStatesKnown bool
 	// ActorSession is the id of a non-daemon session that wrote a delivered event.
 	// A listing recovers no ActorSession.
 	ActorSession string
@@ -396,9 +403,17 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	if issue.Parent != nil {
 		parent = *issue.Parent
 	}
+	var chain []record.AncestorState
+	if issue.AncestorStates != nil {
+		chain = make([]record.AncestorState, 0, len(issue.AncestorStates))
+		for _, above := range issue.AncestorStates {
+			chain = append(chain, record.AncestorState{Key: above.Key, Project: above.Project, Held: above.Held, Labelled: above.Labelled})
+		}
+	}
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread,
+		AncestorStates: chain, AncestorStatesKnown: chain != nil}
 }
 
 // dispatchPriority is level, the priority a Dispatch read serves, as the record keeps it. The

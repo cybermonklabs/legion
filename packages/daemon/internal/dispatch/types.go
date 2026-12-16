@@ -380,6 +380,20 @@ type IssueSummary struct {
 	// nor anyone the daemon can name, so the read says nothing of the claim.
 	ClaimedBy   string
 	ClaimUnread bool
+	// AncestorStates is the chain Dispatch's listing shows above the issue under
+	// `ancestor_states=true`, parent first; nil where the row carried none (an older Dispatch),
+	// which says nothing of the chain, and empty for a root.
+	AncestorStates []AncestorState
+}
+
+// AncestorState is one issue above a listed issue (Dispatch's ancestor_states): its key and
+// project, whether its status holds the work below it, and whether it carries the legion label as
+// Dispatch reads it.
+type AncestorState struct {
+	Key      string `json:"key"`
+	Project  string `json:"project"`
+	Held     bool   `json:"held"`
+	Labelled bool   `json:"labelled"`
 }
 
 func (s IssueSummary) Issue() Issue {

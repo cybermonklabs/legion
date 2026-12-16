@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -1628,8 +1629,14 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
+	// The projects the deployment runs are the keys of its `projects`, and its own project with
+	// them: rule 2 reads an ancestor's legion label only in one of them (workflow.RunsProject).
+	runs := slices.Sorted(maps.Keys(cfg.Projects))
+	if !slices.Contains(runs, cfg.Project) {
+		runs = append(runs, cfg.Project)
+	}
 	return workflow.Config{
-		Project: cfg.Project, Steps: cfg.Gates.Steps(), ReviewRoundCap: cfg.ReviewRoundCap,
+		Project: cfg.Project, RunProjects: runs, Steps: cfg.Gates.Steps(), ReviewRoundCap: cfg.ReviewRoundCap,
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),

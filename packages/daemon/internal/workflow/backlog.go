@@ -22,25 +22,25 @@ import (
 // runs again at the outbox's retry. A todo before the save succeeds ends the pause, since nothing
 // stopped; a todo after it puts the issue in the waiting line (record.LineReturnedFromBacklog),
 // whose promotion starts each claim on its session where it stopped (ResumeFromBacklog, admit's
-// returnFromBacklog). A root's pause stops its own agents alone: its children keep their statuses.
+// returnFromBacklog). A pause stops every issue below it too (PauseBelowStop), each of which keeps
+// its status and comes back with it.
+// Taking the legion label off a root is the same move, and putting it back the same todo
+// (labelMove): a paused root whose label is off comes back only once the label is back on it.
 
 // backlogLeave is the part of a leave of issue for status that a backlog's pause owns, and says
 // whether the leave ends there. A backlog of an issue whose run started pauses it
-// (pausesOnBacklog). A backlog of an issue whose pause already stopped its agents and saved its
-// work, which a todo brought back to wait for its slot, keeps that pause as it stood: nothing runs
-// to save. So does a backlog of an issue whose pause still saves: Dispatch's event of the backlog
-// the first boot of this release wrote for a stop the release before made (BacklogStoppedTasks)
-// finds that pause, which the boot made before Dispatch showed the backlog. Any other move of a
-// paused issue out of the workflow ends its pause and leaves as for any issue, so a later todo
-// enters it as a run of its own rather than as the pause's return.
+// (pausesOnBacklog). A backlog of an issue a pause already holds keeps that pause as it stood: one
+// whose save stopped its agents, which a todo brought back to wait for its slot, has nothing
+// running to save; one whose pause still saves is Dispatch's event of the backlog the first boot
+// of this release wrote for a stop the release before made (BacklogStoppedTasks), which finds the
+// pause the boot made before Dispatch showed the backlog; and the pause of a root whose legion
+// label came off is the backlog's own. Any other move of a paused issue out of the workflow ends
+// its pause and leaves as for any issue, so a later todo enters it as a run of its own rather than
+// as the pause's return.
 func (e *Engine) backlogLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, by string) (bool, error) {
 	if status == record.BacklogStatus {
-		if issue.StoppedForBacklog() {
-			e.logOnCommit(ctx, "workflow: a backlog keeps the saved pause of the issue that waited for its slot", "issue", issue.Key)
-			return true, nil
-		}
-		if issue.SavingForBacklog() {
-			e.logOnCommit(ctx, "workflow: a backlog keeps the pause of the issue whose save it waits for", "issue", issue.Key)
+		if issue.Backlog != nil {
+			e.logOnCommit(ctx, "workflow: a backlog keeps the pause that holds the issue", "issue", issue.Key)
 			return true, nil
 		}
 		pauses, err := e.pausesOnBacklog(ctx, tx, *issue)
@@ -62,11 +62,12 @@ func (e *Engine) backlogLeave(ctx context.Context, tx pgx.Tx, issue *record.Issu
 }
 
 // pausesOnBacklog says whether a move to backlog pauses issue rather than taking it out of the
-// workflow: it is in the workflow, its run has started — it holds its admission slot or has stood
-// in a phase of its run (record.Issue.TakenBack) — and, for a root, the operator holds no tree
-// under its key (record.OperatorHoldsTree), whose claims and pod are the operator's. An issue that
-// never started has no agent and no work to save, and the line's return of a pause resumes claims:
-// it opens no tree and starts no first phase.
+// workflow: it is in the workflow, its run has started — it holds its admission slot, has stood
+// in a phase of its run (record.Issue.TakenBack), or gave its slot back for a wait while its run
+// goes on (record.Issue.ReleasedForWaitAt) — and, for a root, the operator holds no tree under
+// its key (record.OperatorHoldsTree), whose claims and pod are the operator's. An issue that never
+// started has no agent and no work to save, and the line's return of a pause resumes claims: it
+// opens no tree and starts no first phase.
 func (e *Engine) pausesOnBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if !record.InWorkflow(issue) {
 		return false, nil
@@ -76,7 +77,7 @@ func (e *Engine) pausesOnBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 			return false, err
 		}
 	}
-	if issue.TakenBack {
+	if issue.TakenBack || issue.ReleasedForWaitAt != nil {
 		return true, nil
 	}
 	slots, err := e.store.Slots(ctx, tx)
@@ -87,8 +88,21 @@ func (e *Engine) pausesOnBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue, by string) error {
-	e.logOnCommit(ctx, "workflow: a move to backlog pauses the issue; its work is saved before its agents stop",
-		"issue", issue.Key, "generation", issue.Generation, "by", by)
+	if err := e.savePause(ctx, tx, issue, "by", by); err != nil {
+		return err
+	}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return nil
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("%s is backlog: %s paused it. Its work is saved to origin and its agents stop; a todo brings it back where it stands", issue.Key, by)})
+}
+
+// savePause is the pause every stop of an issue makes: its pause is recorded and its save queued,
+// whose success stops its claims and closes its pod (backlogSaved). why names the stop in the log.
+func (e *Engine) savePause(ctx context.Context, tx pgx.Tx, issue record.Issue, why ...any) error {
+	e.logOnCommit(ctx, "workflow: the issue is paused; its work is saved before its agents stop",
+		append([]any{"issue", issue.Key, "generation", issue.Generation}, why...)...)
 	if err := e.store.PauseForBacklog(ctx, tx, issue.Key, e.now()); err != nil {
 		return err
 	}
@@ -99,15 +113,28 @@ func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 	if root == nil {
 		return fmt.Errorf("pause %s for backlog: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueWorkspaceCheck{Tree: issue.Tree, Generation: issue.Generation,
-		TreeGeneration: root.TreeRun(), Save: true}); err != nil {
-		return err
+	return e.enqueue(ctx, tx, issue.Key, record.IssueWorkspaceCheck{Tree: issue.Tree, Generation: issue.Generation,
+		TreeGeneration: root.TreeRun(), Save: true})
+}
+
+// PauseBelowStop pauses an issue whose run started below an issue that stops it
+// (record.Issue.AncestorStopped): a move to backlog, icebox or triage, or the legion label taken
+// off a root, stops every issue below it as well (design row 31 of INFRA-3570, rule 2 of
+// INFRA-6532's tree model). The pause is the backlog's own (savePause), and it writes the issue no
+// status, so it keeps the status Dispatch shows; it comes back when the issue above is back in the
+// workflow with its label (record.Issue.ReturnsFromBacklog). An issue a pause already
+// holds, and one whose run never started, are left as they are: the waiting line offers neither a
+// start while an ancestor holds it (record.Waiting). It reports whether it paused issue. Admission's
+// pass asks it of every issue it reads (admit's pauseBelowStops).
+func (e *Engine) PauseBelowStop(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if !issue.AncestorStopped || issue.Backlog != nil {
+		return false, nil
 	}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return nil
+	pauses, err := e.pausesOnBacklog(ctx, tx, issue)
+	if err != nil || !pauses {
+		return false, err
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s is backlog: %s paused it. Its work is saved to origin and its agents stop; a todo brings it back where it stands", issue.Key, by)})
+	return true, e.savePause(ctx, tx, issue, "by", "an issue above it")
 }
 
 // backlogSaved is the save of a pause made: the pause records it, every claim of the issue stops
@@ -131,7 +158,8 @@ func (e *Engine) backlogSaved(ctx context.Context, tx pgx.Tx, fact intake.Backlo
 	}
 	e.logOnCommit(ctx, "workflow: the backlog save of the issue is made; its agents stop and its pod goes",
 		"issue", issue.Key, "generation", issue.Generation, "pushed", len(fact.Heads))
-	if err := e.everyClaim(ctx, tx, *issue, "suspend", fmt.Sprintf("%s is backlog", issue.Key)); err != nil {
+	why, _ := PauseWords(*issue)
+	if err := e.everyClaim(ctx, tx, *issue, "suspend", why); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation,
@@ -150,9 +178,10 @@ func (e *Engine) backlogSaveFailed(ctx context.Context, tx pgx.Tx, fact intake.B
 	if err != nil || !first {
 		return intake.Result{}, err
 	}
+	why, back := PauseWords(*issue)
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.BacklogSaveFailedNotice, Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s is backlog, and its work is not safe on origin: %s. Its pod stays, and the daemon tries again. "+
-			"Push the work it names, or ask a person to move %s to todo", issue.Key, fact.Failure, issue.Key)})
+		Reason: fmt.Sprintf("%s, and its work is not safe on origin: %s. Its pod stays, and the daemon tries again. "+
+			"Push the work it names, or ask a person to %s", why, fact.Failure, back)})
 }
 
 // backlogReleased is the close of a paused issue's pod, made once it found nothing unsaved: the
@@ -169,15 +198,22 @@ func (e *Engine) backlogReleased(ctx context.Context, tx pgx.Tx, fact intake.Bac
 	return intake.Result{}, e.store.BacklogReleased(ctx, tx, issue.Key, e.now())
 }
 
-// returnFromBacklog is a todo on a paused issue. A pause whose save has not succeeded ends here:
-// nothing of the issue stopped. A saved pause stands in the line (record.Waiting), whose
-// promotion resumes it at once on the slot it still holds, or on the slot admission gives it.
-func (e *Engine) returnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if !issue.SavingForBacklog() {
-		e.logOnCommit(ctx, "workflow: a todo brings the paused issue back into the line", "issue", issue.Key, "holds_slot", issue.PauseHoldsSlot())
+// returnFromBacklog is a todo on a paused issue, or the legion label put back on a paused root
+// (labelMove); handed is whether the event shows the label. A root whose label is off stays
+// paused, since only the label hands it back (record.Issue.ReturnsFromBacklog). A pause whose save
+// has not succeeded ends here: nothing of the issue stopped. A saved pause stands in the line
+// (record.Waiting), whose promotion resumes it at once on the slot it still holds, or on the slot
+// admission gives it.
+func (e *Engine) returnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue, handed bool) error {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) && !handed {
+		e.logOnCommit(ctx, "workflow: the paused root has no legion label; its pause stands until the label is back", "issue", issue.Key)
 		return nil
 	}
-	e.logOnCommit(ctx, "workflow: a todo ends the pause of the issue before its save; nothing of it stopped", "issue", issue.Key)
+	if !issue.SavingForBacklog() {
+		e.logOnCommit(ctx, "workflow: the paused issue comes back into the line", "issue", issue.Key, "holds_slot", issue.PauseHoldsSlot())
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: the pause of the issue ends before its save; nothing of it stopped", "issue", issue.Key)
 	return e.store.EndBacklogPause(ctx, tx, issue.Key)
 }
 

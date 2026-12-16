@@ -355,6 +355,12 @@ type Issue struct {
 	// BacklogSaved, BacklogSaveFailed, EndBacklogPause): PutStanding keeps the stored values.
 	Backlog             *BacklogPause
 	SavedWorkGeneration uint64
+	// AncestorStopped is whether an issue above the issue in its parent chain stops it
+	// (Issue.StopsBelow): a move to backlog, icebox or triage, or the legion label taken off a
+	// root, stops every issue below it as well, and a closed ancestor stops nothing (rule 2 of
+	// INFRA-6532's tree model, design row 31 of INFRA-3570). The store reads it from the ancestors'
+	// rows at each read (ancestorStoppedColumn), and nothing writes it.
+	AncestorStopped bool
 	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
 	// value; the binding is internal to admission and is not part of an API response.
 	SlotBinding *SlotBinding `json:"-"`
@@ -4947,6 +4953,9 @@ type Store interface {
 	BacklogReleased(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
 	// EndBacklogPause clears issue's pause: a todo returned it, or took it back before its save.
 	EndBacklogPause(ctx context.Context, tx pgx.Tx, issue string) error
+	// PutChainStopped writes issue's verdict of rule 2 over the chain Dispatch shows above it
+	// (issues.chain_stopped, record.ChainStops), which Issue.AncestorStopped reads.
+	PutChainStopped(ctx context.Context, tx pgx.Tx, issue string, stopped bool) error
 	// ReleaseTreeSlots frees the slot of every issue of tree and clears Issue.ReleasedForWaitAt
 	// from every issue of it, and answers the issues whose slot it freed, in slot order: the
 	// re-admission of the tree's own root, which ends the generation those rows and marks were of

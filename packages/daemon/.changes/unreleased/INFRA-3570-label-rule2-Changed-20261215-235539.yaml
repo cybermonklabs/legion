@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An issue now stops when any recorded issue above it, of any project, is in `triage`, `backlog` or `icebox`, or is a root whose `legion` label is off; a `done` issue above it stops nothing. This holds whether or not the issue above ever ran: an issue below a parent moved to `icebox`, or below a root whose label came off before its own run started, is paused too. When the issue above is back in the workflow with its label, the issues below come back to the same work, including a root that waits on its children and needs no slot. Taking the `legion` label off a root that waits on a person now pauses it as a move to `backlog` does, instead of taking it out of the workflow; an answer given while the label is off is read when the label is back. A root that gave its slot back for a wait is now paused by a move to `backlog` or a label removal like any root whose run started.
+time: 2026-12-15T23:55:39Z
+custom:
+    Issue: INFRA-3570

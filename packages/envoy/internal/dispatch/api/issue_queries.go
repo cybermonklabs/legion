@@ -1455,6 +1455,14 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// `ancestor_states=true` adds each row's chain, which a Legion daemon's boot listing reads to
+	// apply rule 2 again with the projects it runs (listingAncestorStates).
+	if query.Get("ancestor_states") == "true" {
+		if err := s.listingAncestorStates(r.Context(), issues); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if inSQL {
 		WriteJSON(w, http.StatusOK, page.holding(issues, total))
 		return
@@ -1466,6 +1474,24 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, issues)
+}
+
+// listingAncestorStates sets the ancestor_states of each row of issues, its chain as an issue
+// event carries it (ancestorStates), read in one statement for every row (refs.IssueAncestorRowsOf)
+// rather than one walk per row. A root answers [].
+func (s *server) listingAncestorStates(ctx context.Context, issues []model.IssueSummary) error {
+	keys := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		keys = append(keys, issue.Key)
+	}
+	chains, err := refs.IssueAncestorRowsOf(ctx, s.deps.Store.Pool, keys)
+	if err != nil {
+		return err
+	}
+	for i := range issues {
+		issues[i].AncestorStates = ancestorStates(chains[issues[i].Key])
+	}
+	return nil
 }
 
 // readIssueListing is the listing both versions of GET issues read once each has parsed its

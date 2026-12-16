@@ -187,9 +187,37 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
-	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` +
+	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` + string(ancestorStoppedColumn) + `, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation"))
+
+// ancestorStoppedColumn is Issue.AncestorStopped of the issue of the outer row of issues: the
+// verdict of rule 2 over the chain Dispatch last showed above it (chain_stopped, which admission
+// writes with record.ChainStops and the projects the deployment runs, and which reads ancestors the
+// daemon does not record), or an issue of its recorded parent chain whose status holds work
+// (HoldStatus, so a done ancestor stops nothing), or a recorded root in the workflow whose legion
+// label is off (Issue.LabelOff). The recorded walk is the fast path for what the daemon itself
+// saw move: the chain verdict is the whole rule, a closed unlabelled ancestor's stop among it, and
+// the recorded walk reads no label of a closed root, whose handed_over a record from before
+// migration 0022 can hold false for a root Dispatch still labels.
+var ancestorStoppedColumn = builtSQL(`(issues.chain_stopped or exists (with recursive up(key) as (select issues.parent union select p.parent from issues p join up on p.key = up.key)
+	select 1 from up join issues a on a.key = up.key where a.status in (` + sqlTexts(holdStatuses()) + `)
+	or (a.key = a.tree and not a.handed_over and a.status not in (` + sqlTexts(OutOfWorkflowStatuses) + `))))`)
+
+// holdStatuses is the statuses HoldStatus answers true for, from OutOfWorkflowStatuses.
+func holdStatuses() []string {
+	return slices.DeleteFunc(slices.Clone(OutOfWorkflowStatuses), func(status string) bool { return !HoldStatus(status) })
+}
+
+// sqlTexts is values written as a list of SQL text literals, for a statement built once from the
+// package's own constant lists (ancestorStoppedColumn); no value holds a quote.
+func sqlTexts(values []string) string {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		quoted[i] = "'" + value + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -1063,7 +1091,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &issue.AncestorStopped, &heldSince, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

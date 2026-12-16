@@ -1,0 +1,20 @@
+-- 20261216013105_chain_stopped.up.sql — the verdict of rule 2 over the issue chain Dispatch shows.
+--
+-- chain_stopped is whether an issue above the issue, recorded here or not and of any project, stops
+-- it under rule 2 of INFRA-6532's tree model: held (triage, backlog, icebox), or of a project this
+-- deployment runs and without the legion label as Dispatch reads it. Admission writes it from each
+-- Dispatch observation that carries the chain (ancestor_states), with the projects the deployment
+-- runs at that moment (record.ChainStops). It is a cache of a rule whose input, the run projects,
+-- can change only at a daemon start, and the boot listing recomputes it for every issue it reads,
+-- so a start rebuilds it. No row is converted: every issue reads false until its next observation
+-- that carries the chain.
+--
+-- Run the way back with every daemon sharing the database stopped, in its place among the ways back
+-- the store's recorded application order determines ("The ways back a rollback runs" in
+-- docs/kubernetes.md). The earlier release reads no such column.
+--
+-- begin;
+-- alter table issues drop column if exists chain_stopped;
+-- delete from schema_version where version = 20261216013105;
+-- commit;
+alter table issues add column chain_stopped boolean not null default false;

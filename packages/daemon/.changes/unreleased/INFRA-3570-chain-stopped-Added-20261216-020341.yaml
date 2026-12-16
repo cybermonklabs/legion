@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The daemon now reads the chain Dispatch shows above each issue (`ancestor_states` on its issue
+  events) and applies rule 2 of the issue-tree model with the projects this deployment runs: an
+  issue above it that is `triage`, `backlog` or `icebox`, in any project, stops the work at and
+  below it, and so does one without the `legion` label whose project this deployment runs. An
+  ancestor of a project it does not run is never read for its label, so a root under another
+  project's unlabelled epic keeps running, and a closed ancestor stops nothing. The verdict is
+  stored (`issues.chain_stopped`) and joins the recorded-ancestor rule, so an issue stopped this way
+  is paused like a move to `backlog`, holds no slot and starts nothing until the issue above it
+  comes back.
+time: 2026-12-16T02:03:41Z
+custom:
+    Issue: INFRA-3570
