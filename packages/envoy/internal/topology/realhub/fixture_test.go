@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -313,12 +312,13 @@ func (h *hub) routed(i int) (map[string]bool, error) {
 // awaitCluster requires a common meta leader that holds its two followers current and online,
 // primes the per-member JetStream reply wildcards and waits for those wildcards to reach every
 // route, and then waits until the leader places a three-copy stream while every route stays as it
-// was. The leader places copies only on members whose JetStream configuration and statistics it
-// holds, which reach it in each member's STATSZ and which /jsz does not show. nats-server v2.15.1
-// also forgets both when the first route connection to a peer registers (server/route.go:2368-2389),
-// as each reconnect after a duplicate route does in a cluster's first seconds; until the peer's
-// next STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
-// (internal/testnats's statisticsHeld, required by Cluster.AwaitReady).
+// was, over routes testnats.SettledRoutes calls settled. The leader places copies only on members
+// whose JetStream configuration and statistics it holds, which reach it in each member's STATSZ
+// and which /jsz does not show. nats-server v2.15.1 also forgets both when the first pool
+// connection to a peer registers (server/route.go:2368-2389), as each reconnect after a duplicate
+// route does in a cluster's first seconds; until the peer's next STATSZ a create of a declared
+// store fails "no suitable peers for placement, peer offline" (internal/testnats's
+// statisticsHeld, required by Cluster.AwaitReady).
 func (h *hub) awaitCluster(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "one JetStream meta leader holding every member current and online", func() (string, bool) {
@@ -426,9 +426,9 @@ func (h *hub) awaitCluster(t *testing.T) {
 		return ""
 	}
 	testwait.Until(t, "settled routes, on which the meta leader places a three-copy stream", func() (string, bool) {
-		before, settled, err := h.routeSet()
-		if err != nil || !settled {
-			return fmt.Sprint(before, err), false
+		before, err := h.settledRoutes(h.routez)
+		if err != nil {
+			return err.Error(), false
 		}
 		if refused := request(jsAPI+"STREAM.CREATE."+placement, config); refused != "" {
 			return refused, false
@@ -436,47 +436,50 @@ func (h *hub) awaitCluster(t *testing.T) {
 		if refused := request(jsAPI+"STREAM.DELETE."+placement, nil); refused != "" {
 			return "delete the placement probe's stream: " + refused, false
 		}
-		after, settled, err := h.routeSet()
-		if err != nil || !settled || after != before {
+		after, err := h.settledRoutes(h.routez)
+		if err != nil || after != before {
 			return fmt.Sprintf("routes changed during the probe: %s, then %s (%v)", before, after, err), false
 		}
 		return "", true
 	})
 }
 
-// routeSettle is how long each route of every member must have stood before the placement probe.
-const routeSettle = 2 * time.Second
-
-// routeSet is every member's route connections, each as member, route id and peer, sorted, and
-// whether they are settled: each member routes to both of its peers, and each route started at
-// least routeSettle ago. A route that registers again resets the peer's record on its member.
-func (h *hub) routeSet() (string, bool, error) {
-	var set []string
-	for i := range h.monitors {
-		var info struct {
-			Routes []struct {
-				Rid        uint64    `json:"rid"`
-				RemoteName string    `json:"remote_name"`
-				Start      time.Time `json:"start"`
-			} `json:"routes"`
-		}
-		if err := h.monitor(i, "/routez", &info); err != nil {
-			return "", false, err
-		}
-		peers := map[string]bool{}
-		for _, route := range info.Routes {
-			if age := time.Since(route.Start); age < routeSettle {
-				return fmt.Sprintf("member %d's route %d to %s started %s ago", i+1, route.Rid, route.RemoteName, age.Round(time.Millisecond)), false, nil
-			}
-			peers[route.RemoteName] = true
-			set = append(set, fmt.Sprintf("n%d/%d/%s", i+1, route.Rid, route.RemoteName))
-		}
-		if len(peers) != len(h.monitors)-1 {
-			return fmt.Sprintf("member %d routes to %v", i+1, slices.Sorted(maps.Keys(peers))), false, nil
-		}
+// routez is member i's route connections, as its /routez reports them.
+func (h *hub) routez(i int) ([]testnats.RouteConn, error) {
+	var info struct {
+		Routes []struct {
+			Rid        uint64    `json:"rid"`
+			RemoteName string    `json:"remote_name"`
+			Account    string    `json:"account"`
+			Start      time.Time `json:"start"`
+		} `json:"routes"`
 	}
-	slices.Sort(set)
-	return strings.Join(set, " "), true, nil
+	if err := h.monitor(i, "/routez", &info); err != nil {
+		return nil, err
+	}
+	routes := make([]testnats.RouteConn, 0, len(info.Routes))
+	for _, route := range info.Routes {
+		routes = append(routes, testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, Start: route.Start})
+	}
+	return routes, nil
+}
+
+// settledRoutes is testnats.SettledRoutes over every member's route connections, member i's named
+// n<i+1> and read with read: each member routes to both of its peers over a pool connection, and
+// each of its route connections has stood the settle time testnats' AwaitReady waits for. A pool
+// connection that registers as the only one to a peer resets the peer's record on its member.
+func (h *hub) settledRoutes(read func(int) ([]testnats.RouteConn, error)) (string, error) {
+	members := make([]string, len(h.monitors))
+	routes := map[string][]testnats.RouteConn{}
+	for i := range h.monitors {
+		members[i] = fmt.Sprintf("n%d", i+1)
+		conns, err := read(i)
+		if err != nil {
+			return "", fmt.Errorf("read member %s's routes: %w", members[i], err)
+		}
+		routes[members[i]] = conns
+	}
+	return testnats.SettledRoutes(members, routes)
 }
 
 // probe observes asynchronous errors on its connection, not just request timeouts.
