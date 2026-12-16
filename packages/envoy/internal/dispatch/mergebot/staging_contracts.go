@@ -77,6 +77,9 @@ type TreeCheckStore interface {
 	AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from TreeCheckState, to TreeCheck) (bool, error)
 	QueueReadHolding(ctx context.Context, repo, groupSHA string) (QueueRead, bool, error)
 	PassedStagingFor(ctx context.Context, repo string, members []Member, at time.Time) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
+	// StagingPushes is the number of the last push of staging id of repo, 0 for none: its next
+	// staging ref is that number plus one.
+	StagingPushes(ctx context.Context, repo string, id uuid.UUID) (int, error)
 	TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	RecordTreeReconciled(ctx context.Context, repo string, id uuid.UUID, checks []int64, active bool) error
 	// RevokeTreeCheck finishes a revoked check; settled also ends its reconciliation.

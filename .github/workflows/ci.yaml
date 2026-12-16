@@ -27,8 +27,9 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
   merge_group:
     types: [checks_requested]
-  # The merge bot's pushes (ci-route.sh's group route): a staging's automation/merge-bot/<staging>/<n>
-  # and an untested final tree's automation/merge-bot/<check>/<n> each start that tree's CI.
+  # The merge bot's pushes (ci-route.sh's group route): a staging's automation/merge-bot/<staging>/<n>,
+  # and a last merge group's head whose tree differs from its tested group's, on that group's next
+  # n, each start that tree's CI.
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   push:
     branches: ['automation/merge-bot/**']

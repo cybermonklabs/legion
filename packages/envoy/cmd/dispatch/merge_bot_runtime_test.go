@@ -929,13 +929,16 @@ func runtimeTree(t *testing.T) {
 			}
 			h.assert("exact-ci-push-count", "c-tree", runtimeCaseControls("tree", name), sends == wantSends, sends)
 			if different {
-				var checkID string
-				if err := h.database.Pool.QueryRow(t.Context(), `select id::text from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&checkID); err != nil {
+				var staging string
+				var stagingPushes int
+				if err := h.database.Pool.QueryRow(t.Context(), `select c.staging::text,
+					(select coalesce(max(p.n),0) from merge_bot_staging_pushes p where p.repo=c.repo and p.staging=c.staging)
+					from merge_bot_tree_checks c where c.repo=$1 and c.kind='merge_group' and c.head_sha=$2`, runtimeRepo, target).Scan(&staging, &stagingPushes); err != nil {
 					t.Fatal(err)
 				}
-				// The merge group's head itself, pushed through the staging worker to the check's own
-				// branch, where ci.yaml's push trigger starts its run.
-				ref := "automation/merge-bot/" + checkID + "/1"
+				// The merge group's head itself, pushed through the staging worker to its tested group's
+				// next staging ref, where ci.yaml's push trigger starts its run.
+				ref := fmt.Sprintf("automation/merge-bot/%s/%d", staging, stagingPushes+1)
 				pushed := false
 				for _, r := range h.workerRecorder.all() {
 					var body struct {

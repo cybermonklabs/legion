@@ -237,6 +237,10 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 			if c.Verdict != TreeTestedTree && hasPrefix {
 				c.Verdict, c.Staging = TreeEarlierPart, prefix.ID
 			}
+			if c.Verdict == TreeRunsCI && hasExact {
+				// The tested group's staging names the refs its CI is pushed to (treeCIRef).
+				c.Staging = exact.ID
+			}
 			c.State = TreePostIntended
 			return c, true, nil
 		}
@@ -460,21 +464,35 @@ func (b *treePass) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, e
 
 // treeCIRef is the bot's branch a tree check pushes its merge group's head to for its nth CI
 // start: ci.yaml runs on a push of the bot's branches, and each start takes a new branch, since a
-// push of a branch that already holds the commit starts no run.
-func treeCIRef(c TreeCheck, n int) string {
-	return fmt.Sprintf("automation/merge-bot/%s/%d", c.ID, n)
+// push of a branch that already holds the commit starts no run. A last merge group whose tested
+// group's staging tested another tree (c.Staging) takes that group's next staging refs, after the
+// staging's own pushes (spec v46, "The merge-bot check"), as an outside cancel's restart of the
+// staging would. A merge group no tested group holds takes refs named after the check.
+func (b *treePass) treeCIRef(ctx context.Context, c TreeCheck, n int) (string, error) {
+	if c.Staging == uuid.Nil {
+		return fmt.Sprintf("automation/merge-bot/%s/%d", c.ID, n), nil
+	}
+	pushed, err := b.TreeChecks.StagingPushes(ctx, c.Repo, c.Staging)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("automation/merge-bot/%s/%d", c.Staging, pushed+n), nil
 }
 
 // pushTreeCI pushes the merge group's head to the branch of the check's latest CI start, through
 // the staging worker with Contents: write. GitHub starts ci.yaml's push run there; the bot starts
 // and cancels no run.
 func (b *treePass) pushTreeCI(ctx context.Context, c TreeCheck) error {
+	ref, err := b.treeCIRef(ctx, c, c.CISends)
+	if err != nil {
+		return err
+	}
 	token, err := b.Tokens.ContentsWriteToken(ctx, c.Repo)
 	if err != nil {
 		return err
 	}
 	answer, err := b.Builder.Stage(ctx, conflicts.StageRequest{Repo: c.Repo, Token: token, Base: c.HeadSHA,
-		Push: true, Ref: treeCIRef(c, c.CISends), ExpectSHA: c.HeadSHA})
+		Push: true, Ref: ref, ExpectSHA: c.HeadSHA})
 	if err != nil {
 		return err
 	}
@@ -487,11 +505,14 @@ func (b *treePass) pushTreeCI(ctx context.Context, c TreeCheck) error {
 // treeCIRun is the push run ci.yaml started at the group's head on the branch of the check's
 // latest CI start: the bound run, else the lowest one there.
 func (b *treePass) treeCIRun(ctx context.Context, c TreeCheck) (StagingRun, bool, error) {
+	branch, err := b.treeCIRef(ctx, c, c.CISends)
+	if err != nil {
+		return StagingRun{}, false, err
+	}
 	runs, err := b.TreeGitHub.EventRuns(ctx, c.Repo, c.HeadSHA, StagingRunEvent)
 	if err != nil {
 		return StagingRun{}, false, err
 	}
-	branch := treeCIRef(c, c.CISends)
 	var found StagingRun
 	for _, run := range runs {
 		if run.Branch == branch && (c.CIRun == 0 && (found.ID == 0 || run.ID < found.ID) || run.ID == c.CIRun) {
@@ -506,13 +527,17 @@ func (b *treePass) deleteTreeCIRefs(ctx context.Context, c TreeCheck) error {
 	if c.CISends == 0 {
 		return nil
 	}
+	refs := make([]string, c.CISends)
+	for n := range refs {
+		ref, err := b.treeCIRef(ctx, c, n+1)
+		if err != nil {
+			return err
+		}
+		refs[n] = ref
+	}
 	token, err := b.Tokens.ContentsWriteToken(ctx, c.Repo)
 	if err != nil {
 		return err
-	}
-	refs := make([]string, c.CISends)
-	for n := range refs {
-		refs[n] = treeCIRef(c, n+1)
 	}
 	return b.Builder.DeleteStagingRefs(ctx, conflicts.DeleteRefsRequest{Repo: c.Repo, Token: token, Refs: refs})
 }

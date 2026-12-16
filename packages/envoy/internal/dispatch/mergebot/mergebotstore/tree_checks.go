@@ -242,6 +242,13 @@ func (s *Store) QueueReadHolding(ctx context.Context, repo, groupSHA string) (me
 	return reads[0], true, nil
 }
 
+// StagingPushes is the number of the last push of staging id of repo, 0 for none.
+func (s *Store) StagingPushes(ctx context.Context, repo string, id uuid.UUID) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `select coalesce(max(n),0) from merge_bot_staging_pushes where repo=$1 and staging=$2`, repo, id).Scan(&n)
+	return n, err
+}
+
 // PassedStagingFor returns the exact and applicable larger tested groups for one queue snapshot.
 // A prior queue stay or an older larger group cannot override the current final group.
 // An ended larger group applies only when its later members entered the queue after it passed.
