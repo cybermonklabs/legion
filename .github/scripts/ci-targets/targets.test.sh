@@ -1206,8 +1206,9 @@ class LegCounts(unittest.TestCase):
 
 
 class TestTimes(unittest.TestCase):
-    """A pull request leaves out a test the test times measure above 600 s, and runs a test they
-    hold no measurement of; the test times never make a run refuse."""
+    """A pull request leaves out a test the test times measure above 600 s, unless it is tagged
+    merge-group-excluded, and runs a test they hold no measurement of; the test times never make a
+    run refuse."""
 
     def pr_selected(self, graph):
         self.assertEqual(graph.select("pull_request", impacted=EVERYTHING).returncode, 0, graph.stderr)
@@ -1227,6 +1228,19 @@ class TestTimes(unittest.TestCase):
                 graph = Graph(table={"targets": {"//a:arm_test": {"uncached_seconds": 900}}})
                 self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
                 self.assertIn("//a:arm_test", graph.labels("test-arm64"))
+
+    def test_a_merge_group_excluded_test_measured_above_600_seconds_stays_on_pull_requests(self):
+        # No merge group runs it, so the pull request is the one route that blocks a merge on it.
+        excluded = dict(GRAPH)
+        excluded["//a:arm_test"] = {"kind": "go_test", "tags": ["merge-group-excluded"]}
+        graph = Graph(excluded, table={"targets": {"//a:arm_test": {"uncached_seconds": 900}}})
+        self.assertIn("//a:arm_test", self.pr_selected(graph), graph.stderr)
+        self.assertIn("select: 1 test(s) measured above 600 s uncached stay on this pull request, as they are "
+                      "tagged merge-group-excluded and no merge group runs them: //a:arm_test", graph.stderr)
+        self.assertNotIn("run in the merge group", graph.stderr)
+        group = Graph(excluded, table={"targets": {"//a:arm_test": {"uncached_seconds": 900}}})
+        self.assertEqual(group.select("group", event="merge_group", impacted=EVERYTHING).returncode, 0, group.stderr)
+        self.assertNotIn("//a:arm_test", group.labels("test-arm64"))
 
     def test_a_test_with_no_measurement_runs_on_pull_requests(self):
         graph = Graph(table={"targets": {"//a:slow_test": {"uncached_seconds": 900}, "//x:x86_slow_test": {}}})

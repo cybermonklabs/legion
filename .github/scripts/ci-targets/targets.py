@@ -41,11 +41,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs twice in a run (the change that
      moves such a job's tests to Bazel takes the tag off with the job); pull_request leaves out the
      tests the test times measure above SLOW_SECONDS uncached (step 4), which run in the merge
-     group, and those tagged merge-group-placement (a placement that rests on no reading: the work
-     the two dispatch-two-builds jobs ran in the merge group before the graph chose CI's work, and
-     the worker image, the image job of the suite whose tests need an image built at the head); a
-     test the test times hold no measurement of runs on pull requests until a merge group measures
-     it. group, and full when a
+     group, except those tagged merge-group-excluded, which no merge group runs and so stay on the
+     pull request whatever their time; and it leaves out those tagged merge-group-placement (a
+     placement that rests on no reading: the work the two dispatch-two-builds jobs ran in the merge
+     group before the graph chose CI's work, and the worker image, the image job of the suite whose
+     tests need an image built at the head); a test the test times hold no measurement of runs on
+     pull requests until a merge group measures it. group, and full when a
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
@@ -519,7 +520,7 @@ def select(args):
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
                       f"{args.impacted} hold no test, so which tests it reaches is unknown, not none")
     table, times_run = read_times(args.times)
-    measured_long = []
+    measured_long, kept_long = [], []
 
     chosen = {job: [] for job in JOBS}
     readers = []
@@ -539,8 +540,13 @@ def select(args):
         if args.route == "pull_request" and "merge-group-placement" in tags:
             continue
         if args.route == "pull_request" and (measured(table, label) or 0) > SLOW_SECONDS:
-            measured_long.append(label)
-            continue
+            # No merge group runs a test tagged merge-group-excluded, so the pull request is the one
+            # route that blocks a merge on it: it stays here whatever its time.
+            if "merge-group-excluded" in tags:
+                kept_long.append(label)
+            else:
+                measured_long.append(label)
+                continue
         manual_full = args.route == "full" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         if (args.route == "group" or manual_full) and "merge-group-excluded" in tags:
             continue
@@ -631,6 +637,10 @@ def select(args):
     if measured_long:
         print(f"select: {len(measured_long)} test(s) measured above {SLOW_SECONDS} s uncached run in the merge group, "
               f"not on this pull request: {', '.join(measured_long)}", file=sys.stderr)
+    if kept_long:
+        print(f"select: {len(kept_long)} test(s) measured above {SLOW_SECONDS} s uncached stay on this pull request, "
+              f"as they are tagged merge-group-excluded and no merge group runs them: {', '.join(kept_long)}",
+              file=sys.stderr)
     print(f"partition: {f'packed by the test times of run {times_run}' if table is not None else 'packed by deadlines, 60 s where none (no test times)'}",
           file=sys.stderr)
 
