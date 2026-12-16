@@ -1514,8 +1514,9 @@ holds the message (consumer delivery, started at or below the message), is held 
 until that consumer takes it (`decideConsumerCopy`, `cmd/listener/consumer_hold.go`): its first
 delivery is NAKed for 9 s (`consumerCopyHold`) and logs nothing, and at the delivery after the hold
 the listener reads how far the session's consumer has acknowledged, or, where the consumer is gone,
-the floor its delete recorded on the session's resume lane. A consumer created past the message is
-not read as having taken it. A message the consumer took is acknowledged and counted `skipped`,
+the floor its delete recorded on the session's resume lane. A successor consumer created past the
+message (a relaunch's) is read by that recorded floor, never by its own, so it is not read as having
+taken a message it was never given. A message the consumer took is acknowledged and counted `skipped`,
 whatever the session's record says by then. A message it did not take gets the session's wake
 report, keyed on the message's dedupe key as below. That is the window between a Legion role's
 process ending and the daemon's clean stop of its session reaching the listener: the record still

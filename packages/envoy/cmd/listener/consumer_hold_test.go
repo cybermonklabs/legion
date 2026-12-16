@@ -499,20 +499,28 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 	})
 }
 
-// TestASuccessorConsumerCreatedPastACopyIsNotReadAsHavingTakenIt pins the start rule of the
-// consumer read (consumerTookCopy): a consumer that has acknowledged nothing reports the sequence
-// before its start as its floor (bus.AckFloor), so a consumer created past a copy - a fresh-mode
-// relaunch's own consumer, or one a caller's resume point started late - reads a floor at or past
-// a copy it was never given. Reading that floor alone would end the copy with no wake while
-// nothing reads it. The control is the same consumer created before the copy, which took it.
-func TestASuccessorConsumerCreatedPastACopyIsNotReadAsHavingTakenIt(t *testing.T) {
+// TestASuccessorConsumerIsReadByItsPredecessorsFloor pins which floor the consumer read
+// (consumerTookCopy, bus.Client.SessionConsumerTook) compares a held copy against. A consumer that
+// has acknowledged nothing reports the sequence before its start as its floor (bus.AckFloor), so a
+// successor created past a copy - a relaunch's consumer, which starts one past the floor its
+// predecessor's delete recorded - reads a floor at or past a copy it was never given. The read
+// answers such a successor by the predecessor's recorded floor instead, never by its own:
+//   - the predecessor took the copy and was deleted, so the successor starts past it: taken, and no
+//     wake for a session that read its message;
+//   - the predecessor did not take it, so the successor starts at or below it and will deliver it:
+//     not taken, which reports a wake the daemon applies as a mark on a live claim;
+//   - a consumer created past the copy with no recorded floor behind it (a caller's resume point
+//     started late): not taken, where its own floor alone would read taken and lose the wake.
+//
+// The control is a consumer created before the copy, read before and after it takes it.
+func TestASuccessorConsumerIsReadByItsPredecessorsFloor(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
 	consumers := observeConsumers(t, testnats.URL(t))
 	ctx := testwait.Context(t)
 	store := func(t *testing.T, target string) uint64 {
 		t.Helper()
-		ack, err := harness.client.PublishAckWithin(ctx, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "successor-"+target))
+		ack, err := harness.client.PublishAckWithin(ctx, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "successor-"+id.New()))
 		if err != nil {
 			t.Fatalf("store a copy for %s: %v", target, err)
 		}
@@ -526,35 +534,83 @@ func TestASuccessorConsumerCreatedPastACopyIsNotReadAsHavingTakenIt(t *testing.T
 		}
 		return taken
 	}
+	ensure := func(t *testing.T, target string, startSeq uint64) bus.SessionConsumerStart {
+		t.Helper()
+		start, err := consumers.Ensure(ctx, target, []string{contracts.LegacyAgentSubject(target)}, startSeq)
+		if err != nil {
+			t.Fatalf("create the consumer of %s: %v", target, err)
+		}
+		return start
+	}
+	// naiveFloor fails the test unless the successor's own floor reads at or past the copy, the
+	// floor that alone would read as taken, so each successor row exercises the rule.
+	naiveFloor := func(t *testing.T, target string, seq uint64) {
+		t.Helper()
+		if floor, known, err := harness.client.SessionReadFloor(context.Background(), target); err != nil || !known || floor < seq {
+			t.Fatalf("the successor of %s reads its own floor %d, %t, %v; want one at or past the copy at %d", target, floor, known, err, seq)
+		}
+	}
+	// relaunch deletes target's consumer, which records its floor, and creates its successor from
+	// that record, as a session's stop and its relaunch's registration do.
+	relaunch := func(t *testing.T, target string) bus.SessionConsumerStart {
+		t.Helper()
+		if _, err := consumers.Delete(ctx, target, nil); err != nil {
+			t.Fatalf("delete the consumer of %s: %v", target, err)
+		}
+		return ensure(t, target, 0)
+	}
 
-	successor := "ses_successor_" + id.New()
-	seq := store(t, successor)
-	// The consumer starts past the copy, as a successor created at the stream's end would.
-	start, err := consumers.Ensure(ctx, successor, []string{contracts.LegacyAgentSubject(successor)}, seq+1)
-	if err != nil {
-		t.Fatalf("create %s's consumer past the copy: %v", successor, err)
-	}
-	read, err := harness.client.ReadSessionFloor(context.Background(), successor)
-	if err != nil || !read.Known || read.Floor < seq || read.Start != start.StartSeq {
-		t.Fatalf("the consumer of %s reads %+v, %v; want a floor at or past the copy at %d and its start %d, the floor that alone would read as taken", successor, read, err, seq, start.StartSeq)
-	}
-	if took(t, successor, seq) {
-		t.Errorf("a consumer created at %d, past the copy at %d, read as having taken it", start.StartSeq, seq)
-	}
+	t.Run("the predecessor took the copy: taken", func(t *testing.T) {
+		target := "ses_successor_taken_" + id.New()
+		first := ensure(t, target, 0)
+		seq := store(t, target)
+		rig := &holdRig{target: target, consumers: consumers, name: first.Name}
+		rig.seq = seq
+		rig.take(t)
+		successor := relaunch(t, target)
+		if successor.StartSeq <= seq {
+			t.Fatalf("the successor of %s starts at %d, want past the copy at %d its predecessor took", target, successor.StartSeq, seq)
+		}
+		naiveFloor(t, target, seq)
+		if !took(t, target, seq) {
+			t.Errorf("a copy the predecessor of %s took read as not taken once its successor started at %d", target, successor.StartSeq)
+		}
+	})
 
-	control := "ses_successor_control_" + id.New()
-	controlStart, err := consumers.Ensure(ctx, control, []string{contracts.LegacyAgentSubject(control)}, 0)
-	if err != nil {
-		t.Fatalf("create %s's consumer: %v", control, err)
-	}
-	controlSeq := store(t, control)
-	if took(t, control, controlSeq) {
-		t.Fatalf("control: a consumer that has not taken the copy at %d read as having taken it", controlSeq)
-	}
-	rig := &holdRig{target: control, consumers: consumers, name: controlStart.Name}
-	rig.seq = controlSeq
-	rig.take(t)
-	if !took(t, control, controlSeq) {
-		t.Errorf("control: a consumer created at %d that took the copy at %d read as not having taken it", controlStart.StartSeq, controlSeq)
-	}
+	t.Run("the predecessor did not take it: not taken", func(t *testing.T) {
+		target := "ses_successor_untaken_" + id.New()
+		ensure(t, target, 0)
+		seq := store(t, target)
+		if successor := relaunch(t, target); successor.StartSeq > seq {
+			t.Fatalf("the successor of %s starts at %d, want at or below the copy at %d its predecessor did not take", target, successor.StartSeq, seq)
+		}
+		if took(t, target, seq) {
+			t.Errorf("a copy no consumer of %s took read as taken", target)
+		}
+	})
+
+	t.Run("a consumer created past the copy with no recorded floor: not taken", func(t *testing.T) {
+		target := "ses_successor_late_" + id.New()
+		seq := store(t, target)
+		start := ensure(t, target, seq+1)
+		naiveFloor(t, target, seq)
+		if took(t, target, seq) {
+			t.Errorf("a consumer created at %d, past the copy at %d, with no floor recorded behind it read as having taken it", start.StartSeq, seq)
+		}
+	})
+
+	t.Run("control: the consumer that holds the copy, before and after it takes it", func(t *testing.T) {
+		target := "ses_successor_control_" + id.New()
+		start := ensure(t, target, 0)
+		seq := store(t, target)
+		if took(t, target, seq) {
+			t.Fatalf("a consumer that has not taken the copy at %d read as having taken it", seq)
+		}
+		rig := &holdRig{target: target, consumers: consumers, name: start.Name}
+		rig.seq = seq
+		rig.take(t)
+		if !took(t, target, seq) {
+			t.Errorf("a consumer created at %d that took the copy at %d read as not having taken it", start.StartSeq, seq)
+		}
+	})
 }

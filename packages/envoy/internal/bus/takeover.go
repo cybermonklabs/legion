@@ -431,59 +431,77 @@ func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 	return sessionConsumersOn(c, 0, nil).ProbeConsumerCalls(ctx)
 }
 
-// SessionFloorRead is how far session sessionID's consumer has read, as Client.ReadSessionFloor
-// answers it. Known says whether a floor was found at all: a session with no consumer and no
-// resume record that counts has none, which is no error.
-type SessionFloorRead struct {
-	// Floor is the stream sequence up to which every message that consumer delivered is
-	// acknowledged (AckFloor), or the floor the listener recorded when it deleted the consumer.
-	Floor uint64
-	// Start is the stream sequence the consumer that reported Floor was created at
-	// (OptStartSeq), and 0 for a floor read off the resume record, which a deleted consumer
-	// left and which names no start. A reader that asks whether a consumer took the message at
-	// seq weighs it: a consumer created past seq delivered that message never, and its floor
-	// reads at or above seq only because a consumer that has acknowledged nothing reports the
-	// sequence before its start (AckFloor).
-	Start uint64
-	// Known is whether the read found a floor.
-	Known bool
-}
-
-// SessionReadFloor is ReadSessionFloor's floor and whether one is known.
+// SessionReadFloor is the stream sequence up to which session sessionID had every message of its
+// session consumer acknowledged, and whether one is known: the consumer's own floor
+// (CONSUMER.INFO, read by ackFloor's rules, which every restart of a session consumer reads its
+// floor by) while the consumer exists, else the floor the listener recorded when it deleted the
+// consumer (the session resume lane), read with the stream identity check the resume lane's own
+// readers make. The consumer is s-<session id> in the fixed mode and the session's current in the
+// fresh mode (SessionConsumers.Info). A consumer that does not exist and no record that counts is
+// no floor known, which is no error. Every other failure of a read is its error,
+// ErrConsumerNotGranted for a consumer read the connection's user may not make among them.
 func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64, bool, error) {
-	read, err := c.ReadSessionFloor(ctx, sessionID)
-	return read.Floor, read.Known, err
+	consumers := sessionConsumersOn(c, 0, nil)
+	info, err := consumers.Info(ctx, sessionID)
+	if err == nil {
+		return ackFloor(info), true, nil
+	}
+	if !errors.Is(err, ErrSessionConsumerNotFound) {
+		return 0, false, err
+	}
+	state, err := consumers.streamState(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	return consumers.resumeFloor(ctx, sessionID, state.id)
 }
 
-// ReadSessionFloor is the stream sequence up to which session sessionID had every message of its
-// session consumer acknowledged, and the start of the consumer that answered: the consumer's own
-// floor (CONSUMER.INFO, read by ackFloor's rules, which every restart of a session consumer reads
-// its floor by) while the consumer exists, else the floor the listener recorded when it deleted
-// the consumer (the session resume lane), read with the stream identity check the resume lane's
-// own readers make. The consumer is s-<session id> in the fixed mode and the session's current in
-// the fresh mode (SessionConsumers.Info). A consumer that does not exist and no record that counts
-// is no floor known, which is no error. Every other failure of a read is its error,
+// SessionConsumerTook reports whether session sessionID's consumer took the stored message at
+// stream sequence seq: whether the floor of the consumer that held that message, or the floor its
+// delete recorded, is at or past seq.
+//
+// The floor read is never a successor's that starts past seq. A consumer is created at the
+// stream sequence its session resumes from (OptStartSeq), and one that has acknowledged nothing
+// reports the sequence before its start as its floor (ackFloor), so a successor created past seq
+// - in the fresh mode every relaunch gets one (session_fresh.go), and in the fixed mode a
+// relaunch recreates s-<session id> - would read as having taken a message it was never given.
+// So the session's current consumer (SessionConsumers.Info) answers only while it starts at or
+// below seq, which makes it the consumer that holds the message, or a successor that will deliver
+// it and has not taken it yet. A consumer that starts past seq, and a session with no consumer,
+// are answered by the floor the last delete of the session's consumer recorded on its resume lane
+// (resumeFloor, with the stream identity check its other readers make): a successor created from
+// that record starts one past it, so a successor past seq that its predecessor's delete made reads
+// the predecessor's floor, which is at or past seq. No record that counts is not taken: the
+// message is in no consumer this read can find.
+//
+// Not taken where the message was in fact read costs a wake for a session that read it, which the
+// Legion daemon applies as a mark on a live claim (listenerWake in
+// packages/daemon/internal/workflow); taken where it was not costs the wake itself. So every
+// doubt here reads not taken. Every failure of a read is its error, with not taken,
 // ErrConsumerNotGranted for a consumer read the connection's user may not make among them.
 //
 // The reads go through one SessionConsumers handle for the life of the client (sessionReader):
 // the listener's durable asks this of every copy it holds back for a session's consumer
 // (cmd/listener's consumer_hold.go), and a handle per read would build the fresh mode's
 // selection store and read this machine's name again for each of them.
-func (c *Client) ReadSessionFloor(ctx context.Context, sessionID string) (SessionFloorRead, error) {
+func (c *Client) SessionConsumerTook(ctx context.Context, sessionID string, seq uint64) (bool, error) {
 	consumers := c.sessionReader()
 	info, err := consumers.Info(ctx, sessionID)
-	if err == nil {
-		return SessionFloorRead{Floor: ackFloor(info), Start: info.Config.OptStartSeq, Known: true}, nil
-	}
-	if !errors.Is(err, ErrSessionConsumerNotFound) {
-		return SessionFloorRead{}, err
+	switch {
+	case err == nil && info.Config.OptStartSeq <= seq:
+		return ackFloor(info) >= seq, nil
+	case err != nil && !errors.Is(err, ErrSessionConsumerNotFound):
+		return false, err
 	}
 	state, err := consumers.streamState(ctx)
 	if err != nil {
-		return SessionFloorRead{}, err
+		return false, err
 	}
 	floor, known, err := consumers.resumeFloor(ctx, sessionID, state.id)
-	return SessionFloorRead{Floor: floor, Known: known}, err
+	if err != nil {
+		return false, err
+	}
+	return known && floor >= seq, nil
 }
 
 // sessionReader is the SessionConsumers handle this client's own consumer reads go through,

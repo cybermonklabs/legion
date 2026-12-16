@@ -180,25 +180,19 @@ func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message delivery
 }
 
 // consumerTookCopy reports whether session sessionID's consumer took the stored copy at stream
-// sequence seq: the copy is at or below the sequence that consumer has everything acknowledged
-// through, and that consumer started at or below the copy, so the copy is one it was given rather
-// than one it was created past.
+// sequence seq (bus.Client.SessionConsumerTook): the floor of the consumer that held the copy is
+// at or past it, or, once that consumer is gone, the floor its delete recorded is. A session whose
+// stop landed during the hold, whose consumer read the copy before it went, took it.
 //
-// The floor is the consumer's own while it exists, and the one the listener recorded when it
-// deleted the consumer otherwise (bus.Client.ReadSessionFloor): a session whose stop landed
-// during the hold, whose consumer read the copy before it went, took it. A floor read off that
-// record names no start, and names a real acknowledgement, so it decides on the floor alone.
-//
-// The start matters for a consumer that is not the one that held the copy. In the fresh naming
-// mode a relaunch gets a consumer of its own (bus/session_fresh.go), and a consumer that has
-// acknowledged nothing reports the sequence before its start as its floor (bus.AckFloor), so a
-// successor created past the copy would read as having taken a copy it will never be given.
-// A successor created at or below the copy will be given it and has not taken it yet, which this
-// reports as not taken: the wake that follows costs a mark on a live claim, where reading it as
-// taken costs the wake (listenerWake in packages/daemon/internal/workflow).
-//
-// No floor at all - no consumer and no resume record that counts - is not taken: the copy is in
-// no consumer this listener can find, so nothing is reading it.
+// A successor consumer is never read as having taken the copy on its own floor alone. A relaunch
+// gets a consumer created at the sequence its session resumes from, and one that has acknowledged
+// nothing reports the sequence before its start as its floor, so a successor created past the copy
+// is answered by its predecessor's recorded floor instead: at or past the copy where the
+// predecessor took it, which is why the successor starts past it, and no wake follows. A successor
+// created at or below the copy will be given it and has not taken it yet, which this reports as
+// not taken: the wake that follows costs a mark on a live claim, where reading it as taken costs
+// the wake (listenerWake in packages/daemon/internal/workflow). No consumer and no recorded floor
+// is not taken: the copy is in no consumer this listener can find, so nothing is reading it.
 //
 // The read is bounded by consumerFloorReadBound on cfg's clock. Its error is returned for the
 // caller to log, with not taken, so a read that did not answer reports the wake rather than lose
@@ -206,9 +200,5 @@ func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message delivery
 func consumerTookCopy(cfg listenerDeliveryHandlerConfig, sessionID string, seq uint64) (bool, error) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), consumerFloorReadBound())
 	defer cancel()
-	read, err := cfg.client.ReadSessionFloor(ctx, sessionID)
-	if err != nil {
-		return false, err
-	}
-	return read.Known && read.Floor >= seq && read.Start <= seq, nil
+	return cfg.client.SessionConsumerTook(ctx, sessionID, seq)
 }
