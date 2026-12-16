@@ -76,6 +76,18 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
+	// The release before passed every pod role's shim --stop-grace <grace>, and every role but the
+	// controller --warm-codegraph, for the CodeGraph warm-up this shim no longer runs. A pod's shim
+	// is the worker image's own binary, which can meet a daemon of that release (a rollback, or an
+	// image that ships first), so both are accepted, hidden, and ignored rather than refused, which
+	// would fail every launch of that daemon.
+	flags.Duration("stop-grace", 0, "ignored: the release before's grace for the CodeGraph warm-up")
+	flags.Bool("warm-codegraph", false, "ignored: the release before's CodeGraph warm-up of the issue's workspace")
+	for _, name := range []string{"stop-grace", "warm-codegraph"} {
+		if err := flags.MarkHidden(name); err != nil {
+			panic(err)
+		}
+	}
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})

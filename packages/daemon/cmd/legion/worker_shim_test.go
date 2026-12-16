@@ -73,8 +73,6 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 		{"an unreadable providers directory", append([]string{"--connect", connect, "--boot-token-file", token, "--provider-env-dir", filepath.Join(dir, "absent")}, omp...), 1, []string{"--provider-env-dir " + filepath.Join(dir, "absent") + " is unreadable"}},
 		{"no wrapped command", []string{"--connect", connect, "--boot-token-file", token, "--"}, 1, []string{"no wrapped command"}},
 		{"--agent-secrets-key-dir alone", append([]string{"--connect", connect, "--boot-token-file", token, "--agent-secrets-key-dir", dir}, omp...), 1, []string{"given together or not at all"}},
-		{"--warm-codegraph, a flag the shim no longer has", append([]string{"--connect", connect, "--boot-token-file", token, "--warm-codegraph"}, omp...), 2, []string{"-warm-codegraph"}},
-		{"--stop-grace, a flag the shim no longer has", append([]string{"--connect", connect, "--boot-token-file", token, "--stop-grace", "10s"}, omp...), 2, []string{"-stop-grace"}},
 		{"--socket mode, which is not ported", append([]string{"--socket", socket}, omp...), 2, []string{"-socket"}},
 		// A word before -- is no flag of the shim's and no part of the agent's command: Go's flag
 		// package passed it on as the command's first word, and here it is a usage error.
@@ -152,6 +150,48 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	}
 	if _, ok := os.LookupEnv("LEGION_SHIM_TEST_PROVIDED"); ok {
 		t.Fatal("the providers key leaked into the shim's own environment")
+	}
+}
+
+// A daemon of the release before starts a pod role's shim with --stop-grace <grace> and
+// --warm-codegraph (its launcherCommand, internal/runtime/sandbox), and a pod's shim is the worker
+// image's own binary, so a new image can meet that daemon. Both flags are accepted and ignored: the
+// shim dials, the agent runs, and the shim exits with the agent's status, as with the argv of this
+// release. (That argv's --pod-safety is TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore's.)
+func TestWorkerShimStartsUnderTheArgvOfADaemonOfTheReleaseBefore(t *testing.T) {
+	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
+	dir := t.TempDir()
+	socket := testtmp.Socket(t, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	providers := filepath.Join(dir, "providers")
+	if err := os.Mkdir(providers, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "spawned")
+
+	daemon := make(chan error, 1)
+	go func() { daemon <- acceptShimHello(ln, "boot-token") }()
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"legion", "worker-shim",
+		"--connect", "unix://" + socket, "--boot-token-file", token, "--stop-grace", "10s", "--warm-codegraph",
+		"--provider-env-dir", providers, "--", "sh", "-c", `touch "$0"; exit 7`, marker}, &stdout, &stderr)
+	if code != 7 {
+		t.Fatalf("exit %d, want the agent's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
+	}
+	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
+		t.Fatalf("the daemon side: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the agent did not run under the release before's argv: %v", err)
 	}
 }
 
