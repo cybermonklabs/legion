@@ -15,20 +15,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // A task a release before stopped comes through migration 20261215174634 back where it stood, and
-// recorded in stopped_task_backlogs: LEGION-208's task runs again at its implementer's step, whose
-// claim that release's stop suspended (the daemon's own rule). The daemon's first boot of this
-// release moves its issue to backlog before the boot's resume (Engine.BacklogStoppedTasks): the
-// stop was a person's or an owner's decision, and backlog is its form in this release. So the boot
-// starts nothing of the issue; the issue stands paused in backlog (the engine's leave, a person's
-// path); Dispatch is asked to show backlog with the reason posted first; the project's controller
-// is told once, naming the issue; and the record of the stop is gone, so a second run moves
-// nothing.
+// recorded in stopped_task_backlogs. The rows are the migration's: the database is taken back below
+// it (its way back), LEGION-208 is written as an upgraded v28 database holds an issue whose running
+// task its owner stopped at the implementer's step, and the migration runs over it. That issue had
+// stood in a phase of its own, so it carries TakenBack (record.Issue.TakenBack, written by the
+// workflow's transition). It keeps its admission slot: v28 kept the slot of a task stopped at a
+// step ("A task stopped at a step keeps that step's slot and stands in the active set",
+// record.HeldTaskStopped at main's record/held.go), and no migration since deletes a slot. Its
+// implementer's claim is suspended by the daemon's own rule, as the stop's step_stop left it; 20261214120600
+// already took away its task-stopped hold. After the migration its task runs again at step 1 and
+// is recorded.
 //
-// The control is the same rows booted with no conversion: the boot's resume starts the stopped
-// step's claim again, the task's work starting on its own.
+// The daemon's first boot of this release moves the issue to backlog before the boot's resume
+// (Engine.BacklogStoppedTasks): the stop was a person's or an owner's decision, and backlog is its
+// form in this release. So the boot starts nothing of the issue; the issue stands paused in backlog
+// (the engine's leave, a person's path); Dispatch is asked to show backlog with the reason posted
+// first; the project's controller is told once, naming the issue; and the record of the stop is
+// gone, so a second run moves nothing.
+//
+// The control is the same migrated rows booted with no conversion: the boot's resume starts the
+// stopped step's claim again, the task's work starting on its own.
 func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -39,14 +49,23 @@ func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
+		up, back := stoppedTaskRemovedMigration(t)
+		if _, err := pool.Exec(t.Context(), back); err != nil {
+			t.Fatalf("take the database below migration %d: %v", up.Version, err)
+		}
 		seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: key, Project: "LEGION", Title: "a task its owner stopped", Phase: phase.Implementing, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U"}, phase.Implementing)
-		seedTreeLifecycle(t, pool, key)
+			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", TakenBack: true}, phase.Implementing)
+		seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
 		seedRuleSuspendedOwner(t, pool, project, key, claim.RoleImplementer)
-		if _, err := pool.Exec(t.Context(), `insert into stopped_task_backlogs (issue, generation, task)
-			select issue, generation, task from plan_tasks where issue = $1`, key); err != nil {
-			t.Fatalf("record the stopped task of %s as the migration does: %v", key, err)
+		if _, err := pool.Exec(t.Context(), `update plan_tasks set state = 'stopped', stopped_reason = 'task a of LEGION-208 was stopped by its owner'
+			where issue = $1`, key); err != nil {
+			t.Fatalf("stop the task of %s as v28 wrote it: %v", key, err)
+		}
+		applyMigration(t, pool, up)
+		if got := outboxStrings(t, pool, `select task || ' ' || (select state from plan_tasks p where p.issue = b.issue and p.task = b.task)
+			from stopped_task_backlogs b where b.issue = $1`, key); len(got) != 1 || !strings.HasSuffix(got[0], " running") {
+			t.Fatalf("the premise: the migration recorded %q of %s, want its one task, running again", got, key)
 		}
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		return pool, engine, engine.now()
@@ -81,13 +100,14 @@ func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *test
 		if moved := convert(t, pool, engine); !reflect.DeepEqual(moved, []string{key}) {
 			t.Fatalf("the conversion moved %q, want %s", moved, key)
 		}
+		paused := storedIssue(t, pool, key)
+		if paused.Backlog == nil {
+			t.Fatalf("%s after the conversion stands at %q with no pause, want paused for backlog", key, paused.Status)
+		}
 		boot(t, pool, engine)
 
 		if starts := oneStartRowsOf(t, pool, key, now); len(starts) != 0 {
 			t.Fatalf("the start rows of %s after the conversion and the boot = %+v, want none", key, starts)
-		}
-		if issue := storedIssue(t, pool, key); issue.Status != record.BacklogStatus || issue.Backlog == nil {
-			t.Fatalf("%s after the conversion stands at %q with the pause %+v, want backlog and paused", key, issue.Status, issue.Backlog)
 		}
 		writes := outboxStrings(t, pool, `select payload->>'status' || ' ' || (payload->>'observedStatus') || ' ' || (payload->>'reason') from outbox
 			where kind = 'dispatch_status' and issue = $1 order by id`, key)
@@ -98,6 +118,22 @@ func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *test
 		if len(told) != 1 || !strings.Contains(told[0], key) || !strings.Contains(told[0], "backlog") {
 			t.Fatalf("the controller notices of %s = %q, want one naming it and its move to backlog", key, told)
 		}
+		// Dispatch's event of the status write lands after the boot, as the daemon's own act. The
+		// engine keeps the pause the conversion made (admission, a stub here, records the status).
+		echo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: record.BacklogStatus,
+			Title: "a task its owner stopped", Rank: "U", DaemonActor: true}
+		if result := applyFacts(t, pool, engine)("backlog-echo", echo); result.Refusal != nil {
+			t.Fatalf("Dispatch's event of the backlog was refused: %+v", result.Refusal)
+		}
+		if issue := storedIssue(t, pool, key); issue.Backlog == nil || !issue.Backlog.At.Equal(paused.Backlog.At) || issue.Backlog.SavedAt != nil {
+			t.Fatalf("%s after Dispatch's event holds the pause %+v, want the conversion's pause %+v kept", key, issue.Backlog, paused.Backlog)
+		}
+		if starts := oneStartRowsOf(t, pool, key, now); len(starts) != 0 {
+			t.Fatalf("the start rows of %s after Dispatch's event = %+v, want none", key, starts)
+		}
+		if saves := outboxStrings(t, pool, `select id::text from outbox where kind = 'issue_bundle' and issue = $1 and (payload->>'save')::boolean`, key); len(saves) != 1 {
+			t.Fatalf("the saves queued for %s after Dispatch's event = %q, want the conversion's one: the event pauses it no second time", key, saves)
+		}
 		if left := outboxStrings(t, pool, `select issue from stopped_task_backlogs where issue = $1`, key); len(left) != 0 {
 			t.Fatalf("stopped_task_backlogs after the conversion holds %q, want nothing of %s", left, key)
 		}
@@ -105,4 +141,40 @@ func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *test
 			t.Fatalf("a second conversion moved %q, want nothing", moved)
 		}
 	})
+}
+
+// stoppedTaskRemovedMigration is migration 20261215174634, which clears the stopped state and records
+// each stopped task, and the way back its header carries.
+func stoppedTaskRemovedMigration(t *testing.T) (migrations.Migration, string) {
+	t.Helper()
+	const version = 20261215174634
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	back, err := migrations.WayBack(version)
+	if err != nil {
+		t.Fatalf("the way back of %d: %v", version, err)
+	}
+	for _, m := range all {
+		if m.Version == version {
+			return m, back
+		}
+	}
+	t.Fatalf("no embedded migration %d", version)
+	return migrations.Migration{}, ""
+}
+
+// applyMigration runs m over pool and records its version, as the store's migrate does.
+func applyMigration(t *testing.T, pool *pgxpool.Pool, m migrations.Migration) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), m.SQL); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), "insert into schema_version (version) values ($1::bigint)", m.Version)
+		return err
+	}); err != nil {
+		t.Fatalf("apply migration %s: %v", m.Name, err)
+	}
 }

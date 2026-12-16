@@ -341,7 +341,11 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
+		// An issue a move to backlog paused wants no agent started (backlog.go): its save runs
+		// through a claim still live, and the pause's return starts its claims again
+		// (ResumeFromBacklog). Its status is Dispatch's until Dispatch shows the backlog, so the pause
+		// itself is read here.
+		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) || issue.Backlog != nil {
 			continue
 		}
 		root, ok := byKey[issue.Tree]

@@ -23,9 +23,10 @@ import (
 // For each recorded issue still in the workflow at the recorded generation, it queues Dispatch's
 // status write to backlog over the status Dispatch shows (record.OrdinaryStatusWrite), with its
 // reason posted on the issue first; it applies the move as a person's move to backlog is applied
-// (leave: the pause of a run that started, the leave of one that never did), and records backlog as
-// the issue's status, so Dispatch's event of that write, which reaches the daemon after its first
-// admission pass, reads as an edit; it tells the project's controller, naming the issue and the
+// (leave: the pause of a run that started, the leave of one that never did), so no agent of a paused
+// issue starts (suspendedPhaseOwners reads the pause) and Dispatch's event of that write, which
+// reaches the daemon after its first admission pass, keeps the pause (backlogLeave); it tells the
+// project's controller, naming the issue and the
 // tasks, and logs a line. Every recorded issue's record is then deleted, a moved one's and one that
 // left the workflow or began a later run since, so each is moved once and a boot that runs again
 // moves nothing.
@@ -68,17 +69,6 @@ func (e *Engine) backlogStopped(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	if err := e.leave(ctx, tx, issue, record.BacklogStatus, "Legion's first boot of this release, for the stop the release before made"); err != nil {
-		return err
-	}
-	now, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if now == nil {
-		return fmt.Errorf("move %s to backlog: the issue is no longer recorded", issue.Key)
-	}
-	now.Status = record.BacklogStatus
-	if err := e.WriteIssue(ctx, tx, *now); err != nil {
 		return err
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(record.Notice{Kind: record.StoppedTaskBacklogNotice, Role: claim.RoleArchitect, Reason: reason})); err != nil {
