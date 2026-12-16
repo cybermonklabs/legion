@@ -125,8 +125,8 @@ func seedHiddenConversation(t *testing.T, tour *routeTour, f *sightFixture) {
 // does once no project is: a session_projects pair in each project it wrote an event in, which a
 // proved write records, and to every other session, one an event only names and the holder of a
 // role, a listener record that lists the projects of the events that name it. The record is stored
-// as an answer of the listener that stays fresh past the test's end, so no read asks the tour's
-// listener, which lists no session, and replaces it.
+// as an answer of the listener that stays fresh past the test's end, beside every session the tour's
+// listener lists, so no read asks that listener again and loses either.
 func placeTheFixturesSessions(t *testing.T, tour *routeTour) {
 	t.Helper()
 	awaitBackgroundWrites(t, tour.served)
@@ -172,6 +172,19 @@ func placeTheFixturesSessions(t *testing.T, tour *routeTour) {
 	if len(listed) == 0 {
 		return
 	}
+	// The stored answer replaces the tour's listener's, so each session that listener lists stays
+	// listed in it, as the listener lists it.
+	own := map[string]bool{}
+	for _, record := range listed {
+		own[record["session_id"].(string)] = true
+	}
+	tour.listener.mu.Lock()
+	for _, record := range tour.listener.sessions {
+		if session, _ := record["session_id"].(string); !own[session] {
+			listed = append(listed, record)
+		}
+	}
+	tour.listener.mu.Unlock()
 	sessions, err := json.Marshal(listed)
 	if err != nil {
 		t.Fatalf("encode the listener's sessions: %v", err)
