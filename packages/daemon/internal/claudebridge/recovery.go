@@ -933,16 +933,10 @@ func (j *Journal) captureStartAfter(seq uint64) time.Time {
 // replay hands attempt s's exact frame, d's, over once more, under the row id it went to Claude
 // Code under (handoverRow), which no Claude Code since the restart has read. The frame's own
 // handover record, durable before Claude Code reads it, names this bridge's capture, so the next
-// restart judges the replay by its own evidence (replayBar). Before it goes out, the first-start
-// rule decides it (refusedByWords): a bridge that kept no journal, as main's during a rollback,
-// may have run the frame since its handover under a row id of its own, which neither the frame's
-// row nor the capture witnesses, so a row of the rule that holds its words refuses it
-// transcript_unread, and it is never handed over again. The rule's rows are only those of such a
-// run: the rows after the clean end of the launch before it and up to this one's start
-// (launchGaps). After a launch that ended with no end record, a crash or a kill, no row that
-// launch or a later run wrote is the rule's, and the frame goes out, so a frame such a run ran
-// runs a second time. That happens when the snapshot loads (answeredNatively), or here where it
-// has loaded already.
+// restart judges the replay by its own evidence (replayBar). A bridge that kept no journal, as
+// main's during a rollback, may have run the frame since its handover under a row id of its own,
+// which neither the frame's row nor the capture witnesses: the replay then runs it a second time,
+// the re-run of a roll forward after a rollback, since no record tells such a row from another.
 func (b *bridge) replay(s *attemptState, d delivery) {
 	h := s.handover
 	s.outcome = recoveredReplayed
@@ -950,9 +944,6 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 	// claude-envoy 7.3.0 sends its own line of a Send once, under the message's id and tag;
 	// what comes again is the card, which names no attempt to hand over.
 	d.owned = !h.ReceiptRequired && h.DispatchMessageID != "" && h.ID == h.DispatchMessageID && h.UUID == heldTag(h.DispatchMessageID)
-	if b.native != nil && b.refusedByWords(d) {
-		return
-	}
 	// A replay is a new submission, so each UserPromptSubmit hook runs on it again. One Legion
 	// does not own may repeat an effect, so the replay's handover record names the settings source
 	// that installs it (delivery.rerun).
