@@ -6,7 +6,10 @@ body: |-
   request that a client sends while a newly started server is still making its reply subscription
   (nats-io/nats-server#8823, fixed in 2.15.4 by nats-io/nats-server#8929), so the request waits
   until it times out. A store written by 2.10.29 or 2.15.1 opens on 2.15.4 with its streams,
-  messages and consumers.
+  messages and consumers. nats-server 2.15.4 requires nkeys v0.5.1, which reads an nkey seed only in
+  its canonical spelling: the listener (`NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE`) and the auth
+  service refuse a seed broken across lines inside it, or one whose third or last letter is not the
+  canonical one, which they read before. Surrounding whitespace is still trimmed.
 time: 2026-12-16T19:05:09Z
 custom:
   Issue: nats-server-2-15-4

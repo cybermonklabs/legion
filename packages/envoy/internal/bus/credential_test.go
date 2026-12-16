@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,10 +213,10 @@ func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 
 // HoldsSeed finds an nkey seed of any type, in every spelling a reader or a decoder takes for the
 // same seed: whole or inside a longer value or base32 run, in either case, percent-encoded up to
-// three times, padded, with its last character's unused bits changed (nkeys reads that spelling),
-// with '.', '-', '_' or whitespace inside it (nkeys reads line breaks; DNS labels and groups split
-// on the others). A value that is no seed is not found, and neither is any clean value of the
-// same shapes.
+// three times, padded, with its last character's unused bits changed (nkeys v0.4 reads that
+// spelling), with '.', '-', '_' or whitespace inside it (nkeys v0.4 reads line breaks; DNS labels
+// and groups split on the others). A value that is no seed is not found, and neither is any clean
+// value of the same shapes.
 func TestHoldsSeed(t *testing.T) {
 	t.Parallel()
 	// nats-io's vector: nkeys v0.4.15 README.md line 45, and its public key, line 49.
@@ -247,15 +248,19 @@ func TestHoldsSeed(t *testing.T) {
 		}
 		return text
 	}
-	// nkeys' decoder reads a seed whose third letter is 'A' to 'D' (it masks the low three bits of
-	// the second byte), so a spelling with 'B' there and its checksum recomputed is the same seed,
-	// and one with 'E' is none.
+	// nkeys v0.4's decoder, which nats-server 2.15.3 links, reads a seed whose third letter is 'A'
+	// to 'D' (it masks the low three bits of the second byte), so a spelling with 'B' there and its
+	// checksum recomputed is the same seed to it, and one with 'E' is none. nkeys v0.5.1, this
+	// module's, refuses the 'B' spelling as well: HoldsSeed must find it without asking nkeys.
 	thirdB, thirdE := respelled(t, seed, 'B'), respelled(t, seed, 'E')
-	if _, _, err := nkeys.DecodeSeed([]byte(thirdB)); err != nil {
-		t.Fatalf("nkeys does not read the third-letter-B spelling: %v", err)
+	if prefix, raw, ok := nkeysV04Seed(thirdB); !ok || prefix != nkeys.PrefixByteUser || raw != seedBytes(t, seed) {
+		t.Fatalf("nkeys v0.4 does not read the third-letter-B spelling as the seed: prefix %v, read %v", prefix, ok)
 	}
-	if _, _, err := nkeys.DecodeSeed([]byte(thirdE)); err == nil {
-		t.Fatal("nkeys reads the third-letter-E spelling")
+	if _, _, ok := nkeysV04Seed(thirdE); ok {
+		t.Fatal("nkeys v0.4 reads the third-letter-E spelling")
+	}
+	if _, _, err := nkeys.DecodeSeed([]byte(thirdB)); err == nil {
+		t.Fatal("this module's nkeys reads the third-letter-B spelling; the row below no longer needs nkeys v0.4's reading")
 	}
 	rows := []struct {
 		name string
@@ -273,17 +278,17 @@ func TestHoldsSeed(t *testing.T) {
 		{"percent-encoded three times", "https://example.invalid/" + encoded(3), true},
 		// HoldsSeed decodes at most three times, a documented limit.
 		{"percent-encoded four times, past the decoding depth", "https://example.invalid/" + encoded(4), false},
-		{"a spelling nkeys reads, its third letter B", thirdB, true},
-		{"its third letter E, which nkeys does not read", thirdE, false},
+		{"a spelling nkeys v0.4 reads, its third letter B", thirdB, true},
+		{"its third letter E, which no nkeys reads", thirdE, false},
 		{"inside a longer run of base32 letters", "AB" + seed + "CD", true},
 		{"in an error message", "failed to get shared config profile, " + seed, true},
 		{"lowercase", strings.ToLower(seed), true},
 		{"mixed case", seed[:20] + strings.ToLower(seed[20:]), true},
 		{"lowercase, percent-encoded", "https://example.invalid/" + percentEncoded(strings.ToLower(seed)), true},
 		{"padded with = to a multiple of eight", seed + "======", true},
-		{"another spelling of its last character, which nkeys reads", strings.TrimSuffix(seed, "Y") + "Z", true},
-		{"a line break inside, which nkeys reads", seed[:k] + "\n" + seed[k:], true},
-		{"CRLF inside, which nkeys reads", seed[:k] + "\r\n" + seed[k:], true},
+		{"another spelling of its last character, which nkeys v0.4 reads", strings.TrimSuffix(seed, "Y") + "Z", true},
+		{"a line break inside, which nkeys v0.4 reads", seed[:k] + "\n" + seed[k:], true},
+		{"CRLF inside, which nkeys v0.4 reads", seed[:k] + "\r\n" + seed[k:], true},
 		{"wrapped every 16 characters", group("\n", 16), true},
 		{"a trailing line break", seed + "\n", true},
 		{"grouped by spaces", group(" ", 4), true},
@@ -339,6 +344,53 @@ func TestHoldsSeed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// nkeysV04Seed reads text as nkeys v0.4.16's DecodeSeed does (strkey.go:133-192): base32 with no
+// padding, which skips line breaks and ignores the unused bits of the last letter, a CRC-16/XMODEM
+// little-endian over the last two bytes, the seed prefix in the first byte's top five bits, and a
+// public prefix in the next eight bits with their low three masked away, then 32 bytes of seed.
+func nkeysV04Seed(text string) (nkeys.PrefixByte, [32]byte, bool) {
+	var seed [32]byte
+	raw, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(text)
+	if err != nil || len(raw) != 36 || crc16(raw[:34]) != uint16(raw[34])|uint16(raw[35])<<8 {
+		return 0, seed, false
+	}
+	prefix := nkeys.PrefixByte((raw[0]&7)<<5 | (raw[1]&248)>>3)
+	if nkeys.PrefixByte(raw[0]&248) != nkeys.PrefixByteSeed || !slices.Contains([]nkeys.PrefixByte{
+		nkeys.PrefixByteOperator, nkeys.PrefixByteServer, nkeys.PrefixByteCluster,
+		nkeys.PrefixByteAccount, nkeys.PrefixByteUser, nkeys.PrefixByteCurve,
+	}, prefix) {
+		return 0, seed, false
+	}
+	copy(seed[:], raw[2:34])
+	return prefix, seed, true
+}
+
+// seedBytes is the 32 seed bytes of a canonical seed, as this module's nkeys decodes them.
+func seedBytes(t *testing.T, seed string) [32]byte {
+	t.Helper()
+	_, raw, err := nkeys.DecodeSeed([]byte(seed))
+	if err != nil || len(raw) != 32 {
+		t.Fatalf("decode %s: %v", seed, err)
+	}
+	return [32]byte(raw)
+}
+
+// crc16 is the CRC-16/XMODEM nkeys appends to a key's bytes.
+func crc16(data []byte) uint16 {
+	var crc uint16
+	for _, b := range data {
+		crc ^= uint16(b) << 8
+		for range 8 {
+			if crc&0x8000 != 0 {
+				crc = crc<<1 ^ 0x1021
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	return crc
 }
 
 // respelled is seed with its third letter set to letter and its checksum recomputed.

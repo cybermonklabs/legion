@@ -156,17 +156,20 @@ const seedTextLength = 58
 // one encoded more often is not.
 const maxPercentDecodes = 3
 
-// HoldsSeed reports whether text holds an nkey seed of any type nkeys knows, operator, server,
-// cluster, account, user or curve, as nkeys.DecodeSeed decides, in any spelling a reader or a
-// decoder takes for it. It reads text as runs of base32 letters in either case, in which '.', '-',
-// '_' and whitespace continue the run and are dropped from it: so a seed split across DNS labels or
-// grouped by a separator is found, and so is one wrapped across lines, which nkeys itself reads.
-// It slides a seed-length window across every run, so a seed inside a longer value or a longer run
-// is found, and a padded one too. It reads text again percent-decoded, up to maxPercentDecodes
-// times, stopping at a decoding that changes nothing. A window counts only if nkeys decodes it as a
-// seed: a seed's prefix byte, one of the six types and a matching CRC-16 checksum, which random
-// base32 has about one chance in 10^8 of meeting per window, so a value that holds no seed is not
-// taken for one.
+// HoldsSeed reports whether text holds an nkey seed of a type nkeys v0.4 knows, operator, server,
+// cluster, account, user or curve, in any spelling a reader or a decoder takes for it: a reader
+// linking nkeys before v0.5, as nats-server 2.15.3 and earlier do, takes more spellings of one seed
+// than nkeys v0.5.1, this module's, which reads only the canonical one, so HoldsSeed decides by
+// nkeys v0.4's reading (windowIsSeed). It reads text as runs of base32 letters in either case, in
+// which '.', '-', '_' and whitespace continue the run and are dropped from it: so a seed split
+// across DNS labels or grouped by a separator is found, and so is one wrapped across lines, which
+// nkeys v0.4 reads. It slides a seed-length window across every run, so a seed inside a longer
+// value or a longer run is found, and a padded one too. It reads text again percent-decoded, up to
+// maxPercentDecodes times, stopping at a decoding that changes nothing. A window counts only if it
+// is a seed: a seed's prefix byte, one of the six types and a matching CRC-16 checksum, which
+// random base32 has about one chance in 10^8 of meeting per window, so a value that holds no seed
+// is not taken for one. nkeys v0.5's post-quantum seeds, 61 letters long, are not among the types
+// it finds.
 //
 // Its cost is linear in len(text): at most maxPercentDecodes+1 scans and maxPercentDecodes decoded
 // copies, each scan doing constant work per byte and, at most once every three letters (a window
@@ -175,9 +178,8 @@ const maxPercentDecodes = 3
 // scans' worth of checksums.
 //
 // It is a pure function: no state, no logging, and no allocation but one decoded copy per decoding
-// of a text that percent-encodes something, and nkeys' own decode of a window that is a seed. It
-// answers only true or false and never returns or formats text, so a caller refuses naming where
-// the text came from, never the text.
+// of a text that percent-encodes something. It answers only true or false and never returns or
+// formats text, so a caller refuses naming where the text came from, never the text.
 func HoldsSeed(text string) bool {
 	for decodes := 0; ; decodes++ {
 		if seedInRuns(text) {
@@ -227,12 +229,17 @@ func seedInRuns(text string) bool {
 }
 
 // windowIsSeed reports whether window, seedTextLength uppercase base32 letters, spells an nkey
-// seed, as nkeys.DecodeSeed decides. Two necessary conditions come first, so nkeys decodes only a
-// window that is a seed. Its first three letters: nkeys reads a seed's first byte's top five bits
-// as the seed prefix ('S'), its next five as the type ('O', 'N', 'C', 'A', 'U' or 'X'), and
-// requires the three after them to be zero, since every type's prefix byte is a multiple of eight
-// (nkeys v0.4.15 strkey.go:26-48, 172-188), so the third letter is 'A' to 'D'. Then its checksum,
-// computed here from the letters themselves, without decoding the window or allocating.
+// seed as nkeys v0.4's DecodeSeed reads one (v0.4.16 strkey.go:133-192): the base32 decoding of
+// the window, whose last two bits it ignores, is a seed's prefix byte, a public prefix byte and 32
+// bytes, and its last two bytes are the CRC-16 of the bytes before them. It decides from the letters
+// themselves, without decoding the window or allocating. Its first three letters: nkeys v0.4 reads
+// a seed's first byte's top five bits as the seed prefix ('S'), its next five as the type ('O',
+// 'N', 'C', 'A', 'U' or 'X'), and requires the three after them to be zero, since every type's
+// prefix byte is a multiple of eight (v0.4.15 strkey.go:26-48, 172-188), so the third letter is 'A'
+// to 'D'; the two bits after those it masks away. Then its checksum. nkeys v0.5.1 also requires
+// those two masked bits and the last two bits to be zero (strkey.go decode and decodeSeedRaw), so
+// it refuses a third letter 'B' to 'D' and a last letter other than the canonical one, which nkeys
+// v0.4 reads as the same seed: windowIsSeed does not ask it.
 func windowIsSeed(window []byte) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
 		window[2] < 'A' || window[2] > 'D' {
@@ -259,12 +266,7 @@ func windowIsSeed(window []byte) bool {
 	}
 	stored := uint16(last&7)<<13 | uint16(base32Value(window[55]))<<8 |
 		uint16(base32Value(window[56]))<<3 | uint16(base32Value(window[57]))>>2
-	if crc != stored>>8|stored<<8 {
-		return false
-	}
-	_, seed, err := nkeys.DecodeSeed(window)
-	clear(seed)
-	return err == nil
+	return crc == stored>>8|stored<<8
 }
 
 // base32Value is the five-bit value of an uppercase base32 letter.
