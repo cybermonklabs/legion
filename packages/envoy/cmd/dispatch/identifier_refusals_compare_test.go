@@ -11484,6 +11484,9 @@ type identifierEffectContext struct {
 	// the pair verified (r4Copies).
 	call   identifierEffectCallPair
 	copied [][3]string
+	// publishes is each side's notification positions, left first (publishOrders), read the first
+	// time the stream positions of a pair of notifications differ.
+	publishes *[2]map[int64]identifierPublishPosition
 }
 
 // identifierEffectCallPair is one pair of compared calls: the log, the left call's index, and the
@@ -13509,11 +13512,11 @@ func (c *identifierEffectContext) storedETag(lHeaders, rHeaders map[string]any, 
 }
 
 // bindCall declares the bindings of a pair of calls of one call log, at the left call's path: each
-// value as sent; the call's own host, stream position and blob-store signature against the side's
-// stand-in endpoint, stream head and signing secret; its Content-Length against its own body; a
-// blob call's SDK invocation id (sdkInvocation); a listing of a workflow's runs' created range
-// (bindRunsListing); and a notification's envelope draws (bindEnvelopeDraws), bound before the
-// values that carry them are.
+// value as sent; the call's own host and blob-store signature against the side's stand-in endpoint
+// and signing secret; a notification's stream position against its place in its source's order
+// (publishOrders); its Content-Length against its own body; a blob call's SDK invocation id
+// (sdkInvocation); a listing of a workflow's runs' created range (bindRunsListing); and a
+// notification's envelope draws (bindEnvelopeDraws), bound before the values that carry them are.
 func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if log == "nats" {
 		c.bindEnvelopeDraws(l, r)
@@ -13544,15 +13547,18 @@ func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, 
 	if log == "nats" {
 		if ls, rs := l["sequence"], r["sequence"]; !jsonEqualExact(ls, rs) {
 			times[at+".sequence"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
-				ln, lok := left.(json.Number)
-				rn, rok := right.(json.Number)
+				orders := c.publishOrders(res)
+				ln, _ := left.(json.Number)
+				rn, _ := right.(json.Number)
 				lv, le := ln.Int64()
 				rv, re := rn.Int64()
-				if lok && rok && le == nil && re == nil && lv > c.left.StreamHead && lv-c.left.StreamHead == rv-c.right.StreamHead {
-					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stream-offset", Source: "position after each stack's stream head"})
+				lp, lok := orders[0][lv]
+				rp, rok := orders[1][rv]
+				if le == nil && re == nil && lok && rok && lp == rp {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stream-offset", Source: "place among each side's own " + lp.source + " notifications in its window"})
 					return
 				}
-				res.differ(path+" stream position differs from the head of each side's window", identifierGeneratedFact("stream-offset", path, "stream position differs from the head of each side's window", left, right))
+				res.differ(path+" stream position differs from its place in its source's order in each side's window", identifierGeneratedFact("stream-offset", path, "stream position differs from its place in its source's order in each side's window", left, right))
 			}}
 		}
 	}
@@ -13581,6 +13587,114 @@ func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, 
 		c.bindRunsListing(at, l, r, times)
 		c.bindPassCall(at, l, r, times)
 	}
+}
+
+// identifierPublishPosition is where a notification stands in its side's window: its source
+// (identifierPublishSource) and its place among that side's notifications of that source, counted
+// from one in stream order.
+type identifierPublishPosition struct {
+	source string
+	place  int
+}
+
+// identifierPublishSource is the source of a notification on a window's stream, named by the form
+// each build's code gives its envelope's event_id: dispatch-<events.id> is the outbox's
+// (outbox/publisher.go envelope, :1903 at W 6cece6d2, :1961 at B b8d58194, :1962 at H), and sixteen
+// bytes in lowercase hex (identifierEnvelopeDraw) the listener's, which its send and publish routes
+// draw (contracts.MessageEnvelope, internal/contracts/message_envelope.go:45 at W, B and H, from
+// cmd/listener/api.go:1068 and :1773 at W, :1113 and :1864 at B, :1114 and :1865 at H), its GitHub
+// webhook route draws (internal/webhook/github.go:203 at W, :229 at B and H), and its wake reports
+// draw or make of their key (cmd/listener/wake.go:225 and :269 at W; keyedEventID,
+// cmd/listener/role_keep.go:2011 at W, :2406 at B and H). Any other form is no source's: "".
+func identifierPublishSource(call map[string]any) string {
+	data, _ := call["data"].(map[string]any)
+	envelope, _ := data["json"].(map[string]any)
+	event, _ := envelope["event_id"].(string)
+	if id, ok := strings.CutPrefix(event, "dispatch-"); ok && id != "" && strings.Trim(id, "0123456789") == "" {
+		return "outbox"
+	}
+	if identifierEnvelopeDraw(event) {
+		return "listener"
+	}
+	return ""
+}
+
+// publishOrders is each side's notification positions by stream sequence, left first, through which
+// the stream positions of a pair of notifications bind where the two differ: the outbox and the
+// listener publish to one stream at once, so only each source's own order is the order its code
+// sent in, and the interleaving of the two is set aside. It reads them once and records on res
+// each fault that leaves a side with no such order: a notification of neither source's form, one
+// with no stream sequence or one outside its window's range, which runs from past its stream head
+// through as many messages as its counter took (as its log holds, where it keeps no counter), and a
+// sequence of that range that no notification, or more than one, holds. A side with a fault has no
+// positions, so no stream position of it binds.
+func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult) [2]map[int64]identifierPublishPosition {
+	if c.publishes != nil {
+		return *c.publishes
+	}
+	var orders [2]map[int64]identifierPublishPosition
+	for i, side := range []struct {
+		name  string
+		calls []map[string]any
+		delta *identifierRequestEffectDelta
+	}{{"left", c.lCalls["nats"], c.left}, {"right", c.rCalls["nats"], c.right}} {
+		at := "effect:nats-calls-" + side.name
+		fault := func(msg, detail string, value any) {
+			fact := identifierDifferenceFact{Kind: "stream-offset", Location: at, Detail: detail, Left: identifierFactPresence(false, nil), Right: identifierFactPresence(false, nil)}
+			if i == 0 {
+				fact.Left = identifierFactOf(value)
+			} else {
+				fact.Right = identifierFactOf(value)
+			}
+			res.differ(msg, fact)
+		}
+		head := side.delta.StreamHead
+		last := head + int64(len(side.calls))
+		if taken, ok := side.delta.Probes["nats_stream_head"]; ok {
+			last = head + taken
+		}
+		held := map[int64]int{}
+		whole := true
+		for index, call := range side.calls {
+			number, _ := call["sequence"].(json.Number)
+			seq, err := number.Int64()
+			switch {
+			case identifierPublishSource(call) == "":
+				fault(fmt.Sprintf("%s[%d] has an event id of neither source's form, the outbox's dispatch-<events.id> or the listener's sixteen bytes in lowercase hex", at, index), "notification of neither source's event id form", call)
+			case err != nil:
+				fault(fmt.Sprintf("%s[%d] has no stream sequence", at, index), "notification with no stream sequence", call)
+			case seq <= head || seq > last:
+				fault(fmt.Sprintf("%s[%d] sequence %d is outside its window's range %d..%d", at, index, seq, head+1, last), "stream sequence outside the window's range", seq)
+			default:
+				if earlier, repeated := held[seq]; repeated {
+					fault(fmt.Sprintf("%s[%d] sequence %d is also %s[%d]'s", at, index, seq, at, earlier), "stream sequence two notifications hold", seq)
+					break
+				}
+				held[seq] = index
+				continue
+			}
+			whole = false
+		}
+		for seq := head + 1; seq <= last; seq++ {
+			if _, filled := held[seq]; !filled {
+				fault(fmt.Sprintf("%s sequence %d of its window's range %d..%d holds no notification", at, seq, head+1, last), "stream sequence of the window's range no notification holds", seq)
+				whole = false
+			}
+		}
+		if !whole {
+			continue
+		}
+		positions := make(map[int64]identifierPublishPosition, len(held))
+		places := map[string]int{}
+		for seq := head + 1; seq <= last; seq++ {
+			source := identifierPublishSource(side.calls[held[seq]])
+			places[source]++
+			positions[seq] = identifierPublishPosition{source: source, place: places[source]}
+		}
+		orders[i] = positions
+	}
+	c.publishes = &orders
+	return orders
 }
 
 // The spans the CI reconcile's listings of a workflow's runs take from their clock
@@ -16598,16 +16712,58 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
-	t.Run("stream-positions-bind-as-offsets-from-each-head", func(t *testing.T) {
-		l := delta(lWin, 10, nil, map[string][]map[string]any{"nats": {message(11, `{"k":"v"}`)}}, nil)
-		r := func(seq int64) *identifierRequestEffectDelta {
-			return delta(rWin, 40, nil, map[string][]map[string]any{"nats": {message(seq, `{"k":"v"}`)}}, nil)
+	t.Run("stream-positions-bind-in-each-source-order", func(t *testing.T) {
+		draw := strings.Repeat("a", 32)
+		const created, copied, sent = "notifications.dispatch.issue.K-1.message.created", "notifications.dispatch.issue.P.K-1.message.created", "notifications.agent.s"
+		type publish struct {
+			seq            int64
+			subject, event string
 		}
-		if !equal(l, r(41), identifierComparisonConfig{}) {
-			t.Fatal("one offset from each side's own stream head must bind")
+		window := func(win identifierTimeWindow, head int64, publishes ...publish) *identifierRequestEffectDelta {
+			calls := make([]map[string]any, 0, len(publishes))
+			for _, p := range publishes {
+				data, err := json.Marshal(map[string]string{"event_id": p.event, "topic": p.subject})
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls = append(calls, map[string]any{
+					"stream": "S", "sequence": json.Number(strconv.FormatInt(p.seq, 10)), "subject": p.subject,
+					"headers": map[string]any{}, "data": identifierEffectPayload(data),
+				})
+			}
+			return delta(win, head, nil, map[string][]map[string]any{"nats": calls}, nil)
 		}
-		if equal(l, r(42), identifierComparisonConfig{}) {
-			t.Fatal("another offset from the head must fail")
+		compare := func(l, r *identifierRequestEffectDelta) identifierComparisonResult {
+			answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
+				return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: d.Window, RequestEffects: d}
+			}
+			return compareIdentifierAnswersUnrecorded(answer(l), answer(r), identifierComparisonConfig{Mode: compareWToB})
+		}
+		fails := func(res identifierComparisonResult, named string) bool {
+			return !res.Equal && slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, named) })
+		}
+		one := window(lWin, 10, publish{11, created, "dispatch-3"})
+		if res := compare(one, window(rWin, 40, publish{41, created, "dispatch-3"})); !res.Equal {
+			t.Fatalf("one place in its source's order on each side must bind: %v", res.Differences)
+		}
+		if res := compare(one, window(rWin, 40, publish{42, created, "dispatch-3"})); !fails(res, "sequence 42 is outside its window's range 41..41") {
+			t.Fatalf("a sequence past its window's range must fail, named: %v", res.Differences)
+		}
+		b := window(lWin, 10, publish{11, sent, draw}, publish{12, created, "dispatch-3"}, publish{13, copied, "dispatch-3"})
+		if res := compare(b, window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, copied, "dispatch-3"}, publish{43, sent, draw})); !res.Equal {
+			t.Fatalf("the listener's publish anywhere among the outbox's must bind, each source in its own order: %v", res.Differences)
+		}
+		if res := compare(b, window(rWin, 40, publish{41, copied, "dispatch-3"}, publish{42, created, "dispatch-3"}, publish{43, sent, draw})); !fails(res, "stream position differs from its place in its source's order") {
+			t.Fatalf("two publishes of one source out of their order must fail: %v", res.Differences)
+		}
+		if res := compare(b, window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, copied, "dispatch-3"}, publish{43, sent, "dispatch-server-started-c-1"})); !fails(res, "effect:nats-calls-right[2] has an event id of neither source's form") {
+			t.Fatalf("a publish of neither source's form must fail, named: %v", res.Differences)
+		}
+		if res := compare(b, window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, copied, "dispatch-3"}, publish{44, sent, draw})); !fails(res, "sequence 43 of its window's range 41..43 holds no notification") {
+			t.Fatalf("a sequence of the window's range no publish holds must fail, named: %v", res.Differences)
+		}
+		if res := compare(b, window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, copied, "dispatch-3"}, publish{42, sent, draw})); !fails(res, "sequence 42 is also effect:nats-calls-right[1]'s") {
+			t.Fatalf("a sequence two publishes hold must fail, named: %v", res.Differences)
 		}
 	})
 
@@ -17401,13 +17557,14 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		natsCalls := func(win identifierTimeWindow, head int64, calls ...map[string]any) identifierObservedAnswer {
 			return answerOf(delta(win, head, nil, map[string][]map[string]any{"nats": calls}, nil))
 		}
-		w := natsCalls(lWin, 10, note(11, issue, `{"k":"v"}`, nil), note(12, wake, `{"kind":"agent"}`, nil))
-		if res := compare(w, natsCalls(rWin, 40, note(41, issue, `{"k":"v"}`, nil), note(42, wake, `{"kind":"agent"}`, nil)), identifierComparisonConfig{}); !res.Equal {
+		issued, woken := `{"event_id":"dispatch-1","k":"v"}`, `{"event_id":"`+strings.Repeat("b", 32)+`","kind":"agent"}`
+		w := natsCalls(lWin, 10, note(11, issue, issued, nil), note(12, wake, woken, nil))
+		if res := compare(w, natsCalls(rWin, 40, note(41, issue, issued, nil), note(42, wake, woken, nil)), identifierComparisonConfig{}); !res.Equal {
 			t.Fatalf("calls that pair by subject in stream order must compare equal: %v", res.Differences)
 		}
 		shifted := compare(w, natsCalls(rWin, 40,
-			note(41, issue, `{"k":"v"}`, nil), note(42, project, `{"k":"v"}`, nil),
-			note(43, wake, `{"kind":"agent"}`, map[string]any{"Nats-Expected-Stream": []any{"S"}})), identifierComparisonConfig{})
+			note(41, issue, issued, nil), note(42, project, issued, nil),
+			note(43, wake, woken, map[string]any{"Nats-Expected-Stream": []any{"S"}})), identifierComparisonConfig{})
 		switch {
 		case shifted.Equal || !located(shifted, "effect:nats-calls-right[1]"):
 			t.Fatalf("a copy no call of W pairs with must fail on its own: %v", shifted.Differences)
@@ -17416,19 +17573,22 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		case located(shifted, "effect:nats-calls[1].subject") || located(shifted, "effect:nats-calls[1].data"):
 			t.Fatalf("W's wake must not be compared with B's copy: %v", shifted.Differences)
 		}
-		if res := compare(natsCalls(lWin, 10, note(11, issue, `{"k":"v"}`, nil)), natsCalls(rWin, 40, note(41, issue, `{"k":"v"}`, nil), note(42, wake, `{"kind":"agent"}`, nil)), identifierComparisonConfig{}); res.Equal || !located(res, "effect:nats-calls-right[1]") {
+		if res := compare(natsCalls(lWin, 10, note(11, issue, issued, nil)), natsCalls(rWin, 40, note(41, issue, issued, nil), note(42, wake, woken, nil)), identifierComparisonConfig{}); res.Equal || !located(res, "effect:nats-calls-right[1]") {
 			t.Fatalf("a wake past W's last call must fail: %v", res.Differences)
 		}
-		if res := compare(w, natsCalls(rWin, 40, note(41, issue, `{"k":"v"}`, nil)), identifierComparisonConfig{}); res.Equal || !located(res, "effect:nats-calls-left[1]") {
+		if res := compare(w, natsCalls(rWin, 40, note(41, issue, issued, nil)), identifierComparisonConfig{}); res.Equal || !located(res, "effect:nats-calls-left[1]") {
 			t.Fatalf("a wake of W's that B never sent must fail: %v", res.Differences)
 		}
-		wakes := func(win identifierTimeWindow, head int64, first, second string) identifierObservedAnswer {
-			return natsCalls(win, head, note(head+1, wake, first, nil), note(head+2, wake, second, nil))
+		wakes := func(win identifierTimeWindow, head int64, first, second int) identifierObservedAnswer {
+			report := func(n int) string {
+				return fmt.Sprintf(`{"event_id":%q,"n":%d}`, strings.Repeat(strconv.Itoa(n), 32), n)
+			}
+			return natsCalls(win, head, note(head+1, wake, report(first), nil), note(head+2, wake, report(second), nil))
 		}
-		if res := compare(wakes(lWin, 10, `{"n":1}`, `{"n":2}`), wakes(rWin, 40, `{"n":1}`, `{"n":2}`), identifierComparisonConfig{}); !res.Equal {
+		if res := compare(wakes(lWin, 10, 1, 2), wakes(rWin, 40, 1, 2), identifierComparisonConfig{}); !res.Equal {
 			t.Fatalf("two wakes on one subject must pair in stream order: %v", res.Differences)
 		}
-		if compare(wakes(lWin, 10, `{"n":1}`, `{"n":2}`), wakes(rWin, 40, `{"n":2}`, `{"n":1}`), identifierComparisonConfig{}).Equal {
+		if compare(wakes(lWin, 10, 1, 2), wakes(rWin, 40, 2, 1), identifierComparisonConfig{}).Equal {
 			t.Fatal("two wakes on one subject must pair in stream order, not by content")
 		}
 		listener := func(win identifierTimeWindow, paths ...string) identifierObservedAnswer {
@@ -19294,11 +19454,11 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		const plain, withRecipients = `{"key":"K-1"}` + "\n", `{"key":"K-1","write_recipients":{"known":true,"items":[],"event_ids":[7]}}` + "\n"
 		w := func(body string) identifierObservedAnswer {
 			return write(lWin, body, delta(lWin, 10, map[string]string{"listener": "127.0.0.1:1001"},
-				map[string][]map[string]any{"nats": {message(11, `{"k":"v"}`)}, "listener": {}}, event(3)))
+				map[string][]map[string]any{"nats": {message(11, `{"event_id":"dispatch-1","k":"v"}`)}, "listener": {}}, event(3)))
 		}
 		b := func(reads ...map[string]any) identifierObservedAnswer {
 			return write(rWin, withRecipients, delta(rWin, 40, map[string]string{"listener": "127.0.0.1:2002"},
-				map[string][]map[string]any{"nats": {message(41, `{"k":"v"}`)}, "listener": append([]map[string]any{}, reads...)}, event(7)))
+				map[string][]map[string]any{"nats": {message(41, `{"event_id":"dispatch-1","k":"v"}`)}, "listener": append([]map[string]any{}, reads...)}, event(7)))
 		}
 		absorbed := func(res identifierComparisonResult, at string) []string {
 			var reads []string
