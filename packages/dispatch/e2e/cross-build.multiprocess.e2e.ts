@@ -2770,6 +2770,15 @@ test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 del
       expect(answered.code, `${builds.b}'s answer to the removed document's text`).toBe(
         "404 ARTIFACT_NOT_FOUND"
       );
+      // R-4 of the spec's residuals, reported as residualPass reports R-1 and R-2: how many rows
+      // of its own key B's page deleted on the 404, NORESULT where it deleted none. The poll below
+      // still requires every one of them gone.
+      const deleted = await missingCount(older, document.id, copies);
+      const words =
+        `deleted ${deleted} of ${copies.length} rows, ${builds.b}'s page answered ` +
+        `${answered.code} with ${builds.a} stopped`;
+      test.info().annotations.push({ description: words, type: "residual R-4" });
+      console.log(`residual R-4: ${deleted === 0 ? "NORESULT, " : ""}${words}`);
       await expect
         .poll(() => missingRows(older, document.id, copies), {
           message: `${builds.b}'s page deleted the rows saved in its own key on the 404`,
