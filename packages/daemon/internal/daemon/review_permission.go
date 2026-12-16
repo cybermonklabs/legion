@@ -104,7 +104,9 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 // pull request already open when its repository was transferred is recorded under the name it
 // moved from, while the review names the one it moved to. A review on a pull request neither name
 // finds answers recorded=false, which both callers take as nothing left to do: the workflow drops
-// such a review unread, so no check of it is ever read.
+// such a review unread, so no check of it is ever read. A kept review read just before the
+// transaction that records its pull request (intake.ResolvingKeptReview) is read as recorded, since
+// that transaction applies it.
 func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.PullRequestReview) (repository ghrepo.Repository, recorded bool, err error) {
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -115,7 +117,7 @@ func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.
 	}); err != nil {
 		return ghrepo.Repository{}, false, fmt.Errorf("read the record of pull request %s#%d: %w", review.Repo, review.Number, err)
 	}
-	if !recorded {
+	if !recorded && !intake.ResolvingKeptReview(ctx) {
 		return ghrepo.Repository{}, false, nil
 	}
 	repository, err = ghrepo.Parse("the review's repository", review.Repo)

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -236,7 +237,7 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		issue := record.Issue{Key: f.key, Tree: f.key, Project: f.project, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main",
 			Title: "A new check joins the same change", Rank: made.Rank, Phase: phase.Held, Hold: &record.Hold{From: from}, Status: "in_progress", DispatchStatus: "in_progress",
 			Generation: 2, TreeGeneration: 1, NextChange: 2, NextChanges: 1, NextChangeFollows: doneByChecksPull, HandedOver: true, LastDispatchSeq: made.LastSeq, CloseWaitSince: &entered}
-		if err := f.records.PutIssue(ctx, tx, issue); err != nil {
+		if err := f.records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
 			return err
 		}
 		merge := record.Merge{Number: doneByChecksPull, Head: stepRecordsHead, SHA: doneByChecksMergeCommit, Base: "main", Repo: liveRepo, MergedAt: at.Add(-time.Hour)}
@@ -260,7 +261,7 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		if err != nil {
 			return err
 		}
-		// PutIssue deliberately does not write the merge snapshot. Update only the wait here.
+		// PutStanding does not write the merge snapshot. Update only the wait here.
 		if _, err = tx.Exec(ctx, `update issues set close_wait=$2 where key=$1`, f.key, encoded); err != nil {
 			return err
 		}
@@ -297,19 +298,27 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 			[]record.PlanTask{{Issue: f.key, Generation: 2, Task: stepplan.DefaultTask, BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}}, steps); err != nil {
 			return err
 		}
-		if err := f.records.MoveTask(ctx, tx, f.key, 2, stepplan.DefaultTask, place, record.TaskRunning); err != nil {
+		task, err := recordtest.TaskOf(ctx, tx, f.records, f.key, 2, stepplan.DefaultTask)
+		if err != nil {
 			return err
 		}
-		if err := f.records.HoldTask(ctx, tx, f.key, 2, stepplan.DefaultTask, ""); err != nil {
+		if err := f.records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
 			return err
 		}
-		if _, err := f.records.RaiseStepStarts(ctx, tx, f.key, place.StepPlace(stepplan.DefaultTask), func(starts int64) record.StepRecord {
-			return record.StepRecord{ID: workflow.StepID(f.key, 2, place.StepPlace(stepplan.DefaultTask), starts), Task: stepplan.DefaultTask, Kind: place.Kind, Step: place.Position, Role: string(claim.RoleImplementer), Type: typ, Agent: string(f.token(claim.RoleImplementer)), Generation: 2, StartedAt: &at}
+		if err := f.records.HoldTask(ctx, tx, task, ""); err != nil {
+			return err
+		}
+		if _, err := f.records.StartRun(ctx, tx, task, place, record.RunStart{
+			Claim: f.token(claim.RoleImplementer), StartedAt: at,
+			Entry: record.RunEntry{Entry: 1, Task: "Work on the open change.", Given: "Work on the open change."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(f.key, 2, ref.Place(), ref.Starts()), Task: stepplan.DefaultTask, Kind: place.Kind, Step: place.Position, Role: string(claim.RoleImplementer), Type: typ, Agent: string(f.token(claim.RoleImplementer)), Generation: 2, StartedAt: &at}
+			},
 		}); err != nil {
 			return err
 		}
 		if err := f.records.PutPhase(ctx, tx, record.PhaseRow{Issue: f.key, Role: claim.RoleImplementer, Claim: f.token(claim.RoleImplementer), StepTask: stepplan.DefaultTask, StepPlace: phasePlace,
-			Entry: 1, EntryTask: "Work on the open change.", EntryRaisedAt: at, Given: record.GivenTask{Task: "Work on the open change.", Entry: 1, Generation: 2}}); err != nil {
+			Entry: 1, EntryTask: "Work on the open change.", EntryRaisedAt: at}); err != nil {
 			return err
 		}
 		if err := f.records.PutSlot(ctx, tx, record.Slot{Issue: f.key, Index: 0, AdmittedAt: at}); err != nil {

@@ -283,6 +283,7 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	err := s.srv.Apply(withOwnerVerified(ctx), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		transact(func(transaction *crdt.Transaction) {
+			var held *pmdoc.Node
 			if len(fragment.Children()) > 0 {
 				live, err := pmdoc.ReadInTransaction(transaction, fragment)
 				if err != nil {
@@ -293,8 +294,9 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 					writeErr = ErrSeedTreeOverContent
 					return
 				}
+				held = live
 			}
-			if err := pmdoc.UpdateDocument(transaction, fragment, tree); err != nil {
+			if err := pmdoc.UpdateDocument(transaction, fragment, tree, held); err != nil {
 				writeErr = fmt.Errorf("%w: %w", ErrSeedTreeRefused, err)
 			}
 		})

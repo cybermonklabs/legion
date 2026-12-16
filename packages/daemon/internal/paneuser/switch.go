@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -346,12 +348,14 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// call's read of its output by what an orderly stop takes: a helper told to stop ends the
 	// group of every child it started — the grace such a group gets between its signals, and
 	// the delay after it — and answers what it was going to answer, as a run ended at the
-	// request's own deadline answers that its group was ended. Nothing it writes past that is
-	// read, so neither a helper that will not stop nor a process of the pane user's holding its
-	// output open holds this call.
+	// request's own deadline answers that its group was ended. Past that span the read takes
+	// what the pipe holds when the read finds the span passed, and nothing written after it
+	// (outputOf), so neither a helper that will not stop nor a process of the pane user's
+	// holding its output open holds this call. The bound is set before the input closes, so
+	// it is in place before anything the helper does once told to stop.
 	stopWatching := context.AfterFunc(ctx, func() {
-		closeInput()
 		_ = answers.SetReadDeadline(time.Now().Add(grace + delay))
+		closeInput()
 	})
 	defer stopWatching()
 	if err := cmd.Start(); err != nil {
@@ -384,7 +388,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		replies.bind(input)
 		defer replies.unbind()
 	}
-	read := bufio.NewReaderSize(answers, lineRead)
+	read := outputOf(answers)
 	for answerErr == nil {
 		if gone.Load() && ctx.Err() == nil {
 			// The helper itself has gone, and something it started holds its output open: what
@@ -711,6 +715,69 @@ func readLine(read *bufio.Reader) ([]byte, error) {
 			return bytes.TrimRight(line, "\r\n"), err
 		}
 	}
+}
+
+// outputOf is the reader Host reads the helper's output pipe through. A read deadline is how Host
+// stops waiting on that pipe, and Go's poller answers a deadline that has passed without reading
+// the pipe, also where the pipe already holds bytes: a daemon stalled as a whole for the
+// deadline's delay, right after the helper wrote its last line and exited, would lose that line.
+// So once a deadline cuts a read short, the reader takes what the pipe holds at that moment, and
+// nothing written after it, which could be written for ever. That is at most the pipe's size,
+// which a process holding its write end may raise to fs.pipe-max-size, 1 MiB by default.
+func outputOf(pipe *os.File) *bufio.Reader {
+	return bufio.NewReaderSize(&heldOutput{pipe: pipe}, lineRead)
+}
+
+// heldOutput is the pipe as outputOf reads it. Once a deadline has cut a read short, each read is
+// one read(2) of the pipe's descriptor into the caller's buffer, around the poller, which would
+// answer that deadline, or a later one Host sets, without reading. Go's poller keeps the pipe's
+// read end non-blocking, as every deadline of Host's needs, so no such read waits.
+type heldOutput struct {
+	pipe *os.File
+	raw  syscall.RawConn // the pipe's descriptor, from the cut on
+	left int             // of what the pipe held at the cut (fionread), the bytes not yet read
+	end  error           // what every read answers once those are read
+}
+
+func (o *heldOutput) Read(b []byte) (int, error) {
+	if o.raw == nil {
+		n, err := o.pipe.Read(b)
+		if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			return n, err
+		}
+		if o.raw, err = o.pipe.SyscallConn(); err != nil {
+			return 0, err
+		}
+		_ = o.raw.Control(func(fd uintptr) {
+			if held, err := unix.IoctlGetInt(int(fd), fionread); err == nil {
+				o.left = held
+			}
+		})
+	}
+	if o.left > 0 {
+		if n, _ := o.readNow(b[:min(len(b), o.left)]); n > 0 {
+			o.left -= n
+			return n, nil
+		}
+		o.left = 0
+	}
+	if o.end == nil {
+		// One read more tells the end of the output, which answers no byte and no error, from a
+		// writer still there. A byte it takes was written after the cut, and is dropped.
+		o.end = os.ErrDeadlineExceeded
+		if n, err := o.readNow(b[:1]); n == 0 && err == nil {
+			o.end = io.EOF
+		}
+	}
+	return 0, o.end
+}
+
+// readNow is one read(2) of the pipe's descriptor into b, which takes no wait (heldOutput).
+func (o *heldOutput) readNow(b []byte) (n int, err error) {
+	if controlErr := o.raw.Control(func(fd uintptr) { n, err = unix.Read(int(fd), b) }); controlErr != nil {
+		return 0, controlErr
+	}
+	return max(n, 0), err
 }
 
 // stderrKept is how much of a helper's standard error a failed run quotes from: sudo's refusal is

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -192,4 +193,29 @@ func liveDispatchLabels(handed bool) []string {
 		return []string{dispatch.LegionLabel}
 	}
 	return []string{}
+}
+
+func TestLiveDispatchIssueReadSeesRetainedStatusChangeSequence(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "ABC")
+	board.show("ABC-1", "retro")
+	board.retainStatusChange("ABC-1", 2, "testing", "", true)
+	shown, err := dispatch.New(board.url, nil).IssueRow(t.Context(), "ABC-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown.LastSeq != 2 {
+		t.Fatalf("the retained status change's issue read has sequence %d, want 2", shown.LastSeq)
+	}
+	if shown.Rank != "U" {
+		t.Fatalf("the retained event's issue rank = %q, want the default U", shown.Rank)
+	}
+	board.retainIssueUpdate("ABC-1", 4, "testing", "", false, "title")
+	shown, err = dispatch.New(board.url, nil).IssueRow(t.Context(), "ABC-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown.LastSeq != 4 {
+		t.Fatalf("the retained non-status update's issue read has sequence %d, want 4", shown.LastSeq)
+	}
 }
