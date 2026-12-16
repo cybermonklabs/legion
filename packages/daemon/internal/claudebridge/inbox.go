@@ -73,11 +73,14 @@ type InboxDelivery struct {
 	// Content, so a bridge that predates the mark refuses it as malformed rather than handing it
 	// over.
 	RowSeen bool `json:"row_seen,omitempty"`
-	// RehandUUID marks a person's Send of a client that takes the line handed over again under a
-	// row id of the bridge's own, which the bridge announces on a rehand receipts line before it
-	// writes the line under it and names as row_uuid on the line's take (rehand). Claude Code skips
-	// a line whose uuid it has read, so only such a line is handed over again once Claude Code
-	// dropped it at a stop's cancel; an unmarked one is held undecided until the next start.
+	// RehandUUID marks a person's Send whose client takes the line handed over again under a row
+	// id of the bridge's own: the bridge announces that row on a rehand receipts line, writes the
+	// line under it once a client acknowledges it, and names it as row_uuid on the line's take.
+	// Claude Code skips a line whose uuid it has read, so a delivery of such a uuid goes to it
+	// again only under a row id of the bridge's own, and only once the line it read left its
+	// queue unrun; until then the delivery is held undecided. An unmarked line goes again under
+	// such a row with no announcement, since its client keys nothing by the line's uuid
+	// (announceRehand).
 	RehandUUID bool `json:"rehand_uuid,omitempty"`
 }
 
