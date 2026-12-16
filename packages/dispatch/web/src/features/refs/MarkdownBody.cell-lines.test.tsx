@@ -337,3 +337,53 @@ test("a reselected table of more than a batch, which scrolls sideways only once 
     restoreScroll();
   }
 });
+
+test("a reselection that redraws a cell with other words gives that cell no copied width until the drawer's frame, and each unchanged cell the width of its counterpart", async () => {
+  const held = holdFrames();
+  frames = held;
+  const before = wideTable(3, 2);
+  // The body changes as it is selected again: one cell draws other words than it drew.
+  const after = before.replace("| r2c2 |", "| r2c2 changed |");
+  const trees = new Map([before, after].map((markdown) => [markdown, displayTree(markdown)]));
+  const draw = (markdown: string, generation: string, selected: boolean) => (
+    <Selected generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={trees.get(markdown)} />
+    </Selected>
+  );
+  const view = render(draw(before, "1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    await act(async () => {});
+    held.run();
+    const old = body.querySelector("table") as HTMLTableElement;
+    const widthOf = (cell: Element): string =>
+      (cell as HTMLElement).style.getPropertyValue(CELL_LINE);
+    const oldWidths = Array.from(old.querySelectorAll("td, th"), widthOf);
+    expect(oldWidths).not.toContain("");
+    view.rerender(draw(before, "2", false));
+    tasks = pageTasks(() => {});
+    view.rerender(draw(after, "3", true));
+    tasks.until(() => body.querySelector("table") !== old);
+    // The end of the task that put the new table in, before the frame whose callbacks the drawer
+    // reads its cells in.
+    const cells = [...(body.querySelector("table") as HTMLTableElement).querySelectorAll("td, th")];
+    expect(
+      cells.map((cell, at) => [
+        cell.textContent,
+        widthOf(cell) === oldWidths[at] ? "kept" : widthOf(cell),
+      ])
+    ).toEqual(
+      cells.map((cell) => [cell.textContent, cell.textContent === "r2c2 changed" ? "" : "kept"])
+    );
+    await act(async () => {});
+    held.run();
+    const changed = cells.find((cell) => cell.textContent === "r2c2 changed") as Element;
+    expect(widthOf(changed)).toBe(oneLineWidth(changed));
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+  } finally {
+    tasks?.restore();
+    view.unmount();
+  }
+});
