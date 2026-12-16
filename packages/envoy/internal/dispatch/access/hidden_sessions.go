@@ -83,13 +83,18 @@ func HiddenSessions(viewer model.Viewer) (statement string, ok bool) {
 // fill has written its marker, then when it has a pair in a project the viewer does not see, or no
 // pair at all and no listener record naming only projects the viewer sees.
 //
-// The named sessions' pairs are read by their ids from session_projects_pair, each read once into a
-// hash the list is tested against (a hashed subplan), so the statement reads no pair of a session
-// the list does not name and probes no index once per session.
+// The named sessions' pairs are read once, in one range of session_projects_pair over the ids the
+// list names, and folded by session (`bool_or`, since session_projects has no unique key), so the
+// statement reads no pair of a session the list does not name and probes no index once per session.
+// Reading them twice, once for an unseen pair and once for any pair, costs that range twice:
+// 2.355 ms against 0.593 for one at the seventh execution of a page naming 600 placed sessions.
+// The caller sends the ids sorted (api's sortedNames): the array's order is the order the index is
+// walked in, and 600 ids in the order a page names them cost 1.115 ms against 0.338 sorted.
 var hiddenSessionsOfOpenViewer = fragment("HiddenSessions, an open viewer", fmt.Sprintf(`select named.id
 	from unnest($1::text[]) as named (id)
+	left join (
+		select acted.session_id, bool_or(not (($2::jsonb->'sees') ? acted.project_key)) as unseen
+		from public.session_projects acted where acted.session_id = any($1::text[])
+		group by acted.session_id) pairs on pairs.session_id = named.id
 	where named.id is distinct from $2::jsonb->>'session' and (not exists (select from public.session_projects_filled)
-		or named.id in (select unseen.session_id from public.session_projects unseen
-			where unseen.session_id = any($1::text[]) and not (($2::jsonb->'sees') ? unseen.project_key))
-		or (named.id not in (select acted.session_id from public.session_projects acted where acted.session_id = any($1::text[]))
-			and not coalesce((%s) <@ ($2::jsonb->'sees'), false)))`, hiddenSessionListener))
+		or coalesce(pairs.unseen, not coalesce((%s) <@ ($2::jsonb->'sees'), false)))`, hiddenSessionListener))

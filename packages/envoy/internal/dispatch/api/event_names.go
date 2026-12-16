@@ -411,7 +411,7 @@ func hiddenRowNames(ctx context.Context, q queryer, viewer model.Viewer, named r
 	hidden := newRowNames()
 	seen := access.VisibilityArgument(viewer)
 	batch := &pgx.Batch{}
-	if keys := slices.Collect(maps.Keys(named[namedIssueKey])); len(keys) > hiddenIssueKeysKeptPlan {
+	if keys := sortedNames(named[namedIssueKey]); len(keys) > hiddenIssueKeysKeptPlan {
 		issues, err := hiddenIssueKeys(ctx, q, viewer, keys)
 		if err != nil {
 			return rowNames{}, err
@@ -422,7 +422,7 @@ func hiddenRowNames(ctx context.Context, q queryer, viewer model.Viewer, named r
 	}
 	conversations := map[namedRow][]string{}
 	for _, statement := range hiddenNameStatements {
-		names := slices.Collect(maps.Keys(named[statement.kind]))
+		names := sortedNames(named[statement.kind])
 		if statement.byID {
 			names = canonicalIDs(names)
 		}
@@ -484,6 +484,14 @@ func queueHiddenNames(batch *pgx.Batch, sql string, names []string, seen []byte,
 		}
 		return rows.Err()
 	})
+}
+
+// sortedNames is the names a statement of hiddenNameStatements reads, in its order: sorted, so a
+// read keyed on them walks its index forward once (access.HiddenSessions' statement for an open
+// viewer says what that order costs), and in no order a map's iteration left them in, which would
+// make one page's plan unlike the next's.
+func sortedNames(names map[string]bool) []string {
+	return slices.Sorted(maps.Keys(names))
 }
 
 // sendHiddenNames sends batch over q, with no cut, unless it holds no statement.

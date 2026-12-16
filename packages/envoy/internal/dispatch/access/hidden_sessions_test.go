@@ -27,9 +27,9 @@ var hiddenSessionsControls = []struct{ name, old, broken string }{
 // hiddenSessionsControls are HiddenSessionsStatement's.
 var hiddenSessionsOfOpenViewerControls = []struct{ name, old, broken string }{
 	{"the unfinished fill passes sessions", `not exists (select from public.session_projects_filled)`, `false`},
-	{"a pair of a project the viewer does not see passes", `not (($2::jsonb->'sees') ? unseen.project_key)`, `false`},
-	{"a session of no pair is read as one with a pair", `named.id not in (select acted.session_id`, `false and named.id not in (select acted.session_id`},
-	{"the listener record is not read", `and not coalesce((` + hiddenSessionListener + `) <@ ($2::jsonb->'sees'), false)`, ``},
+	{"a pair of a project the viewer does not see passes", `bool_or(not (($2::jsonb->'sees') ? acted.project_key))`, `bool_or(false)`},
+	{"a session of no pair is read as one whose pairs the viewer sees", `coalesce(pairs.unseen, not coalesce`, `coalesce(pairs.unseen, false and not coalesce`},
+	{"the listener record is not read", `not coalesce((` + hiddenSessionListener + `) <@ ($2::jsonb->'sees'), false)`, `true`},
 	{"the viewer's own session is judged as another's", `named.id is distinct from $2::jsonb->>'session' and `, ``},
 }
 
