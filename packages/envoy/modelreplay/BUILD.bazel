@@ -32,6 +32,9 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":modelreplay"],
     tags = ["native-envoy-go"],
+    # The replays run the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
+    # pinned Quint on PATH and sets QUINT_HOME to the directory holding its pinned evaluator.
+    tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
