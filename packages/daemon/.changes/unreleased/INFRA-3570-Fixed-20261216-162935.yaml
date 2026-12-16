@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A child's own pull request that merges into the branch of an issue above it whose plan opens no
+  pull request, such as `acceptance:owner` alone, now tells the architect that owns the child, in a
+  `pr-merged-into-base` notice, that only a pull request from that branch into the default branch
+  carries the change. Before, the child waited in verifying for that merge and the issue above it
+  waited for the child, with nobody told.
+time: 2026-12-16T16:29:35Z
+custom:
+    Issue: INFRA-3570

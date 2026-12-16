@@ -918,7 +918,9 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // another issue's pull request (OtherIssueBase) records the pull request merged with that decision
 // (record.PullRequest.MergedIntoIssueBase), and baseMergeStep judges it. The task's own merge into
 // the branch of an issue above it is the task's merge, as one into the default branch is, though
-// its production check waits for that branch's merge (stackedMergePath). Any other is no merge of
+// its production check waits for that branch's merge (stackedMergePath); where that issue's plan
+// opens no pull request, the owning architect is told that only a pull request from that branch
+// carries the change (tellUncarriedBase). Any other is no merge of
 // the issue: it writes no merge snapshot, and tells the owning architect once
 // (otherIssueBaseReason). The merge there of a pull
 // request the issue links holds the issue's close no longer, as every merge of a linked pull
@@ -1039,6 +1041,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	state := baseMergeState{Own: own}
 	var event baseMergeEvent
+	var ancestor *record.Issue
 	if base != nil {
 		members, err := e.treeMembers(ctx, tx, *issue)
 		if err != nil {
@@ -1046,6 +1049,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		for _, above := range record.Above(*issue, members) {
 			state.Above = append(state.Above, above.Key)
+			if above.Key == base.Issue {
+				ancestor = &above
+			}
 		}
 		event.BaseIssue = base.Issue
 	}
@@ -1056,6 +1062,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if row.AsOwn {
 		pr.MergedIntoIssueBase, pr.MergedAsOwn = row.IntoIssueBase, true
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	if take == takeTaskMerge && row.IntoIssueBase && ancestor != nil {
+		if err := e.tellUncarriedBase(ctx, tx, *issue, *ancestor, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -1494,6 +1505,46 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 // (record.PRMergedIntoBaseNotice), whatever the phase of its issue.
 func stackedBaseMergeClause(defaultBranch, base string) string {
 	return fmt.Sprintf(" The change reaches the default branch `%s` only with the merge of `%s`, directly or through later base merges.", defaultBranch, base)
+}
+
+// tellUncarriedBase tells the architect that owns issue, once at the merge of its task's own pull
+// request pr into the branch of ancestor, that nothing of the workflow carries that branch on where
+// ancestor's stored plan opens no pull request (plansNoPullRequest), as `acceptance:owner` alone
+// opens none: the issue waits in verifying for a merge into the default branch that holds its
+// merge, and only a pull request from that branch makes one. Told nothing, the issue and ancestor,
+// whose close waits for the issue beneath it, would wait on each other for ever. An ancestor whose
+// plan opens a pull request carries the branch with its own merge, so nothing is told.
+func (e *Engine) tellUncarriedBase(ctx context.Context, tx pgx.Tx, issue, ancestor record.Issue, pr *record.PullRequest) error {
+	none, err := e.plansNoPullRequest(ctx, tx, ancestor)
+	if err != nil || !none {
+		return err
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("Pull request %s of %s merged into `%s`, the branch of %s, whose plan opens no pull request. "+
+			"Only a pull request from `%s` into the default branch `%s` carries the change there, and no step of %s's plan opens one, "+
+			"so %s's close waits until such a pull request merges.",
+			prName(pr.Repo, pr.Number), issue.Key, pr.Base, ancestor.Key, pr.Base, issue.DefaultBranch, ancestor.Key, issue.Key)})
+}
+
+// plansNoPullRequest says whether the stored plan of issue's run opens no pull request: each of its
+// tasks whose work merges by itself (record.StoredPlan.Merging) needs no task and has no step of
+// the type implementation (Walk.opensNoPullRequest). An issue with no stored plan, or none that
+// merges, is not read as one.
+func (e *Engine) plansNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return false, err
+	}
+	merging := stored.Merging()
+	if len(merging) == 0 {
+		return false, nil
+	}
+	for _, task := range stored.Tasks {
+		if merging[task.Task] && (len(task.Needs) > 0 || !record.OwnersRetro(stored.Steps[task.Task])) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // stackedDefaultBranchClause gives the facts that the check clause does not say.
