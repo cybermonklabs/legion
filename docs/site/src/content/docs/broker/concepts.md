@@ -2813,9 +2813,10 @@ and the command it said the release starts, with each secret the broker can name
 `[redacted]`: the values of 8 bytes or more the release handed out, the strings of 8 bytes or more
 of a stored JSON value, every credential gitleaks' default rules and the rules of
 `packages/envoy/internal/redact/credentials/credentials.toml` find, the argument a curl reads as
-a cookie, a password, a client certificate, a passphrase or a bearer token (after `-b`, `--cookie`,
-`-u`, `--user`, `-U`, `--proxy-user`, `-E`, `--cert`, `--proxy-cert`, `--pass`, `--proxy-pass`,
-`--tlspassword`, `--proxy-tlspassword` or `--oauth2-bearer`), and the last word of an
+a cookie, a password, a proxy, a client certificate, a passphrase or a bearer token (after `-b`,
+`--cookie`, `-u`, `--user`, `-U`, `--proxy-user`, `-x`, `--proxy`, `--preproxy`, `-E`, `--cert`,
+`--proxy-cert`, `--pass`, `--proxy-pass`, `--tlspassword`, `--proxy-tlspassword` or
+`--oauth2-bearer`, or a prefix curl reads as one of them), and the last word of an
 argument the client's 256-byte cut may have run through; any other secret a session typed into
 its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log` answers this
 row to the accounts that read the grant log),

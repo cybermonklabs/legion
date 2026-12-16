@@ -193,7 +193,8 @@ func Shapes() []Shape {
 		{"an Anthropic API key", "key " + anthropicKey, []string{anthropicKey}, "key " + anthropicKey[:len(anthropicKey)-3] + "AA"},
 	}
 	shapes = append(append(shapes, earlierShapes()...), gateShapes()...)
-	return append(append(append(shapes, allowlistShapes()...), lowEntropyShapes()...), curlShapes()...)
+	shapes = append(append(append(shapes, allowlistShapes()...), lowEntropyShapes()...), curlShapes()...)
+	return append(shapes, assignedShapes()...)
 }
 
 // earlierShapes are the shapes the line and the broker hid before the detector, each a credential:
@@ -353,6 +354,7 @@ func curlShapes() []Shape {
 	certPassword := noise(alnum, 14, 43)
 	tlsPassword := noise(alnum, 14, 47)
 	bearer := noise(alnum, 24, 39)
+	proxyPassword := noise(alnum, 14, 45)
 	return []Shape{
 		{"a cookie after a curl option cluster that ends in b", join("curl -sb sid=", cluster, " https://app.example/api"),
 			[]string{"sid=" + cluster}, "curl -s -o out.bin https://app.example/api"},
@@ -364,15 +366,55 @@ func curlShapes() []Shape {
 		{"a TLS password after curl --tlspassword", join("curl --tlsuser deploy --tlspass", "word ", tlsPassword, " https://app.example/api"),
 			[]string{tlsPassword}, ""},
 		{"a token after curl --oauth2-bearer", join("curl --oauth2-", "bearer ", bearer, " https://app.example/api"), []string{bearer}, ""},
+		{"a proxy's user and password after curl -x", join("curl -x deploy:", proxyPassword, "@proxy.example:8080 https://app.example/api"),
+			[]string{"deploy:" + proxyPassword + "@proxy.example:8080"}, ""},
+		{"a proxy's user and password after curl --proxy", join("curl --proxy deploy:", proxyPassword, "@proxy.example:8080 https://app.example/api"),
+			[]string{"deploy:" + proxyPassword + "@proxy.example:8080"}, ""},
+		{"a proxy's user and password after curl --preproxy", join("curl --preproxy deploy:", proxyPassword, "@socks.example:1080 https://app.example/api"),
+			[]string{"deploy:" + proxyPassword + "@socks.example:1080"}, ""},
+		{"a token after curl --oauth2, an abbreviation", join("curl --oauth", "2 ", bearer, " https://app.example/api"), []string{bearer}, ""},
+		{"a password after curl --proxy-us, an abbreviation", join("curl --proxy-us deploy:", proxyPassword, " https://app.example/api"),
+			[]string{"deploy:" + proxyPassword}, ""},
+	}
+}
+
+// assignedShapes are secrets assigned to a name that says it holds one, which no length or entropy
+// gate may let through: a short value of SECRET, API_KEY and token; a value of DB_PASS,
+// SMTP_PASS and GPG_PASSPHRASE, names no other rule reads; and values shaped like a host name
+// after api_key, client_secret, SECRET_KEY and token.
+func assignedShapes() []Shape {
+	shortKey := noise(alnum, 8, 49)
+	shortToken := noise(alnum, 9, 51)
+	dbPass := noise(alnum, 12, 53)
+	smtpPass := noise(alnum, 12, 55)
+	gpgPhrase := noise(alnum, 12, 57)
+	dotted := join("abc", ".def", ".gh")
+	randomHost := join("q6rng93e", ".nqbhtp", ".vk")
+	phrase := join("correct", ".horse", ".battery", ".staple")
+	lowerLetters := join("mzxwqk", ".plorbt")
+	base32Host := join("mzxw6ytb", ".orsxg5a", ".nbswy")
+	return []Shape{
+		{"a short SECRET", join("SEC", "RET=", "hunter", "2", " ok"), []string{"hunter2"}, "tests pass: 12 of 12"},
+		{"a short API_KEY", join("API", "_KEY=", shortKey, " ok"), []string{shortKey}, ""},
+		{"a short token", join("tok", "en=", shortToken, " ok"), []string{shortToken}, ""},
+		{"a DB_PASS", join("DB_PA", "SS=", dbPass, " ok"), []string{dbPass}, ""},
+		{"an SMTP_PASS", join("SMTP_PA", "SS=", smtpPass, " ok"), []string{smtpPass}, ""},
+		{"a GPG_PASSPHRASE", join("GPG_PASS", "PHRASE=", gpgPhrase, " ok"), []string{gpgPhrase}, ""},
+		{"an api_key shaped like a host name", join("api", "_key=", dotted, " ok"), []string{dotted}, ""},
+		{"a random api_key shaped like a host name", join("api", "_key=", randomHost, " ok"), []string{randomHost}, ""},
+		{"a dotted passphrase after SECRET_KEY", join("SECRET", "_KEY=", phrase, " ok"), []string{phrase}, ""},
+		{"a client secret shaped like a host name", join("client_sec", "ret: ", lowerLetters, " ok"), []string{lowerLetters}, ""},
+		{"a base32 token shaped like a host name", join("tok", "en=", base32Host, " ok"), []string{base32Host}, ""},
 	}
 }
 
 // Readable are texts that hold no credential and must stay as written: commit SHAs, whole and
 // short, where a result line names them; the -b of a command that is not curl; curls whose options
-// take no credential; a URL whose query names no credential; links to an issue; and hosts after a
-// label that holds a key's word (auth host:, api_base=), which a lowercase DNS name is and no
-// credential is. A rule of any 40 base64 characters, which an AWS secret key is, would hide each
-// SHA.
+// take no credential; a URL whose query names no credential; links to an issue; Dispatch keys and
+// Theorem names after a label that holds a key's word (issue key:, auth:, credentials:); and hosts
+// after a label that names a host (auth host:, api_base=). A host after a label that names no host
+// (auth: <host>, token=<host>) is hidden, which costs a result line a host name and nothing more. A
+// rule of any 40 base64 characters, which an AWS secret key is, would hide each SHA.
 func Readable() []string {
 	sha := noise(hex, 40, 2)
 	return []string{
@@ -387,15 +429,30 @@ func Readable() []string {
 		"see https://github.com/cybermonklabs/legion/issues/9740",
 		"see dispatch://INFRA-4192 and INFRA-4192",
 		"theorem-labs/agent-infra#4173 on dispatch.theorem.dev for sami@theorem.dev",
+		"issue key: INFRA-4192 shows done",
+		"key=INFRA-4192",
+		"api: INFRA-4192",
+		"auth: theorem-labs-bot",
+		"secret store: theorem-prod-secrets",
+		"credentials: theorem-ci",
+		"dispatch read --key=INFRA-4192",
+		"the Dispatch key: LEGION-551 is done",
+		"Author: theorem-labs-bot",
+		"access: theorem-labs",
+		"api_version=2024-06-01 and page=3",
+		"token budget: 1500000000",
+		"tokens used: 1234567890",
+		"access_level=maintainer",
+		"monkey: abcdefghijk",
 		"auth host: dispatch.theorem.dev",
 		"token audience: dispatch.theorem.dev",
 		"api host: agent-infra.theorem.dev answered 200",
 		"api_base=dispatch.theorem.dev",
-		"auth: dispatch.theorem.dev",
-		"token=dispatch.theorem.dev",
 		"token issuer: accounts.google.com",
 		"token audience: theorem.dev",
 		"gh pr view 4173 -R theorem-labs/agent-infra",
 		"dispatch read --issue INFRA-4192 --host dispatch.theorem.dev",
+		"tests pass: 12 of 12",
+		"commit " + sha[:12] + " on legion/INFRA-4192",
 	}
 }
