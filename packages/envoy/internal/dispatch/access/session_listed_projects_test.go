@@ -44,28 +44,28 @@ func TestASwitchToPrivateRecordsEachSessionWhoseTokenListedIt(t *testing.T) {
 	}
 }
 
-// TestATokenListAndASwitchToPrivateAreOrdered: a list's insert (RecordListedProjects) and a
-// switch's trigger (record_project_made_private) take the project's listed-projects lock, the
-// list's shared and the switch's exclusive, so neither misses the other. A list inserted while a
-// switch of its project holds the lock waits for the switch to commit; a switch that commits while
-// a list holds the lock waits for the list to commit, and then reads it.
+// listedLock and listedLockShared take a project's listed-projects lock, as a switch's trigger
+// (record_project_made_private) and a list's insert (RecordListedProjects) take it.
+const (
+	listedLock       = `select pg_advisory_xact_lock(hashtext('dispatch-session-listed'), hashtext($1::text))`
+	listedLockShared = `select pg_advisory_xact_lock_shared(hashtext('dispatch-session-listed'), hashtext($1::text))`
+)
+
+// TestAListWaitsForASwitchOfItsProject: a list's insert (RecordListedProjects) takes the
+// listed-projects lock of each project it names shared, so a list inserted while a switch of PUB
+// holds that lock exclusive waits for the switch to commit; its reach, sent after it, then reads
+// PUB as private.
 //
-// Control: drop the lock from RecordListedProjects, and the list answers before it queues; drop
-// it from the switch's trigger, and the switch commits before it queues.
-func TestATokenListAndASwitchToPrivateAreOrdered(t *testing.T) {
+// Control: drop the lock from RecordListedProjects, and the list answers before it queues.
+func TestAListWaitsForASwitchOfItsProject(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ALSO', 'Also', 'olga@example.com')`); err != nil {
-		t.Fatalf("seed a second public project: %v", err)
-	}
-
-	// A switch of PUB holds the lock: the list waits for it.
 	switching, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the switch: %v", err)
 	}
 	defer func() { _ = switching.Rollback(ctx) }()
-	if _, err := switching.Exec(ctx, lock, "PUB"); err != nil {
+	if _, err := switching.Exec(ctx, listedLock, "PUB"); err != nil {
 		t.Fatalf("take PUB's lock as a switch does: %v", err)
 	}
 	listing, err := database.Pool.Begin(ctx)
@@ -88,13 +88,26 @@ func TestATokenListAndASwitchToPrivateAreOrdered(t *testing.T) {
 	if err := listing.Commit(ctx); err != nil {
 		t.Fatalf("commit the list: %v", err)
 	}
-	// A list of ALSO holds the lock: the switch of ALSO waits for it.
+}
+
+// TestASwitchWaitsForAListOfItsProject: a switch's trigger (record_project_made_private) takes its
+// project's listed-projects lock exclusive before it reads session_listed_projects, so a switch of
+// ALSO that commits while a list holds ALSO's lock shared waits for the list to commit, and then
+// reads it.
+//
+// Control: drop the lock from the switch's trigger, and the switch commits before it queues.
+func TestASwitchWaitsForAListOfItsProject(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ALSO', 'Also', 'olga@example.com')`); err != nil {
+		t.Fatalf("seed a public project: %v", err)
+	}
 	holding, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the list: %v", err)
 	}
 	defer func() { _ = holding.Rollback(ctx) }()
-	if _, err := holding.Exec(ctx, shared, "ALSO"); err != nil {
+	if _, err := holding.Exec(ctx, listedLockShared, "ALSO"); err != nil {
 		t.Fatalf("take ALSO's lock shared as a list does: %v", err)
 	}
 	switchAlso, err := database.Pool.Begin(ctx)
