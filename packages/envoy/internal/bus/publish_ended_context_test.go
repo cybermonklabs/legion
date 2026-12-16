@@ -181,25 +181,36 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	// forward never left this process. The window also runs through publishConfirmed's checks before
 	// the publish, which a loaded machine can make outlast it: such an attempt calls no publish and
 	// answers ErrWindowEndedBeforePublish, rightly, and says nothing of the case. So each attempt
-	// takes a window of its own, and an attempt so ended is made again under the shared wait
-	// (testwait.Until); every other attempt is judged below.
+	// takes a window of its own, and an attempt is made again under the shared wait (testwait.Until)
+	// only when the row's own window had ended by the time it answered, read from the row's context
+	// and its deadline, never from what publishConfirmed reports: a refusal while the window was
+	// still open is the defect this row exists to catch, and is judged below with every other
+	// attempt.
 	type lateAttempt struct {
-		Published int
-		Answer    error
+		Published   int
+		Answer      error
+		WindowEnded bool
 	}
-	late := testwait.Until(t, "an attempt whose publish was made before its 100 ms window ended (the last read is that attempt's publish count and answer)", func() (lateAttempt, bool) {
+	late := testwait.Until(t, "an attempt whose publish was made before its 100 ms window ended (the last read is that attempt's publish count, answer, and whether its window had ended)", func() (lateAttempt, bool) {
 		// No shared wait: the window's 100 ms, which ends during the publish, is the subject.
 		short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancelShort()
+		shortEnd, _ := short.Deadline()
 		var attempt lateAttempt
 		attempt.Answer = client.publishConfirmed(short, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
 			<-short.Done()
 			attempt.Published++
 			return conn.PublishMsg(msg)
 		})
-		endedBeforeThePublish := attempt.Published == 0 && errors.Is(attempt.Answer, ErrWindowEndedBeforePublish)
-		return attempt, !endedBeforeThePublish
+		// The window had ended once its context says so, or once its deadline has passed: a
+		// refusal can read the deadline before the context's timer marks it done (windowSpent).
+		attempt.WindowEnded = short.Err() != nil || !time.Now().Before(shortEnd)
+		unjudgeable := attempt.WindowEnded && attempt.Published == 0 && errors.Is(attempt.Answer, ErrWindowEndedBeforePublish)
+		return attempt, !unjudgeable
 	})
+	if late.Published == 0 && errors.Is(late.Answer, ErrWindowEndedBeforePublish) {
+		t.Fatalf("publishConfirmed answered %v and called no publish while its 100 ms window was still open: a refusal before the window ended", late.Answer)
+	}
 	if late.Published != 1 {
 		t.Fatalf("publishConfirmed with a deadline that passes during the publish called publish %d times, want 1", late.Published)
 	}

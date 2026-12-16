@@ -431,9 +431,18 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	// No shared wait: the unanswered read must end at the bus's own firstStreamSubjectsRead, after the publish.
 	client, _ := freshSubjectsClientVia(t, uri, relay.URL(), WithRequestWait(0))
 	relay.Arm(1)
-	waiting := make(chan bool, 1)
-	// No shared wait: the read's own bound, firstStreamSubjectsRead, is what ends this judgement.
-	go func() { waiting <- client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured) }()
+	// judgement is the background judgement's answer and the moment it gave it, read on its own
+	// goroutine, so a judgement that answers late fails the row whenever the row receives it.
+	type judgement struct {
+		uncaptured bool
+		at         time.Time
+	}
+	waiting := make(chan judgement, 1)
+	go func() {
+		// No shared wait: the read's own bound, firstStreamSubjectsRead, is what ends this judgement.
+		answer := client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured)
+		waiting <- judgement{uncaptured: answer, at: time.Now()}
+	}()
 	awaitRelaySent(t, relay, 1)
 
 	envelope := contracts.Envelope{
@@ -455,13 +464,21 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	}
 	select {
 	case answer := <-waiting:
-		t.Fatalf("the judgement that started the read answered %t before the publish returned; the row needs that read still in flight", answer)
+		t.Fatalf("the judgement that started the read answered %t before the publish returned; the row needs that read still in flight", answer.uncaptured)
 	default:
 	}
 	if sent := relay.Sent(); sent != 1 {
 		t.Fatalf("the stream's subjects were read %d times, want only the one in flight: the publish's transport read them again", sent)
 	}
-	if testwait.Receive(t, "the judgement whose read went unanswered, at that read's own bound (firstStreamSubjectsRead)", waiting) {
+	// The judgement ends at its read's own bound: it must answer within twice that bound of this
+	// moment, read from the moment it answered, so the receive itself waits under the shared wait
+	// and a loaded runner's late receive fails nothing.
+	waited := time.Now()
+	judged := testwait.Receive(t, "the judgement whose read went unanswered, at that read's own bound (firstStreamSubjectsRead)", waiting)
+	if late := judged.at.Sub(waited); late > 2*firstStreamSubjectsRead {
+		t.Fatalf("the judgement of %s answered %s after the row began to wait for it, not within twice the read's own bound of %s", uncaptured, late.Round(time.Millisecond), firstStreamSubjectsRead)
+	}
+	if judged.uncaptured {
 		t.Fatalf("the judgement of %s whose read went unanswered answered uncaptured, on no read made after it asked", uncaptured)
 	}
 }

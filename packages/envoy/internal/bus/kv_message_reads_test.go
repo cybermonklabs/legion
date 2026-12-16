@@ -183,7 +183,9 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 // (fail), or is held until the context it was given ends, or the row ends (released); or, with
 // after set, is read from the leader as the handle would read it and then runs after. A read given
 // no context fails at once too (except when passed through), and the row reads which context each
-// read was given (given) and whether that context had already ended when the read began (ended).
+// read was given (given), whether that context had already ended when the read began (ended), and
+// when it began (began), read after ended, so a read that found its context ended began no earlier
+// than the moment it found that.
 // Every other call is the handle's own.
 type markerGets struct {
 	streamMessageReads
@@ -195,10 +197,12 @@ type markerGets struct {
 	released chan struct{}
 	mu       sync.Mutex
 	// gets counts the reads from the leader; given is the context the last one was given, nil for
-	// none, and ended says whether given had already ended when that read began.
+	// none, ended says whether given had already ended when that read began, and began is when it
+	// began.
 	gets  int
 	given context.Context
 	ended bool
+	began time.Time
 }
 
 func (g *markerGets) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
@@ -206,6 +210,7 @@ func (g *markerGets) NewestFromLeader(ctx context.Context, key string) (nats.Key
 	g.gets++
 	g.given = ctx
 	g.ended = ctx != nil && ctx.Err() != nil
+	g.began = time.Now()
 	g.mu.Unlock()
 	if g.after != nil {
 		entry, err := g.leader.NewestFromLeader(ctx, key)
@@ -230,12 +235,12 @@ func (g *markerGets) read() (int, context.Context) {
 	return g.gets, g.given
 }
 
-// endedAtRead says whether the context the last read from the leader was given had already ended
-// when that read began, so the read held nothing.
-func (g *markerGets) endedAtRead() bool {
+// lastRead says whether the context the last read from the leader was given had already ended
+// when that read began, so the read held nothing, and when that read began.
+func (g *markerGets) lastRead() (ended bool, began time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.ended
+	return g.ended, g.began
 }
 
 // markerGetsOn replaces the legacy handle of kv, a handle on a client with stream message reads,
@@ -270,11 +275,14 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 // read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
 // with no context would run on its own 10 s.
 //
-// The caller's 1 s deadline also bounds the first write, the one the live value refuses. An attempt
-// whose first write ran into that deadline begins its one marker read over a context already ended,
-// so the read holds nothing: such an attempt says nothing of the read this row is about, and the
-// row makes it again under the shared wait (testwait.Until), each attempt with a deadline of its
-// own. Every other attempt is judged below.
+// The caller's 1 s deadline also bounds the first write, the one the live value refuses, whose send
+// ends noStreamMargin before that deadline (writtenWithin). An attempt whose marker read began at or
+// after the caller's deadline less noStreamMargin says nothing of the read this row is about: its
+// first write may have run into that end, and the read's context may rightly have ended. The row
+// makes such an attempt again under the shared wait (testwait.Until), each with a deadline of its
+// own. Which attempts those are is read from the caller's own deadline and the moment the read
+// began, never from the context the Create handed the read: a read begun earlier is judged below,
+// and one handed a context already ended while the caller's window was still open fails the row.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	// Not parallel: an attempt counts only when its marker read starts before the caller's 1 s
 	// deadline less noStreamMargin.
@@ -285,8 +293,11 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 		caller, given context.Context
 		n             int
 		err           error
+		readEnded     bool
+		readBegan     time.Time
+		open          time.Time
 	)
-	testwait.Until(t, "an attempt whose marker read began before its caller's 1 s deadline (the last read is that attempt's marker reads, whether its last began over an ended context, and its answer)", func() (string, bool) {
+	testwait.Until(t, "an attempt whose marker read began before its caller's 1 s deadline less noStreamMargin (the last read is that attempt's marker reads, how far before that moment the last began, and its answer)", func() (string, bool) {
 		before, _ := gets.read()
 		// No shared wait: the caller's 1 s deadline ends the held marker read, the row's subject.
 		attempt, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -294,11 +305,17 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 		_, err = kv.CreateWithin(attempt, key, []byte("again"))
 		after, last := gets.read()
 		caller, given, n = attempt, last, after-before
-		ended := gets.endedAtRead()
-		return fmt.Sprintf("%d marker reads, the last begun over an ended context %t, answer %v", n, ended, err), n != 1 || !ended
+		readEnded, readBegan = gets.lastRead()
+		callerEnd, _ := attempt.Deadline()
+		open = callerEnd.Add(-noStreamMargin)
+		unjudgeable := n == 1 && !readBegan.Before(open)
+		return fmt.Sprintf("%d marker reads, the last begun %s before the caller's deadline less noStreamMargin, answer %v", n, open.Sub(readBegan), err), !unjudgeable
 	})
 	if n != 1 {
 		t.Fatalf("the bound Create over a live value made %d marker reads, want one, so this row holds nothing", n)
+	}
+	if readEnded {
+		t.Fatalf("the bound Create's marker read began over a context already ended, %s before the caller's deadline less noStreamMargin: the read was cut while its caller still waited", open.Sub(readBegan))
 	}
 	if given == nil {
 		t.Fatal("the bound Create's marker read was sent with no context, so it runs on its own RequestTimeout past the caller's deadline")

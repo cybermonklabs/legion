@@ -97,7 +97,9 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
-	if _, err := kv.Put(key, []byte("row")); err != nil {
+	// The put is setup the row needs answered, so it waits to the row's give-up (rowWait), not the
+	// ten seconds of the context EnsureKeyValue was handed.
+	if _, err := kv.PutWithin(rowWait(t), key, []byte("row")); err != nil {
 		t.Fatalf("write the key the row reads: %v", err)
 	}
 
