@@ -104,9 +104,10 @@ func holdProductionShapeSnapshot(t *testing.T, dsn string) pgx.Tx {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = snapshot.Rollback(context.Background()) })
-	// None of the later migrations alters issues; this establishes xmin without a lock on claims.
-	var issues int
-	if err := snapshot.QueryRow(ctx, "select count(*) from issues").Scan(&issues); err != nil {
+	// A repeatable-read transaction takes its snapshot, and so its xmin, at its first statement.
+	// This one reads no table, so it holds no lock that a later migration's alter table waits for.
+	var one int
+	if err := snapshot.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Fatal(err)
 	}
 	return snapshot
