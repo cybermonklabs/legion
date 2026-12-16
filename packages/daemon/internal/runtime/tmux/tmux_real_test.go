@@ -1924,7 +1924,10 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 // does not hold, is not its recorded process, and is said not to run that launcher's harness.
 func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	fakeClaude := filepath.Join(t.TempDir(), "claude")
-	if err := testexec.WriteFile(fakeClaude, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
+	// The bridge runs `claude --version` at each start, apart from Claude Code; the stand-in answers
+	// it and exits, so the one sleep under the pane is Claude Code's.
+	stand := "#!/bin/sh\n[ \"$1\" = --version ] && { echo '2.1.310 (Claude Code)'; exit 0; }\nexec sleep 300\n"
+	if err := testexec.WriteFile(fakeClaude, []byte(stand), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	claude := NewClaudeLauncher(ClaudeLaunch{Binary: fakeClaude, PluginDir: t.TempDir(), Bun: "/bin/true"})
