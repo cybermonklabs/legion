@@ -1061,3 +1061,59 @@ func TestHeldGivenUpReplyPostsTheDropsReplyToTheOneOpenAttempt(t *testing.T) {
 		})
 	}
 }
+
+// CannotTellReply posts the cannot-tell reply of an older plugin's Send the first-start rule
+// refused, word for word the current claude-envoy's (NATIVE_WRITE_UNKNOWN_REPLY in
+// packages/claude-envoy/src/user-turn-router.ts), with reason transcript_unread, which Dispatch
+// reads as not yet known and which leaves the attempt as it stands, as the bridge's session, to the
+// reply route, naming the one attempt this session accepted that nothing settled. Nothing is posted
+// for an attempt no session accepted, one settled, one withdrawn, or one whose reply gave a reason
+// already, which Dispatch holds.
+func TestHeldCannotTellReplyPostsTheReplyWithItsReasonToTheOneOpenAttempt(t *testing.T) {
+	t.Parallel()
+	attempt := func(n int, fields string) string {
+		return fmt.Sprintf(`{"attempt":%d,"session_id":"bridge-session","envelope_id":"card",%s}`, n, fields)
+	}
+	accepted := `"accepted_at":"2026-12-14T00:00:00Z","accepted_as":"user_turn",`
+	for _, row := range []struct {
+		name, deliveries string
+		posted           bool
+	}{
+		{name: "an older plugin's acceptance", deliveries: attempt(2, accepted+`"state":"sent"`), posted: true},
+		{name: "held undecided_input", deliveries: attempt(2, accepted+`"state":"sent","held_reason":"undecided_input"`), posted: true},
+		{name: "never accepted", deliveries: attempt(2, `"state":"sent"`)},
+		{name: "its reason posted already", deliveries: attempt(2, accepted+`"state":"sent","reply_reason":"transcript_unread"`)},
+		{name: "failed", deliveries: attempt(2, accepted+`"state":"failed","error":"Claude Code did not run this message: a hook in the session blocked it. Send it again to run it."`)},
+		{name: "a stop withdrew it", deliveries: attempt(2, accepted+`"state":"sent","withdrawn_at":"2026-12-14T00:00:01Z"`)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = fmt.Fprintf(w, `{"id":"message","deliveries":[%s],"replies":[]}`, row.deliveries)
+					return
+				}
+				_, _ = io.WriteString(w, `{"attempt":2,"state":"sent","reply_reason":"transcript_unread"}`)
+			})
+			r := newTestHeldReporter(t, server, io.Discard, nil)
+			got := testwait.Receive(t, "the reply's end", r.CannotTellReply("message"))
+			if got.Err != nil || got.Attempt != map[bool]int{true: 2}[row.posted] {
+				t.Fatalf("CannotTellReply = %+v, want attempt 2 named only where posted", got)
+			}
+			if read := testwait.Receive(t, "the read", requests); read.method != http.MethodGet || read.path != "/api/v2/messages/message" {
+				t.Fatalf("the read was %s %s, want GET /api/v2/messages/message", read.method, read.path)
+			}
+			untilHeldIdle(t, r)
+			if !row.posted {
+				requireNoRequest(t, requests, "nothing is to post")
+				return
+			}
+			post := testwait.Receive(t, "the reply", requests)
+			if post.path != "/api/v1/messages/message/reply" {
+				t.Fatalf("the reply went to %s, want /api/v1/messages/message/reply", post.path)
+			}
+			requireHeldBody(t, post, `{"actor":{"id":"bridge-session","kind":"session"},"attempt":2,"error":"Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.","reason":"transcript_unread"}`)
+			requireNoRequest(t, requests, "the reply is posted once")
+		})
+	}
+}

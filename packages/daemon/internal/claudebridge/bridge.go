@@ -250,8 +250,8 @@ type bridge struct {
 	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
 	// supersede such a line instead (nativeFamilies).
 	offered, claimed map[string]struct{}
-	// restored is the first-start rule's rows (takeByRestoredRow): the rows of a bridge that kept
-	// no journal. They are the restored transcript's user rows and mid-turn attachments past the
+	// restored is the first-start rule's rows (refusedByWords): the rows of a bridge that kept no
+	// journal. They are the restored transcript's user rows and mid-turn attachments past the
 	// newest of the journal's transcript_read records, all of them where it holds none, that lie in
 	// a gap of this start (gaps), and those its restored_rows records hold wherever they lie, that a
 	// card, or a person's Send that gives its message's time, may still be matched to by its
@@ -259,17 +259,17 @@ type bridge struct {
 	// does not record, lies in no gap, so text typed into a journal-keeping run's pane is never
 	// such a row. The first read that succeeds while the journal is open loads them
 	// (restoredLoaded), at every start; a start whose rows hold no such row has none, and the rule
-	// takes nothing. restoredFirst is that read's having loaded rows no restored_rows record held
+	// refuses nothing. restoredFirst is that read's having loaded rows no restored_rows record held
 	// yet: this start is the first after the run of the bridge that kept no journal
 	// (recordRestoredRows).
-	// counting, while a read decides the queue, is each card and Send the rule counts that waits
-	// for that pass to end (decideRestored), and nil otherwise; outnumbered is the reason of each
-	// UUID the rule refused, a line's own or legacy UUID, from that refusal's record on and after a
-	// restart from the journal (indexJournal).
+	// matched is the reason of each UUID the rule refused, a line's own or legacy UUID, from that
+	// refusal's record on and after a restart from the journal (indexJournal); cannotTellReplies
+	// is the count of failed posts of each older plugin's Send whose cannot-tell reply the bridge
+	// posts, by Dispatch message, from its first post on, for the bridge's life (replyCannotTell).
 	restoredLoaded, restoredFirst bool
 	restored                      []restoredRow
-	counting                      []delivery
-	outnumbered                   map[string]string
+	matched                       map[string]string
+	cannotTellReplies             map[string]int
 	// launch is this launch of Claude Code, whose start record the journal's open appends
 	// (launch.startRecord), and gaps the gaps of the transcript that record names, which the
 	// first-start rule reads (launchGaps): set once an open succeeds (journalOpenEnded).
@@ -1102,7 +1102,7 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // bridgePromptTag is the first six bytes of the UUID the bridge gives each prompt of the daemon's,
 // "legion" in ASCII. Neither Claude Code nor a bridge that kept no journal makes such a UUID: both
 // make random ones, which carry the tag one time in 2^48. So the row of a prompt of the daemon's is
-// told as the bridge's own with no record of it, and the first-start rule never takes it for a
+// told as the bridge's own with no record of it, and the first-start rule never counts it as a
 // row of a run that kept no journal (indexRestored), also where a launch's start record never
 // became durable and its rows lie in a later start's gap.
 var bridgePromptTag = [6]byte{'l', 'e', 'g', 'i', 'o', 'n'}
@@ -1130,8 +1130,8 @@ type launch struct {
 }
 
 // newLaunch is this launch of Claude Code. Where the transcript's files cannot be read it names no
-// tails, so its start adds no gap of a clean end, and its first-start rule takes no row it would
-// not take of an earlier start (launchGaps).
+// tails, so its start adds no gap of a clean end, and its first-start rule matches no row it would
+// not match of an earlier start (launchGaps).
 func (b *bridge) newLaunch() launch {
 	var id [16]byte
 	_, _ = rand.Read(id[:]) // crypto/rand.Read always fills its buffer
@@ -1170,7 +1170,7 @@ func (l launch) gapsIn(records []JournalRecord) []JournalGap {
 // has exited and its output is read: where each transcript file ends now, which no row of that
 // Claude Code's can follow. The answer is closed once the append returns. Where the journal is not
 // open, or the files cannot be read, no end record is written, and the next start cannot tell this
-// launch's rows from a later run's, so its first-start rule takes none of them.
+// launch's rows from a later run's, so its first-start rule matches none of them.
 func (b *bridge) endLaunch() <-chan struct{} {
 	ended := make(chan struct{})
 	j, cfg, id, logger := b.journal, b.cfg, b.launch.id, b.log

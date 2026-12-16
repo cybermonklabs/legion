@@ -124,7 +124,7 @@ func (b *bridge) stateOf(a JournalAttempt) *attemptState {
 // indexJournal adds records, durable now, to what the bridge holds of each attempt, to the Sends
 // a stop withdrew (withdrawnSends), to the refused lines a relay's notice may name (refused), to
 // the row ids of the bridge's own frames went to Claude Code under (relate), and to the UUIDs the
-// first-start rule refused (outnumbered). Of two stops' intents for one attempt the first stands
+// first-start rule refused (matched). Of two stops' intents for one attempt the first stands
 // (holdIntents).
 func (b *bridge) indexJournal(records []JournalRecord) {
 	for i := range records {
@@ -158,8 +158,8 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			s.owedMark = s.owedMark || r.Kind == JournalOwed
 		case JournalUnsynced:
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).unsynced = true
-		case JournalOutnumbered:
-			b.keepOutnumbered(r.UUID, r.LegacyUUID, r.Reason)
+		case JournalWordsMatched:
+			b.keepMatched(r.UUID, r.LegacyUUID, r.Reason)
 		case JournalOutput, JournalFailedWrite:
 			for _, a := range r.Handovers {
 				b.stateOf(a).output = true
@@ -933,13 +933,15 @@ func (j *Journal) captureStartAfter(seq uint64) time.Time {
 // Code under (handoverRow), which no Claude Code since the restart has read. The frame's own
 // handover record, durable before Claude Code reads it, names this bridge's capture, so the next
 // restart judges the replay by its own evidence (replayBar). Before it goes out, the first-start
-// rule decides it (takeByRestoredRow): a bridge that kept no journal, as main's during a rollback,
+// rule decides it (refusedByWords): a bridge that kept no journal, as main's during a rollback,
 // may have run the frame since its handover under a row id of its own, which neither the frame's
-// row nor the capture witnesses. The rule's rows are only those of such a run: the rows after the
-// clean end of the launch before it and up to this one's start (launchGaps). After a launch that
-// ended with no end record, a crash or a kill, no row that launch or a later run wrote is the
-// rule's, and the frame goes out. That happens when the snapshot loads (answeredNatively), or here
-// where it has loaded already.
+// row nor the capture witnesses, so a row of the rule that holds its words refuses it
+// transcript_unread, and it is never handed over again. The rule's rows are only those of such a
+// run: the rows after the clean end of the launch before it and up to this one's start
+// (launchGaps). After a launch that ended with no end record, a crash or a kill, no row that
+// launch or a later run wrote is the rule's, and the frame goes out, so a frame such a run ran
+// runs a second time. That happens when the snapshot loads (answeredNatively), or here where it
+// has loaded already.
 func (b *bridge) replay(s *attemptState, d delivery) {
 	h := s.handover
 	s.outcome = recoveredReplayed
@@ -947,7 +949,7 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 	// claude-envoy 7.3.0 sends its own line of a Send once, under the message's id and tag;
 	// what comes again is the card, which names no attempt to hand over.
 	d.owned = !h.ReceiptRequired && h.DispatchMessageID != "" && h.ID == h.DispatchMessageID && h.UUID == heldTag(h.DispatchMessageID)
-	if b.native != nil && b.takeByRestoredRow(d) {
+	if b.native != nil && b.refusedByWords(d) {
 		return
 	}
 	// A replay is a new submission, so each UserPromptSubmit hook runs on it again. One Legion
@@ -1279,7 +1281,7 @@ func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 // Code, whatever attempt of it the journal still holds after its rewrites. A card is sent only once
 // a snapshot is loaded (sendable), and the send asks again (sendNext). Any other card is answered
 // from Dispatch's record of its Send's withdrawal (readCardWithdrawal), where the pane names a
-// Dispatch; where nothing withdrew it, the first-start rule decides it where that rule may take it
+// Dispatch; where nothing withdrew it, the first-start rule decides it where that rule may match it
 // (decidedByRestoredBody), and it is handed over as any card is otherwise.
 func (b *bridge) answeredAsCard(d delivery) bool {
 	if !d.derived || d.message != "" {
@@ -1503,7 +1505,7 @@ func (b *bridge) startCardRead(id string, c *cardRead) {
 // cardReadEnded takes the end of a read of Dispatch's record for a held card, or of the wait
 // before it is read again: a record that cannot be read holds the card on, read again rereadDelay
 // later, doubling to unreadBound (30 s) and staying there, its Send reported held where the
-// first-start rule may take it, at each failure and each read again (holdKeptCard), since before
+// first-start rule may match it, at each failure and each read again (holdKeptCard), since before
 // the snapshot loads that rule's rows are not known; one that shows the card's attempt withdrawn answers
 // the card withdrawn, and keeps the withdrawal as a stop's is kept (recordWithdrawal); and one that
 // does not delivers the card again with the Send's body that record gives.
@@ -1565,12 +1567,14 @@ func sendAfter[T any](clock Clock, stop <-chan struct{}, wait time.Duration, ch 
 }
 
 // replyEnd is the end of a reply to Dispatch of the withdrawal of message, or, with drop, of its
-// give-up at that drop (givenUpReplyEnded), or, with retry, of the wait before it is made again.
+// give-up at that drop (givenUpReplyEnded), or, with cannotTell, of its cannot-tell reply
+// (cannotTellReplyEnded), or, with retry, of the wait before it is made again.
 type replyEnd struct {
-	message string
-	replied WithdrawalReplied
-	drop    string
-	retry   bool
+	message    string
+	replied    WithdrawalReplied
+	drop       string
+	cannotTell bool
+	retry      bool
 }
 
 // replyWithdrawals has Dispatch, for each Send that records, the opened journal, hold withdrawn,
@@ -1612,8 +1616,12 @@ func (b *bridge) startReply(message string) {
 
 // replyEnded takes the end of a reply of a withdrawal, or of the wait before it is made again.
 func (b *bridge) replyEnded(end replyEnd) {
-	if end.drop != "" {
+	switch {
+	case end.drop != "":
 		b.givenUpReplyEnded(end)
+		return
+	case end.cannotTell:
+		b.cannotTellReplyEnded(end)
 		return
 	}
 	failed, replying := b.replies[end.message]

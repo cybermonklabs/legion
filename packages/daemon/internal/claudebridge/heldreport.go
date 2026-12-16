@@ -66,9 +66,10 @@ type HeldAttempt struct {
 // its journal's state.
 //
 // It is also the bridge's one reader of Dispatch's record of a Send's withdrawal (Withdrawal),
-// and its one writer, with the same credential, of the error replies claude-envoy 7.3.0 and 9.0.x
-// never post themselves: the reply for a Send the bridge withdrew that Dispatch never heard of
-// (WithdrawalReply), and the reply for a Send the bridge gave up (GivenUpReply).
+// and its one writer, with the same credential, of the error replies claude-envoy 7.3.0, 9.x and
+// 10.0.0 never post themselves: the reply for a Send the bridge withdrew that Dispatch never heard
+// of (WithdrawalReply), the reply for a Send the bridge gave up (GivenUpReply), and the cannot-tell
+// reply for a Send the first-start rule refused (CannotTellReply).
 type HeldReporter interface {
 	// Attempt reports a's hold, or clears it with HeldNone.
 	Attempt(a HeldAttempt, reason HeldReason)
@@ -99,6 +100,12 @@ type HeldReporter interface {
 	// up at its third lasting drop, drop (droppedByHook or droppedAtPromptCheck): it posts that
 	// drop's reply (givenUpReplies), which settles the attempt failed and ends its hold.
 	GivenUpReply(message, drop string) <-chan WithdrawalReplied
+	// CannotTellReply is WithdrawalReply for a Send of an older plugin the first-start rule
+	// refused because a row of it holds the Send's words: it posts the cannot-tell reply
+	// (cannotTellReply) with reason transcript_unread, which leaves the attempt's state, expiry
+	// and hold as they are, on the one attempt this session accepted that nothing settled, unless
+	// that attempt carries a reply's reason already.
+	CannotTellReply(message string) <-chan WithdrawalReplied
 	// Close ends every attempt's and message's report in flight, drops those queued and sends
 	// nothing after; the session's count in flight or queued, the newest the bridge asked for,
 	// it gives until bound receives to be sent first, at once where it waits to be made again.
@@ -243,11 +250,13 @@ type heldSessionBody struct {
 	Reason HeldReason `json:"reason,omitempty"`
 }
 
-// heldReplyBody is the body of a session's error reply to one attempt of a message.
+// heldReplyBody is the body of a session's error reply to one attempt of a message, and Reason
+// the code of an error reply that says why (replyReasonTranscriptUnread), or none.
 type heldReplyBody struct {
 	Actor   heldActor `json:"actor"`
 	Attempt int       `json:"attempt"`
 	Error   string    `json:"error"`
+	Reason  string    `json:"reason,omitempty"`
 }
 
 // sessionOnly is whether reason describes the session's output, which no attempt's report takes.
@@ -353,16 +362,20 @@ func (r *heldReports) Withdrawal(message, envelope string) <-chan WithdrawalRead
 }
 
 func (r *heldReports) WithdrawalReply(message, reason string) <-chan WithdrawalReplied {
-	return r.reply(message, withdrawalReply(reason), "the withdrawal")
+	return r.reply(message, withdrawalReply(reason), "", "the withdrawal")
 }
 
 func (r *heldReports) GivenUpReply(message, drop string) <-chan WithdrawalReplied {
-	return r.reply(message, givenUpReplies[drop], "the give-up")
+	return r.reply(message, givenUpReplies[drop], "", "the give-up")
 }
 
-// reply reads Dispatch's record of message and posts text, the error reply what names, apart
-// (postReply), and answers once on the channel it returns.
-func (r *heldReports) reply(message, text, what string) <-chan WithdrawalReplied {
+func (r *heldReports) CannotTellReply(message string) <-chan WithdrawalReplied {
+	return r.reply(message, cannotTellReply, replyReasonTranscriptUnread, "the cannot-tell reply")
+}
+
+// reply reads Dispatch's record of message and posts text, the error reply what names, with
+// reason where it is set, apart (postReply), and answers once on the channel it returns.
+func (r *heldReports) reply(message, text, reason, what string) <-chan WithdrawalReplied {
 	answer := make(chan WithdrawalReplied, 1)
 	if r == nil {
 		answer <- WithdrawalReplied{Err: errNoHeldDispatch}
@@ -377,13 +390,14 @@ func (r *heldReports) reply(message, text, what string) <-chan WithdrawalReplied
 	r.running++
 	go func() {
 		defer r.done()
-		answer <- r.postReply(message, text, what)
+		answer <- r.postReply(message, text, reason, what)
 	}()
 	return answer
 }
 
-// postReply is reply's read of message and its post of text.
-func (r *heldReports) postReply(message, text, what string) WithdrawalReplied {
+// postReply is reply's read of message and its post of text. A reply with a reason is not posted
+// on an attempt that carries one already: Dispatch holds it.
+func (r *heldReports) postReply(message, text, reason, what string) WithdrawalReplied {
 	deliveries, _, err := r.readDeliveries(message, "reply")
 	if err != nil {
 		return WithdrawalReplied{Err: err}
@@ -403,8 +417,11 @@ func (r *heldReports) postReply(message, text, what string) WithdrawalReplied {
 			"message %s has %d attempts this session accepted and nothing settled, so no reply of %s is posted", message, len(open), what)
 		return WithdrawalReplied{}
 	}
+	if reason != "" && open[0].ReplyReason != nil {
+		return WithdrawalReplied{}
+	}
 	// The body is a struct of strings and an int, which always encodes.
-	body, _ := json.Marshal(heldReplyBody{Actor: r.actor(), Attempt: open[0].Attempt, Error: text})
+	body, _ := json.Marshal(heldReplyBody{Actor: r.actor(), Attempt: open[0].Attempt, Error: text, Reason: reason})
 	status, answer, err := r.call(r.ctx, http.MethodPost, r.base+"/api/v1/messages/"+url.PathEscape(message)+"/reply", body, 0)
 	switch {
 	case err != nil:
@@ -753,6 +770,17 @@ var givenUpReplies = map[string]string{
 	droppedByHook:        "Claude Code did not run this message: a hook in the session blocked it. Send it again to run it.",
 	droppedAtPromptCheck: "Claude Code did not run this message: it refused it before the turn began. Send it again to run it.",
 }
+
+// replyReasonTranscriptUnread is the reason of an error reply that says whether the session has
+// the message cannot be told: Dispatch keeps the attempt's state, expiry and hold, and stores the
+// reason alone (MessageReplyInput's reason, packages/envoy/internal/dispatch/api).
+const replyReasonTranscriptUnread = "transcript_unread"
+
+// cannotTellReply is the cannot-tell reply of a Send of an older plugin the first-start rule
+// refused, word for word the current claude-envoy's for a Send whose line the bridge answered
+// transcript_unread (NATIVE_WRITE_UNKNOWN_REPLY, src/user-turn-router.ts), which those releases
+// never post.
+const cannotTellReply = "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice."
 
 // withdrawnHere is whether d is the attempt of this session whose Envoy envelope is envelope, and
 // Dispatch's record shows it withdrawn.

@@ -81,32 +81,68 @@ func keptNothingWritten(r *rig) {
 	}
 }
 
+// heldCallsOf is how many calls of method about message held took.
+func heldCallsOf(held *fakeHeld, method, message string) int {
+	n := 0
+	for _, c := range held.taken() {
+		if c.method == method && c.message == message {
+			n++
+		}
+	}
+	return n
+}
+
 // The upgrade of Row Upgrade case F, as the run recorded it: a claude-envoy 9.0.2 pane is kept, and
 // after the resume its plugin sends S1, which the bridge before the upgrade had already handed to
 // Claude Code, as a card. The relaunched bridge, at the first start after that journal-less bridge,
 // decides the card by the first-start rule: Dispatch's record, which it reads for the card anyway,
-// gives S1's whole body, and the card its time (at), so S1's restored row takes the card, its take
-// journaled as S1's own line's (heldTag), and Claude Code is written nothing. The body is
-// Dispatch's, not the card's, which 9.0.2 cuts where it is long. A card the bridge cannot decide
-// (Dispatch's record gives no body, or cannot be read) is held: not handed over, its message's
-// attempt reported held undecided_input to Dispatch, so the person's card reads held, not
-// delivered; the relay's notice that gives the card up, which carries S1's words, is answered
-// withdrawn and never reaches Claude Code, and the hold stays. A later read that decides the card
-// clears it. Of two kept cards of one text and one row, the first takes the row and the second is
-// refused transcript_unread, never written, and reported held.
+// gives S1's whole body, and the card its time (at), so S1's restored row holds the card's words.
+// That row may be S1's or another input of those words, so the card is refused transcript_unread
+// and never written, its refusal journaled as S1's own line's (heldTag). S1 is reported held
+// undecided_input, and the bridge posts S1's cannot-tell reply to Dispatch, once, which that
+// plugin never posts: the person reads that whether S1 arrived cannot be told, not that it was
+// delivered. The plugin offers the card twice more, each refused the same way, and its relay then
+// gives the card up with a notice that carries S1's words, which is answered withdrawn and never
+// reaches Claude Code; no given-up reply goes over the cannot-tell reply. The body is Dispatch's,
+// not the card's, which 9.0.2 cuts where it is long. A card the bridge cannot decide (Dispatch's
+// record gives no body, or cannot be read) is held: not handed over, its message's attempt
+// reported held undecided_input to Dispatch, so the person's card reads held, not delivered; the
+// relay's notice that gives the card up is answered withdrawn and never reaches Claude Code, and
+// the hold stays. A later read that gives the body decides the card as above. Of two kept cards of
+// one text and one row, each is refused so, never written, and reported held, and each Send gets
+// its cannot-tell reply. A rule that takes the card on S1's row answers it taken and posts
+// nothing, and the person keeps reading S1 delivered from that plugin's early acceptance.
 func TestAtAFirstStartAKeptPluginsCardIsDecidedByTheRestoredRowOfDispatchsBody(t *testing.T) {
+	cannotTold := func(r *rig, held *fakeHeld, message string) {
+		r.t.Helper()
+		reported(r, held, message, HeldUndecidedInput)
+		r.waitFor("the cannot-tell reply of message "+message, func() bool { return heldCallsOf(held, "CannotTellReply", message) > 0 })
+	}
 	t.Run("a card of a Send taken just before the kill", func(t *testing.T) {
 		held := &fakeHeld{withdrawal: dispatchBody(keptCardWords)}
 		r := keptRig(t, keptRow, held)
-		cards := r.dialInbox()
-		cards.writeLine(releasedCardLine(keptCardID, keptCardContent))
-		cards.deliveryAnswer(keptCardID, "", "")
-		keptNothingWritten(r)
-		if take := r.journalHolds(JournalTake, heldTag(keptCardMessage)); take == nil || take.ID != keptCardMessage || take.Row != keptRowUUID {
-			t.Fatalf("the journal's take of S1 is %+v, want S1's own line's resting on row %s; the bridge logged:\n%s", take, keptRowUUID, r.log)
+		for range 3 {
+			cards := r.dialInbox()
+			cards.writeLine(releasedCardLine(keptCardID, keptCardContent))
+			cards.refusedAs(keptCardID, codeTranscriptUnread)
 		}
-		if slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "Message" && c.reason == HeldUndecidedInput }) {
-			t.Fatalf("a card the bridge decided was reported held:\n%s", heldCallsString(held.taken()))
+		refusal := r.journalHolds(JournalWordsMatched, heldTag(keptCardMessage))
+		if refusal == nil || refusal.ID != keptCardMessage || refusal.Row != keptRowUUID || refusal.DispatchMessageID != keptCardMessage {
+			t.Fatalf("the journal's refusal of S1 is %+v, want S1's own line's naming row %s and S1's message; the bridge logged:\n%s", refusal, keptRowUUID, r.log)
+		}
+		if take := r.journalHolds(JournalTake, heldTag(keptCardMessage)); take != nil {
+			t.Fatalf("the journal holds a take of S1: %+v", take)
+		}
+		cannotTold(r, held, keptCardMessage)
+		notices := r.dialInbox()
+		notices.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(keptCardID, keptCardWords, wordsMatchedReason)))
+		notices.withdrawnAnswer(releasedNoticeID)
+		keptNothingWritten(r)
+		if n, givenUp := heldCallsOf(held, "CannotTellReply", keptCardMessage), heldCallsOf(held, "GivenUpReply", keptCardMessage); n != 1 || givenUp != 0 {
+			t.Fatalf("the bridge asked for %d cannot-tell replies and %d given-up replies of S1, want one and none:\n%s", n, givenUp, heldCallsString(held.taken()))
+		}
+		if slices.Contains(held.taken(), heldCall{method: "Message", message: keptCardMessage, reason: HeldNone}) {
+			t.Fatalf("the hold of S1 was cleared though nothing decided it:\n%s", heldCallsString(held.taken()))
 		}
 	})
 	t.Run("a card whose own body is cut", func(t *testing.T) {
@@ -115,7 +151,8 @@ func TestAtAFirstStartAKeptPluginsCardIsDecidedByTheRestoredRowOfDispatchsBody(t
 		cards := r.dialInbox()
 		cards.writeLine(releasedCardLine(keptCardID, keptCardOf(keptCardID, keptCardMessage,
 			`"Upgrade row case F, Send S1, taken and in flight when the pane's Claude Code is killed: reply with URFS1-b58…"`+"\n      body_truncated: true")))
-		cards.deliveryAnswer(keptCardID, "", "")
+		cards.refusedAs(keptCardID, codeTranscriptUnread)
+		cannotTold(r, held, keptCardMessage)
 		keptNothingWritten(r)
 	})
 	t.Run("a card of a message whose record gives no body", func(t *testing.T) {
@@ -151,8 +188,8 @@ func TestAtAFirstStartAKeptPluginsCardIsDecidedByTheRestoredRowOfDispatchsBody(t
 		notices := r.dialInbox()
 		notices.writeLine(releasedNoticeLine(releasedNoticeID, releasedNotice(keptCardID, keptCardWords, "the Legion inbox gave no answer")))
 		notices.withdrawnAnswer(releasedNoticeID)
-		cards.deliveryAnswer(keptCardID, "", "")
-		reported(r, held, keptCardMessage, HeldNone)
+		cards.refusedAs(keptCardID, codeTranscriptUnread)
+		cannotTold(r, held, keptCardMessage)
 		keptNothingWritten(r)
 	})
 	t.Run("two kept cards of one text, one row", func(t *testing.T) {
@@ -161,12 +198,59 @@ func TestAtAFirstStartAKeptPluginsCardIsDecidedByTheRestoredRowOfDispatchsBody(t
 		r := keptRig(t, keptRow, held)
 		first := r.dialInbox()
 		first.writeLine(releasedCardLine(keptCardID, keptCardContent))
-		first.deliveryAnswer(keptCardID, "", "")
+		first.refusedAs(keptCardID, codeTranscriptUnread)
 		second := r.dialInbox()
 		second.writeLine(releasedCardLine(otherEvent, keptCardOf(otherEvent, otherMessage, `"`+keptCardWords+`"`)))
 		second.refusedAs(otherEvent, codeTranscriptUnread)
-		reported(r, held, otherMessage, HeldUndecidedInput)
+		cannotTold(r, held, keptCardMessage)
+		cannotTold(r, held, otherMessage)
 		keptNothingWritten(r)
+	})
+	t.Run("the cannot-tell reply on Dispatch's reply route", func(t *testing.T) {
+		var mu sync.Mutex
+		var replies []string
+		dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			body, _ := io.ReadAll(req.Body)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case req.Method == http.MethodPost && req.URL.Path == "/api/v1/messages/"+keptCardMessage+"/reply":
+				replies = append(replies, string(body))
+				_, _ = io.WriteString(w, `{"attempt":1,"state":"sent","reply_reason":"transcript_unread"}`)
+			case req.Method == http.MethodPost:
+				w.WriteHeader(http.StatusNoContent)
+			case req.URL.Path == "/api/v2/messages/"+keptCardMessage && req.URL.Query().Get("session") == sessionID:
+				attempt := map[string]any{"attempt": 1, "session_id": sessionID, "envelope_id": keptCardID, "state": "sent",
+					"accepted_at": "2026-12-16T01:09:11.802Z", "accepted_as": "user_turn"}
+				if len(replies) > 0 {
+					attempt["reply_reason"] = "transcript_unread"
+				}
+				thread, _ := json.Marshal(map[string]any{"id": keptCardMessage, "body": keptCardWords, "replies": []any{}, "deliveries": []any{attempt}})
+				_, _ = w.Write(thread)
+			default:
+				http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(dispatch.Close)
+		files := &journalFiles{}
+		r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+			cfg.journalFile = files.open
+			cfg.Held = NewHeldReporter(HeldReporterConfig{DispatchURL: dispatch.URL, SessionID: sessionID, HTTP: dispatch.Client(), Log: log.New(cfg.Log, "", 0)})
+			writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), keptRow)
+		}, "-p", "--resume", sessionID)
+		t.Cleanup(func() { freeHeldSyncs(files) })
+		for range 2 {
+			cards := r.dialInbox()
+			cards.writeLine(releasedCardLine(keptCardID, keptCardContent))
+			cards.refusedAs(keptCardID, codeTranscriptUnread)
+		}
+		r.logged("posted to Dispatch that whether Claude Code took attempt 1 of Dispatch message " + keptCardMessage + " cannot be told")
+		keptNothingWritten(r)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(replies) != 1 || replies[0] != `{"actor":{"id":"`+sessionID+`","kind":"session"},"attempt":1,"error":"`+cannotTellReply+`","reason":"transcript_unread"}` {
+			t.Fatalf("Dispatch's reply route took %q, want S1's cannot-tell reply once, with reason transcript_unread", replies)
+		}
 	})
 }
 

@@ -50,10 +50,10 @@ package claudebridge
 // restart to judge. An owed record settles nothing. The recovery_row and recovery_repaired records
 // of a delivery go with it, so the record a start's repair writes from stays until a read finds,
 // and a sync covers, the delivery's row, the one that repair wrote among them.
-// A withdrawn record stays, and so does an outnumbered one; a restored_rows record stays, with each
-// take that rests on a row it holds, until it is older than Envoy's stream keeps a frame and
-// restoredSkew. A held record goes with its settled delivery, and once a withdrawn record that is
-// not provisional names its message, unless its delivery still waits on a receipt line as below.
+// A withdrawn record stays, and so does an outnumbered one (JournalWordsMatched); a restored_rows
+// record stays until it is older than Envoy's stream keeps a frame and restoredSkew. A held record
+// goes with its settled delivery, and once a withdrawn record that is not provisional names its
+// message, unless its delivery still waits on a receipt line as below.
 // Of the sync_failed records of each transcript file, the one that bars the most stays; of the
 // transcript_read records, the newest; of the run_start records, the newest, with the run_end and
 // run_gap records of its launch.
@@ -119,9 +119,8 @@ const (
 	// settings source that installs it.
 	JournalHandover JournalKind = "handover"
 	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer, and Row
-	// where the row the take rests on is not the attempt's own: its legacy UUID's row, or the
-	// restored row the first-start rule matched its card or Send to (takeByLegacyRow,
-	// takeByRestoredRow).
+	// where the row the take rests on is not the attempt's own: its legacy UUID's row
+	// (takeByLegacyRow).
 	JournalTake JournalKind = "take"
 	// JournalOutput is output of a turn that holds hand-overs: Handovers, MessageID and
 	// ToolUseIDs, appended before the line is forwarded.
@@ -223,27 +222,29 @@ const (
 	// connection that reads it (publishReceipts). The settled line stays owed, and goes out once a
 	// sync covers the row, which for a row no sync can cover never happens.
 	JournalUnsynced JournalKind = "unsynced"
-	// JournalOutnumbered is a card or a person's Send the first-start rule refused, which was
-	// never written (decideRestored): ID, UUID, LegacyUUID, Row, a restored row of its words it was
-	// counted against, and Reason, the words of its transcript_unread answer. Every later line or
-	// card of its UUID, or of its legacy UUID, is answered transcript_unread with Reason and never
-	// handed over, and no card or Send takes Row. No record settles it, so every rewrite keeps it.
-	JournalOutnumbered JournalKind = "outnumbered"
+	// JournalWordsMatched is a card or a person's Send the first-start rule refused because a row
+	// of it holds the message's words, which was never written (refuseByWords): ID, UUID,
+	// LegacyUUID, Row, that row, Reason, the words of its transcript_unread answer, and, for an
+	// older plugin's Send, whose cannot-tell reply the bridge posts, DispatchMessageID. Every later
+	// line or card of its UUID, or of its legacy UUID, is answered transcript_unread with Reason and
+	// never handed over. No record settles it, so every rewrite keeps it. Its kind is the one an
+	// earlier build of this branch wrote for the same refusal, so its journal reads the same.
+	JournalWordsMatched JournalKind = "outnumbered"
 	// JournalTranscriptRead is how far a read of the transcript went: Rows, the UUID of the last
 	// row it read in each transcript file. The bridge appends one before each rewrite the journal
 	// makes of its own once its first read of the restored transcript has decided what waited for
 	// it (transcriptRows.mark), so a rewrite drops no record that named a row the newest such
-	// record does not cover. The first-start rule of a later start takes no row up to one of them
+	// record does not cover. The first-start rule of a later start matches no row up to one of them
 	// (restoredMarks) but those a restored_rows record holds.
 	JournalTranscriptRead JournalKind = "transcript_read"
 	// JournalRestoredRows is the rows of a bridge that kept no journal: Rows, the UUID of each row
 	// the first-start rule loaded at a start that no record named as a line's own, legacy or row
 	// UUID and no earlier such record held (recordRestoredRows). Envoy's stream keeps a frame for 72
 	// hours (deliveryDuplicateWindow), so a frame of that bridge's may come long after a
-	// transcript_read record covers its row: the rule takes these rows at every later start, for as
-	// long as the transcript holds them. A rewrite keeps the record, and each take that rests on
-	// one of its rows, until it is older than that window and restoredSkew, when no frame a row of
-	// it could take can come any more (restoredRowsLive).
+	// transcript_read record covers its row: the rule matches these rows at every later start, for
+	// as long as the transcript holds them. A rewrite keeps the record until it is older than that
+	// window and restoredSkew, when no frame a row of it could match can come any more
+	// (restoredRowsLive).
 	JournalRestoredRows JournalKind = "restored_rows"
 	// JournalRunStart is a launch of Claude Code: Launch, the launch's random id; Tails, where each
 	// of the session's main transcript files ended before that Claude Code started; and Gaps, the
@@ -429,7 +430,7 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a released record needs its delivery id")
 		}
 		return nil
-	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalOutnumbered,
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalWordsMatched,
 		JournalRecoveryRow, JournalRecoveryRepaired:
 		if r.ID == "" || r.UUID == "" {
 			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
@@ -443,7 +444,7 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a refused record needs its refusal number")
 		case r.Kind == JournalUnsynced && r.Reason == "":
 			return errors.New("an unsynced record needs its reason")
-		case r.Kind == JournalOutnumbered && (r.Row == "" || r.Reason == ""):
+		case r.Kind == JournalWordsMatched && (r.Row == "" || r.Reason == ""):
 			return errors.New("an outnumbered record needs its row and its reason")
 		case r.Kind == JournalAck && r.Of == JournalAckRefused && r.Count < 1:
 			return errors.New("an ack of a refused line needs its refusal number")
@@ -524,7 +525,7 @@ type JournalOptions struct {
 	Read func()
 	// Mark, where set, answers whether the rewrite after the read Read just made may go on and the
 	// record of how far that read went to append first, nil for none; the rewrite waits, dropping
-	// nothing, where it may not or that append fails. A later start's first-start rule takes no row
+	// nothing, where it may not or that append fails. A later start's first-start rule matches no row
 	// up to such a record (JournalTranscriptRead), so a rewrite that drops records naming rows
 	// first records a read that covers those rows.
 	Mark func() (*JournalRecord, bool)
@@ -843,13 +844,12 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // is all that recovery reads of them (ResponseSince), and no auxiliary answer's stays; the start of
 // each capture an unsettled handover names, the first start after each such handover, which bounds
 // the subagent rows recovery counts against it (absenceUnproved), and the newest start, stay. Of
-// the sync_failed records of each transcript file, the one that
-// bars the most stays, the newest of those that bar as much; of the transcript_read records, the
-// newest; every outnumbered record; each restored_rows record not yet older than Envoy's window
-// and restoredSkew (restoredRowsLive), with each take that rests on a row it holds, so a later
-// start counts that row taken (indexRestored); and the newest run_start record, with the run_end
-// and run_gap records of its launch. That start carries every gap no start decided
-// (launchGaps), so no older one is needed.
+// the sync_failed records of each transcript file, the one that bars the most stays, the newest of
+// those that bar as much; of the transcript_read records, the newest; every outnumbered record
+// (JournalWordsMatched); each restored_rows record not yet older than Envoy's window and
+// restoredSkew (restoredRowsLive); and the newest run_start record, with the run_end and run_gap
+// records of its launch. That start carries every gap no start decided (launchGaps), so no older
+// one is needed.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -900,7 +900,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	open := false
 	barring := make(map[transcriptInode]int)
 	newestRead := -1
-	restoredRows := make(map[string]bool)
 	var newestLaunch string
 	for i, entry := range entries {
 		r := entry.record
@@ -919,10 +918,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case r.Kind == JournalTranscriptRead:
 			newestRead = i
-		case r.Kind == JournalRestoredRows && restoredRowsLive(r):
-			for _, row := range r.Rows {
-				restoredRows[row] = true
-			}
 		case r.Kind == JournalRunStart:
 			newestLaunch = r.Launch
 		}
@@ -950,14 +945,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); waiting[a] || !withdrawn[r.DispatchMessageID] && !settled[a] {
 				kept = append(kept, entry)
 			}
-		case JournalWithdrawn, JournalReleased, JournalOutnumbered:
+		case JournalWithdrawn, JournalReleased, JournalWordsMatched:
 			kept = append(kept, entry)
 		case JournalRestoredRows:
 			if restoredRowsLive(r) {
-				kept = append(kept, entry)
-			}
-		case JournalTake:
-			if r.Row != "" && restoredRows[r.Row] || !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
 			}
 		case JournalTranscriptRead:
