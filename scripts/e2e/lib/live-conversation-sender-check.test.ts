@@ -3,7 +3,13 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import type { Row, SendBinding, SendOrder, Wire } from "./live-conversation-browser";
+import type {
+  HistoryProbeResponse,
+  Row,
+  SendBinding,
+  SendOrder,
+  Wire,
+} from "./live-conversation-browser";
 import {
   assess,
   bindingProblems,
@@ -14,6 +20,7 @@ import {
   earlierTurnsProblems,
   frameBody,
   type HistoryProbeRecord,
+  historyProbesOwed,
   journalOrderInversions,
   literalTagsExposed,
   MainReference,
@@ -35,6 +42,7 @@ import {
   oldHostWitness,
   oldPluginRefusals,
   personLiveSocket,
+  settledOldPluginRefusals,
 } from "./live-conversation-codex";
 import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-conversation-runtime";
 import { taskReminder } from "./live-conversation-scenarios";
@@ -1475,6 +1483,71 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
   }
 });
 
+test("The older Codex host's step reads Dispatch's log only once the page recorded every history probe it sent, and names a probe still owed at its bound", async () => {
+  const session = "33966982-53a2-4130-952b-c87843be7ac8";
+  const probe = `http://127.0.0.1:41867/api/v1/agents/${session}/stream/history?before=probe`;
+  const line = (status: number) =>
+    `level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/stream/history path=/api/v1/agents/${session}/stream/history caller_kind=user status=${status} elapsed_ms=2002`;
+  // The control Job's log: the probe the reload abandoned, which Dispatch logged 200, and the
+  // reloaded page's probe, answered 409.
+  const log = [line(200), line(409)].join("\n");
+  // A page whose record of its one probe gains, at each of the step's reads of what it owes, the
+  // next of `arrivals`: the probe's answer, then its console error.
+  const page = (arrivals: ("answer" | "console error")[]) => {
+    const inFlight = [probe];
+    const record = {
+      session,
+      errors: [] as string[],
+      historyProbeErrors: [] as string[],
+      historyProbeResponses: [] as HistoryProbeResponse[],
+      historyProbeFailures: [] as string[],
+      historyProbesOwed: () => {
+        const owed = historyProbesOwed(inFlight, record);
+        arrive(arrivals.shift());
+        return owed;
+      },
+    };
+    const arrive = (arrival: (typeof arrivals)[number] | undefined) => {
+      if (arrival === "answer") {
+        inFlight.length = 0;
+        record.historyProbeResponses.push({ url: probe, status: 409, probeHeader: false });
+      } else if (arrival === "console error") {
+        record.errors.push("browser console error");
+        record.historyProbeErrors.push(probe);
+      }
+    };
+    return { record, arrive };
+  };
+  const signal = new AbortController().signal;
+  // The log line is there before the page records the probe's answer and, after it, its console
+  // error, as in the control Job: the step reads the log once both are recorded.
+  const early = page(["answer", "console error"]);
+  expect(await settledOldPluginRefusals(async () => log, true, early.record, 5000, signal)).toEqual(
+    { refused: [], owed: [] }
+  );
+  // The page recorded both before the step reads the log.
+  const late = page([]);
+  late.arrive("answer");
+  late.arrive("console error");
+  expect(await settledOldPluginRefusals(async () => log, true, late.record, 5000, signal)).toEqual({
+    refused: [],
+    owed: [],
+  });
+  // A probe still unanswered at the bound, here one already past, or an answer whose console error
+  // never came, fails the step by name, and the 409 it would excuse stays refused.
+  const silent = page([]);
+  expect(await settledOldPluginRefusals(async () => log, true, silent.record, 0, signal)).toEqual({
+    refused: [line(409)],
+    owed: [`the history probe ${probe} has no answer and no failure`],
+  });
+  const mute = page([]);
+  mute.arrive("answer");
+  expect(await settledOldPluginRefusals(async () => log, true, mute.record, 0, signal)).toEqual({
+    refused: [line(409)],
+    owed: ["history probe answers of 400 or more with no console error: 1"],
+  });
+});
+
 test("The older Codex host's step counts frames named by their host's time, which the head's host never writes, from a host built from the merge base", () => {
   const mergeBase = "0ba29150f1a6c816d40dc334862d9d62fc20564a";
   const wire = (id: string, mode: Wire["mode"] = "frame"): Wire => ({
@@ -1636,6 +1709,26 @@ test("The driver derives the merge base for the older Codex host and an unnamed 
   expect(await driverMergeBase({ ...run, pluginsFrom: "main" }, alone, env)).toBeUndefined();
   expect(await driverMergeBase({ ...run, baseline: false }, alone, env)).toBeUndefined();
   expect(await driverMergeBase({ ...run, codexHistory: false }, alone, env)).toBeUndefined();
+  // Where the fetch succeeds and origin's main shares no history with HEAD, merge-base refuses, and
+  // on the same path the refusal names --plugins-from.
+  const origin = join(directory, "origin");
+  git(home, ["init", "--quiet", "--initial-branch=main", origin]);
+  git(home, ["-C", origin, "update-ref", "refs/heads/main", commit(home, origin, "main\n")]);
+  const unrelated = join(directory, "unrelated");
+  git(home, ["init", "--quiet", "--initial-branch=main", unrelated]);
+  const head = commit(home, unrelated, "a head with no history in common with main\n");
+  git(home, ["-C", unrelated, "update-ref", "refs/heads/main", head]);
+  git(home, ["-C", unrelated, "remote", "add", "origin", origin]);
+  const disjoint = driverMergeBase(run, unrelated, env);
+  await expect(disjoint).rejects.toThrow(
+    `the merge base is derived from origin's main, and git merge-base origin/main HEAD in ${unrelated} failed: `
+  );
+  await expect(driverMergeBase(run, unrelated, env)).rejects.toThrow(
+    /; --plugins-from names the plugins' revision instead and skips the fetch$/
+  );
+  await expect(driverMergeBase({ ...run, oldPlugin: true }, unrelated, env)).rejects.not.toThrow(
+    "--plugins-from"
+  );
 });
 
 test("The Codex host's revision is the merge base with origin's main of now, not with a stale origin/main", async () => {

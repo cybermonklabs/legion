@@ -5,8 +5,8 @@ import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
-import type { BrowserType, Page, Route } from "@playwright/test";
-import { noteWatchedRows, type RowWatch } from "./live-conversation-check";
+import type { BrowserType, Page, Request, Route } from "@playwright/test";
+import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
   blocks,
@@ -211,6 +211,8 @@ export class ConversationPage {
    * arrived before the transfer failed. No other request data is kept.
    */
   readonly historyProbeFailures: string[] = [];
+  /** Each history probe the page sent with no answer and no failure yet, and its document. */
+  private readonly probesInFlight = new Map<Request, number>();
   /** The history pages this document's thread read for its session, in the order they came. */
   readonly pages: HistoryRead[] = [];
   readonly page: Page;
@@ -265,12 +267,16 @@ export class ConversationPage {
         }
       });
     });
+    page.on("request", (request) => {
+      if (this.isHistoryProbe(request.url())) this.probesInFlight.set(request, this.document);
+    });
     // A history page the thread read (`/stream/history?before=<cursor>`): its frames join the
     // capture, so a row drawn from a page is checked against the frame that drew it. The support
     // probe reads no frames: its answer's status, and whether its request sent the probe header,
     // join `historyProbeResponses`, and none of the request's other headers is kept.
     page.on("response", (response) => {
       if (this.isHistoryProbe(response.url())) {
+        this.probesInFlight.delete(response.request());
         this.historyProbeResponses.push({
           probeHeader: response.request().headers()[probeHeader] === "true",
           status: response.status(),
@@ -296,8 +302,23 @@ export class ConversationPage {
       );
     });
     page.on("requestfailed", (request) => {
-      if (this.isHistoryProbe(request.url())) this.historyProbeFailures.push(request.url());
+      if (!this.isHistoryProbe(request.url())) return;
+      this.probesInFlight.delete(request);
+      this.historyProbeFailures.push(request.url());
     });
+  }
+
+  /**
+   * What the page has not yet recorded of the history probes its document sent
+   * (`historyProbesOwed`). A probe an earlier document sent, which the page's own navigation
+   * abandoned, is owed nothing: the page gets neither an answer nor a failure of it, and its
+   * answer, where one came, is recorded all the same.
+   */
+  historyProbesOwed(): string[] {
+    const inFlight = [...this.probesInFlight]
+      .filter(([, document]) => document === this.document)
+      .map(([request]) => request.url());
+    return historyProbesOwed(inFlight, this);
   }
 
   /** Whether `address` is this page's history support probe for the session it shows: the web

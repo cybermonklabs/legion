@@ -23,6 +23,7 @@ import {
   readObject,
   type TranscriptRow,
   text,
+  WaitTimeout,
   waitFor,
   within,
 } from "./live-conversation-runtime";
@@ -1046,6 +1047,32 @@ export function oldPluginRefusals(
   });
 }
 
+/**
+ * The step's refusals in Dispatch's log (`oldPluginRefusals`), read with `readLog` only once the
+ * page has recorded what it owes of every history probe its document sent (`historyProbesOwed`):
+ * Dispatch logs a probe's 409 as it answers it, before the page records that answer and the
+ * console error that follows, and only those records excuse the line. What the page still owes
+ * at the bound, `ms`, is `owed`, which fails the step, and excuses nothing.
+ */
+export async function settledOldPluginRefusals(
+  readLog: () => Promise<string>,
+  referenceRun: boolean,
+  page: HistoryProbeRecord & Pick<ConversationPage, "historyProbesOwed">,
+  ms: number,
+  signal: AbortSignal
+): Promise<{ refused: string[]; owed: string[] }> {
+  const owed = await waitFor(
+    "the page's record of each history probe it sent",
+    async () => (page.historyProbesOwed().length === 0 ? [] : undefined),
+    ms,
+    signal
+  ).catch((error: unknown) => {
+    if (!(error instanceof WaitTimeout)) throw error;
+    return page.historyProbesOwed();
+  });
+  return { refused: oldPluginRefusals(await readLog(), referenceRun, page), owed };
+}
+
 /** The report phase of c-codex-old-plugin, which a head run finds in its reference report. */
 export const codexOldPluginPhase = "Codex host of an older plugin";
 
@@ -1157,11 +1184,14 @@ export async function codexOldPluginScenario(
     signal.throwIfAborted();
     failures.push(`native operation: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const refused = oldPluginRefusals(
-    await Bun.file(rig.dispatchLog).slice(logFrom).text(),
+  const { refused, owed } = await settledOldPluginRefusals(
+    () => Bun.file(rig.dispatchLog).slice(logFrom).text(),
     reference === undefined,
-    view
+    view,
+    60000,
+    signal
   );
+  failures.push(...owed);
   if (refused.length > 0) failures.push(`Dispatch's log refused or failed: ${refused[0]}`);
   if (live.length === 0 || reload.length === 0) failures.push("the thread drew no rows");
   const drawn = (rows: Row[]) =>

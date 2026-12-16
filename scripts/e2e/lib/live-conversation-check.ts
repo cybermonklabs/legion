@@ -1193,6 +1193,26 @@ export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): 
   );
 }
 
+/**
+ * What a page has not yet recorded of the history support probes it sent: each probe still in
+ * flight (`inFlight`, by address), with no answer and no failure, and the console errors still to
+ * come of its probes answered 400 or more, since Chromium logs each such answer as one, after the
+ * answer itself. `historyProbeExcused` reads both the answers and those errors.
+ */
+export function historyProbesOwed(
+  inFlight: readonly string[],
+  page: Pick<HistoryProbeRecord, "historyProbeErrors" | "historyProbeResponses">
+): string[] {
+  const logged = page.historyProbeResponses.filter(({ status }) => status >= 400).length;
+  const errorsToCome = logged - page.historyProbeErrors.length;
+  return [
+    ...inFlight.map((url) => `the history probe ${url} has no answer and no failure`),
+    ...(errorsToCome > 0
+      ? [`history probe answers of 400 or more with no console error: ${errorsToCome}`]
+      : []),
+  ];
+}
+
 /** A row of the thread as a watch of it read the row at one change: its id and its words. */
 export type WatchedRow = { id: string; text: string };
 
