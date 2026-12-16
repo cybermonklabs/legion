@@ -1,7 +1,9 @@
-// Package recordtest is what a test outside record needs to seed the record: SeedAt writes an issue
-// standing at a phase as the workflow leaves it there, through the rows where an issue stands is
-// computed from, so no test writes a phase those rows do not put the issue at; SeedEntry writes the
-// entry a phase worker stands on where the workflow keeps it, on the run whose start raised it.
+// Package recordtest is what a test outside record needs to seed the record: PutPlan writes a plan
+// with each task where the test says, by the daemon's own writes of a start and of the end of a join
+// (record.Store.StartTask, record.Store.EndJoin); SeedAt writes an issue standing at a phase as the
+// workflow leaves it there, through the rows where an issue stands is computed from, so no test
+// writes a phase those rows do not put the issue at; SeedEntry writes the entry a phase worker
+// stands on where the workflow keeps it, on the run whose start raised it.
 package recordtest
 
 import (

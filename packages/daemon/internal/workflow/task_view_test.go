@@ -20,9 +20,9 @@ import (
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
 // the step before it, the name of the step's agent beside it, the tasks it needs, and where it
-// stands. The agents are named as given, not by record.NameAgents: seedTasks calls record.PutPlan
-// directly, which writes each step's Agent exactly as the test gives it, so a plan of several
-// tasks of one role names each agent as the test needs.
+// stands. The agents are named as given, not by record.NameAgents: seedTasks writes each step's
+// Agent exactly as the test gives it (recordtest.PutPlan), so a plan of several tasks of one role
+// names each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string

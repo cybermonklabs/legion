@@ -1,8 +1,8 @@
 // Package daemontest seeds the record for a test above the workflow and holds the workflow's one
 // writer to it: SeedAt writes an issue at a phase and fails where that writer puts it elsewhere,
-// and WriteIssue writes an issue where its rows put it, so a test that put a plan's tasks with
-// recordtest.PutPlan never names the phase. A test below the workflow, which cannot import it,
-// seeds with recordtest.
+// and WriteIssue writes an issue where its rows put it, so a test that moved its tasks with the
+// store's own writes, or put them with recordtest.PutPlan, never names the phase. A test below the
+// workflow, which cannot import it, seeds with recordtest.
 package daemontest
 
 import (
