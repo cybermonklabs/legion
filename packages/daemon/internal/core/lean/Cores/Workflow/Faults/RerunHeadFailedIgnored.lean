@@ -13,7 +13,7 @@ back to `a`'s own place, and the count stays at 0 where the rule counts 2.
 namespace Workflow.Faults.RerunHeadFailedIgnored
 
 open Workflow Workflow.Rows Workflow.Rows.Fixtures Workflow.Rows.HeadFailed Workflow.Rows.ReturnRule
-  Workflow.Rows.RerunHeadFailed
+  Workflow.Rows.FailedFix Workflow.Rows.Rerun Workflow.Rows.RerunHeadFailed
 
 /-- The copy's `headFailed` with the count of runs again set to 0 on every return. -/
 def ignoredHeadFailed (s : State) («at» : Core.Time) (hf : HeadFailed) : State × List Effect := Id.run do
@@ -88,11 +88,13 @@ theorem control :
       f.2.countP (freshStart "a") = 0 ∧ f.2.countP (isNoticeOf NoticeRerunFresh) = 0 := by
   decide
 
-/-- The return to `a`'s own place leaves the count at 0 where the rule counts 2. -/
+/-- The return to `a`'s own place leaves the count at 0 where the rule counts 2. The state keeps the contract on
+effect ids (it holds no agent wait and owes nothing), and `a`'s work goes back to place 1, its own. -/
 theorem refutes : ¬ RerunHeadFailed stepIgnored := by
   intro h
   have hcur : CurrentHead implementing ciAt := by decide
-  obtain ⟨-, hag, -⟩ := (h implementing 200 ciAt hcur).2 (by decide) (by decide) (by unfold Working; decide)
+  obtain ⟨-, hag, -⟩ := (h implementing 200 ciAt hcur).2 (by decide) (by decide) (by decide) (by decide)
+    (by decide) _ (returnPlace_spec _ 0 (by decide) (by decide)).1 (by unfold Working; decide)
   exact absurd (hag (by decide)) (by decide)
 
 /-- info: 'Workflow.Faults.RerunHeadFailedIgnored.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
