@@ -496,6 +496,7 @@ go_test(
         "volume_test.go",
         "waiting_line_band_test.go",
         "wake_backstop_test.go",
+        "wake_integration_task_test.go",
         "wake_release_teardown_test.go",
         "wake_release_test.go",
         "wake_retro_test.go",
