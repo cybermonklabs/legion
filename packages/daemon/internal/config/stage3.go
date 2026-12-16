@@ -192,10 +192,11 @@ type GitHubApps struct {
 	Review    GitHubApp
 	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a project's switch to one App:
 	// Review is Implement, whole. The loader takes it only where the file leaves review out or
-	// names the implement App's app_id, credential and installations there. Each role still asks
-	// for its own permission set, which a key's mint is given; a token_command's release holds what
-	// the command's profile holds. The boot reads the App's login and installations once for both
-	// roles (daemon's appLoginsAtBoot and proveAppKeys). False, the default, changes nothing.
+	// names the implement App's app_id, credential and installations there. With a key each role's
+	// token holds its own permission set; an App on token_command gives every role what its
+	// command's profile releases, which the daemon does not narrow to the role's set. The boot
+	// reads the App's login and installations once for both roles (daemon's appLoginsAtBoot and
+	// proveAppKeys). False, the default, changes nothing.
 	OneAppForBothRoles bool
 }
 

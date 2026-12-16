@@ -364,6 +364,39 @@ func TestTokenModeAnOwnerWithoutAnInstallationIsNotInstalled(t *testing.T) {
 	}
 }
 
+// Under github_apps.one_app_for_both_roles a switched file may leave review out, so a review
+// role's failure in token mode names the key the file holds, the implement App's token_command,
+// which the review role runs; with two Apps it names the review App's own.
+func TestTokenModeNamesTheTokenCommandTheFileHolds(t *testing.T) {
+	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+	broker := newFakeBroker(t, []string{"sjawhar"}, now.Add(time.Hour))
+	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
+	t.Setenv("FAKE_BROKER_FAIL", "1")
+	for _, tc := range []struct {
+		oneApp bool
+		want   string
+	}{
+		{oneApp: true, want: "github_apps.implement.token_command failed (exit 3)"},
+		{want: "github_apps.review.token_command failed (exit 3)"},
+	} {
+		t.Run(fmt.Sprintf("one_app_for_both_roles %t", tc.oneApp), func(t *testing.T) {
+			implement := config.GitHubApp{AppID: "12345", TokenCommand: broker.command}
+			review := config.GitHubApp{AppID: "67890", TokenCommand: broker.command + " review"}
+			if tc.oneApp {
+				review = implement
+			}
+			var stderr bytes.Buffer
+			server := github.serve(t)
+			tokens := New(config.GitHubApps{Implement: implement, Review: review, OneAppForBothRoles: tc.oneApp},
+				Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }, Stderr: &stderr})
+			defer tokens.Close()
+			if _, err := tokens.Token(context.Background(), Review, "sjawhar"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the review role's Token with a failing command = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // A command a signal ended (the kernel's out-of-memory kill, say) fails naming the signal, with its
 // stderr, where an exit names its status: it has none, and read as one it was `failed (exit -1)`.
 // It is no more transient than any other failure but exit 75. The fake kills its whole process

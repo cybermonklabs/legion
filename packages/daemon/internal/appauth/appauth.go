@@ -242,7 +242,7 @@ type Manager struct {
 	installations     map[AppRole]map[string]string
 	identities        map[string]GitIdentity
 	pendingIdentities map[string]*pendingIdentity
-	// pendingInstallations holds, per App role under its JWT (installationRole, as installations is
+	// pendingInstallations holds, per App role under its JWT (entryRole, as installations is
 	// keyed), the installation read running for that App now, so overlapping reads share one
 	// (InstalledOwners). The entry is dropped the moment the read ends: nothing of the answer is
 	// kept, since the answer is a bundle's whole reach and must be GitHub's own at the build
@@ -569,7 +569,7 @@ func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error)
 		}
 		waiting := &pendingLease{done: make(chan struct{})}
 		m.pending[cacheKey] = waiting
-		heldID := m.installations[m.installationRole(request.role)][cacheKey.owner]
+		heldID := m.installations[m.entryRole(request.role)][cacheKey.owner]
 		m.mu.Unlock()
 
 		lease, err := m.mint(ctx, request)
@@ -577,7 +577,7 @@ func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error)
 		m.mu.Lock()
 		// A list may replace this installation while its exchange is in flight. Do not put the
 		// old lease back after holdInstallations dropped it; every waiter asks the current scope.
-		installation := m.installations[m.installationRole(request.role)][cacheKey.owner]
+		installation := m.installations[m.entryRole(request.role)][cacheKey.owner]
 		stale := err == nil && installation != heldID && installation != "" && lease.Installation != installation
 		switch {
 		case err == nil && !stale:
@@ -680,11 +680,12 @@ func (m *Manager) app(role AppRole) (config.GitHubApp, error) {
 	}
 }
 
-// installationRole is the role whose installation state stands for role's: the implement role
-// for the review role under github_apps.one_app_for_both_roles, where both roles are one App with
-// one installation on an owner whichever role mints there, so the two roles look for it, read it
-// and drop it as one; role itself otherwise.
-func (m *Manager) installationRole(role AppRole) AppRole {
+// entryRole is the role whose github_apps entry role works as: the implement role for the review
+// role under github_apps.one_app_for_both_roles, where a switched file may leave review out and
+// both roles are one App with one installation on an owner whichever role mints there; role itself
+// otherwise. Installation state is keyed by it, so the two roles look for it, read it and drop it
+// as one, and an error names its key (tokenCommandField).
+func (m *Manager) entryRole(role AppRole) AppRole {
 	if role == Review && m.apps.OneAppForBothRoles {
 		return Implement
 	}
@@ -696,7 +697,7 @@ func (m *Manager) installation(ctx context.Context, role AppRole, app config.Git
 	if installation := configuredInstallation(app, owner); installation != "" {
 		return installation, nil
 	}
-	held := m.installationRole(role)
+	held := m.entryRole(role)
 	m.mu.Lock()
 	if installations := m.installations[held]; installations != nil {
 		if installation := installations[ownerKey]; installation != "" {
@@ -740,7 +741,7 @@ func configuredInstallation(app config.GitHubApp, owner string) string {
 func (m *Manager) forgetInstallation(role AppRole, owner string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.installations[m.installationRole(role)], strings.ToLower(owner))
+	delete(m.installations[m.entryRole(role)], strings.ToLower(owner))
 }
 
 // errInstallationGone is a permissions read or a token exchange GitHub answers 404: the
@@ -839,7 +840,7 @@ type Source interface {
 // AppLogin in token mode reads the same scope, so a login read and a call here share one run and
 // what is kept of it; anyInstallation says what that means for the boot's key proof.
 func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, error) {
-	role = m.installationRole(role)
+	role = m.entryRole(role)
 	app, err := m.app(role)
 	if err != nil {
 		return nil, err
@@ -928,7 +929,7 @@ func (m *Manager) holdInstallations(role AppRole, found map[string]string) []str
 	app, _ := m.app(role)
 	held := make(map[AppRole]map[string]string, len(Roles))
 	for _, heldRole := range Roles {
-		held[heldRole] = m.installations[m.installationRole(heldRole)]
+		held[heldRole] = m.installations[m.entryRole(heldRole)]
 	}
 	for _, heldRole := range Roles {
 		heldApp, _ := m.app(heldRole)
@@ -945,7 +946,7 @@ func (m *Manager) holdInstallations(role AppRole, found map[string]string) []str
 			installation := installations[key.owner]
 			return key.role == heldRole && installation != "" && previous[key.owner] != installation
 		})
-		m.installations[m.installationRole(heldRole)] = installations
+		m.installations[m.entryRole(heldRole)] = installations
 	}
 	m.mu.Unlock()
 	slices.Sort(owners)
@@ -1016,7 +1017,7 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 		return AppInstallations{}, err
 	}
 	if app.TokenCommand != "" {
-		return AppInstallations{}, fmt.Errorf("the %s App is on %s and holds no key to list its installations under", role, tokenCommandField(role))
+		return AppInstallations{}, fmt.Errorf("the %s App is on %s and holds no key to list its installations under", role, m.tokenCommandField(role))
 	}
 	jwt, err := m.generateJWT(app.AppID, app.PrivateKey, m.now())
 	if err != nil {
