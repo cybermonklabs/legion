@@ -52,6 +52,7 @@ const rows = {
     drawn: '#inbox-pane [data-inbox-decision="retired-decision-row"]',
     row: "retired-decision-row",
   },
+  decision: { drawn: '#inbox-pane [data-ask-card="decision-row"]', row: "decision-row" },
 } as const;
 type Kind = keyof typeof rows;
 
@@ -1994,4 +1995,107 @@ test("on the base, every press of a retired decision gets no figure, named for t
   expect(sequenceOf(judge(opens, { probe: "insertion" }), "desktop", "first").counts.noFigure).toBe(
     0
   );
+});
+
+test("on the base, a retired decision's press has no figure in a run without the probe too, and none fails or enters a percentile", () => {
+  const opens = SEQUENCES.flatMap((sequence) =>
+    steady().map((_, index) =>
+      bound("desktop", "retired-decision", sequence, index, { atBound: noMatchAtBound })
+    )
+  );
+  const base = judge(opens, { side: "base" });
+
+  for (const press of base.presses) {
+    expect(press).toMatchObject({ boundClass: null, byLowerBound: false, ms: null, probe: null });
+    expect(press.noFigure).toContain("its room is refused and it mounts no result");
+  }
+  for (const sequence of SEQUENCES) {
+    const judged = sequenceOf(base, "desktop", sequence);
+    expect(judged).toMatchObject({
+      counts: { lateContent: 0, noFigure: REQUIRED_PRESSES, unknownBound: 0 },
+      gates: { bound: "pass", p90: "not gating" },
+      p90Range: null,
+    });
+    expect(judged.p90Note).toContain("the base cannot complete this kind");
+  }
+  expect(base.failures).toEqual([]);
+  expect(base.exitCode).toBe(0);
+
+  // The candidate's presses over the bound stay late content.
+  const candidate = judge(opens, { side: "candidate" });
+  expect(candidate.presses.every((press) => press.noFigure === null)).toBe(true);
+  expect(sequenceOf(candidate, "desktop", "first").counts.lateContent).toBe(REQUIRED_PRESSES);
+});
+
+test("on the base, a decision whose block stands in the scroller at the bound while its card is below names the base's placement, the view left at another decision's card, and is late content", () => {
+  const scroller = { bottom: 876, height: 657, top: 219 };
+  const leftAtAnother: BoundEvidence = {
+    cardInView: "other-decision",
+    matches: [
+      // The block: its header and question reach into the scroller's view.
+      { box: { bottom: 1415, height: 615, top: 800 }, card: false, hiddenBy: null, visible: true },
+      // Its card, below the scroller.
+      { box: { bottom: 1415, height: 358, top: 1057 }, card: true, hiddenBy: null, visible: false },
+    ],
+    paneText: "Part 7 Which reading ships first?",
+    scroller,
+    scrollTop: 1816,
+  };
+  const pressed = (atBound: BoundEvidence) =>
+    replace(
+      probedCase("desktop", "decision"),
+      bound("desktop", "decision", "first", 3, {
+        atBound,
+        insertionProbe: {
+          decision: null,
+          entries: [],
+          insertions: [],
+          prefix: probePrefix("desktop", "decision", "first", 3),
+          tagged: {},
+        },
+      })
+    );
+  const base = judge(pressed(leftAtAnother), { probe: "insertion", side: "base" });
+
+  const press = pressOf(base, "desktop", "decision", "first", 3);
+  expect(press).toMatchObject({ boundClass: "late content", ms: Number.POSITIVE_INFINITY });
+  expect(press.boundCause).toContain("another decision's card (other-decision)");
+  expect(sequenceOf(base, "desktop", "first")).toMatchObject({
+    counts: { lateContent: 1, unknownBound: 0 },
+    gates: { bound: "pass" },
+  });
+
+  // The candidate marks the placed block itself, so its block in view at the bound is its result
+  // shown, which no placement explains.
+  const candidate = judge(pressed(leftAtAnother), { probe: "insertion", side: "candidate" });
+  expect(pressOf(candidate, "desktop", "decision", "first", 3)).toMatchObject({
+    boundCause: null,
+    boundClass: "unknown",
+  });
+  expect(sequenceOf(candidate, "desktop", "first").gates.bound).toBe("fail");
+
+  // Without another decision's card in view, or in a record that kept no card evidence, nothing
+  // names the cause.
+  for (const atBound of [
+    { ...leftAtAnother, cardInView: null },
+    {
+      ...leftAtAnother,
+      cardInView: undefined,
+      matches: leftAtAnother.matches.map(({ box, hiddenBy, visible }) => ({
+        box,
+        hiddenBy,
+        visible,
+      })),
+    },
+  ]) {
+    expect(
+      pressOf(
+        judge(pressed(atBound), { probe: "insertion", side: "base" }),
+        "desktop",
+        "decision",
+        "first",
+        3
+      )
+    ).toMatchObject({ boundCause: null, boundClass: "unknown" });
+  }
 });

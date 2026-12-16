@@ -56,19 +56,47 @@ export type Sequence = (typeof SEQUENCES)[number];
 
 /**
  * Where the result of a press of `id` stands in the reading column, for the seed's rows, the
- * probes' scope and the snapshots. It is the selector the application's watcher reads the result
+ * probes' reads and the snapshots. It is the selector the application's watcher reads the result
  * by (`inboxOpenResultSelector`, whose module pulls the product, so its text stands here and a
- * unit test holds the two equal), with, for an ask, the decision block that holds its card:
- * `main` marks that block with nothing, and its question stands there beside the card, in the
- * block's own content. On the candidate the block is one `data-inbox-decision` names already.
+ * unit test holds the two equal), with, for an ask, its decision block (`pressBlockClause`).
  * An ID is a UUID, with a prefix or none, so it needs no escape inside quotes.
  */
 export function pressResultSelector(id: string, target: "thread" | "ask"): string {
   if (target === "thread") return `#inbox-pane [data-inbox-thread="${id}"]`;
-  const card = `[data-ask-card="${id}"], [data-ask-record="${id}"]`;
   const approval = `[data-inbox-approval-question="${id}"]`;
-  return `#inbox-pane :is(${card}, ${approval}, [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, #inbox-pane [data-proof-block-type="ask"]:has(${card})`;
+  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, ${pressBlockClause(id)}`;
 }
+
+/** The decision block that holds the card of the ask `id`. `main` marks that block with nothing,
+ *  and its question stands there beside the card, in the block's own content; on the candidate
+ *  the block is one `data-inbox-decision` names already. */
+export function pressBlockClause(id: string): string {
+  return `#inbox-pane [data-proof-block-type="ask"]:has([data-ask-card="${id}"], [data-ask-record="${id}"])`;
+}
+
+/** The pane's head, which an approval's result takes in, and the one part of it the application
+ *  times there: Approve, whose words its text box holds (the base's button holds them itself). */
+export const PANE_HEAD = "#inbox-pane > header";
+export const PANE_HEAD_TIMED = "[data-approval-request-approve]";
+
+/**
+ * Whether the result whose pieces are `results` shows, by `visible`, the page's own visibility
+ * rule: whether a piece of it other than the pane's head is visible. The head stands outside the
+ * pane's scroller, so it is visible wherever the question is in the page, hidden or scrolled out.
+ *
+ * Serialized into the page (`RESULT_SHOWN_SCRIPT`), so it names nothing outside its arguments.
+ */
+export function resultShown(
+  results: readonly Element[],
+  visible: (element: Element) => boolean,
+  head: string
+): boolean {
+  return results.some((result) => !result.matches(head) && visible(result));
+}
+
+/** The source text that installs `resultShown` in a page as `window.__resultShown(results,
+ *  visible)`, for an init script. */
+export const RESULT_SHOWN_SCRIPT = `window.__resultShown = (results, visible) => (${resultShown.toString()})(results, visible, ${JSON.stringify(PANE_HEAD)});`;
 
 export type Mode = "gate" | "profile";
 /** `insertion`: the insertion probe (`INSERTION_PROBE_SCRIPT`) watches every press, in either
@@ -230,8 +258,8 @@ export interface ResponseEntry {
 export interface ResultSnapshot {
   /** Page clock. */
   readonly at: number;
-  /** Whether an element of the result is visible in the pane's view, as the page's own mark reads
-   *  visibility. */
+  /** Whether a piece of the result other than the pane's head is visible in the pane's view, as
+   *  the page's own mark reads visibility (`resultShown`). */
   readonly visible: boolean;
   /** The `data-inbox-thread-turn` of each turn the result draws, in order. */
   readonly turns: readonly string[];
@@ -242,16 +270,22 @@ export interface ResultSnapshot {
   readonly standIns?: number;
 }
 
-/** What the pane showed at the bound, for a press with no measured mark. */
+/** What the pane showed at the bound, for a press with no measured mark. A record from before the
+ *  bound kept its card evidence has neither `card` nor `cardInView`. */
 export interface BoundEvidence {
   readonly matches: readonly {
     readonly box: { top: number; bottom: number; height: number } | null;
     readonly hiddenBy: string | null;
     readonly visible: boolean;
+    /** Whether this piece of the result is the ask's card itself (`[data-ask-card]`,
+     *  `[data-ask-record]`). */
+    readonly card?: boolean;
   }[];
   readonly scroller: { top: number; bottom: number; height: number } | null;
   readonly scrollTop: number | null;
   readonly paneText: string | null;
+  /** The ask whose card stands in the scroller's view at the bound, where one does. */
+  readonly cardInView?: string | null;
 }
 
 /** The Element Timing probe of profile mode: the result's first visible frame, the task after the
@@ -505,20 +539,25 @@ export interface InsertionProbe {
 
 /**
  * Installs the insertion probe in `page` as `__insertionProbe`. Serialized into the page, so it
- * names nothing outside itself and its arguments: `kinds`, the shared holder list, and `shown`
- * and `demanded`, the shared in-view and demand rules.
+ * names nothing outside itself and its arguments: `kinds`, the shared holder list, `shown` and
+ * `demanded`, the shared in-view and demand rules, and `head` and `headTimed`, the pane's head and
+ * the one part of it the application times (`PANE_HEAD`, `PANE_HEAD_TIMED`).
  *
  * Its `MutationObserver` runs in the microtask after each insertion, before the frame that first
  * paints what was put in, and gives each element inside the result that a kind names and that
  * carries no `elementtiming` the press's identifier, so Chromium reports that first paint and
- * another tag is never displaced. It notes when each tagged element inside the result was put in,
- * observes element paints and nothing else, and reads the view at each mark of the page.
+ * another tag is never displaced. In the pane's head it tags only Approve and what it holds, as
+ * the application does, whether or not the head is part of the result yet. It notes when each
+ * tagged element inside the result was put in, observes element paints and nothing else, and reads
+ * the view at each mark of the page.
  */
 export function installInsertionProbe(
   page: Window & typeof globalThis,
   kinds: readonly InboxOpenHolderKind[],
   shown: (element: Element) => boolean,
-  demanded: (element: Element) => boolean
+  demanded: (element: Element) => boolean,
+  head: string,
+  headTimed: string
 ): void {
   const watched = `${kinds.flatMap(({ base, candidate }) => [candidate, base]).join(", ")}, [elementtiming]`;
   const numbers = new WeakMap<Element, number>();
@@ -541,6 +580,31 @@ export function installInsertionProbe(
       const entries: InsertionProbeEntry[] = [];
       const decisions: InsertionProbeDecision[] = [];
       let written = 0;
+      // When each element the list names was put in since the press, inside the result or not,
+      // and the pieces of the result already read: those standing at the press, and each read
+      // since. A block can become a piece of the result after its words were put in, as `main`'s
+      // decision block does once its card comes.
+      const addedAt = new WeakMap<Element, number>();
+      const read = new WeakSet<Element>(page.document.querySelectorAll(target));
+      const note = (
+        element: Element,
+        at: number | undefined,
+        inResult = element.closest(target) !== null
+      ) => {
+        const timed =
+          element.closest(head) === null ? inResult : element.closest(headTimed) !== null;
+        if (!timed) return;
+        if (!element.hasAttribute("elementtiming")) {
+          written += 1;
+          element.setAttribute("elementtiming", `${prefix}${written}`);
+          for (const { base, candidate, part } of kinds) {
+            if (element.matches(candidate) || element.matches(base)) {
+              tagged[part] = (tagged[part] ?? 0) + 1;
+            }
+          }
+        }
+        if (at !== undefined) insertions.push({ at, element: numberOf(element) });
+      };
       const tagger = new page.MutationObserver((records) => {
         const at = page.performance.now();
         for (const record of records) {
@@ -550,17 +614,22 @@ export function installInsertionProbe(
             const found = [...added.querySelectorAll(watched)];
             if (added.matches(watched)) found.unshift(added);
             for (const element of found) {
-              if (element.closest(target) === null) continue;
-              if (!element.hasAttribute("elementtiming")) {
-                written += 1;
-                element.setAttribute("elementtiming", `${prefix}${written}`);
-                for (const { base, candidate, part } of kinds) {
-                  if (element.matches(candidate) || element.matches(base)) {
-                    tagged[part] = (tagged[part] ?? 0) + 1;
-                  }
-                }
-              }
-              insertions.push({ at, element: numberOf(element) });
+              addedAt.set(element, at);
+              note(element, at);
+            }
+            if (added.matches(target)) read.add(added);
+            for (
+              let around = added.parentElement?.closest(target) ?? null;
+              around !== null;
+              around = around.parentElement?.closest(target) ?? null
+            ) {
+              if (read.has(around)) continue;
+              read.add(around);
+              const held = [...around.querySelectorAll(watched)];
+              if (around.matches(watched)) held.unshift(around);
+              // Chromium gives no entry for a paint before the tag, so such an element painted
+              // before its block joined the result leaves a missing observation, never an end.
+              for (const element of held) note(element, addedAt.get(element), true);
             }
           }
         }
@@ -642,8 +711,9 @@ export function installInsertionProbe(
 }
 
 /** The source text that installs the insertion probe in a page (`installInsertionProbe`) with the
- *  shared holder list and the shared in-view and demand rules, for an init script. */
-export const INSERTION_PROBE_SCRIPT = `(${installInsertionProbe.toString()})(window, ${JSON.stringify(INBOX_OPEN_HOLDER_KINDS)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()});`;
+ *  shared holder list, the shared in-view and demand rules and the pane's head, for an init
+ *  script. */
+export const INSERTION_PROBE_SCRIPT = `(${installInsertionProbe.toString()})(window, ${JSON.stringify(INBOX_OPEN_HOLDER_KINDS)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()}, ${JSON.stringify(PANE_HEAD)}, ${JSON.stringify(PANE_HEAD_TIMED)});`;
 
 /** A press's end by its insertion probe's record: the end the shared end rule gives (page clock),
  *  or why there is none: the elements in view at the decision with no valid entry and why, the

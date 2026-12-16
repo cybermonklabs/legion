@@ -84,11 +84,14 @@ import {
   LAYOUTS,
   type Layout,
   type Mode,
+  PANE_HEAD,
+  PANE_HEAD_TIMED,
   type PressRecord,
   type ProbeRecord,
   type ProbeSetting,
   pressPath,
   REQUIRED_PRESSES,
+  RESULT_SHOWN_SCRIPT,
   type RecordedSeed,
   type ResourceEntry,
   type ResponseEntry,
@@ -180,6 +183,7 @@ declare global {
     __snapshot: (selector: string, thread?: boolean) => ResultSnapshot;
     __drawnThread: (result: Element, every: boolean) => ThreadView | null;
     __visible: (element: Element) => boolean;
+    __resultShown: (results: readonly Element[], visible: (element: Element) => boolean) => boolean;
     __probe:
       | {
           found: number | null;
@@ -291,7 +295,7 @@ function instrument(measureJson: boolean): void {
           (turn) => turn.getAttribute("data-inbox-thread-turn") ?? ""
         )
       ),
-      visible: results.some(visible),
+      visible: window.__resultShown(results, visible),
     };
     if (!thread) return snapshot;
     const standIns = results.reduce(
@@ -348,11 +352,13 @@ function instrument(measureJson: boolean): void {
 }
 
 /** Arms profile mode's probe of `selector`: it tags every element of the result with
- *  `elementtiming` as it is added, so Element Timing reports the result's first paint, and notes
- *  the first frame in which the result is visible, the task after the next frame, and what the
- *  result shows at each frame until the driver stops it. */
+ *  `elementtiming` as it is added, but in the pane's head Approve and what it holds alone, as the
+ *  application times there, so Element Timing reports the result's first paint, and notes the
+ *  first frame in which the result is visible, the task after the next frame, and what the result
+ *  shows at each frame until the driver stops it. */
 async function armProbe(page: Page, selector: string): Promise<void> {
-  await page.evaluate((target: string) => {
+  const scope = { head: PANE_HEAD, target: selector, timed: PANE_HEAD_TIMED };
+  await page.evaluate(({ target, head, timed }) => {
     const probe = {
       entries: [],
       found: null,
@@ -388,6 +394,7 @@ async function armProbe(page: Page, selector: string): Promise<void> {
     }).observe({ buffered: false, type: "element" });
     const tagger = new MutationObserver(() => {
       for (const element of document.querySelectorAll(`:is(${target}), :is(${target}) *`)) {
+        if (element.closest(head) !== null && element.closest(timed) === null) continue;
         if (!element.hasAttribute("elementtiming")) element.setAttribute("elementtiming", marker);
       }
     });
@@ -412,7 +419,7 @@ async function armProbe(page: Page, selector: string): Promise<void> {
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
-  }, selector);
+  }, scope);
 }
 
 /** Waits until the page has finished every read for `QUIET_MS`. */
@@ -499,6 +506,7 @@ async function openSession(
   const context = await browser.newContext({ userAgent, viewport: LAYOUTS[layout] });
   await signIn(context, "alice");
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
+  await context.addInitScript({ content: RESULT_SHOWN_SCRIPT });
   if (probeSetting === "insertion")
     await context.addInitScript({ content: INSERTION_PROBE_SCRIPT });
   await context.addInitScript(instrument, mode === "profile");
@@ -671,7 +679,8 @@ async function keysTo(
   return listMode ? [...steps, "Enter"] : steps;
 }
 
-/** The pane's state at the bound, for a press with no measured mark. */
+/** The pane's state at the bound, for a press with no measured mark: which piece of the result is
+ *  the ask's card, and whose card stands in the scroller's view, if any. */
 async function boundEvidence(page: Page, selector: string): Promise<BoundEvidence> {
   return page.evaluate((target: string) => {
     const scroller = document.querySelector("[data-inbox-pane-scroller]");
@@ -681,9 +690,15 @@ async function boundEvidence(page: Page, selector: string): Promise<BoundEvidenc
         ? null
         : { bottom: rect.bottom, height: rect.height, top: rect.top };
     };
+    const card = "[data-ask-card], [data-ask-record]";
+    const inView = [...(scroller?.querySelectorAll("[data-ask-card]") ?? [])].find((each) =>
+      window.__visible(each)
+    );
     return {
+      cardInView: inView?.getAttribute("data-ask-card") ?? null,
       matches: [...document.querySelectorAll(target)].map((element) => ({
         box: box(element),
+        card: element.matches(card),
         hiddenBy:
           element
             .closest("[hidden], [aria-hidden=true], [data-markdown-pending]")

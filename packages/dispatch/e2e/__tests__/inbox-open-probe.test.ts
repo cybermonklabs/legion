@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { type Element as PageElement, Window } from "happy-dom";
+import {
+  type Element as PageElement,
+  type Node as PageNode,
+  PropertySymbol,
+  Window,
+} from "happy-dom";
 import {
   AGENT_SPAN_CLASS,
   BYLINE_LINK_GROUP,
@@ -458,16 +463,16 @@ interface DecisionSeen {
 }
 
 /** The demanded elements in view at a mark of the decision `ask-1`'s press, by their tags, once
- *  `draw` has drawn the page with the probe armed and every element of it is in the window. */
+ *  `draw` has drawn the page with the probe armed, letting the page's observers run between its
+ *  steps by `settle`, and every element of it is in the window. */
 async function decisionInView(
-  draw: (get: (selector: string) => PageElement) => void
+  draw: (get: (selector: string) => PageElement, settle: () => Promise<void>) => unknown,
+  html = `<section id="inbox-pane"><div data-inbox-pane-scroller=""></div></section>`
 ): Promise<DecisionSeen> {
-  const { get, page, probe, settle } = probedPage(
-    `<section id="inbox-pane"><div data-inbox-pane-scroller=""></div></section>`
-  );
+  const { get, page, probe, settle } = probedPage(html);
   try {
     probe.arm(DECISION_RESULT, PREFIX);
-    draw(get);
+    await draw(get, settle);
     await settle();
     for (const [index, element] of [...page.document.querySelectorAll("*")].entries()) {
       placeAt(element, index * 2);
@@ -529,4 +534,103 @@ test("on the eligibility control's markup the probe times the question the appli
     seen.tagOf("#early-question") ?? "",
     seen.tagOf("#option") ?? "",
   ]);
+});
+
+test("on the base's markup a decision's card that comes after its block was drawn brings the block's question into the press, with the question's own insertion", async () => {
+  const seen = await decisionInView(async (get, settle) => {
+    get("[data-inbox-pane-scroller]").insertAdjacentHTML(
+      "beforeend",
+      baseShell("b1", "Which reading ships first?") + baseShell("b2", "Which reading ships second?")
+    );
+    // `main`'s card portals in only after the editor has drawn and registered its block, in an
+    // observer callback of its own.
+    await settle();
+    const footer = get('[data-dispatch-ask-block="b1"] > [data-dispatch-ask-footer]');
+    footer.insertAdjacentHTML("beforeend", baseCard("ask-1", "The list"));
+    // happy-dom keeps an element's `:has()` match after an element comes below one of its
+    // children, where Chromium matches it again; clearing each ancestor's cache stands for that.
+    for (let node: PageNode | null = footer; node !== null; node = node.parentNode) {
+      node[PropertySymbol.clearCache]();
+    }
+    await settle();
+    get('[data-dispatch-ask-block="b2"] > [data-dispatch-ask-footer]').insertAdjacentHTML(
+      "beforeend",
+      baseCard("ask-2", "The thread")
+    );
+  });
+
+  const question = seen.tagOf("#b1-question") ?? "";
+  expect(question).toStartWith(PREFIX);
+  expect(seen.identifiers).toContain(question);
+  const element = seen.record?.decision?.inView.find(
+    ({ identifier }) => identifier === question
+  )?.element;
+  expect(seen.record?.insertions.some((insertion) => insertion.element === element)).toBe(true);
+  expect(seen.tagOf("#b2-question")).toBeNull();
+  expect(seen.identifiers).toHaveLength(2);
+});
+
+test("a decision block that already held its card when the press was armed is not read again, so a repeated press's kept question stays untagged", async () => {
+  const seen = await decisionInView(
+    (get) => {
+      get('[data-ask-card="ask-1"] fieldset').insertAdjacentHTML(
+        "beforeend",
+        `<label class="flex"><input name="ask-1" type="radio"><span class="min-w-0" id="added" style="display: block"><span class="font-medium">Other</span></span></label>`
+      );
+    },
+    `<section id="inbox-pane"><div data-inbox-pane-scroller="">${baseShell(
+      "b1",
+      "Which reading ships first?"
+    ).replace(
+      '<div class="not-prose" contenteditable="false" data-dispatch-ask-footer=""></div>',
+      `<div class="not-prose" contenteditable="false" data-dispatch-ask-footer="">${baseCard("ask-1", "The list")}</div>`
+    )}</div></section>`
+  );
+
+  expect(seen.tagOf("#b1-question")).toBeNull();
+  expect(seen.tagOf("#added") ?? "").toStartWith(PREFIX);
+});
+
+/** The pane's head with an approval's two lists and its Approve, as `approve` draws it. */
+const approvalHead = (approve: string) =>
+  `<header><ul data-inbox-approval-lines=""><li data-inbox-approval-line="" id="line"><span class="text-xs">Review</span><span data-inbox-approval-state="approved">Approved</span></li></ul><ul><li data-request-document="doc-1" id="document"><span class="font-medium">spec.md</span> <span>v2</span></li></ul>${approve}</header>`;
+
+test("in the pane's head the probe tags Approve alone, on the base's markup and on the candidate's, and leaves the head's list items untagged", async () => {
+  // `main`'s Approve holds its words itself (`ApprovalRequestReview.tsx`); the candidate's holds
+  // them in a text box the application tagged.
+  const builds = {
+    base: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button">Approve</button>`,
+    candidate: `<button data-approval-request-approve="" id="approve" style="display: inline-block" type="button"><span class="block" data-inbox-open-text="" elementtiming="inbox-open:4:ask-1:approve" id="approve-words">Approve</span></button>`,
+  };
+  for (const [build, approve] of Object.entries(builds)) {
+    const seen = await decisionInView(async (get, settle) => {
+      // The head is drawn before the question it serves.
+      get("#inbox-pane").insertAdjacentHTML("afterbegin", approvalHead(approve));
+      await settle();
+      get("[data-inbox-pane-scroller]").insertAdjacentHTML(
+        "beforeend",
+        `<div data-inbox-approval-question="ask-1"><div class="dispatch-markdown"><p id="question">Approve spec.md?</p></div></div>`
+      );
+    });
+
+    expect(seen.tagOf("#line"), build).toBeNull();
+    expect(seen.tagOf("#document"), build).toBeNull();
+    const question = seen.tagOf("#question") ?? "";
+    expect(question, build).toStartWith(PREFIX);
+    if (build === "base") {
+      const approveTag = seen.tagOf("#approve") ?? "";
+      expect(approveTag, build).toStartWith(PREFIX);
+      expect(seen.identifiers, build).toEqual([approveTag, question]);
+    } else {
+      expect(seen.tagOf("#approve-words"), build).toBe("inbox-open:4:ask-1:approve");
+      expect(seen.identifiers, build).toEqual(["inbox-open:4:ask-1:approve", question]);
+    }
+    // Nothing else in the head carries the probe's tag.
+    expect(
+      seen.record?.decision?.inView.filter(({ name }) =>
+        /^(li|span: (Review|Approved|spec))/.test(name)
+      ),
+      build
+    ).toEqual([]);
+  }
 });

@@ -1,7 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { inboxOpenResultSelector } from "../../web/src/features/inbox/inbox-open-timing";
-import { pressResultSelector } from "../inbox-open-press-record";
+import {
+  pressBlockClause,
+  pressResultSelector,
+  RESULT_SHOWN_SCRIPT,
+} from "../inbox-open-press-record";
 
 // The selector the lab reads a press's result by (the seed's rows, the probes' scope, the
 // snapshots at the mark and at the bound) is the application's own, so the probe reaches every
@@ -37,9 +41,32 @@ test("a press's result is the application's, with the decision block around an a
     for (const id of ["thread-1", "ask-1", "a1b2c3d4-0000-4000-8000-000000000001"]) {
       expect(page.CSS.escape(id)).toBe(id);
       expect(pressResultSelector(id, "thread")).toBe(inboxOpenResultSelector(id, "thread"));
-      expect(pressResultSelector(id, "ask")).toStartWith(`${inboxOpenResultSelector(id, "ask")}, `);
+      expect(pressResultSelector(id, "ask")).toBe(
+        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id)}`
+      );
     }
   });
+});
+
+test("a result shows only where a piece of it other than the pane's head is visible", async () => {
+  // The head stands outside the pane's scroller, so the page's own rule finds it visible whenever
+  // the question is in the page, hidden or scrolled out of the scroller.
+  await onPage(
+    `<section id="inbox-pane"><header id="head"><button data-approval-request-approve="">Approve</button></header><section data-inbox-pane-scroller=""><div data-inbox-approval-question="ask-1" id="question"><p>Approve spec.md?</p></div></section></section>`,
+    (page) => {
+      new Function("window", RESULT_SHOWN_SCRIPT)(page);
+      const shown: unknown = Reflect.get(page, "__resultShown");
+      if (typeof shown !== "function") throw new Error("RESULT_SHOWN_SCRIPT installed nothing");
+      const results = [...page.document.querySelectorAll(pressResultSelector("ask-1", "ask"))];
+      expect(results.map((element) => element.id)).toEqual(["head", "question"]);
+      const visibleIn = (ids: readonly string[]) => (element: { id: string }) =>
+        ids.includes(element.id);
+      expect(shown(results, visibleIn(["head"]))).toBe(false);
+      expect(shown(results, visibleIn(["head", "question"]))).toBe(true);
+      expect(shown(results, visibleIn(["question"]))).toBe(true);
+      expect(shown([], visibleIn(["head"]))).toBe(false);
+    }
+  );
 });
 
 test("on main's markup an approval's result holds its question and the pane's head, where Approve stands", async () => {

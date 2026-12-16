@@ -51,17 +51,22 @@
  *   view from being shown counts above the target here alone, never as a time; every other one
  *   has unknown time. Each sequence and the run count the opens counted by their lower bound.
  *
+ * On the base (the run's placement names its side), with the probe or without it, no press of a
+ * kind the base cannot complete at all (`BASE_CANNOT_COMPLETE`) has a figure, whatever the press
+ * showed, and a decision's run over the bound whose evidence shows the view left at another
+ * decision's card, with this one's card below the scroller's view, is late content with that
+ * placement as its cause (`basePlacementCause`), though the block around the card reached into
+ * the view.
+ *
  * A run with the insertion probe (`PROBE=insertion`: the base's gates, the eligibility control's)
  * takes each press's time from the probe's record through the shared end rule
  * (`insertionProbeEnd`), with the same lower-bound rule; its own mark gives only the moment the
  * rule reads the view at, and a frame estimate there is not compared. The base records no holds,
- * so a missing observation there has no evidenced bound and keeps unknown time. On the base
- * (the run's placement names its side), no press of a kind the base cannot complete at all
- * (`BASE_CANNOT_COMPLETE`) has a figure, whatever the press showed. Otherwise only a repeated
- * press whose view held nothing put in for its open (a card the base keeps mounted) has no
- * figure; every other press with no valid entry in view, one with no demanded element in view
- * (`nothing_in_view`) included, is a missing observation of unknown time and stays counted. Such a
- * run's percentiles are figures, never a verdict.
+ * so a missing observation there has no evidenced bound and keeps unknown time. Only a repeated
+ * press whose view held nothing put in for its open (a card the base keeps mounted) has no figure
+ * by the probe; every other press with no valid entry in view, one with no demanded element in
+ * view (`nothing_in_view`) included, is a missing observation of unknown time and stays counted.
+ * Such a run's percentiles are figures, never a verdict.
  *
  * <dist>, the web build the stack served with its source maps in `source-maps/`, adds the
  * attribution of each press that kept its CPU profile and trace (profile mode), from its input to
@@ -151,6 +156,12 @@ export interface PressJudgement {
    *  content, null where unknown or where the press has no figure. */
   readonly ms: number | null;
   readonly boundClass: BoundClass | null;
+  /** What the bound's evidence names as the cause of a run over the bound, where it names one:
+   *  on the base, the placement that left the view at another decision's card. */
+  readonly boundCause: string | null;
+  /** Why the press has no figure, where it has none: a kind the base cannot complete, or, in a
+   *  probe run, a repeated press that found nothing in view put in for its open. */
+  readonly noFigure: string | null;
   readonly native: Readiness | null;
   /** Why the thread is not proved complete at the mark; missing evidence is not an observation
    *  of zero turns or pending bodies. */
@@ -219,7 +230,7 @@ export interface SequenceJudgement {
      *  `lateContent` counts the runs over the bound. */
     readonly byLowerBound: number;
     readonly readerScroll: number;
-    /** Presses of a probe run with no figure (`ProbeJudgement.noFigure`). */
+    /** Presses with no figure (`PressJudgement.noFigure`). */
     readonly noFigure: number;
     /** Presses of a probe run in which the probe tagged nothing (`ProbeJudgement.taggedNothing`). */
     readonly taggedNothing: number;
@@ -581,12 +592,29 @@ function probeJudgementOf(
   };
 }
 
+/** On the base, the placement that explains a decision's run over the bound, where the bound's
+ *  evidence shows it: the view stood at another decision's card while this one's card stayed
+ *  below the scroller's view, even where the block around the card reached into it. `main`'s own
+ *  mark reads the card alone, so such a press never ends there. */
+function basePlacementCause({ atBound }: PressRecord): string | null {
+  if (atBound === null || atBound.scroller === null) return null;
+  const { cardInView, scroller } = atBound;
+  if (cardInView === undefined || cardInView === null) return null;
+  const cards = atBound.matches.filter(({ card }) => card === true);
+  const below =
+    cards.length > 0 && cards.every(({ box }) => box !== null && box.top >= scroller.bottom);
+  return below
+    ? `the base left the view at another decision's card (${cardInView}), with this decision's card below the scroller's view`
+    : null;
+}
+
 function judgePress(
   press: PressRecord,
   seed: RunInput["seed"],
   rum: readonly RumActionEvent[],
   taken: Set<number>,
   probed: boolean,
+  base: boolean,
   cannotComplete: string | undefined
 ): PressJudgement {
   const copy = receiverCopy(press, rum, taken);
@@ -596,18 +624,32 @@ function judgePress(
   const reachedBound = press.inputAt !== null && press.endedAt - press.inputAt >= BOUND_MS;
   const boundRun =
     markClass === "bound" || (event === undefined && (press.atBound !== null || reachedBound));
-  const boundClass = boundRun && cannotComplete === undefined ? boundClassOf(press) : null;
+  const judgedBound = boundRun && cannotComplete === undefined;
+  const boundCause = judgedBound && base ? basePlacementCause(press) : null;
+  const boundClass = judgedBound
+    ? boundCause === null
+      ? boundClassOf(press)
+      : "late content"
+    : null;
   const driverError = press.landed !== press.row.row;
   const { completeness, thread } =
     markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
   const probe = probed ? probeJudgementOf(press, mark, cannotComplete) : null;
+  const noFigure =
+    cannotComplete !== undefined
+      ? `no figure, ${cannotComplete}`
+      : probe?.noFigure === true
+        ? probe.cause
+        : null;
   const missingObservation =
     !driverError &&
     !boundRun &&
     event !== undefined &&
-    (probe === null ? markClass === "estimate" : probe.ms === null && !probe.noFigure);
+    noFigure === null &&
+    (probe === null ? markClass === "estimate" : probe.ms === null);
   const bound = mark?.missedPaint?.lower_bound;
   return {
+    boundCause,
     boundClass,
     byLowerBound: missingObservation && bound?.kept_view === true && bound.ms > GATE_P90_MS,
     completeness,
@@ -618,18 +660,20 @@ function judgePress(
     mark: event !== undefined ? "delivered" : press.mark === null ? "none" : "undelivered",
     markClass,
     membership: driverError ? [] : membershipOf(press, seed.members),
-    ms: driverError
-      ? null
-      : boundClass === "late content"
-        ? Number.POSITIVE_INFINITY
-        : probe !== null
-          ? boundRun
-            ? null
-            : probe.ms
-          : markClass === "native"
-            ? (mark?.elapsed ?? null)
-            : null,
+    ms:
+      driverError || noFigure !== null
+        ? null
+        : boundClass === "late content"
+          ? Number.POSITIVE_INFINITY
+          : probe !== null
+            ? boundRun
+              ? null
+              : probe.ms
+            : markClass === "native"
+              ? (mark?.elapsed ?? null)
+              : null,
     native: readinessOf(press, markClass, seed.members[press.row.row], completeness),
+    noFigure,
     outcome: driverError
       ? "driver error"
       : boundRun
@@ -701,7 +745,7 @@ function judgeSequence(
   const values = presses.flatMap((press) => (press.ms === null ? [] : [press.ms]));
   // Above the target with no time: only its side of the target reaches the 90th percentile.
   const above = presses.filter((press) => press.byLowerBound).length;
-  const noFigure = counted.filter((press) => press.probe?.noFigure === true).length;
+  const noFigure = counted.filter((press) => press.noFigure !== null).length;
   const unknown = presses.length - values.length - above - noFigure;
   const aboveTarget = Array<number>(above).fill(Number.POSITIVE_INFINITY);
   const low = quantile([...values, ...aboveTarget, ...Array<number>(unknown).fill(0)], 0.9);
@@ -711,13 +755,13 @@ function judgeSequence(
   );
   const range: [number, number] | null = low === null || high === null ? null : [low, high];
   const p90 = ((): { decision: Decision; note: string | null } => {
+    if (cannotComplete !== undefined) {
+      return { decision: "not gating", note: `no figure: ${cannotComplete}` };
+    }
     if (probed) {
       return {
         decision: "not gating",
-        note:
-          cannotComplete === undefined
-            ? "a probe run, whose times are the insertion probe's ends, figures beside the candidate's"
-            : `no figure: ${cannotComplete}`,
+        note: "a probe run, whose times are the insertion probe's ends, figures beside the candidate's",
       };
     }
     if (mode === "profile") {
@@ -822,10 +866,10 @@ function judgeSequence(
 export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
   const taken = new Set<number>();
   const probed = run.probe === "insertion";
-  const cannotComplete = (kind: PressKind) =>
-    probed && run.placement?.side === "base" ? BASE_CANNOT_COMPLETE[kind] : undefined;
+  const base = run.placement?.side === "base";
+  const cannotComplete = (kind: PressKind) => (base ? BASE_CANNOT_COMPLETE[kind] : undefined);
   const judged = presses.map((press) =>
-    judgePress(press, seed, rum, taken, probed, cannotComplete(press.kind))
+    judgePress(press, seed, rum, taken, probed, base, cannotComplete(press.kind))
   );
   const cases = new Set(
     run.layouts.flatMap((layout) => run.kinds.map((kind) => `${layout}/${kind}`))
@@ -1651,11 +1695,14 @@ function attemptLines(
             ]),
         ...press.completeness,
         ...(press.probe === null
-          ? []
+          ? press.noFigure === null
+            ? []
+            : [press.noFigure]
           : [
               `decision at ${shown(press.probe.decisionMs)} ms`,
               ...(press.probe.cause === null ? [] : [press.probe.cause]),
             ]),
+        ...(press.boundCause === null ? [] : [press.boundCause]),
         ...(press.missedCheck === null ? [] : [`the page's watch stopped at ${press.missedCheck}`]),
         ...(press.byLowerBound ? ["counted above the target by its lower bound"] : []),
         ...(press.readerScroll === null
@@ -1681,14 +1728,6 @@ function probeLines(stored: StoredRun, judgement: Judgement): string[] {
     "",
     "Each time is the probe's end through the shared end rule, over the elements in view at the page's mark that carry the open's application identifier or the probe's. The page's own mark gives only that moment; a frame estimate there is not compared. A build that records no holds, as the base, gives a missing observation no evidenced lower bound: its bound is one-sided and its time unknown. On the base, no press of a kind the base cannot complete has a figure. Otherwise only a repeated press with nothing in view at its mark put in for its open, as a result the base keeps mounted, has no figure; every other press with no valid entry in view, one with nothing demanded in view included, is a missing observation of unknown time. A press in which the probe tagged nothing decides nothing by that alone: on the base, it says an entry of the shared list misses `main`'s markup.",
     "",
-    ...(stored.run.placement?.side === "base"
-      ? [...new Set(judgement.sequences.map(({ kind }) => kind))].flatMap((kind) => {
-          const why = BASE_CANNOT_COMPLETE[kind];
-          return why === undefined
-            ? []
-            : [`On the base, no press of ${kind} has a figure: ${why}.`, ""];
-        })
-      : []),
     `| Layout | Kind | Sequence | ${parts.join(" | ")} | no figure | probe tagged nothing |`,
     `| --- | --- | --- | ${parts.map(() => "---").join(" | ")} | --- | --- |`,
   ];
@@ -1906,6 +1945,14 @@ function renderReport(
     "",
     ...gateLines(judgement),
     "",
+    ...(stored.run.placement?.side === "base"
+      ? [...new Set(judgement.sequences.map(({ kind }) => kind))].flatMap((kind) => {
+          const why = BASE_CANNOT_COMPLETE[kind];
+          return why === undefined
+            ? []
+            : [`On the base, no press of ${kind} has a figure: ${why}.`, ""];
+        })
+      : []),
     ...probeLines(stored, judgement),
     "## Membership",
     "",
