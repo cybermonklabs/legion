@@ -61,17 +61,35 @@ start() {
   sudo -n iptables -I OUTPUT -m cgroup --path "$(cgroup_path)" '!' -o lo -j REJECT
 
   mkdir -p "$root"
+  # Its own empty configuration, so the settings of the machine's own daemon (/etc/docker/daemon.json,
+  # whose address pools a runner and a development box set) reach neither this daemon nor its tests.
+  echo '{}' > "$root/daemon.json"
   sudo -n ip link add "$bridge" type bridge
   sudo -n ip addr add "$bridge_address" dev "$bridge"
   sudo -n ip link set "$bridge" up
-  # In the daemon's cgroup from its first moment, since the kernel reads a socket's cgroup where
-  # the socket is made: a pull over a socket made before the move would not match the rule.
-  sudo -n bash -c "echo \$\$ > '$dir/dockerd/cgroup.procs'; exec dockerd \
+  # Each of the two in the cgroup from its first moment, since the kernel reads a socket's cgroup
+  # where the socket is made: a pull over a socket made before the move would not match the rule.
+  # containerd is this daemon's own: dockerd without --containerd takes the machine's, whose image
+  # store holds whatever the job pulled, and then an image no target declared would start.
+  sudo -n bash -c "echo \$\$ > '$dir/dockerd/cgroup.procs'; exec containerd \
+    --root '$root/containerd/root' --state '$root/containerd/state' \
+    --address '$root/containerd.sock'" >> "$root/containerd.log" 2>&1 &
+  local deadline=$((SECONDS + 60))
+  until [ -S "$root/containerd.sock" ]; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "::error::setup-bazel: the containerd of the test Docker did not answer within 60 s" >&2
+      tail -n 20 "$root/containerd.log" >&2 || true
+      return 1
+    fi
+    sleep 0.5
+  done
+  sudo -n bash -c "echo \$\$ > '$dir/dockerd/cgroup.procs'; exec dockerd --config-file '$root/daemon.json' \
+    --containerd '$root/containerd.sock' \
     --data-root '$root/data' --exec-root '$root/exec' --host 'unix://$socket' \
     --pidfile '$root/dockerd.pid' --group '$(id -g)' --bridge '$bridge' \
     --default-address-pool 'base=$network_pool,size=24' \
     --iptables=false --ip6tables=false" >> "$root/dockerd.log" 2>&1 &
-  local deadline=$((SECONDS + 60))
+  deadline=$((SECONDS + 60))
   until DOCKER_HOST="unix://$socket" docker version > /dev/null 2>&1; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       echo "::error::setup-bazel: the test Docker did not answer on $socket within 60 s" >&2
@@ -97,6 +115,8 @@ stop() {
     sudo -n kill "$pid" 2> /dev/null || true
     while sudo -n kill -0 "$pid" 2> /dev/null; do sleep 0.2; done
   fi
+  # The containerd of this daemon alone: its own --root, so no pattern reaches the machine's.
+  sudo -n pkill -f "containerd --root $root/containerd/root" 2> /dev/null || true
   sudo -n ip link del "$bridge" 2> /dev/null || true
   sudo -n rm -rf "$root"
   sudo -n rmdir "$dir/tests" "$dir/dockerd" "$dir" 2> /dev/null || true
