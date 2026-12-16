@@ -205,58 +205,22 @@ resources:
     options:
       provider: ${aws}
 
-  # The ac/, cas/, cas.v2/ and scratch/ rules delete an object by its prefix alone, whatever its
-  # tags, since the objects bazel-remote writes carry none. bazel-remote writes CAS blobs under cas/
-  # in its uncompressed storage mode and under cas.v2/ in its zstd mode. The index/ rule deletes
-  # only a row the upload job tagged legion-expire=yes, so no rule deletes the index row of a
-  # failure outside scratch/. Days count from an object's creation. Bazel uploads only the blobs
-  # that bazel-remote, asking the bucket, reports missing, so a blob the bucket holds keeps its
-  # first creation date, and an ac/ entry can name a blob older than itself that expires first;
-  # bazel-remote then answers that entry as a miss, and Bazel runs its action again.
+  # No job reads the bucket, and S3 bills each GB it holds, so every object expires one day after
+  # its creation, whatever its prefix or tags, and an upload left incomplete is aborted after one
+  # day.
   cache-lifecycle:
     type: aws:s3:BucketLifecycleConfiguration
     properties:
       bucket: ${cache.id}
       rules:
-        - id: expire-ac
-          status: Enabled
-          filter:
-            prefix: ac/
-          expiration:
-            days: 30
-        - id: expire-cas
-          status: Enabled
-          filter:
-            prefix: cas/
-          expiration:
-            days: 31
-        - id: expire-index-pass
-          status: Enabled
-          filter:
-            and:
-              prefix: index/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 45
-        - id: expire-scratch
-          status: Enabled
-          filter:
-            prefix: scratch/
-          expiration:
-            days: 7
-        - id: abort-multipart
+        - id: expire-all
           status: Enabled
           filter:
             prefix: ""
+          expiration:
+            days: 1
           abortIncompleteMultipartUpload:
             daysAfterInitiation: 1
-        - id: expire-cas-v2
-          status: Enabled
-          filter:
-            prefix: cas.v2/
-          expiration:
-            days: 31
     options:
       provider: ${aws}
 
