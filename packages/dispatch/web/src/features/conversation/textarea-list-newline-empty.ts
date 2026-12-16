@@ -10,7 +10,8 @@ import {
   quotedBlankLine,
 } from "./textarea-list-marker";
 import { itemLiftPlan } from "./textarea-list-move";
-import type { NewlineIntent, NewlinePlan } from "./textarea-list-newline-intent";
+import type { NewlineIntent } from "./textarea-list-newline-contract";
+import type { NewlinePlan } from "./textarea-list-newline-intent";
 import {
   type Block,
   codeFence,

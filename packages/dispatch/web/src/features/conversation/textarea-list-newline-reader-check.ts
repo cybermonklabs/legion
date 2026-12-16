@@ -1,7 +1,7 @@
 import { boxBlocks, isEmptyItemChain, micromarkBlocks } from "./textarea-list-box-reading";
 import { placeAfter, placeBefore, type SourceEdit } from "./textarea-list-edits";
 import { taskBoxAt } from "./textarea-list-marker";
-import type { Failure, Named, Readings } from "./textarea-list-newline-intent";
+import type { Failure, Named, Readings } from "./textarea-list-newline-contract";
 import {
   blockImages,
   type Destination,
@@ -20,7 +20,7 @@ import { listTypingEdit } from "./textarea-list-typing";
 
 /** A word typed at the caret the newline key leaves: letters alone, so it opens no syntax of its
  *  own. */
-export const TYPED_WORD = "Zed";
+const TYPED_WORD = "Zed";
 
 /** The block right before `block` in its holder among `blocks`, a reading's; undefined where it
  *  stands first there. Check 2 compares it with each block the intent names. */

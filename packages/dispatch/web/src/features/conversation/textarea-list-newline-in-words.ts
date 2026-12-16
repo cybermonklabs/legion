@@ -17,12 +17,9 @@ import {
   splitMarks,
 } from "./textarea-list-inline";
 import { contentIndent, newMarkerColumns } from "./textarea-list-marker";
-import {
-  blockSyntaxEscape,
-  type LineOpenings,
-  rowsOutsideTables,
-} from "./textarea-list-newline-escapes";
-import { type SplitContext, type SplitForm, wordsAfterLine } from "./textarea-list-newline-split";
+import { blockSyntaxEscape, rowsOutsideTables } from "./textarea-list-newline-escapes";
+import { wordsAfterLine } from "./textarea-list-newline-split";
+import type { LineOpenings, SplitContext, SplitForm } from "./textarea-list-newline-split-context";
 import { lineEndAt, lineStart, lineView, sourceLead } from "./textarea-list-reading";
 
 /** The newline key's split inside an item's words, the one branch of the split that neither stands

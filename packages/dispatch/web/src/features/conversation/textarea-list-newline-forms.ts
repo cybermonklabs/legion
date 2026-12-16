@@ -1,7 +1,7 @@
 import { boxBlocks, isEmptyItemChain, sourceLine } from "./textarea-list-box-reading";
 import type { SourceEdit } from "./textarea-list-edits";
 import { holdsWords, quotedBlankLine } from "./textarea-list-marker";
-import type { Named, Readings } from "./textarea-list-newline-intent";
+import type { Named, Readings } from "./textarea-list-newline-contract";
 import {
   boxAlone,
   lineBreakAfter,

@@ -116,7 +116,7 @@ export function splitMarks(text: string, nodes: readonly Inline[], offset: numbe
 /** The run of literal emphasis or strikethrough delimiters that `offset` splits inside the words
  *  `nodes`, or none. Text, not a mark, holds the run: cutting its length can change CommonMark's
  *  delimiter pairing, so the two parts can need escaping to stay the same literal characters. */
-export function literalDelimiterRun(
+function literalDelimiterRun(
   text: string,
   nodes: readonly Inline[],
   offset: number
@@ -139,7 +139,7 @@ export function literalDelimiterRun(
 
 /** The run of the delimiter `char` in `text` that holds `held`, as far as it goes inside `within`,
  *  the text node that holds it. An escaped first delimiter is no part of the run that follows it. */
-export function delimiterRun(
+function delimiterRun(
   text: string,
   char: string,
   held: readonly [number, number],

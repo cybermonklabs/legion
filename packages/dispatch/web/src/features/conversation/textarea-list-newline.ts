@@ -1,21 +1,24 @@
 import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
 import { composeEdits, editedText, type NewlineEdit, placeAfter } from "./textarea-list-edits";
-import { type ListMarker, marker, markerLine, taskBoxAt } from "./textarea-list-marker";
+import { marker, markerLine, taskBoxAt } from "./textarea-list-marker";
 import { shiftLaterLines } from "./textarea-list-move";
 import { emptyItemPlan } from "./textarea-list-newline-empty";
 import { escapeLineOpenings } from "./textarea-list-newline-escapes";
 import { splitInWords } from "./textarea-list-newline-in-words";
 import { checkedNewline, type NewlinePlan } from "./textarea-list-newline-intent";
 import {
-  type SplitContext,
-  type SplitForm,
   type SplitOutcome,
   splitAboveWords,
   splitAtEnd,
   splitAtMarkers,
-  splitContext,
   splitLaterParagraph,
 } from "./textarea-list-newline-split";
+import {
+  type NewlineItem,
+  type SplitContext,
+  type SplitForm,
+  splitContext,
+} from "./textarea-list-newline-split-context";
 import {
   blockLines,
   caretLineItem,
@@ -25,35 +28,18 @@ import {
   openingWords,
   ownLineItem,
 } from "./textarea-list-place";
-import { type Block, type Inline, lineStart } from "./textarea-list-reading";
-import { blockEnd, type Located } from "./textarea-list-tree";
+import { lineStart } from "./textarea-list-reading";
+import { blockEnd } from "./textarea-list-tree";
 
 /**
  * The newline key on a list item's line: the plan of its edit, which names what the key means
  * (`NewlineIntent`) before the one contract judges it (`checkedNewline`). The empty item is
- * `textarea-list-newline-empty.ts`'s, the split's branches are `textarea-list-newline-split.ts`'s
- * and `textarea-list-newline-in-words.ts`'s, and every escape at a line's start is
- * `textarea-list-newline-escapes.ts`'s. Making the edit in the box is `textarea-list-keys.ts`'s.
+ * `textarea-list-newline-empty.ts`'s, what the split reads once is
+ * `textarea-list-newline-split-context.ts`'s, the split's branches are
+ * `textarea-list-newline-split.ts`'s and `textarea-list-newline-in-words.ts`'s, and every escape at
+ * a line's start is `textarea-list-newline-escapes.ts`'s. Making the edit in the box is
+ * `textarea-list-keys.ts`'s.
  */
-
-/** The item the newline key acts on with the caret at `caret` (`newlineItem`): that item, as
- *  `Located`, with its marker `head`, what goes before a new marker of its list (`lead`), where
- *  its marker line starts (`start`), the block of its words that holds the caret's line
- *  (`paragraph`) and that block's words (`nodes`), where the caret stands in them (`offset`),
- *  whether it stood on a marker line that holds none of those words, before that line's end,
- *  where it stands at their very start, before a hard break they open with (`opensWords`), and
- *  the box's reading of the text (`tree`). */
-export interface NewlineItem {
-  readonly found: Located;
-  readonly head: ListMarker;
-  readonly lead: string;
-  readonly start: number;
-  readonly paragraph: Block | undefined;
-  readonly nodes: readonly Inline[];
-  readonly offset: number;
-  readonly opensWords?: boolean;
-  readonly tree: readonly Block[];
-}
 
 /** The item the newline key acts on with the caret at `caret`, as `caretLineItem` reads it
  *  (`NewlineItem`). On the item's own line, a caret before its words stands at their start

@@ -135,7 +135,7 @@ export function applyListKey(text: string, caret: number, outdent: boolean): str
  *  (`delete`, `emphasis`, `inlineCode`, `link <address>`, `strong`), or "" for none. A picture
  *  is a run of its alternative text marked `image <address>`, and an inline HTML tag a run of
  *  its source marked `html`. */
-export type Run = readonly [text: string, marks: string];
+type Run = readonly [text: string, marks: string];
 
 /** A node of GFM's tree as far as `itemRuns` reads it: a link's or a picture's address, a
  *  picture's alternative text and a task's box too. */

@@ -1,7 +1,7 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
+import type { Failure, Named } from "./textarea-list-newline-contract";
 import { linesBetween } from "./textarea-list-newline-forms";
-import type { Failure, Named } from "./textarea-list-newline-intent";
 import { boxAlone, previousSibling, taskState } from "./textarea-list-newline-reader-check";
 import { blockImages, placements, type ReadBlock } from "./textarea-list-readback";
 import { lineEndAt, lineStart } from "./textarea-list-reading";

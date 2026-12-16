@@ -2,7 +2,7 @@ import { sourceLine } from "./textarea-list-box-reading";
 import { codeSpanAt, newItemCodeSpan } from "./textarea-list-code-span";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { lineColumn, markerAt, taskBoxAt } from "./textarea-list-marker";
-import type { SplitContext, SplitForm } from "./textarea-list-newline-split";
+import type { SplitContext, SplitForm } from "./textarea-list-newline-split-context";
 import { markerLineBox } from "./textarea-list-place";
 import {
   type Block,
@@ -281,25 +281,6 @@ function paragraphOpeningWords(
   };
   visit(nodes);
   return lines;
-}
-
-/** The line openings of the written item whose escape a split's branch knows the rule of, for the
- *  escape pass (`escapeLineOpenings`): the new item's first words, which open at `at` after
- *  `marker` on their line, the new marker and its padding on the marker line the key writes, or
- *  nothing on a later line (`newWords`, `openingSyntaxEdits`); the line the split leaves before
- *  the new marker line, whose words start at `words` and which ends at `cut`, then `closing`, the
- *  delimiters the key writes there, on a lazy line or not (`left`, `leftLineEscape`); and where
- *  words start on each line under the new item's first line that can read as a table's delimiter
- *  row only after the key (`rows`, `rowsOutsideTables`). */
-export interface LineOpenings {
-  readonly newWords?: { readonly at: number; readonly marker: string };
-  readonly left?: {
-    readonly words: number;
-    readonly cut: number;
-    readonly closing: string;
-    readonly lazy: boolean;
-  };
-  readonly rows: readonly number[];
 }
 
 /** The escape pass of a split's `edits` (`SplitForm`), which come in order of `start` and leave

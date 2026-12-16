@@ -56,7 +56,7 @@ export function itemDepth(text: string, head: ListMarker): number {
 
 /** The whitespace piece at the container ordinal `depth`, or its insertion byte offset when
  *  that container has no whitespace piece. Quote-owned blanks are never the item's indent. */
-export function lineTarget(line: SourceLine, depth: number): PrefixPiece | number {
+function lineTarget(line: SourceLine, depth: number): PrefixPiece | number {
   const containers = line.pieces.filter(
     (piece) => piece.kind !== "space" || piece.role === "itemIndent"
   );
@@ -136,7 +136,7 @@ export function writeLine(
 
 /** Whether `line` holds no words inside the container `depth` deep: no quote or marker of its own
  *  there, and only blanks from its block content on. */
-export function lineIsBlank(text: string, line: SourceLine, depth: number): boolean {
+function lineIsBlank(text: string, line: SourceLine, depth: number): boolean {
   const inner = line.pieces
     .filter((piece) => piece.kind !== "space" || piece.role === "itemIndent")
     .slice(depth);
