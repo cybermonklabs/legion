@@ -59,22 +59,26 @@ import (
 // message a withdrawal of that Send could match (recoverAttempt). intentOf is the stop of this
 // bridge whose intent stopTarget is (holdIntents), which decides nothing until that stop answers
 // stopped (intentWaits). unsynced is whether its take is recorded unsynced, or that record is
-// queued (recordUnsynced).
+// queued (recordUnsynced). owedMark is whether an owed record marks it, and refusedUnread whether a
+// refused record of it follows one: the refused line of a Send answered transcript_unread
+// (decideLate), whose client takes it as final (recoverAttempt).
 type attemptState struct {
-	handover     *JournalRecord
-	held         *JournalRecord
-	stopTarget   *JournalRecord
-	intentOf     *turnStop
-	earlier      bool // its newest handover came before this bridge's start
-	taken        bool
-	decidedTaken bool
-	refused      int
-	marked       bool
-	output       bool
-	withdrawn    bool
-	outcome      string
-	decided      bool
-	unsynced     bool
+	handover      *JournalRecord
+	held          *JournalRecord
+	stopTarget    *JournalRecord
+	intentOf      *turnStop
+	earlier       bool // its newest handover came before this bridge's start
+	taken         bool
+	decidedTaken  bool
+	refused       int
+	refusedUnread bool
+	marked        bool
+	owedMark      bool
+	output        bool
+	withdrawn     bool
+	outcome       string
+	decided       bool
+	unsynced      bool
 }
 
 // stopIntent is whether a stop targeted the attempt's Send meaning to withdraw it: its
@@ -142,8 +146,11 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 		case JournalRefused:
 			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
 			s.refused = max(s.refused, r.Count)
+			s.refusedUnread = s.refusedUnread || s.owedMark
 		case JournalOwed, JournalUndecided:
-			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).marked = true
+			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
+			s.marked = true
+			s.owedMark = s.owedMark || r.Kind == JournalOwed
 		case JournalUnsynced:
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).unsynced = true
 		case JournalOutnumbered:
@@ -485,9 +492,11 @@ func (b *bridge) inHandoverOrder(attempts []JournalAttempt) {
 // read of the main file and the subagent files that succeeds decides each as the restart would
 // have (owedReadEnded); one such read runs at a time, apart from the loop (startRecoveryRead). A
 // Send this bridge answered transcript_unread went to a Claude Code that still runs and may still
-// hold it queued, so only its row decides it: the read of the native transcript this starts takes
-// it where it finds the row (decideLate), and its absence decides nothing. Then the next read
-// waits on the clock (rereadOwed).
+// hold it queued, so only its row or a lasting drop of its line decides it: the read of the native
+// transcript this starts takes it where it finds the row, and refuses it where a UserPromptSubmit
+// hook removed its line from Claude Code's queue or blocked it at its own turn's start
+// (decideLate). Its absence alone decides nothing. Then the next read waits on the clock
+// (rereadOwed).
 func (b *bridge) decideOwed() {
 	if b.recoveryReading == nil && len(b.owedAttempts()) > 0 {
 		b.startRecoveryRead()
@@ -684,11 +693,17 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 			return
 		}
 		b.withdrawStopped(s, d)
-	// Its person was told it never ran: the give-up's error reply its client or the bridge posted.
-	// So C1 hands it over no more; where C1 does not hold, it is left undecided as any frame is.
-	case s.refused >= 3 || b.givenUp(d):
+	// Its person was told it never ran: the give-up's error reply its client or the bridge posted,
+	// or the error reply its client posts at the refused line of a Send answered transcript_unread,
+	// which settles the attempt (decideLate). So C1 hands it over no more; where C1 does not hold,
+	// it is left undecided as any frame is.
+	case s.refused >= 3 || s.refusedUnread || b.givenUp(d):
 		if why, _ := b.replayBar(s, read); why != "" {
 			b.leaveUndecided(s, d, why)
+			return
+		}
+		if s.refusedUnread {
+			b.log.Printf("the restart hands attempt %s over no more: the journal holds its refusal after its transcript_unread answer", a.UUID)
 			return
 		}
 		b.log.Printf("the restart hands attempt %s over no more: the journal holds it given up at its third refusal", a.UUID)

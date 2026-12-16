@@ -1078,7 +1078,7 @@ func TestAStopsIntentHoldsAnOwedSendWhoseReadSucceedsBeforeTheIntentIsDurable(t 
 	// after it and succeeds, the intent still not durable and E's result still held back.
 	clock.raise(owedReadSucceeds)
 	r.waitInterrupts(1)
-	r.logged("a read of the restored transcript succeeded")
+	r.owedReadEnds(2, false)
 	r.logged("the stop that targeted it has not answered")
 	if r.writes(dispatchUUID) != 0 || r.journalHolds(JournalWithdrawn, dispatchUUID) != nil {
 		t.Fatalf("a read before the stop's outcome decided the owed Send:\n%+v", r.journal())
@@ -1117,7 +1117,7 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 		r.logged("stop stop withdraws Envoy delivery x, whose handover record the journal has not made durable")
 		// The read comes while the stop waits for X's withdrawal record: its intent decides nothing.
 		clock.raise(owedReadSucceeds)
-		r.logged("a read of the restored transcript succeeded")
+		r.owedReadEnds(2, false)
 		r.logged("the stop that targeted it has not answered")
 		handover.free()
 		freeHeldSyncs(files)
@@ -1137,7 +1137,7 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 		stop := deferredStop(r, turn)
 		stop.stopAnswer("stop", "nothing")
 		clock.raise(owedReadSucceeds)
-		r.logged("a read of the restored transcript succeeded")
+		r.owedReadEnds(2, false)
 		within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
 		if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) > 1 }) || r.journalHolds(JournalWithdrawn, dispatchUUID) != nil {
 			t.Fatalf("the owed Send was written %d times, want once, or withdrawn by a stop that did not take:\n%+v", r.writes(dispatchUUID), r.journal())
@@ -1153,17 +1153,19 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 		stop := deferStop(r, turn)
 		// The owed Send's read at owedReadSucceeds fails, so the stop's bound, just after it,
 		// comes before the read that succeeds. That failed read is taken once the clock stands at
-		// the bound, so the next comes 4 reread delays after the bound.
+		// the bound, so the next comes 4 reread delays after the bound. The project goes only once
+		// that failed read has ended, so the next one starts and is the first that can succeed.
 		clock.raise(rereadDelay + stopBound)
 		stop.stopAnswer("stop", "not_taken")
 		r.owedWait(3, 4*rereadDelay)
+		r.owedReadEnds(2, true)
 		if err := os.RemoveAll(unreadable); err != nil {
 			t.Fatal(err)
 		}
 		clock.raise(rereadDelay + stopBound + 4*rereadDelay)
-		r.logged("a read of the restored transcript succeeded")
+		r.owedReadEnds(3, false)
 		endFloodedTurn(r)
-		r.waitFor("the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+		within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
 		if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) > 1 }) || r.journalHolds(JournalWithdrawn, dispatchUUID) != nil {
 			t.Fatalf("the owed Send was written %d times, want once, or withdrawn:\n%+v", r.writes(dispatchUUID), r.journal())
 		}
@@ -1186,7 +1188,7 @@ func TestAStopAnsweredNothingDropsItsIntentForAnOwedSend(t *testing.T) {
 	r.waitInterrupts(1)
 	stop.stopAnswer("stop", "nothing")
 	clock.raise(owedReadSucceeds)
-	r.logged("a read of the restored transcript succeeded")
+	r.owedReadEnds(2, false)
 	within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) > 1 }) || r.journalHolds(JournalWithdrawn, dispatchUUID) != nil {
 		t.Fatalf("the owed Send was written %d times, want once, or withdrawn by a stop that did not take:\n%+v", r.writes(dispatchUUID), r.journal())
@@ -1288,8 +1290,9 @@ func TestADeferredStopWhoseBoundPassesIsNotTakenAndLeavesTheQueue(t *testing.T) 
 	}
 }
 
-// owedReadSucceeds is the time on the clock of an owedRestart at which the owed Send's third read,
-// the first of a readable transcript, comes.
+// owedReadSucceeds is the time on the clock of an owedRestart at which the owed Send's third read
+// of the restored transcript, its second for the owed mark and the first of a readable transcript,
+// comes.
 const owedReadSucceeds = rereadDelay + 2*rereadDelay
 
 // owedRestart starts a bridge whose restart leaves the Send of dispatchUUID owed: two reads of the
@@ -1305,7 +1308,7 @@ func owedRestart(t *testing.T) (*rig, *journalFiles, *stopClock) {
 }
 
 // owedRestartUnread is owedRestart with the transcript left unreadable until the caller removes
-// unreadable.
+// unreadable. The first read for the owed mark has ended, and the second waits for the clock.
 func owedRestartUnread(t *testing.T) (r *rig, files *journalFiles, clock *stopClock, unreadable string) {
 	t.Helper()
 	seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, nil, nil)
@@ -1325,10 +1328,10 @@ func owedRestartUnread(t *testing.T) (r *rig, files *journalFiles, clock *stopCl
 	send := r.dialInbox()
 	send.writeLine(marked("send", dispatchUUID, sendScript))
 	send.refusedAs("send", codeTranscriptUnread)
-	r.waitFor("the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
 	r.owedWait(1, rereadDelay)
 	clock.raise(rereadDelay)
-	r.logged("the read of the restored transcript failed again")
+	r.owedReadEnds(1, true)
 	r.owedWait(2, 2*rereadDelay)
 	return r, files, clock, unreadable
 }
@@ -1535,10 +1538,12 @@ func TestAStopWithNoResultByItsBoundDropsItsIntentForAnOwedSend(t *testing.T) {
 			r.waitInterrupts(1)
 			r.waitFor("the stop's intent for the owed Send", func() bool { return r.journalHolds(JournalStopTarget, dispatchUUID) != nil })
 			// The owed Send's read at owedReadSucceeds fails, so the stop's bound comes before the
-			// read that succeeds, 4 reread delays after the bound.
+			// read that succeeds, 4 reread delays after the bound. The project goes only once that
+			// failed read has ended, so the next is the first that can succeed.
 			clock.raise(rereadDelay + stopBound)
 			stop.stopAnswer("stop", "not_taken")
 			r.waitFor("the stop's intent dropped", func() bool { return r.journalHolds(JournalReleased, dispatchUUID) != nil })
+			r.owedReadEnds(2, true)
 			if err := os.RemoveAll(unreadable); err != nil {
 				t.Fatal(err)
 			}
@@ -1548,10 +1553,10 @@ func TestAStopWithNoResultByItsBoundDropsItsIntentForAnOwedSend(t *testing.T) {
 			} else {
 				r.owedWait(3, 4*rereadDelay)
 				clock.raise(rereadDelay + stopBound + 4*rereadDelay)
-				r.logged("a read of the restored transcript succeeded")
+				r.owedReadEnds(3, false)
 				r.release("no-result")
 			}
-			at.waitFor("the owed Send handed over once more", func() bool { return at.writes(dispatchUUID) == 1 })
+			within(t, at, "the owed Send handed over once more", func() bool { return at.writes(dispatchUUID) == 1 })
 			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return at.writes(dispatchUUID) > 1 }) || at.journalHolds(JournalWithdrawn, dispatchUUID) != nil {
 				t.Fatalf("the owed Send was written %d times, want once, or withdrawn:\n%+v", at.writes(dispatchUUID), at.journal())
 			}
@@ -1584,15 +1589,17 @@ func TestAStopThatDidNotTakeLeavesAnotherStopsIntentStanding(t *testing.T) {
 	untaken := r.requestStop("untaken", second)
 	r.waitFor("Claude Code to read the second stop's interrupt", func() bool { return r.interruptCount() >= 2 })
 	// The owed Send's read at owedReadSucceeds fails, so the second stop's bound comes before the
-	// read that succeeds, 4 reread delays after the bound.
+	// read that succeeds, 4 reread delays after the bound. The project goes only once that failed
+	// read has ended, so the next is the first that can succeed.
 	clock.raise(rereadDelay + stopBound)
 	untaken.stopAnswer("untaken", "not_taken")
 	r.owedWait(3, 4*rereadDelay)
+	r.owedReadEnds(2, true)
 	if err := os.RemoveAll(unreadable); err != nil {
 		t.Fatal(err)
 	}
 	clock.raise(rereadDelay + stopBound + 4*rereadDelay)
-	r.logged("a read of the restored transcript succeeded")
+	r.owedReadEnds(3, false)
 	r.release("no-result")
 	if testwait.Holds(2*time.Second, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 0 }) {
 		t.Fatalf("Claude Code read the owed Send a stop that took meant to withdraw:\n%s", claudeRead(r.recorded()))
@@ -1697,7 +1704,7 @@ func TestAStopWithNoResultByItsBoundLeavesACardToTheFirstGoodRead(t *testing.T) 
 					t.Fatalf("Claude Code read the card of a Send that ran:\n%s", claudeRead(r.recorded()))
 				}
 			} else {
-				r.waitFor("Claude Code to read the card once", func() bool { return r.writes(heldTag(releasedCardEvent)) == 1 })
+				within(t, r, "Claude Code to read the card once", func() bool { return r.writes(heldTag(releasedCardEvent)) == 1 })
 			}
 			if slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) || r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil {
 				t.Fatalf("a stop that did not take withdrew the card: %+v\n%+v", held.taken(), r.journal())
@@ -1738,7 +1745,7 @@ func TestAStopsCardIntentDecidesNothingDuringItsWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.raise(stopBound - time.Nanosecond)
-	r.logged("bytes of the native transcript in")
+	within(t, r, "a read of the native transcript that succeeds", func() bool { return strings.Contains(r.log.String(), "bytes of the native transcript in") })
 	cards.noAnswer()
 	if r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil || r.writes(heldTag(releasedCardEvent)) != 0 {
 		t.Fatalf("a read during the stop's wait decided the card it meant to withdraw:\n%+v", r.journal())
@@ -1746,7 +1753,7 @@ func TestAStopsCardIntentDecidesNothingDuringItsWait(t *testing.T) {
 	clock.raise(stopBound)
 	stop.stopAnswer("stop", "not_taken")
 	r.release("no-result")
-	r.waitFor("Claude Code to read the card once", func() bool { return r.writes(heldTag(releasedCardEvent)) == 1 })
+	within(t, r, "Claude Code to read the card once", func() bool { return r.writes(heldTag(releasedCardEvent)) == 1 })
 	if slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) || r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil {
 		t.Fatalf("a stop that did not take withdrew the card: %+v\n%+v", held.taken(), r.journal())
 	}

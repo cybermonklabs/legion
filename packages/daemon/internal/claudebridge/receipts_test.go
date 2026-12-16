@@ -558,6 +558,56 @@ func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
 	}
 }
 
+// A Send answered transcript_unread that the read after a UserPromptSubmit hook's removal of its
+// line refused (decideLate) is settled: its client posts that the session never took it, and its
+// person may send it again. A restart from the journal that refusal left hands it to no Claude
+// Code, though the capture's witness that no model response came after its handover, and a
+// restored transcript without it, would replay it (C1), as a restart hands over no Send given up
+// at its third refusal. The control's journal lacks the refusal record, as a crash before that
+// record was durable leaves it, and the restart replays the Send. A head whose restart reads only a
+// give-up's refusals as final hands the refused Send over once more.
+func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMore(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		refusal bool
+	}{
+		{name: "the drop's records", refusal: true},
+		{name: "control: no refusal record"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			b := lateOwedBridge(t)
+			b.wrote = map[string]struct{}{dispatchUUID: {}}
+			// What a read keeps of the transcript's removal row before it decides the owed Sends
+			// (reconciled), and the end of that read, which finds no row of the Send.
+			b.leftQueue(dispatchUUID, dropByHook)
+			b.decideLate()
+			settleJournal(t, b)
+			var seed []JournalRecord
+			for _, record := range b.journal.Records() {
+				if record.Kind == JournalRefused && !row.refusal {
+					continue
+				}
+				record.Seq, record.At = 0, time.Time{}
+				seed = append(seed, record)
+			}
+			if refused := slices.ContainsFunc(seed, func(r JournalRecord) bool { return r.Kind == JournalRefused && r.Drop == droppedByHook }); refused != row.refusal {
+				t.Fatalf("the restart's journal holds the hook's refusal %t, want %t: %+v", refused, row.refusal, seed)
+			}
+			r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
+			if !row.refusal {
+				within(t, r, "the control's restart to hand the Send over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+				return
+			}
+			within(t, r, "the restart to decide the refused Send", func() bool {
+				return r.writes(dispatchUUID) != 0 || strings.Contains(r.log.String(), "the restart hands attempt "+dispatchUUID+" over no more")
+			})
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 0 }) {
+				t.Fatalf("the restart handed the refused Send over %d times:\n%s\nthe bridge logged:\n%s", r.writes(dispatchUUID), r.recorded(), r.log)
+			}
+		})
+	}
+}
+
 // A Send answered transcript_unread that Claude Code dropped unrun at the cancel of a stop with no
 // outcome yet waits for that outcome: its withdrawal is recorded provisional, with no refusal, so
 // its client gets no refused line. The stop then has no result by its bound and does not take, so
@@ -646,9 +696,36 @@ func (r *rig) owedWait(n int, want time.Duration) {
 		}
 		return waits
 	}
-	r.waitFor(fmt.Sprintf("wait %d before a read for an owed mark", n), func() bool { return len(waits()) >= n })
+	within(r.t, r, fmt.Sprintf("wait %d before a read for an owed mark", n), func() bool { return len(waits()) >= n })
 	if got := waits()[n-1]; got != want.String() {
 		r.t.Fatalf("the bridge waits %s before read %d for an owed mark, want %v", got, n, want)
+	}
+}
+
+// owedReadEnds waits for the nth read of the restored transcript that the bridge's clock starts for
+// the owed marks a failed read at the restart left (decideOwed) to end, and fails the test unless
+// it failed where failed is set and succeeded where it is not. The read runs apart from the loop,
+// and the bridge sets the wait before the next one as it starts it (rereadOwed), so a row waits for
+// the read's end before it makes the transcript readable and before it raises the clock past that
+// wait: a read still under way could find the transcript either way, and a wait that ends while a
+// read is under way starts none, so the one after it comes twice as late.
+func (r *rig) owedReadEnds(n int, failed bool) {
+	r.t.Helper()
+	ends := func() []bool {
+		var ends []bool
+		for _, line := range strings.Split(r.log.String(), "\n") {
+			switch {
+			case strings.Contains(line, "the read of the restored transcript failed again"):
+				ends = append(ends, true)
+			case strings.Contains(line, "a read of the restored transcript succeeded"):
+				ends = append(ends, false)
+			}
+		}
+		return ends
+	}
+	within(r.t, r, fmt.Sprintf("read %d of the restored transcript for an owed mark to end", n), func() bool { return len(ends()) >= n })
+	if got := ends()[n-1]; got != failed {
+		r.t.Fatalf("read %d of the restored transcript for an owed mark failed %t, want %t; the bridge logged:\n%s", n, got, failed, r.log)
 	}
 }
 
