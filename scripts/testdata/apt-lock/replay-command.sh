@@ -14,8 +14,10 @@ unexpected() {
 
 stdout_of() { awk 'NR > 1' "$1"; }
 
+# The work directories differ from run to run: apt's private lists and archives, the
+# checksum list, and the directory the .debs are fetched into or bound at.
 normalize_command() {
-  sed -E "s#Dir::State::lists=[^']*#Dir::State::lists=@WORK@/lists#g; s#Dir::Cache::archives=[^']*#Dir::Cache::archives=@WORK@/archives#g; s#'[^']*/debs.sha256'#'@WORK@/debs.sha256'#g"
+  sed -E "s#Dir::State::lists=[^']*#Dir::State::lists=@WORK@/lists#g; s#Dir::Cache::archives=[^']*#Dir::Cache::archives=@WORK@/archives#g; s#'[^']*/debs.sha256'#'@WORK@/debs.sha256'#g; s#'[^']*/debs/#'@DEBS@/#g"
 }
 
 expect_command() {
@@ -49,7 +51,7 @@ case $command in
     [[ $# -eq 8 && $7 == show ]] || unexpected "$@"
     target=$8
     record=''
-    while read -r name version arch _ filename; do
+    while read -r name version arch _ _ _; do
       if [[ $target == "$name=$version" ]]; then
         record="package-$name-$arch"
         break
@@ -64,34 +66,46 @@ case $command in
       stdout_of "$REPLAY_CAPTURE/$record.txt"
     fi
     ;;
+  apt-helper)
+    # The generator's download of one lock row into its debs directory.
+    [[ $# -eq 4 && $1 == download-file && $4 == SHA256:* ]] || unexpected "$@"
+    target=$3
+    filename=${target##*/}
+    record=''
+    while read -r name _ arch _ file _; do
+      if [[ $file == "$filename" ]]; then
+        record="fetch-$name-$arch"
+        break
+      fi
+    done < "$REPLAY_STATE/rows"
+    [[ -n $record && -d ${target%/*} ]] || unexpected "$@"
+    expect_command "$REPLAY_CAPTURE/$record.txt" /usr/lib/apt/apt-helper "$@"
+    event "$record"
+    payload=$(awk -v file="$filename" '$3 == file { print $4 }' "$REPLAY_STATE/payloads")
+    [[ -n $payload ]] || unexpected "$@"
+    cp "$payload" "$target"
+    if [[ $REPLAY_CONTROL == extra-package && ! -e ${target%/*}/unrecorded_1_all.deb ]]; then
+      cp "$REPLAY_CAPTURE/install/deb-inventory.txt" "${target%/*}/unrecorded_1_all.deb"
+    fi
+    stdout_of "$REPLAY_CAPTURE/$record.txt"
+    ;;
   apt-get)
     [[ $# -ge 15 && $1 == -o && $2 == Dir::State::lists=*/lists && $3 == -o && $4 == Dir::Cache::archives=*/archives ]] || unexpected "$@"
     archives=${4#Dir::Cache::archives=}
     apt_work=${archives%/archives}
     [[ ${2#Dir::State::lists=} == "$apt_work/lists" && -d $archives ]] || unexpected "$@"
-    case "${15} ${16:-}" in
+    # The operation and its first option follow the leading -o pairs.
+    arguments=("$@")
+    i=0
+    while [[ $i -lt $# && ${arguments[i]} == -o ]]; do i=$((i + 2)); done
+    case "${arguments[i]:-} ${arguments[i + 1]:-}" in
       'update --error-on=any')
         replay update apt-get "$@"
         ;;
       'install --print-uris')
         replay print-uris apt-get "$@"
         ;;
-      'install --download-only')
-        expect_command "$REPLAY_CAPTURE/install/download.txt" apt-get "$@"
-        event download
-        first=1
-        while read -r _ _ filename record; do
-          if [[ $REPLAY_CONTROL != missing-package || $first -ne 1 ]]; then
-            cp "$record" "$archives/$filename"
-          fi
-          first=0
-        done < "$REPLAY_STATE/payloads"
-        if [[ $REPLAY_CONTROL == extra-package ]]; then
-          cp "$REPLAY_CAPTURE/install/deb-inventory.txt" "$archives/unrecorded_1_all.deb"
-        fi
-        stdout_of "$REPLAY_CAPTURE/install/download.txt"
-        ;;
-      'install --no-download')
+      'install --reinstall')
         expect_command "$REPLAY_CAPTURE/install/install.txt" apt-get "$@"
         event install
         # Simulate only the transient files that the real installer must restore.
@@ -109,18 +123,20 @@ case $command in
     [[ $# -eq 3 && $1 == --check && $2 == --strict && $3 == */debs.sha256 && -f $3 ]] || unexpected "$@"
     expect_command "$REPLAY_CAPTURE/install/deb-check.txt" sha256sum "$@"
     event checksum
-    apt_work=${3%/debs.sha256}
+    debs=''
     : > "$REPLAY_STATE/submitted-files"
     : > "$REPLAY_STATE/payloads.sha256"
     while read -r digest path; do
       filename=${path##*/}
-      [[ $path == "$apt_work/archives/$filename" ]] || unexpected "$@"
+      [[ -n $debs ]] || debs=${path%/*}
+      [[ $path == "$debs/$filename" && -f $path ]] || unexpected "$@"
       mapping=$(awk -v file="$filename" '$3 == file { print $1, $2 }' "$REPLAY_STATE/payloads")
       [[ -n $mapping ]] || unexpected "$@"
       read -r captured_digest payload_digest <<< "$mapping"
       # Translate only the independently captured package SHA into the hash of
-      # its text surrogate. A changed lock SHA is NOT translated. The real
-      # coreutils checker below must then reject it; no canned failure is used.
+      # its text surrogate. A changed lock SHA is NOT translated, and a changed
+      # surrogate is checked as it now is. The real coreutils checker below must
+      # then reject either; no canned failure is used.
       if [[ $digest == "$captured_digest" ]]; then digest=$payload_digest; fi
       printf '%s  %s\n' "$digest" "$path" >> "$REPLAY_STATE/payloads.sha256"
       printf '%s\n' "$filename" >> "$REPLAY_STATE/submitted-files"
@@ -130,8 +146,8 @@ case $command in
       cat "$REPLAY_STATE/checksum.stdout"
       exit 1
     }
-    # Keep captured stdout, with only the disposable archive directory relocated.
-    awk -v prefix="$apt_work/archives/" 'NR > 1 { sub(/^.*\/archives\//, prefix); print }' "$REPLAY_CAPTURE/install/deb-check.txt"
+    # Keep captured stdout, with only the disposable debs directory relocated.
+    awk -v prefix="$debs/" 'NR > 1 { sub(/^.*\/debs\//, prefix); print }' "$REPLAY_CAPTURE/install/deb-check.txt"
     ;;
   dpkg-query)
     [[ -f $REPLAY_STATE/events ]] || unexpected "$@"
@@ -144,7 +160,7 @@ case $command in
       if [[ $3 == '${db:Status-Status}\n' ]]; then
         case $4 in ca-certificates|curl) label="requested-$4" ;; esac
       elif [[ $3 == '${db:Status-Status} ${Version} ${Architecture}\n' ]]; then
-        while read -r name _ arch _ _; do
+        while read -r name _ arch _ _ _; do
           target=$name
           if [[ $arch != all ]]; then target+=":$arch"; fi
           if [[ $4 == "$target" ]]; then label="after-$name-$arch"; break; fi

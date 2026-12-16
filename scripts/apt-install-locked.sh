@@ -1,6 +1,13 @@
 #!/bin/sh
-# Install one architecture's authenticated apt download closure, without resolving
-# an unrecorded package. Usage: apt-install-locked.sh <lock directory> <stem>
+# Install one architecture's authenticated apt download closure from .debs already
+# on disk, with no network, no index and no source list, so apt resolves nothing
+# the lock does not hold. Usage:
+#   apt-install-locked.sh <lock directory> <stem> <debs directory>
+# <debs directory> holds the lock's .debs by their filenames (the image build binds
+# the debs-<stem> context there, which bazel/oci/inputs.bzl apt_lock_debs fetched by
+# each row's sha256). Its .deb set and every file's SHA-256 must equal the lock's
+# rows before apt installs one; an extra, missing or changed .deb is refused. There
+# is no networked mode: scripts/apt-lock.sh downloads the .debs it verifies itself.
 # Keep apt-lock-lib.sh beside this script. APT_LOCK_CAPTURE_DIR, when set by the
 # capture generator, retains commands, raw outputs and statuses outside the
 # disposable apt work directory. Normal image installs require no capture env.
@@ -9,15 +16,19 @@ export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=scripts/apt-lock-lib.sh
 . "$script_dir/apt-lock-lib.sh"
-[ "$#" -eq 2 ] || apt_die 'usage: apt-install-locked.sh <lock directory> <stem>'
+if [ "$#" -ne 3 ]; then
+  printf 'apt lock: usage: apt-install-locked.sh <lock directory> <stem> <debs directory>\n' >&2
+  exit 2
+fi
 lock_dir=$1
 stem=$2
 apt_stem_ok "$stem" || apt_die "invalid lock stem: $stem"
+[ -d "$3" ] || apt_die "debs directory is not a directory: $3"
+debs=$(CDPATH='' cd -- "$3" && pwd)
 architecture=$(apt_run architecture dpkg --print-architecture)
 lock=$lock_dir/$stem.$architecture.lock
 [ -r "$lock" ] || apt_die "missing lock for running architecture $architecture: $lock"
 work=$(mktemp -d "${TMPDIR:-/var/tmp}/apt-locked.XXXXXXXX")
-# apt drops download and signature work to _apt. Every input below is public.
 chmod 0755 "$work"
 
 cleanup() {
@@ -26,11 +37,6 @@ cleanup() {
   trap '' HUP INT TERM
   set +e
   restore_failed=0
-  if ! apt_restore_sources "$work"; then
-    printf 'apt lock: failed to restore apt sources from %s\n' "$work" >&2
-    status=1
-    restore_failed=1
-  fi
   if [ -f "$work/transients.paths" ]; then
     while IFS= read -r path; do
       if ! rm -rf -- "$path"; then
@@ -66,23 +72,38 @@ apt_metadata lock "$lock" > "$work/metadata"
 locked_architecture=$(apt_field "$work/metadata" architecture)
 [ "$locked_architecture" = "$architecture" ] || apt_die "$lock names architecture $locked_architecture, running architecture is $architecture"
 apt_lock_rows "$lock" "$architecture" > "$work/rows"
-suite=$(apt_field "$work/metadata" suite)
-snapshot=$(apt_field "$work/metadata" snapshot)
-pgdg_suite=$(apt_field "$work/metadata" pgdg_suite)
-key_file=
-if [ -n "$pgdg_suite" ]; then
+# A PGDG lock was resolved under the repository key its pgdg_key_sha256 names. The
+# caller places that key at /etc/apt/keyrings/pgdg.asc, where the image's own PGDG
+# source names it; apt installs local files without it, but a key that is not the
+# lock's means the lock and the image disagree on the archive, so it is refused.
+if [ -n "$(apt_field "$work/metadata" pgdg_suite)" ]; then
   key_sha256=$(apt_field "$work/metadata" pgdg_key_sha256)
-  key_spec=$(apt_field "$work/metadata" pgdg_key)
-  key_url=${key_spec%% *}
-  key_file=$work/pgdg.asc
-  if [ -r /etc/apt/keyrings/pgdg.asc ]; then
-    apt_run pgdg-key-copy cp /etc/apt/keyrings/pgdg.asc "$key_file"
-  else
-    apt_run pgdg-key-fetch curl -fsSL -o "$key_file" "$key_url"
-  fi
-  chmod 0644 "$key_file"
-  printf '%s  %s\n' "$key_sha256" "$key_file" > "$work/key.sha256"
+  [ -r /etc/apt/keyrings/pgdg.asc ] || apt_die "$lock is a PGDG lock, and /etc/apt/keyrings/pgdg.asc is missing"
+  printf '%s  %s\n' "$key_sha256" /etc/apt/keyrings/pgdg.asc > "$work/key.sha256"
   apt_run pgdg-key-check sha256sum --check --strict "$work/key.sha256"
+fi
+
+# The debs directory's .deb set must be the lock's filenames, each a regular file.
+awk '{ print $5 }' < "$work/rows" > "$work/expected-files.unsorted"
+sort "$work/expected-files.unsorted" > "$work/expected-files"
+apt_run deb-inventory find "$debs" -mindepth 1 -maxdepth 1 -name '*.deb' -print > "$work/debs.paths"
+: > "$work/present-files.unsorted"
+while IFS= read -r deb; do
+  [ -f "$deb" ] && [ ! -L "$deb" ] || apt_die "not a regular deb file: $deb"
+  printf '%s\n' "${deb#"$debs/"}" >> "$work/present-files.unsorted"
+done < "$work/debs.paths"
+sort "$work/present-files.unsorted" > "$work/present-files"
+if ! cmp -s "$work/expected-files" "$work/present-files"; then
+  printf 'apt lock: %s holds a different deb set than %s; expected, then present:\n' "$debs" "$lock" >&2
+  cat "$work/expected-files" "$work/present-files" >&2
+  apt_die 'extra or missing deb; refusing installation'
+fi
+: > "$work/debs.sha256"
+while read -r name version arch sha256 filename _; do
+  printf '%s  %s\n' "$sha256" "$debs/$filename" >> "$work/debs.sha256"
+done < "$work/rows"
+if [ -s "$work/debs.sha256" ]; then
+  apt_run deb-check sha256sum --check --strict "$work/debs.sha256"
 fi
 
 # Retain any pre-existing log/aux-cache state, cleaning only what this transaction
@@ -96,53 +117,25 @@ for path in /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/
   printf '%s\n' "$path" >> "$work/transients.paths"
   rm -rf -- "$path"
 done
-apt_save_sources "$work"
-apt_sources "$suite" "$snapshot" "$pgdg_suite" "$key_file"
 mkdir -p "$work/lists/partial" "$work/archives/partial"
 
-# Private lists and archives cannot borrow an unrecorded package or a stale index
-# from the base. Disabling binary cache files leaves no generated *.bin behind.
-apt_get update "$work" update --error-on=any
-
-# Re-download every lock row even if the same version is installed in this base.
-# Otherwise apt would omit its deb and the lock's exact file set could not be
-# checked. Packages already supplied by the base/after state and absent from the
-# download closure are left alone.
+# Reinstall every lock row from its file even if the same version is installed in
+# this base. The source list and parts are /dev/null and the private lists are
+# empty, so apt reads no index and can choose nothing but these files and the
+# installed state. Packages already supplied by the base/after state and absent
+# from the download closure are left alone.
 set --
-while read -r name version arch sha256 filename; do
-  target=$name
-  [ "$arch" = all ] || target=$name:$arch
-  set -- "$@" "$target=$version"
+while read -r name version arch sha256 filename _; do
+  set -- "$@" "$debs/$filename"
 done < "$work/rows"
 if [ "$#" -gt 0 ]; then
-  apt_get download "$work" install --download-only --reinstall --no-install-recommends -y "$@"
+  # No --no-download: apt reads a local .deb through its own file acquire step, which
+  # --no-download skips, and then refuses the file ("Pathname to install is not
+  # absolute"). With no source and no list there is nothing else apt could download.
+  apt_get install "$work" -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/dev/null \
+    install --reinstall --no-install-recommends -y "$@"
 fi
-
-awk '{ print $5 }' < "$work/rows" > "$work/expected-files.unsorted"
-sort "$work/expected-files.unsorted" > "$work/expected-files"
-apt_run deb-inventory find "$work/archives" -name '*.deb' -print > "$work/debs.paths"
-: > "$work/downloaded-files.unsorted"
-while IFS= read -r deb; do
-  [ -f "$deb" ] && [ ! -L "$deb" ] || apt_die "download is not a regular deb file: $deb"
-  printf '%s\n' "${deb#"$work/archives/"}" >> "$work/downloaded-files.unsorted"
-done < "$work/debs.paths"
-sort "$work/downloaded-files.unsorted" > "$work/downloaded-files"
-if ! cmp -s "$work/expected-files" "$work/downloaded-files"; then
-  printf 'apt lock: %s downloaded a different deb set; expected, then actual:\n' "$lock" >&2
-  cat "$work/expected-files" "$work/downloaded-files" >&2
-  apt_die 'extra or missing deb; refusing installation'
-fi
-: > "$work/debs.sha256"
-while read -r name version arch sha256 filename; do
-  printf '%s  %s\n' "$sha256" "$work/archives/$filename" >> "$work/debs.sha256"
-done < "$work/rows"
-if [ -s "$work/debs.sha256" ]; then
-  apt_run deb-check sha256sum --check --strict "$work/debs.sha256"
-fi
-if [ "$#" -gt 0 ]; then
-  apt_get install "$work" install --no-download --reinstall --no-install-recommends -y "$@"
-fi
-while read -r name version arch sha256 filename; do
+while read -r name version arch sha256 filename _; do
   target=$name
   [ "$arch" = all ] || target=$name:$arch
   # shellcheck disable=SC2016 # dpkg-query expands these fields, not the shell.

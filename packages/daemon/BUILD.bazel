@@ -180,6 +180,20 @@ harness_test(
     ] + glob(["docker/pins/*.lock"]),
 )
 
+# Job test-arm64: the apt lock gate (//scripts:apt-lock-check.sh) over the worker image's own apt
+# locks: each docker/apt/<stem>.amd64.lock holds its <stem>.request's fields, the FROM of the stage
+# whose RUN binds debs-<stem>, and worker.Dockerfile's PGDG_KEY_SHA256, or fails naming the lock and
+# `relock.sh apt <stem>`.
+harness_test(
+    name = "worker_image_apt_locks_test",
+    src = "//scripts:apt-lock-check.sh",
+    args = [
+        "packages/daemon/docker/worker.Dockerfile",
+        "packages/daemon/docker/apt",
+    ],
+    data = ["docker/worker.Dockerfile"] + glob(["docker/apt/*"]),
+)
+
 # Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
 # no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
 # job. The host go reads this module, the envoy module it imports through go.work, the workspace

@@ -1,0 +1,3 @@
+# command: '/usr/lib/apt/apt-helper' 'download-file' 'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/krb5/libgssapi-krb5-2_1.20.1-2%2bdeb12u5_amd64.deb' '/out/listener-runtime.amd64.capture/work.ENfdrLKr/debs/libgssapi-krb5-2_1.20.1-2+deb12u5_amd64.deb' 'SHA256:d8b87aea91b956b416c01a28c44ff6228315ae3b73de40acddac3dc5043607d2'
+Get:1 http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/krb5/libgssapi-krb5-2_1.20.1-2%2bdeb12u5_amd64.deb [135 kB]
+Fetched 135 kB in 0s (2498 kB/s)

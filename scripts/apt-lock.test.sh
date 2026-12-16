@@ -22,7 +22,12 @@ run_uri_rows() {
   status=0
   output=$(apt_uri_rows "$1" 2>&1) || status=$?
   if [ -n "$output" ]; then printf '%s\n' "$output"; fi
+  # The identity fields, without the URI each row keeps as its fifth.
+  identities=$(awk '{ print $1, $2, $3, $4 }' <<<"$output")
 }
+
+# has_row <row>: true when the parser's output holds that whole row, URI included.
+has_row() { grep -qxF -- "$1" <<<"$output" && echo true || echo false; }
 
 reject_uri_rows() {
   echo "case: $1"
@@ -56,7 +61,9 @@ libcurl4 7.88.1-10+deb12u15 $architecture libcurl4_7.88.1-10+deb12u15_${architec
 curl 7.88.1-10+deb12u15 $architecture curl_7.88.1-10+deb12u15_${architecture}.deb
 ROWS
   )
-  check 'matches every package, version, architecture and cache filename' "$(is "$output" "$expected")"
+  check 'matches every package, version, architecture and cache filename' "$(is "$identities" "$expected")"
+  check 'keeps each row'"'"'s URI as apt printed it, percent escapes and all' "$(has_row "libssl3 3.0.22-1~deb12u2 $architecture libssl3_3.0.22-1~deb12u2_${architecture}.deb http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/libssl3_3.0.22-1%7edeb12u2_${architecture}.deb")"
+  check 'keeps a URI on every row' "$(is "$(awk 'NF == 5 && $5 ~ /^http:\/\/snapshot\.debian\.org\/archive\// { n++ } END { print n + 0 }' <<<"$output")" 18)"
 
   echo "case: real $architecture merge-window URIs decode epochs without changing cache filenames"
   run_uri_rows "$fixtures/merge-window-runtime.$architecture.print-uris.txt"
@@ -101,7 +108,9 @@ git-man 1:2.47.3-0+deb13u1 all git-man_1%3a2.47.3-0+deb13u1_all.deb
 git 1:2.47.3-0+deb13u1 $architecture git_1%3a2.47.3-0+deb13u1_${architecture}.deb
 ROWS
   )
-  check 'matches every package, decoded version, architecture and original cache filename' "$(is "$output" "$expected")"
+  check 'matches every package, decoded version, architecture and original cache filename' "$(is "$identities" "$expected")"
+  check 'keeps the pool URI, which has no epoch, beside the escaped-epoch cache filename' "$(has_row "git 1:2.47.3-0+deb13u1 $architecture git_1%3a2.47.3-0+deb13u1_${architecture}.deb http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/g/git/git_2.47.3-0%2bdeb13u1_${architecture}.deb")"
+  check 'keeps a URI on every row' "$(is "$(awk 'NF == 5 && $5 ~ /^http:\/\/snapshot\.debian\.org\/archive\// { n++ } END { print n + 0 }' <<<"$output")" 37)"
 done
 
 # Negative controls mutate real captured rows, never an APT executable or a
@@ -130,6 +139,35 @@ reject_uri_rows 'a cache filename without three identity components is refused' 
 
 printf '%s\n%s\n' "$row" "$row" > "$work/invalid.txt"
 reject_uri_rows 'duplicate download filenames are refused' 'duplicate download filename'
+
+# A version 2 lock's rows, from the native amd64 lock: each needs its sixth field,
+# an https URL of a .deb, which the image's repository rule downloads.
+reject_lock_rows() {
+  echo "case: $1"
+  status=0
+  output=$(apt_lock_rows "$work/invalid.lock" amd64 2>&1) || status=$?
+  check 'exits 1' "$(is "$status" 1)"
+  check 'reports the refused row' "$(contains "$output" "$2")"
+}
+
+echo 'case: the native amd64 lock is a valid version 2 lock'
+status=0
+output=$( { apt_metadata lock "$fixtures/listener-runtime.amd64.lock" && apt_lock_rows "$fixtures/listener-runtime.amd64.lock" amd64; } 2>&1) || status=$?
+check 'exits 0' "$(is "$status" 0)"
+check 'keeps every row with an https snapshot URL' "$(is "$(awk '$6 ~ /^https:\/\/snapshot\.debian\.org\/archive\// { n++ } END { print n + 0 }' <<<"$output")" 18)"
+
+awk '$1 == "curl" { sub(/^https:/, "http:", $6) } { print }' "$fixtures/listener-runtime.amd64.lock" > "$work/invalid.lock"
+reject_lock_rows 'a lock row whose URL is http is refused' 'package URL is not an https URL of a .deb'
+
+awk '$1 == "curl" { NF = 5 } { print }' "$fixtures/listener-runtime.amd64.lock" > "$work/invalid.lock"
+reject_lock_rows 'a version 1 row, with no URL, is refused' 'expected six single-space-separated package fields'
+
+awk 'NR == 1 { $0 = "# apt-lock-v1" } { print }' "$fixtures/listener-runtime.amd64.lock" > "$work/invalid.lock"
+echo 'case: a version 1 lock header is refused'
+status=0
+output=$(apt_metadata lock "$work/invalid.lock" 2>&1) || status=$?
+check 'exits 1' "$(is "$status" 1)"
+check 'names the version it expects' "$(contains "$output" 'expected # apt-lock-v2')"
 
 for architecture in amd64 arm64; do
   echo "case: real generator replays captured $architecture package records in isolation"

@@ -1,0 +1,3 @@
+# command: '/usr/lib/apt/apt-helper' 'download-file' 'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/keyutils/libkeyutils1_1.6.3-2_arm64.deb' '/out/listener-runtime.arm64.capture/work.xVaD8CqE/debs/libkeyutils1_1.6.3-2_arm64.deb' 'SHA256:aac46cb6faec4e737502b3c2290b7b02f8ba04e8accd5af7fd07934df0c867b1'
+Get:1 http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/keyutils/libkeyutils1_1.6.3-2_arm64.deb [8844 B]
+Fetched 8844 B in 0s (201 kB/s)

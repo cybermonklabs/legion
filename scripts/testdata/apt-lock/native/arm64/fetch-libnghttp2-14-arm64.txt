@@ -1,0 +1,3 @@
+# command: '/usr/lib/apt/apt-helper' 'download-file' 'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/n/nghttp2/libnghttp2-14_1.52.0-1%2bdeb12u3_arm64.deb' '/out/listener-runtime.arm64.capture/work.xVaD8CqE/debs/libnghttp2-14_1.52.0-1+deb12u3_arm64.deb' 'SHA256:7767833033739adb2e2e374f2c4b36134d9f36fcdfe8e2aab7029bf850146da9'
+Get:1 http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/n/nghttp2/libnghttp2-14_1.52.0-1%2bdeb12u3_arm64.deb [69.0 kB]
+Fetched 69.0 kB in 0s (1295 kB/s)

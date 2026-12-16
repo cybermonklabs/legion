@@ -1,0 +1,5 @@
+base: ghcr.io/cybermonklabs/legion/ci@sha256:2222222222222222222222222222222222222222222222222222222222222222
+suite: trixie
+snapshot: 20261210T000000Z
+architectures: amd64
+packages: ca-certificates curl

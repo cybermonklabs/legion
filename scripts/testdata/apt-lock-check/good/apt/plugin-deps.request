@@ -1,0 +1,7 @@
+# The plugin stage's jq.
+base: ghcr.io/cybermonklabs/legion/ci@sha256:1111111111111111111111111111111111111111111111111111111111111111
+suite: trixie
+snapshot: 20261210T000000Z
+architectures: amd64
+
+packages: jq

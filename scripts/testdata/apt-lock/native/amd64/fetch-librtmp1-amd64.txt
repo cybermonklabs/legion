@@ -1,0 +1,3 @@
+# command: '/usr/lib/apt/apt-helper' 'download-file' 'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/r/rtmpdump/librtmp1_2.4%2b20151223.gitfa8646d.1-2%2bb2_amd64.deb' '/out/listener-runtime.amd64.capture/work.ENfdrLKr/debs/librtmp1_2.4+20151223.gitfa8646d.1-2+b2_amd64.deb' 'SHA256:e1f69020dc2c466e421ec6a58406b643be8b5c382abf0f8989011c1d3df91c87'
+Get:1 http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/r/rtmpdump/librtmp1_2.4%2b20151223.gitfa8646d.1-2%2bb2_amd64.deb [60.8 kB]
+Fetched 60.8 kB in 0s (3170 kB/s)

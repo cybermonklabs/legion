@@ -1,0 +1,11 @@
+# apt-lock-v2
+# base: ghcr.io/cybermonklabs/legion/ci@sha256:1111111111111111111111111111111111111111111111111111111111111111
+# suite: trixie
+# snapshot: 20261210T000000Z
+# architectures: amd64
+# packages: jq
+# architecture: amd64
+# index_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+# platform_digest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+# packages
+jq 1.7.1-6+deb13u1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa jq_1.7.1-6+deb13u1_amd64.deb https://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/j/jq/jq_1.7.1-6%2bdeb13u1_amd64.deb

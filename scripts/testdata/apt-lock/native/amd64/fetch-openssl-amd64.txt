@@ -1,0 +1,3 @@
+# command: '/usr/lib/apt/apt-helper' 'download-file' 'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/openssl_3.0.22-1%7edeb12u2_amd64.deb' '/out/listener-runtime.amd64.capture/work.ENfdrLKr/debs/openssl_3.0.22-1~deb12u2_amd64.deb' 'SHA256:5cdf0b735b1c8a96ae0bf83ed328c83c2170f8320dedb035e98705b60b2d0cfe'
+Get:1 http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/o/openssl/openssl_3.0.22-1%7edeb12u2_amd64.deb [1442 kB]
+Fetched 1442 kB in 0s (49.3 MB/s)

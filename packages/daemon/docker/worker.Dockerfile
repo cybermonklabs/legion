@@ -376,9 +376,12 @@ ARG AGENT_BROWSER_PACKAGE_SHA512=97376d6d1c13b612f2ff6172c58056a6223bae0e821a88e
 # package's bin is tsc alone) — lives in that package.json's description.
 # Each apt transaction installs a committed lock: packages/daemon/docker/apt/<stem>.amd64.lock,
 # which scripts/apt-lock.sh writes from the <stem>.request beside it, names a snapshot.debian.org
-# time and the exact name=version, file and SHA-256 of every .deb the transaction downloads, and
-# scripts/apt-install-locked.sh installs those bytes and no others: it refuses an extra, missing or
-# changed package before it installs one. Debian's own archive serves only a suite's current
+# time and the exact name=version, file, SHA-256 and https URL of every .deb the transaction
+# installs. bazel/oci/inputs.bzl's apt_lock_debs downloads each row by its SHA-256 into the context
+# debs-<stem> (packages/daemon/docker/contexts.bzl), and scripts/apt-install-locked.sh installs
+# those files and no others, with no network, no index and no source list: it refuses an extra,
+# missing or changed .deb before it installs one. scripts/apt-lock-check.sh fails a lock that its
+# request or its stage's FROM has moved past. Debian's own archive serves only a suite's current
 # version of a package, which is why the snapshot, and no version pin against that archive, holds
 # the set.
 # The PostgreSQL server and pgvector come from apt.postgresql.org, not trixie: trixie's own archive
@@ -387,12 +390,14 @@ ARG AGENT_BROWSER_PACKAGE_SHA512=97376d6d1c13b612f2ff6172c58056a6223bae0e821a88e
 # only the last three point releases of a major (read on 2026-10-30: postgresql-18 at 18.6, 18.4 and
 # 18.3), so the PGDG locks pin exact versions, each with its SHA-256, from
 # apt-archive.postgresql.org's trixie-pgdg-archive, which keeps every version, under the
-# repository's signing key: the runtime-base and textsearch-build stages fetch its armored export
-# from https://www.postgresql.org/media/keys/ACCC4CF8.asc — RSA-4096 key
-# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository" — and check
-# it against this SHA-256 before apt reads one index signed by it, so a rotated or re-exported key
-# fails the build and gets read by a person instead of being trusted. scripts/apt-lock.sh records
-# this pin in each PGDG lock, and the installer checks the key against it again.
+# repository's signing key: the context fetch-pgdg-key holds its armored export from
+# https://www.postgresql.org/media/keys/ACCC4CF8.asc — RSA-4096 key
+# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository" —
+# downloaded by the SHA-256 that packages/daemon/docker/pins/fetch-pgdg-key.lock holds to this one,
+# and the runtime-base and textsearch-build stages check it against this SHA-256 again before they
+# name it as the key of the image's PGDG source, so a rotated or re-exported key fails and gets read
+# by a person instead of being trusted. scripts/apt-lock.sh records this pin in each PGDG lock, and
+# the installer checks the key against it again.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
@@ -493,10 +498,10 @@ RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/ ./proxyr
 FROM bun AS plugin-deps
 WORKDIR /repo
 # jq: the same version, contract number and omp.extensions rewrites release.yaml's pi_envoy_build and pi_legion_build jobs run.
-RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+RUN --network=none --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
     --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
-    --mount=type=bind,source=packages/daemon/docker/apt/plugin-deps.amd64.lock,target=/tmp/apt-locks/plugin-deps.amd64.lock \
-    sh /tmp/apt-install-locked.sh /tmp/apt-locks plugin-deps
+    --mount=type=bind,from=debs-plugin-deps,target=/tmp/debs \
+    sh /tmp/apt-install-locked.sh /tmp/debs plugin-deps /tmp/debs
 COPY package.json bun.lock ./
 COPY patches patches
 COPY packages/contracts/package.json packages/contracts/package.json
@@ -707,10 +712,10 @@ ARG MISE_SHA256
 ARG JJ_TOOL
 ARG GH_TOOL
 ARG GH_STACK_TOOL
-RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+RUN --network=none --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
     --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
-    --mount=type=bind,source=packages/daemon/docker/apt/tools.amd64.lock,target=/tmp/apt-locks/tools.amd64.lock \
-    sh /tmp/apt-install-locked.sh /tmp/apt-locks tools
+    --mount=type=bind,from=debs-tools,target=/tmp/debs \
+    sh /tmp/apt-install-locked.sh /tmp/debs tools /tmp/debs
 RUN --network=none --mount=type=bind,from=fetch-mise,target=/tmp/fetch-mise \
     set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
@@ -1051,10 +1056,10 @@ ARG AWS_CLI_SHA256
 ARG KUBECTL_SHA256
 ARG YQ_SHA256
 ARG GO_SHA256
-RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+RUN --network=none --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
     --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
-    --mount=type=bind,source=packages/daemon/docker/apt/toolchain.amd64.lock,target=/tmp/apt-locks/toolchain.amd64.lock \
-    sh /tmp/apt-install-locked.sh /tmp/apt-locks toolchain
+    --mount=type=bind,from=debs-toolchain,target=/tmp/debs \
+    sh /tmp/apt-install-locked.sh /tmp/debs toolchain /tmp/debs
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 RUN --network=none --mount=type=bind,from=fetch-uv,target=/tmp/fetch-uv \
     --mount=type=bind,from=fetch-node,target=/tmp/fetch-node \
@@ -1323,25 +1328,25 @@ ARG PGDG_KEY_SHA256
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 ARG PG_TEXTSEARCH_SHA256=445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0
 # Check the key and keep non-PostgreSQL packages on Debian, as in runtime-base below.
-# postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage. The RUN
-# installs the textsearch-bootstrap lock (ca-certificates and curl), fetches and checks the key,
-# writes the PGDG source and packages/daemon/docker/apt/textsearch.pgdg-preferences, which the
-# textsearch lock was resolved under, and installs the textsearch lock.
-RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+# postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage. The key
+# comes from the fetch-pgdg-key context. The RUN checks it, writes the PGDG source and
+# packages/daemon/docker/apt/textsearch.pgdg-preferences, which the textsearch lock was resolved
+# under, and installs the textsearch-bootstrap lock and then the textsearch lock from their
+# debs- contexts, with no network.
+COPY --from=fetch-pgdg-key --chmod=0644 ACCC4CF8.asc /etc/apt/keyrings/pgdg.asc
+RUN --network=none --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
     --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
-    --mount=type=bind,source=packages/daemon/docker/apt/textsearch-bootstrap.amd64.lock,target=/tmp/apt-locks/textsearch-bootstrap.amd64.lock \
-    --mount=type=bind,source=packages/daemon/docker/apt/textsearch.amd64.lock,target=/tmp/apt-locks/textsearch.amd64.lock \
+    --mount=type=bind,from=debs-textsearch-bootstrap,target=/tmp/debs-bootstrap \
+    --mount=type=bind,from=debs-textsearch,target=/tmp/debs \
     --mount=type=bind,source=packages/daemon/docker/apt/textsearch.pgdg-preferences,target=/tmp/textsearch.pgdg-preferences \
-    install -d -m 0755 /etc/apt/keyrings \
-    && sh /tmp/apt-install-locked.sh /tmp/apt-locks textsearch-bootstrap \
-    && curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-    && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
+    printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
     && echo 'deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main' \
       > /etc/apt/sources.list.d/pgdg.list \
     && install -m 0644 /tmp/textsearch.pgdg-preferences /etc/apt/preferences.d/pgdg \
-    && sh /tmp/apt-install-locked.sh /tmp/apt-locks textsearch
+    && sh /tmp/apt-install-locked.sh /tmp/debs-bootstrap textsearch-bootstrap /tmp/debs-bootstrap \
+    && sh /tmp/apt-install-locked.sh /tmp/debs textsearch /tmp/debs
 
 WORKDIR /src/pg_textsearch
 # v1.5.1, GitHub's archive of the commit (the src-pg-textsearch context). The RUN checks the
@@ -1622,13 +1627,14 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # databases and CI run (packages/daemon/internal/testpg/testdb/testdb.go), so both come from
 # apt.postgresql.org: trixie serves 17 alone, and a cluster of another major is a different planner,
 # a different catalog and a different dump format from the one a test meets everywhere else. The ARG
-# note above says how the PGDG packages are pinned. The source list and the key go in the same RUN,
-# since this stage's single apt RUN is the only one the image allows (the paragraph at the top of
-# the stage says why): it installs the runtime-bootstrap lock (ca-certificates and curl) first,
-# fetches and checks the key, writes the list and packages/daemon/docker/apt/runtime.pgdg-preferences,
-# which the runtime lock was resolved under, and then installs the runtime lock, the whole set. That
-# RUN is the acquisition and prints where snapshot.debian.org resolves; the RUN after it has no
-# network and starts with netprobe.sh, which shows in the build log that it cannot reach that host.
+# note above says how the PGDG packages are pinned. The key comes from the fetch-pgdg-key context,
+# copied in just before this stage's single apt RUN, which is the only one the image allows (the
+# paragraph at the top of the stage says why): it checks the key against PGDG_KEY_SHA256, writes the
+# source list and packages/daemon/docker/apt/runtime.pgdg-preferences, which the runtime lock was
+# resolved under, installs the runtime-bootstrap lock (ca-certificates and curl), and then the
+# runtime lock, the whole set, from the debs-runtime-bootstrap and debs-runtime contexts with no
+# network. The RUN after it starts with netprobe.sh, which shows in the build log that the build
+# cannot reach snapshot.debian.org.
 # The client is postgresql-client-18, named
 # by its major: the unversioned postgresql-client follows apt.postgresql.org's newest major, which
 # became 19 on 2026-11-19, and pulled postgresql-client-19 beside the server's 18.
@@ -1733,22 +1739,20 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # — the pod's cluster listens on loopback with ssl off. The `find … -xtype l -delete` clears the
 # hash link the certificate left behind in the trust directory, which would otherwise dangle.
 ARG PGDG_KEY_SHA256
-RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
+COPY --from=fetch-pgdg-key --chmod=0644 ACCC4CF8.asc /etc/apt/keyrings/pgdg.asc
+RUN --network=none --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
     --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
-    --mount=type=bind,source=packages/daemon/docker/apt/runtime-bootstrap.amd64.lock,target=/tmp/apt-locks/runtime-bootstrap.amd64.lock \
-    --mount=type=bind,source=packages/daemon/docker/apt/runtime.amd64.lock,target=/tmp/apt-locks/runtime.amd64.lock \
+    --mount=type=bind,from=debs-runtime-bootstrap,target=/tmp/debs-bootstrap \
+    --mount=type=bind,from=debs-runtime,target=/tmp/debs \
     --mount=type=bind,source=packages/daemon/docker/apt/runtime.pgdg-preferences,target=/tmp/runtime.pgdg-preferences \
-    getent ahosts snapshot.debian.org \
-    && install -d -m 0755 /etc/apt/keyrings \
-    && sh /tmp/apt-install-locked.sh /tmp/apt-locks runtime-bootstrap \
-    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-    && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
+    printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
     && echo 'deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main' \
       > /etc/apt/sources.list.d/pgdg.list \
     && install -m 0644 /tmp/runtime.pgdg-preferences /etc/apt/preferences.d/pgdg \
-    && sh /tmp/apt-install-locked.sh /tmp/apt-locks runtime
+    && sh /tmp/apt-install-locked.sh /tmp/debs-bootstrap runtime-bootstrap /tmp/debs-bootstrap \
+    && sh /tmp/apt-install-locked.sh /tmp/debs runtime /tmp/debs
 RUN --network=none --mount=type=bind,source=packages/envoy/docker/netprobe.sh,target=/tmp/netprobe.sh \
     sh /tmp/netprobe.sh snapshot.debian.org 80 \
     && rm -rf /var/lib/postgresql /etc/postgresql \

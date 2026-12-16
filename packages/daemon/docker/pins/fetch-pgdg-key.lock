@@ -1,0 +1,7 @@
+# pins-lock-v1
+# The PostgreSQL apt repository's signing key, which the textsearch-build and runtime-base stages
+# place at /etc/apt/keyrings/pgdg.asc and check against PGDG_KEY_SHA256, as the key the PGDG locks
+# under packages/daemon/docker/apt were resolved under (their pgdg_key_sha256).
+# template ACCC4CF8.asc PGDG_KEY_SHA256 https://www.postgresql.org/media/keys/ACCC4CF8.asc
+
+ACCC4CF8.asc sha256:0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76 https://www.postgresql.org/media/keys/ACCC4CF8.asc

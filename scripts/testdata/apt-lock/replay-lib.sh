@@ -18,7 +18,8 @@ apt_replay_run() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   # Bound replay to one core, 256 MiB and 81 MiB of tmpfs. No package download,
-  # real package transaction or network is allowed inside the container.
+  # real package transaction or network is allowed inside the container. The
+  # generator calls apt-helper by its path, so the stand-in is bound over it.
   docker create --cidfile "$cidfile" --cpus 1 --memory 256m --memory-swap 256m \
     --pids-limit 64 --network none --read-only \
     --tmpfs /scratch:rw,exec,nosuid,size=64m \
@@ -27,6 +28,7 @@ apt_replay_run() (
     --tmpfs /var/log:rw,noexec,nosuid,size=4m \
     --tmpfs /var/cache/ldconfig:rw,noexec,nosuid,size=1m \
     --mount "type=bind,source=$root,target=/src,readonly" \
+    --mount "type=bind,source=$root/scripts/testdata/apt-lock/replay-command.sh,target=/usr/lib/apt/apt-helper,readonly" \
     --entrypoint /bin/bash \
     ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 \
     /src/scripts/testdata/apt-lock/replay-test.sh "$mode" "$architecture" >/dev/null || return
