@@ -129,9 +129,10 @@ type delivery struct {
 	// card is the wire id of the claude-envoy 7.3.0 card this line of its Send's attempt answers
 	// (answeredAsCard), and "" for any other line: the card's own id, which a relay's notice of
 	// the card names (wireID). dispatchRead marks a card Dispatch's record shows not withdrawn
-	// (readCardWithdrawal).
+	// (readCardWithdrawal), and dispatchBody is its Send's body in that record (WithdrawalRead).
 	card         string
 	dispatchRead bool
+	dispatchBody string
 	// owned marks a line whose client the bridge has answered already and which sends no other line
 	// of it: claude-envoy 7.3.0's line of a person's Send refused while it was undecided
 	// (holdUndecided) or while it was saved behind undecided input (saveBehind), a marked line
@@ -280,9 +281,12 @@ type bridge struct {
 	refused map[string]refusedSend
 	// cardReads is each claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, by its
 	// wire id, held while Dispatch's record of the Send's withdrawal is read (readCardWithdrawal),
-	// and withdrawals the end of each read and of each wait before one.
-	cardReads   map[string]*cardRead
-	withdrawals chan cardReadEnd
+	// and withdrawals the end of each read and of each wait before one. cardMessages is the Send
+	// of each such card the first-start rule decided or holds on a failed read (keptCard), by the
+	// same id, the one a relay's notice of the card names it by (answeredNotice).
+	cardReads    map[string]*cardRead
+	cardMessages map[string]string
+	withdrawals  chan cardReadEnd
 	// replies is each Send the opened journal holds withdrawn whose withdrawal Dispatch is being
 	// told of (replyWithdrawals), by Dispatch message, with how many tries in a row failed, and
 	// replied the end of each try and of each wait before one.

@@ -311,8 +311,8 @@ func (r *heldReports) Withdrawal(message, envelope string) <-chan WithdrawalRead
 	r.running++
 	go func() {
 		defer r.done()
-		deliveries, err := r.readDeliveries(message, "withdrawal")
-		read := WithdrawalRead{Err: err}
+		deliveries, body, err := r.readDeliveries(message, "withdrawal")
+		read := WithdrawalRead{Body: body, Err: err}
 		for _, d := range deliveries {
 			if d.withdrawnHere(r.session, envelope) {
 				read.Withdrawn = true
@@ -345,7 +345,7 @@ func (r *heldReports) WithdrawalReply(message, reason string) <-chan WithdrawalR
 
 // replyWithdrawn is WithdrawalReply's read of message and its post.
 func (r *heldReports) replyWithdrawn(message, reason string) WithdrawalReplied {
-	deliveries, err := r.readDeliveries(message, "reply")
+	deliveries, _, err := r.readDeliveries(message, "reply")
 	if err != nil {
 		return WithdrawalReplied{Err: err}
 	}
@@ -486,7 +486,7 @@ func (r *heldReports) done() {
 // waiting that is not.
 func (r *heldReports) resolve(message string) {
 	defer r.done()
-	deliveries, err := r.readDeliveries(message, "message")
+	deliveries, _, err := r.readDeliveries(message, "message")
 	read := err == nil
 	r.mu.Lock()
 	held := r.messages[message]
@@ -535,7 +535,7 @@ func (r *heldReports) post(ctx context.Context, send heldSend) {
 }
 
 // heldThread is what GET /api/v2/messages/{id} answers that resolve reads: the thread's root
-// and its replies, each with its delivery attempts.
+// and its replies, each with its body and its delivery attempts.
 type heldThread struct {
 	heldThreadMessage
 	Replies []heldThreadMessage `json:"replies"`
@@ -543,6 +543,7 @@ type heldThread struct {
 
 type heldThreadMessage struct {
 	ID         string         `json:"id"`
+	Body       string         `json:"body"`
 	Deliveries []heldDelivery `json:"deliveries"`
 }
 
@@ -605,31 +606,34 @@ func (d heldDelivery) withdrawn() bool {
 		strings.HasPrefix(*d.Error, legacyWithdrawalRefusal)
 }
 
-// readDeliveries is every delivery attempt of message in Dispatch's record of its thread, or why
-// the record could not be read, which it logs once for route and each kind of failure.
-func (r *heldReports) readDeliveries(message, route string) ([]heldDelivery, error) {
+// readDeliveries is every delivery attempt of message in Dispatch's record of its thread and the
+// message's body there, or why the record could not be read, which it logs once for route and each
+// kind of failure.
+func (r *heldReports) readDeliveries(message, route string) ([]heldDelivery, string, error) {
 	target := r.base + "/api/v2/messages/" + url.PathEscape(message) + "?session=" + url.QueryEscape(r.session)
 	status, answer, err := r.call(r.ctx, http.MethodGet, target, nil, heldThreadBytes)
 	switch {
 	case err != nil:
 		r.logOnce(route, failureKind(err), "could not read Dispatch's record of message %s: %v", message, err)
-		return nil, err
+		return nil, "", err
 	case status/100 != 2:
 		r.logOnce(route, refusalKind(status, answer), "Dispatch refused the read of message %s: %d %s", message, status, strings.TrimSpace(string(answer)))
-		return nil, fmt.Errorf("Dispatch refused the read of message %s: %d", message, status)
+		return nil, "", fmt.Errorf("Dispatch refused the read of message %s: %d", message, status)
 	}
 	var thread heldThread
 	if err := json.Unmarshal(answer, &thread); err != nil {
 		r.logOnce(route, "decode", "could not read Dispatch's answer for message %s: %v", message, err)
-		return nil, fmt.Errorf("read Dispatch's answer for message %s: %w", message, err)
+		return nil, "", fmt.Errorf("read Dispatch's answer for message %s: %w", message, err)
 	}
 	var deliveries []heldDelivery
+	var body string
 	for _, m := range append([]heldThreadMessage{thread.heldThreadMessage}, thread.Replies...) {
 		if m.ID == message {
 			deliveries = append(deliveries, m.Deliveries...)
+			body = m.Body
 		}
 	}
-	return deliveries, nil
+	return deliveries, body, nil
 }
 
 // heldThreadBytes bounds the read of a message's thread, which carries the text and attempts of

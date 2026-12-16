@@ -533,23 +533,14 @@ func legacyCardMessage(id, content string) (string, bool) {
 
 // cardWords is what a card of a person's Send, of wire id id and content content, says of its
 // message where it says it all: the message (legacyCardMessage), the message's body, and the time
-// the envelope's at gives the message's event. The body is the payload's field right after its
-// id, on one line, as TOON lays a string out: as written, or quoted with its line breaks, quotes
-// and backslashes escaped (toonString). A payload with another field there gives no body.
+// the envelope's at gives the message's event (cardAt). The body is the payload's field right
+// after its id, on one line, as TOON lays a string out: as written, or quoted with its line breaks,
+// quotes and backslashes escaped (toonString). A payload with another field there gives no body.
 func cardWords(id, content string) (message, body string, at time.Time, ok bool) {
 	if message, ok = legacyCardMessage(id, content); !ok {
 		return "", "", time.Time{}, false
 	}
-	header := cardLines{rest: strings.TrimPrefix(content, "envoy:\n")}
-	stamp, ok := header.fields("  ", legacyEnvelope, "at")
-	if !ok {
-		return "", "", time.Time{}, false
-	}
-	if stamp, ok = toonString(stamp); !ok {
-		return "", "", time.Time{}, false
-	}
-	at, err := time.Parse(time.RFC3339, stamp)
-	if err != nil {
+	if at, ok = cardAt(content); !ok {
 		return "", "", time.Time{}, false
 	}
 	_, rest, ok := strings.Cut(content, "\n    payload:\n      id: "+message+"\n      body: ")
@@ -561,6 +552,35 @@ func cardWords(id, content string) (message, body string, at time.Time, ok bool)
 		return "", "", time.Time{}, false
 	}
 	return message, body, at, true
+}
+
+// cardAt is the time the envelope's at gives the event of a card whose content legacyCardMessage
+// reads: the envelope's issued_at, floored to the second, in RFC 3339.
+func cardAt(content string) (time.Time, bool) {
+	header := cardLines{rest: strings.TrimPrefix(content, "envoy:\n")}
+	stamp, ok := header.fields("  ", legacyEnvelope, "at")
+	if !ok {
+		return time.Time{}, false
+	}
+	if stamp, ok = toonString(stamp); !ok {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, stamp)
+	return at, err == nil
+}
+
+// wholeCardWords is the words of the message a card of wire id id and content content gives
+// whole, as the line rule reads them (comparableWords), and false where it gives no body
+// (cardWords) or marks it cut: claude-envoy 9.0.2 cuts a long body and says so in the field after
+// it, body_truncated.
+func wholeCardWords(id, content string) (string, bool) {
+	message, body, _, ok := cardWords(id, content)
+	if !ok {
+		return "", false
+	}
+	_, rest, _ := strings.Cut(content, "\n    payload:\n      id: "+message+"\n      body: ")
+	_, after, _ := strings.Cut(rest, "\n")
+	return comparableWords(body), !strings.HasPrefix(after, "      body_truncated: true")
 }
 
 // toonString is the string a TOON value on one line is: the value as written, or, where it is

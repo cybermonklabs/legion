@@ -70,6 +70,15 @@ func (b *bridge) unhold(d delivery) {
 	b.reportAwaitingTake()
 }
 
+// dropHold ends d's hold where the bridge reported one, for a frame it no longer holds undecided
+// and that goes on as any frame does, so neither Dispatch nor the session's count keeps it.
+func (b *bridge) dropHold(d delivery) {
+	if s, ok := b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}]; ok {
+		b.reportHeld(s, HeldNone)
+		b.retireHeld(d)
+	}
+}
+
 // reportAwaitingTake re-reports each frame held behind an undecided input once no frame holds the
 // queue any more: it now waits behind a running turn in the bridge's own queue, which
 // HeldAwaitingTake says in place of the stale HeldBehindUndecided, and it leaves the session's
