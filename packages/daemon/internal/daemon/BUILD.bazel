@@ -277,7 +277,10 @@ go_test(
         "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
         "LEGION_TEST_NATS_MONITOR_URL": "",
         "LEGION_TEST_NATS_URL": "",
-    },  # keep
+    },
+    # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes.
+    # daemon_group1_test and daemon_group2_test inherit it.
+    env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
@@ -557,7 +560,10 @@ go_test_part(
     deadline = 900,
     # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
-    env_inherit = ["HOME"],
+    env_inherit = [
+        "HOME",
+        "LEGION_TEST_OMP",
+    ],
     # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
     tags = [
         "no-sandbox",
@@ -623,6 +629,8 @@ deadline_test(
     },
     env_inherit = [
         "HOME",
+        "LEGION_TEST_CLAUDE",
+        "LEGION_TEST_OMP",
         "LEGION_TEST_PG_DSN",
         "TESTCONTAINERS_RYUK_DISABLED",
     ],

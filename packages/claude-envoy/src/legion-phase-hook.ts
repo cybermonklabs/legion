@@ -61,7 +61,7 @@ import { clearUpdateAnswered } from "./update-answered-marker"
  * the report (dispatch://INFRA-4508): a refusal whose status cannot clear fails the claim at once
  * and holds the issue, and a refusal that can clear fails nothing, so the reminders keep their
  * pace. At six such turns in a row the daemon sends the `provider-errors` notice once
- * (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
+ * (`providerErrorRunReached` in the daemon's `workflow_supervision.go` says to whom).
  *
  * What a prompt moves in what this file keeps — the count starting again, the update-answered
  * marker going — is what a turn Claude Code saved moves. Claude Code gives each submission's hooks
