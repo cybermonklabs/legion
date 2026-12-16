@@ -296,7 +296,7 @@ func otherLoginSnapshot(t *testing.T, database *store.Store) pgx.Tx {
 	if err != nil {
 		t.Fatalf("connect as %s: %v", role, err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		_ = conn.Close(context.Background())
 		_, _ = database.Pool.Exec(context.Background(), `drop role if exists `+role)
 	})
