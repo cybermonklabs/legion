@@ -176,7 +176,7 @@ const (
 
 // inboxReadAgentThreads is the list route's own unread roots with that read over them: the roots
 // holding a reply this login has not read, and each root's own facts, are myAgentUnreadRoots and
-// myAgentRootsWithFacts, the constants myAgentRowsQuery is built from (api/replies_agent.go), so a
+// myAgentRootsWithFacts, the constants myAgentAll.unread is built from (api/replies_agent.go), so a
 // change to either moves the list and this button together.
 var inboxReadAgentThreads = inboxAgentRootsQuery(
 	myAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)

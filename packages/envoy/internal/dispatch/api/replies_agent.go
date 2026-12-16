@@ -345,7 +345,6 @@ var (
 
 // The statements of myAgentAll by the names the plan tests explain them under.
 var (
-	myAgentRowsQuery             = myAgentAll.unread
 	myAgentCountedRowsQuery      = myAgentAll.unreadCounted
 	myAgentInboxRowsQuery        = myAgentAll.inbox
 	myAgentCountedInboxRowsQuery = myAgentAll.inboxCounted

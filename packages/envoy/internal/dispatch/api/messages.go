@@ -1721,7 +1721,9 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 		batch.Queue(heldReplyWalkPlan)
 		batch.Queue(messageReplyChainsHeld, seedIDs, access.VisibilityArgument(*sees))
 		held = q.SendBatch(ctx, batch)
-		defer held.Close()
+		// A read that ends well has closed the batch and checked it by now; an early return already
+		// answers with its own error.
+		defer func() { _ = held.Close() }()
 		if _, err := held.Exec(); err != nil {
 			return nil, err
 		}
