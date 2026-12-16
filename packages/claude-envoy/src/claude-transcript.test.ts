@@ -35,7 +35,7 @@ import {
   TRANSCRIPT_READ_FAILED,
   type TranscriptClock,
 } from "./claude-transcript"
-import { timelineStep } from "./claude-transcript-events"
+import { SLOTS_PER_MS, timelineStep } from "./claude-transcript-events"
 import { paneCardText } from "./legion-inbox"
 import { modSession } from "./mod-session"
 import { createUserTurnRouter } from "./user-turn-router"
@@ -370,19 +370,12 @@ test("a read places a row at the place its identity keeps and every other row by
   const projects = join(configDir, "projects")
   const project = join(projects, "-workspace")
   await mkdir(project, { recursive: true })
-  const context = (uuid: string, parentUuid: string) =>
-    native(uuid, parentUuid, {
-      attachment: { type: "date" },
-      rendered: [{ content: `The date context of ${uuid}.` }],
-      renderedRole: "system",
-      type: "attachment",
-    })
   const rows = [
     user("first", null, "The first prompt."),
-    context("context-1", "first"),
-    context("context-2", "context-1"),
+    dateRow("context-1", "first"),
+    dateRow("context-2", "context-1"),
     user("placed", "context-2", "A prompt whose identity keeps the place the follower gave it."),
-    context("context-3", "placed"),
+    dateRow("context-3", "placed"),
     user("legacy", "context-3", "A prompt an older live view drew at its place."),
     user("drawn", "legacy", "A prompt an older live view drew at its own time."),
   ]
@@ -438,19 +431,10 @@ test("a read places a row with no timestamp a millisecond after the row before i
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
-  const context = (uuid: string, parentUuid: string, timestamp: string | undefined) => ({
-    ...native(uuid, parentUuid, {
-      attachment: { type: "date" },
-      rendered: [{ content: `The date context of ${uuid}.` }],
-      renderedRole: "system",
-      type: "attachment",
-    }),
-    timestamp,
-  })
   const rows = [
     user("first", null, "The first prompt."),
-    context("untimed", "first", undefined),
-    context("unreadable", "untimed", "not a time"),
+    { ...dateRow("untimed", "first"), timestamp: undefined },
+    { ...dateRow("unreadable", "untimed"), timestamp: "not a time" },
     user("after", "unreadable", "A prompt after them."),
   ]
   await writeFile(
@@ -501,41 +485,71 @@ function dateRow(uuid: string, parentUuid: string | null) {
   })
 }
 
-/** One slot of a millisecond (`SLOTS_PER_MS`). */
-const slot = 1 / 1_024
+/** One slot of a millisecond. */
+const slot = 1 / SLOTS_PER_MS
 
-// The restore draws the rows that stand below the cut and leaves the rest to the live view, so the
-// cut is the smallest place a row read after the transcript's end can take: the next slot of its
-// millisecond, or past the last one the millisecond after. Every row before it, a slot among
-// them, stands below it.
+/** Enough rows nothing draws to take every slot of a millisecond, each linked to the one before,
+ *  the first to `parentUuid`. */
+function slotsOfAMillisecond(parentUuid: string | null) {
+  return Array.from({ length: SLOTS_PER_MS - 1 }, (_, index) =>
+    hiddenRow(`hidden-${index}`, index === 0 ? parentUuid : `hidden-${index - 1}`),
+  )
+}
+
+// The restore draws only the rows below the cut, so the cut is the smallest place a later row can
+// take. `through` is the start of row `throughRow`, or the transcript's end; `kept` are the places
+// the rows' identities keep.
 test.each([
-  ["a whole place", [dateRow("ready", null)], AT + slot],
+  ["a whole place", [dateRow("ready", null)], undefined, [], AT + slot],
+  [
+    "a whole place, before the row after it",
+    [dateRow("ready", null), dateRow("after", "ready")],
+    1,
+    [],
+    AT + slot,
+  ],
   [
     "a slot after a whole place",
     [dateRow("ready", null), hiddenRow("hidden", "ready")],
+    undefined,
+    [],
     AT + 2 * slot,
   ],
-  ["a slot before any whole place", [hiddenRow("hidden", null)], AT - 1 + 2 * slot],
+  [
+    "a slot the row's identity keeps",
+    [dateRow("ready", null), hiddenRow("hidden", "ready")],
+    undefined,
+    [{ at: AT, place: AT + 5 * slot, uuid: "hidden", visible: true }],
+    AT + 6 * slot,
+  ],
+  ["a slot before any whole place", [hiddenRow("hidden", null)], undefined, [], AT - 1 + 2 * slot],
   [
     "the last slot of a millisecond",
-    [
-      dateRow("ready", null),
-      ...Array.from({ length: 1_023 }, (_, index) =>
-        hiddenRow(`hidden-${index}`, index === 0 ? "ready" : `hidden-${index - 1}`),
-      ),
-    ],
+    [dateRow("ready", null), ...slotsOfAMillisecond("ready")],
+    undefined,
+    [],
     AT + 1,
   ],
+  ["the last slot before any whole place", slotsOfAMillisecond(null), undefined, [], AT],
 ] as const)(
   "the restore cut after %s is the smallest place a later row can take",
-  async (_label, rows, cut) => {
+  async (_label, rows, throughRow, kept, cut) => {
     const configDir = temp()
-    const project = join(configDir, "projects", "-workspace")
+    const projects = join(configDir, "projects")
+    const project = join(projects, "-workspace")
     await mkdir(project, { recursive: true })
-    await writeFile(
-      join(project, `${SESSION}.jsonl`),
-      `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
-    )
+    const lines = rows.map((row) => `${JSON.stringify(row)}\n`)
+    await writeFile(join(project, `${SESSION}.jsonl`), lines.join(""))
+    if (kept.length > 0) {
+      await writeFile(
+        join(projects, `.${SESSION}.envoy-stream.jsonl`),
+        kept.map((identity) => `${JSON.stringify(identity)}\n`).join(""),
+      )
+    }
+    const through =
+      throughRow === undefined
+        ? Number.POSITIVE_INFINITY
+        : Buffer.byteLength(lines.slice(0, throughRow).join(""))
     const stream = createClaudeAgentStream({ isPane: false, now: () => AT, record: () => true })
     const read = await createClaudeTranscript({
       appendMessages: stream.appendMessages,
@@ -546,7 +560,7 @@ test.each([
         throw new Error(warning)
       },
     }).read()
-    expect(read?.liveFrom(Number.POSITIVE_INFINITY)).toBe(cut)
+    expect(read?.liveFrom(through)).toBe(cut)
   },
 )
 
@@ -2595,7 +2609,7 @@ test.each([
   ],
   [
     "a row that takes none past the last slot takes the next whole place",
-    { lastSlot: 1_000 + 1_023 * slot, placed: 1_000 },
+    { lastSlot: 1_000 + (SLOTS_PER_MS - 1) * slot, placed: 1_000 },
     undefined,
     false,
     1_000,
@@ -2603,7 +2617,7 @@ test.each([
   ],
   [
     "a row that takes none past the last slot before any place takes its own time",
-    { lastSlot: 4_999 + 1_023 * slot, placed: undefined },
+    { lastSlot: 4_999 + (SLOTS_PER_MS - 1) * slot, placed: undefined },
     undefined,
     false,
     5_000,

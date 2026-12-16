@@ -570,11 +570,12 @@ export interface TimelineStep {
  * the millisecond before the row's own time too (after 0 for a row with none), so slots rise in
  * file order whatever the times - and past the last slot of that millisecond the next whole place;
  * only a report of the row after the follower read it draws the slot, and the row's identity then
- * keeps it. A kept place that is no whole millisecond is such a slot: the row stands there and the
- * chain stays. Every whole place is a whole millisecond, since every time it rises from is
- * (`Date.parse`, the mod's `Date.now()`), and every slot is not. The first whole place stands after
- * the millisecond of the slots before it. So the reader, which takes the same steps over the same
- * rows, keeps the follower's chain row for row.
+ * keeps it. So such a row moves no row after it, but for one past the last slot of a millisecond,
+ * which moves every later row a millisecond up. A kept place that is no whole millisecond is a
+ * slot: the row stands there and the chain stays. Every whole place is a whole millisecond, since
+ * every time it rises from is (`Date.parse`, the mod's `Date.now()`), and every slot is not. The
+ * first whole place stands after the millisecond of the slots before it. So the reader, which takes
+ * the same steps over the same rows, keeps the follower's chain row for row.
  */
 export function timelineStep(
   chain: TimelineChain,
@@ -621,8 +622,8 @@ export interface ClaudeTimelineRow {
    * row that is not meta, with words, a picture or a tool result, an assistant row a response
    * shows (`claudeResponseRow`, `responseBlockShows`), the row's `event`, or a compaction. Any
    * other row - an attachment or a meta or system row that projects no event, a row with no
-   * content - takes a place only where the live view drew it (`ClaudePlacement`), so a row nothing
-   * draws moves no row after it.
+   * content - takes a place only where the live view drew it (`ClaudePlacement`), and moves later
+   * rows only as `timelineStep` says.
    */
   readonly takesPlace: boolean
 }

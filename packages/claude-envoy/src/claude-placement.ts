@@ -72,10 +72,10 @@ export interface ClaudePlacementOptions {
  *
  * A row that takes a place by itself (`ClaudeTimelineRow`'s `takesPlace`), or that the live view
  * drew before the follower read it, takes a whole place on the follower's chain. A row that takes
- * none, read before the mod reports it, gets a slot within the millisecond after the chain's last
- * whole place, or past its last slot the next whole place: if the mod then reports it, it goes out
- * there at once and its identity keeps it; if nobody does, it is never used. A row the transcript
- * never holds waits `PLACEMENT_WAIT_MS` for a place and goes out at the publisher's own.
+ * none, read before the mod reports it, gets a slot, or past the last slot of a millisecond the
+ * next whole place, as `timelineStep` says: if the mod then reports it, it goes out there at once
+ * and its identity keeps it; if nobody does, it is never used. A row the transcript never holds
+ * waits `PLACEMENT_WAIT_MS` for a place and goes out at the publisher's own.
  */
 export class ClaudePlacement {
   readonly #options: ClaudePlacementOptions

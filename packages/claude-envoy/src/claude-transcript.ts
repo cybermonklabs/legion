@@ -749,9 +749,9 @@ interface TimelinePlaces {
  * (`ClaudeTimelineRow`'s `takesPlace`), and a row whose identity keeps the place the follower gave
  * it (`ClaudeRowIdentity`'s `place`). So a row a page or a restore draws stands where the live view
  * drew it, a streamed step among them, whose first row the follower places at the step's own place
- * rather than its time. Every other row has no entry: one nothing draws moves no row after it, and
- * one drawn with no place kept - before identities kept one, or from a mod with no time of its own
- * - is placed by the publisher's walk.
+ * rather than its time. Every other row has no entry and moves later rows only as `timelineStep`
+ * says, and one drawn with no place kept - before identities kept one, or from a mod with no time
+ * of its own - is placed by the publisher's walk.
  */
 function timelinePlaces(
   native: JsonlIndex<NativeRow>,
@@ -1314,9 +1314,8 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
         const at = row === undefined ? undefined : places.get(row.uuid)
         return at === undefined ? undefined : { at }
       },
-      // The cut is the place the next row that takes none of its own would take after the last
-      // row that starts before `through`: the next slot of its millisecond, or the millisecond
-      // after. Every row before it stands below that, and every later row at it or above.
+      // The place the next row that takes none of its own would take after the last row that
+      // starts before `through` (`timelineStep`).
       liveFrom: (through) => {
         let before: TimelineChain | undefined
         for (const [start, chain] of chains) if (start < through) before = chain
