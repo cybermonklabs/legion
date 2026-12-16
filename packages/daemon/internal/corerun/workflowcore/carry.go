@@ -104,7 +104,9 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 // recordDefect records d, a defect of the issue the core found where no return can take a failed
 // step's work back, through the engine's write of a reported defect (Engine.RecordDefect), so the
 // next change of the issue carries it (R22): for the role of d's place, at the head that step's
-// completion reported (its phases row), else at the head of the task's own pull request.
+// completion reported (its phases row), else at the head of the task's own pull request. The record
+// keeps d's task and its place as the record names one (line.taskPlace), which Load reads back as
+// the core's OpenDefects, so the core records d no second time while its next change has not started.
 func (c Core) recordDefect(ctx context.Context, tx pgx.Tx, subject string, d workflow.Defect) error {
 	on, err := c.owedOn(ctx, tx, subject, d.Task, d.Place)
 	if err != nil {
@@ -115,7 +117,7 @@ func (c Core) recordDefect(ctx context.Context, tx pgx.Tx, subject string, d wor
 	if err != nil {
 		return err
 	}
-	return c.flow.RecordDefect(ctx, tx, on.issue, role, head, d.Why)
+	return c.flow.RecordDefect(ctx, tx, on.issue, on.line.task.Task, on.line.taskPlace(d.Place), role, head, d.Why)
 }
 
 // cancelTask queues the task_cancel row that carries out d, the core's cancel_task of a task with no

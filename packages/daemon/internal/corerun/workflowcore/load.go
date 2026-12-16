@@ -28,10 +28,11 @@ import (
 // request, the issue's linked pull requests, its implementer and a merger's receipt; the issue's
 // open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
 // than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
-// agent (AgentWaiters), and, for a settle, the pull request of its task held before its retro; and,
-// from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
-// empty: the runner answers every spent key before the step, so the key of the event it loads for is
-// never one the issue applied.
+// agent (AgentWaiters), and, for a settle, the pull request of its task held before its retro; the
+// defects the core recorded whose next change has not started (OpenDefects); and, from what the
+// runner keeps, the tasks still owed and the last effect id minted. Applied is left empty: the runner
+// answers every spent key before the step, so the key of the event it loads for is never one the
+// issue applied.
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
@@ -136,6 +137,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
+	if s.OpenDefects, err = c.openDefects(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
 	}
 	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {
@@ -382,6 +386,36 @@ func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, 
 	}
 	slices.SortFunc(marks, func(x, y workflow.Told) int { return cmp.Or(cmp.Compare(x.Kind, y.Kind), cmp.Compare(x.Key, y.Key)) })
 	return marks, nil
+}
+
+// openDefects is each defect the core's record_defect recorded for issue whose next change has not
+// started, as the core reads it (State.OpenDefects; LEGION, 22:33Z), oldest first: each open defect
+// of the issue (record.Store.OpenDefects: no withdrawal ended it, no merged change carried it) of the
+// kind a report_defect records that names a task, which only the core's record_defect writes
+// (Engine.RecordDefect), and that no change carries now (record.CarriedNow). The next change that
+// starts for a defect carries it at the generation it raises the issue to (StartNextChange), and a
+// next change already open carries a defect that joins it (joinReasons), so from then on the defect is
+// carried now; so is one a return of the issue's generation carried (carryReturn). A carry by an
+// earlier generation that did not merge, as a re-admission leaves it, is a reason again, whose next
+// change has not started. The defect's place is the record's place of it on its task's line; a
+// defect of a task, or of a place, the plan in force no longer holds is no defect any step of this
+// state can record, and is left out.
+func (c Core) openDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line) ([]workflow.Defect, error) {
+	recorded, err := c.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	var open []workflow.Defect
+	for _, d := range recorded {
+		if d.Kind != record.DefectKindDefect || d.Task == "" || record.CarriedNow(d, issue) {
+			continue
+		}
+		l, ok := lineOf(lines, d.Task)
+		if place := l.place(d.Place); ok && place > 0 {
+			open = append(open, workflow.Defect{Task: d.Task, Place: place, Why: d.Text})
+		}
+	}
+	return open, nil
 }
 
 // receipts is the newest receipt of the merger's completion r reports (record.ReadMergerCompletion),

@@ -96,7 +96,7 @@ func TestADefectsNextChangeWaitsForTheOpenRetroBesideTheMerge(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return r.engine.RecordDefect(ctx, tx, *issue, claim.RoleTester, headOne, openRunsDefect)
+				return r.engine.RecordDefect(ctx, tx, *issue, "", record.TaskPlace{}, claim.RoleTester, headOne, openRunsDefect)
 			})
 		}},
 		{name: "a role's report_defect", record: func(t *testing.T, r *retroRig) {
@@ -237,7 +237,7 @@ func TestANextChangeWaitsForAnOpenRunOfAnyGeneration(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if err := rig.engine.RecordDefect(ctx, tx, *issue, claim.RoleTester, headOne, openRunsDefect); err != nil {
+				if err := rig.engine.RecordDefect(ctx, tx, *issue, "", record.TaskPlace{}, claim.RoleTester, headOne, openRunsDefect); err != nil {
 					return err
 				}
 				at, err := rig.engine.store.Issue(ctx, tx, waitRoot)
@@ -369,7 +369,7 @@ func TestNoNextChangeStartsForAnIssueOutOfTheWorkflow(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return rig.engine.RecordDefect(ctx, tx, *issue, claim.RoleTester, headOne, openRunsDefect)
+				return rig.engine.RecordDefect(ctx, tx, *issue, "", record.TaskPlace{}, claim.RoleTester, headOne, openRunsDefect)
 			})
 			rig.noChange(waitRoot, waitGeneration)
 			if uncarried, carried := defectCarry(t, rig.pool, waitRoot); uncarried != 1 || carried != 0 {

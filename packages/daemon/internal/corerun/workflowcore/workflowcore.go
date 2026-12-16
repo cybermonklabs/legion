@@ -40,9 +40,10 @@ type Engine interface {
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// RecordDefect records text as a defect of the issue the core found, for role at head, as a
-	// role's report_defect records one, so the issue's next change carries it.
-	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error
+	// RecordDefect records text as a defect of the issue the core found at place of task, for role
+	// at head, as a role's report_defect records one, so the issue's next change carries it; the
+	// record keeps task and place, which Load reads back as the core's OpenDefects.
+	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role, head, text string) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64) error

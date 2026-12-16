@@ -52,7 +52,9 @@ const DefectClosedByPerson = "closed_by_person"
 // reason, and where the role named one for a reported defect. Result is the id of the deciding
 // result of a check's reason. CarriedBy is the generation of the change that carries it, 0 for
 // none yet. MergedAt is when that change merged, WithdrawnAt when a withdrawal ended it, with its
-// reason.
+// reason. Task and Place name the step of the issue's plan whose failure the workflow core's
+// record_defect found (store migration 20261216023658_defect_place), so the core reads the defect
+// back and records it no second time; every other defect names neither ("" and the zero place).
 type Defect struct {
 	ID             int64
 	Issue          string
@@ -68,6 +70,8 @@ type Defect struct {
 	MergedAt       *time.Time
 	WithdrawnAt    *time.Time
 	WithdrawReason string
+	Task           string
+	Place          TaskPlace
 }
 
 // Open says whether the defect still holds: no withdrawal ended it and no merged change carried
@@ -89,7 +93,7 @@ type CheckRead struct {
 }
 
 const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, reported_at, coalesce(carried_by, 0),
-	merged_at, withdrawn_at, withdraw_reason`
+	merged_at, withdrawn_at, withdraw_reason, task, place_kind, place_position`
 
 // openDefect selects a defect that still holds: no withdrawal ended it and no merged change
 // carried it.
@@ -105,12 +109,15 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 		return 0, fmt.Errorf("record a defect of %s: it says when it was reported", defect.Issue)
 	case defect.Generation > maxInt64 || defect.CarriedBy > maxInt64:
 		return 0, fmt.Errorf("record a defect of %s: generation %d or %d does not fit a bigint", defect.Issue, defect.Generation, defect.CarriedBy)
+	case defect.Task != "" && (!defect.Place.Started() || !defect.Place.valid()):
+		return 0, fmt.Errorf("record a defect of task %s of %s: it names no place of the task, %+v", defect.Task, defect.Issue, defect.Place)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, reported_at, carried_by)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::bigint, 0)) returning id`,
+	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, reported_at, carried_by,
+		task, place_kind, place_position)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::bigint, 0), $11, $12, $13) returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
-		defect.Result, defect.ReportedAt, int64(defect.CarriedBy)).Scan(&id); err != nil {
+		defect.Result, defect.ReportedAt, int64(defect.CarriedBy), defect.Task, defect.Place.Kind, defect.Place.Position).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	return id, nil
@@ -247,7 +254,8 @@ func scanDefect(row scanner) (Defect, error) {
 	var generation, carriedBy int64
 	var kind, role string
 	if err := row.Scan(&defect.ID, &defect.Issue, &generation, &kind, &defect.Text, &role, &defect.Head, &defect.Check, &defect.Result,
-		&defect.ReportedAt, &carriedBy, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason); err != nil {
+		&defect.ReportedAt, &carriedBy, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason, &defect.Task, &defect.Place.Kind,
+		&defect.Place.Position); err != nil {
 		return Defect{}, err
 	}
 	if generation < 0 || carriedBy < 0 {

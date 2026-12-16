@@ -156,19 +156,21 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
-// RecordDefect records text as a defect of issue that the workflow core found (its record_defect):
-// a failed step of a task that implements nothing, which no return can take back. It is the write a
-// role's report_defect makes (defectReport) past that report's gates, which judge a role's call and
-// not the core's finding: a defect whose text, trimmed with its white space folded, is an open
-// reported defect's of the issue is that defect, and nothing is written; otherwise the defect is
-// recorded at the issue's generation for role at head, the stored wait that close-wait.md renders
-// names it (waitNamesDefects), and the owning architect is told (defect-reported). The next change
-// of the issue carries it (R22). That change starts in any phase of an issue in the workflow once
-// no run of the issue is open, of any generation: here where its moment has come and no run is
-// open (in verifying through the judge of the close), and otherwise no sooner than the end of the
-// last open run, whose settle judges the start again (startChangeIfDue, changeAfterRunEnds,
-// INFRA-3570).
-func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error {
+// RecordDefect records text as a defect of issue that the workflow core found (its record_defect)
+// at place of task: a failed step of a task that implements nothing, which no return can take back.
+// It is the write a role's report_defect makes (defectReport) past that report's gates, which judge
+// a role's call and not the core's finding: a defect whose text, trimmed with its white space
+// folded, is an open reported defect's of the issue is that defect, and nothing is written;
+// otherwise the defect is recorded at the issue's generation for role at head, with task and place,
+// which the core reads back as its OpenDefects (workflowcore's Load) and so records no second time,
+// the stored wait that close-wait.md renders names it (waitNamesDefects), and the owning architect
+// is told (defect-reported). The next change of the issue carries it (R22). That change starts in
+// any phase of an issue in the workflow once no run of the issue is open, of any generation: here
+// where its moment has come and no run is open (in verifying through the judge of the close), and
+// otherwise no sooner than the end of the last open run, whose settle judges the start again
+// (startChangeIfDue, changeAfterRunEnds, INFRA-3570).
+func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role,
+	head, text string) error {
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -179,7 +181,7 @@ func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 	}
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
-		Text: strings.TrimSpace(text), Role: role, Head: head, ReportedAt: e.now()})
+		Text: strings.TrimSpace(text), Role: role, Head: head, ReportedAt: e.now(), Task: task, Place: place})
 	if err != nil {
 		return err
 	}

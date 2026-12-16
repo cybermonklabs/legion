@@ -63,6 +63,7 @@ go_test(
         "merge_projection_test.go",
         "minted_test.go",
         "moves_test.go",
+        "open_defects_test.go",
         "owed_test.go",
         "owner_step_test.go",
         "project_state_test.go",
