@@ -629,6 +629,7 @@ filegroup(
         "//packages/daemon/internal/controller:all_files",
         "//packages/daemon/internal/credential:all_files",
         "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/daemon/daemontest:all_files",
         "//packages/daemon/internal/dispatch:all_files",
         "//packages/daemon/internal/dispatch/dispatchtest:all_files",
         "//packages/daemon/internal/envlisting:all_files",

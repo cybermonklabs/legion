@@ -256,8 +256,8 @@ func settlement(head string, failing ...string) intake.PullRequestChecks {
 		Snapshot: head + "-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
 }
 
-// seedUnheldPullRequest records sjawhar/legion#43 of LEGION-208, open at head-unheld on
-// legion/LEGION-208.unheld, a branch no task of the plan holds. The first task to start holds the
+// seedUnheldPullRequest records the rig's pull request #43, open at head-unheld on a branch of the
+// rig's issue that no task of the plan holds. The first task to start holds the
 // rig's #42 on the issue's branch, and a settlement of a task's pull request reaches that task's
 // steps alone; a settlement of #43 reaches every step of the issue (settlementReach).
 func seedUnheldPullRequest(t *testing.T, pool *pgxpool.Pool) {

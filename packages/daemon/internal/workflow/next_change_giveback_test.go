@@ -99,7 +99,10 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
 	rig.stands(waitRoot, phase.Merging, "retro")
-	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
+	// The change's merger is done, and GitHub merges #44 on c's branch (waitRig.changeMerges holds
+	// a pull request on the issue's branch, which b holds here).
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "change-merger", HandoffCommit: headTwo})
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: 44, MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: rig.now})
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if row := defect("after the change merged"); row.carriedBy != changeGeneration || !row.merged {
 		t.Fatalf("defect %d after the change merged = %+v, want it carried by generation %d and merged", id, row, changeGeneration)
