@@ -659,17 +659,20 @@ func merges(t Task) bool {
 }
 
 // mergeAttested is the attestation gate of the move of the task at index ti into its retro and
-// merge: each task whose attestation is complete is done first (finishAttested), every other task
-// must be done, and the task's own head must be current, joined with its done inputs and attested.
+// merge: each task whose attestation is complete is done first (finishAttested) and the ancestry
+// read the task's attestation waits for is asked (queueAttestationRead, doc.go "To settle the
+// attestations": the read is asked wherever the gate is read, also where another task keeps it
+// shut); then every other task must be done, and the task's own head must be current, joined with
+// its done inputs and attested.
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
+	st.queueAttestationRead(st.s, t)
 	for _, u := range st.s.Tasks {
 		if u.ID != t.ID && !isDone(u) {
 			return false
 		}
 	}
-	st.queueAttestationRead(st.s, t)
 	return passedHeadCurrent(t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
 }
@@ -687,6 +690,13 @@ func (st *stepping) waitAttestation(ti int) {
 // that need the input and counting a review round on the input where round says the return counts
 // one, and holds the task in its attestation wait until the inputs pass again; false where the task
 // returns as any step does.
+//
+// A failure every one of whose failed inputs is done claims nothing (false): no return takes a done
+// input's work back, so a wait that returns nothing would wait for a pass that never comes. The
+// failure falls to returnPlace instead, which runs the attester's own step again (Main's ruling of
+// 2026-12-16, INFRA-3570, under the owner's rule that no run reaches a dead end). A failure that
+// names an input that passed returns it as before, and one that names an input still at work holds
+// the wait, which that input's own pass releases.
 func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
@@ -698,6 +708,9 @@ func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 	failed := failedInputs(st.s, t, t.At, entry.Entry)
 	if len(failed) == 0 {
 		return true
+	}
+	if allDone(st.s.Tasks, failed) {
+		return false
 	}
 	st.waitAttestation(ti)
 	for _, id := range failed {
@@ -735,6 +748,17 @@ func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 		}
 	}
 	return true
+}
+
+// allDone says whether ids names at least one task and every task of ids the state holds is done:
+// a failure of such inputs alone can send nothing back (returnAttested).
+func allDone(tasks []Task, ids []string) bool {
+	for _, id := range ids {
+		if t, ok := taskOf(tasks, id); !ok || !isDone(t) {
+			return false
+		}
+	}
+	return len(ids) > 0
 }
 
 // ownPull is the pull request of t's own branch, which a review round counted on t reads.

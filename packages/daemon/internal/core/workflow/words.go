@@ -1,9 +1,6 @@
 package workflow
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 // The scale of a retro's rating of the plan, as steprecord.RatingLeast and RatingMost hold it.
 const (
@@ -133,18 +130,4 @@ func ratingUnexpectedWords(what string) string {
 
 func invalidReturnToWords(returnTo int64) string {
 	return fmt.Sprintf("returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo)
-}
-
-// noInputDefectWords is the defect a failure of step place (role) of task records where the step
-// attests no task (defectOf): summary is the failure's.
-func noInputDefectWords(issue, task string, place int64, role, summary string) string {
-	return fmt.Sprintf("step %d (%s) of task %s of %s failed: %s. The step attests no task, so no return takes its work back.",
-		place, role, task, issue, summary)
-}
-
-// doneInputsDefectWords is the defect a failure of step place (role) of task records where each task
-// it failed is done (defectOf): summary is the failure's.
-func doneInputsDefectWords(issue, task string, place int64, role, summary string, failed []string) string {
-	return fmt.Sprintf("step %d (%s) of task %s of %s failed %s: %s. Each of them is done, so no return takes its work back.",
-		place, role, task, issue, strings.Join(failed, ", "), summary)
 }

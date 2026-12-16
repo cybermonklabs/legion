@@ -118,7 +118,6 @@
 //     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
 //   - LastEffect.
 //   - PlanRoles: the roles the plan in force defines (record.StoredPlan.Roles), sorted.
-//   - RoundCap: review_round_cap (the engine's Config.ReviewRoundCap); 0 is no cap.
 //   - Linked: each pull request the issue links, its link not refused, whose row is the issue's,
 //     other than the own pull request of the task the event names, in the order of the links
 //     (record.Store.PullRequestLinksOf: repositories compared without case, then numbers), each
@@ -140,8 +139,8 @@
 //     run GitHub reported on the head (workflow's headChecks), "" for none; and, for a linked pull
 //     request, Decision, the round's decision it holds of its own. Times are the runner's
 //     milliseconds since the Unix epoch.
-//   - Each task's Rounds, ConflictRounds and CapTold (record.Store.ReturnCounts: its plan_tasks
-//     row, or the implementer's phases row for a run with no plan rows).
+//   - Each task's Rounds and ConflictRounds (record.Store.ReturnCounts: its plan_tasks row, or the
+//     implementer's phases row for a run with no plan rows).
 //   - Each LineStep's Type, the plan step's type ("" for the retro and the merge), and Owner,
 //     whether the owner works the step.
 //   - Each run's Reviewed: the head its ended run is proven to have reviewed (the run ended at that
@@ -268,10 +267,6 @@
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
-//   - record_defect: Defect names a defect of the issue that a failed step found where no return
-//     can take its work back: the Task and Place of that step and Why, the defect's text (To record
-//     a defect, below). The runner records it as a role's report_defect records one, which starts
-//     the issue's next change (R22). It opens, closes and moots nothing.
 //   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
 //     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
@@ -348,8 +343,8 @@
 //     stored wait, the merge forward cleared, the row that writes close-wait.md, the first read of
 //     the checks and the close-waits notice). It opens no wait.
 //
-// Within one step the effects come in this order: closes; then a move's moots; then a recorded
-// defect; then what it owes, each owe with its open; then the move's phase-finished notice (a held
+// Within one step the effects come in this order: closes; then a move's moots; then what it owes,
+// each owe with its open; then the move's phase-finished notice (a held
 // retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a return that counts a review round posts the cap's message, tells the owner
@@ -572,36 +567,29 @@
 // and T's join holds the head at which each input was attested by an attester that does not read T;
 // before it is read, each task whose attestation is complete is made done, and the ancestry read
 // T's attestation waits for is asked (read_attestations), once in a step.
-// To return: a failure of an attesting step of a task that implements nothing, where no return can
-// take its work back, records a defect instead (below). Where Attests, T implements nothing and its
-// step attests inputs, the work goes back to the inputs instead (below). Otherwise to place
-// ReturnTo, a return that does not count; else to the first step place before T's whose step
-// Implements, a return that counts a review round where T's own step Implements (a failed fix);
-// else, where no such step stands before it, to T's place itself: the step runs again, which
-// counts a review round. A failed fix, or a failed first step, with no step of the type
-// implementation before it so runs again. T
+// To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
+// the inputs instead (below). Otherwise to place
+// ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
+// stands before it, to T's place itself: the step runs again, which counts a review round. A failed
+// fix, or a failed first step, with no step of the type implementation before it so runs again. T
 // stands at the place, Pass rises by one, the place is entered moved back with the move's reason, a
 // return that counts a review round counts it (below), and notice (phase-finished) tells Owner as a
 // move on does. So every fail has a place to return to, and no task stops.
-// To record a defect: T implements nothing, its step attests (Attests), and either its run attests
-// no input and r names no step to return to, or each input its failure failed (its evidence of the
-// step's entry and T's join attempt) is done. record_defect names T, T's place and the defect's
-// words (the step, its role and the failure's Summary, and the done inputs it failed); then T moves
-// on as a pass would (To move on), with no wait for attestation, and its run ends failed, returning
-// nowhere. record_defect opens, closes and moots nothing. A step that does not attest records no
-// defect: it runs again.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
 // "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
 // implementing place, running, its Pass raised, a review round counted on it where the return
 // counts one (To count a review round, ended at the place it left, read on its own pull request),
 // and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
-// failed. A failure that failed no input returns nothing.
-// A move on, a return and a recorded defect each end the run of the step T left; so do a pass the
+// failed. A failure that failed no input returns nothing. A failure every one of whose failed
+// inputs is done returns the inputs not at all and waits for nothing: no return takes a done
+// input's work back, so it goes back as any failed step does (To return), which runs T's own step
+// again, since no step of a task that attests its inputs implements (Main's ruling of 2026-12-16).
+// A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
 // row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
-// place a return goes to (0 for a recorded defect and a return of the inputs), and Commit row's
+// place a return goes to (0 for a return of the inputs), and Commit row's
 // Commit, or the Head of row's review Decision where T left reviewing on a decision.
 // A step or retro place, not the owner's and not the merge, of a task of a plan waits for its own
 // agent instead of being entered where another task runs under either the same logical agent or the
@@ -759,13 +747,9 @@
 //
 // To count a review round of T, ended at place p: Rounds rises; with an open, unwithdrawn merge
 // forward of the head of T's own pull request (PullRequest; for an input a return of the inputs
-// counts it on, its PullState, PullHead and PullMergeForward) ConflictRounds rises and nothing is
-// told. Else, with counted = Rounds - ConflictRounds, at or above RoundCap: where CapTold is not
-// RoundCap, CapTold becomes RoundCap and the cap's message is posted on the issue, naming the agents
-// it prompts; notice (pr-blocked, p) to Owner at every such round; and where CapTold changed, tell
-// of the cap's prompt to each agent of T's steps of the type planning, implementation, testing or
-// review the owner does not work, by the claim of the step's run of the highest entry, else its
-// step's, one agent per claim.
+// counts it on, its PullState, PullHead and PullMergeForward) ConflictRounds rises instead. The
+// count tells nothing and moves nothing: the round cap is the engine's (its recordRound), and the
+// prompts carry what a task that keeps coming back needs (Main's decision of 2026-12-16).
 //
 // What the round attests, where the step at T's place attests work (attestedInputs, rule 14): an
 // approval moves on only once it attests each input — the approval names a head, T waits for

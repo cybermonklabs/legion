@@ -3,10 +3,11 @@ import Cores.Workflow.Rows.Frame
 /-!
 # The return of a failed step, read from the copy
 
-`returnWork` (`step.go`), past its defect and its return of attested inputs, puts the task at the
-place `returnPlace` answers, counts a round where it should, enters that place and ends the failed
-run. `returnWork_eq` writes that part as `tailOf`, and `tailOf_spec` says what it leaves: the task at
-its index keeps its place, counts and line as written, and the last effect is the run's `end_step`.
+`returnWork` (`step.go`), past its return of attested inputs, puts the task at the place
+`returnPlace` answers, its count of returns raised, enters that place and ends the failed run.
+`returnWork_eq` writes that part as `tailOf`, and `tailOf_spec` says what it leaves: the task at its
+index keeps its place, count of returns and line as written, and the last effect is the run's
+`end_step`.
 
 `returnTarget_spec` reads `returnTarget` (`Stepping.lean`) as the rule's words: the first step place
 before the task's of the type implementation, by `ImplBefore`, else 0.
@@ -205,46 +206,28 @@ theorem returnTarget_spec (t : Task) (hN : t.line.length < 2 ^ 62) :
     obtain ⟨j, -, hq, hjb, hfirst⟩ := h1 q hf
     exact ⟨fun _ => ⟨j, by simp [hq], hjb, fun i hij => hfirst i (Nat.zero_le i) hij⟩, fun h => absurd ⟨j, hjb⟩ h⟩
 
-/-! ## The task a count of a round writes -/
-
-theorem countRound_key (s : State) (t : Task) (pr : PullRequest) (p : Int64) :
-    (countRound s t pr p).1.id = t.id ∧ (countRound s t pr p).1.«at» = t.«at» ∧
-      (countRound s t pr p).1.pass = t.pass ∧ (countRound s t pr p).1.rounds = t.rounds + 1 ∧
-      (countRound s t pr p).1.line = t.line := by
-  unfold countRound
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  repeat' split
-  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-
 /-! ## The tail of a return -/
 
-/-- `returnWork` from where it has its place: it writes `t` at `ti`, enters it moved back, emits the
-round's `tells` and ends the failed run as `worked` says. -/
-def tailOf (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) (carried : Handoff) (reason : String)
-    (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let mut st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := enter st t true carried reason ended
-  for e in tells do
-    st := (emit st e).2
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-  return st
+/-- `returnWork` from where it has its place: it writes `t` at `ti`, enters it moved back, and ends the failed
+run as `worked` says. -/
+def tailOf (st : Stepping) (ti : Nat) (t : Task) (carried : Handoff) (reason : String) (ended : Notice)
+    (worked : StepRecord) : Stepping :=
+  (emit (enter { st with s.tasks := putTask st.s.tasks ti t } t true carried reason ended)
+    { (default : Effect) with kind := EffectEndStep, step := worked }).2
 
-/-- `returnWork` past a defect and a return of inputs that do not apply, with a place to return to. -/
-theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool)
+/-- `returnWork` past a return of inputs that does not apply, with a place to return to. -/
+theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord)
-    (hdef : defectOf st.s (st.s.tasks.getD ti default) rt = ("", false))
-    (hret : returnAttested st ti c round = (false, st))
-    (hne : (returnPlace (st.s.tasks.getD ti default) rt).1 ≠ 0) :
-    returnWork st ti rt c reason round ended worked =
+    (hret : returnAttested st ti c = (false, st))
+    (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0) :
+    returnWork st ti rt c reason ended worked =
       let T := st.s.tasks.getD ti default
       let P := returnPlace T rt
-      let T2 := { T with wait := "", «at» := P.1, pass := T.pass + 1 }
-      let ct := if (round || P.2) = true then countRound st.s T2 st.s.pullRequest T.«at» else (T2, [])
-      tailOf st ti ct.1 ct.2 c reason ended { worked with result := ResultFailed, returnedTo := P.1 } := by
-  have hne' : ((returnPlace (st.s.tasks.getD ti default) rt).1 == 0) = false := by simpa using hne
+      tailOf st ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+        { worked with result := ResultFailed, returnedTo := P } := by
+  have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
   unfold returnWork tailOf
-  simp only [Id.run_bind, hdef, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
-  split <;> rfl
+  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by
@@ -261,13 +244,13 @@ theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id 
   · simp only [List.length_map, Nat.not_lt] at hk ⊢
     exact List.set_eq_of_length_le (by simpa using hk)
 
-/-- What `tailOf` leaves: the task at `ti` keeps the place, counts and line it was written with, and
-the last effect is the run's `end_step`. -/
-theorem tailOf_spec (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) (c : Handoff) (reason : String)
-    (ended : Notice) (w : StepRecord) (hti : ti < st.s.tasks.length)
-    (hid : (st.s.tasks.getD ti default).id = t.id) (hfirst : (taskIndex st.s.tasks t.id).1 = ti) :
-    key ((tailOf st ti t tells c reason ended w).s.tasks.getD ti default) = key t ∧
-      ∃ i, (tailOf st ti t tells c reason ended w).effects.getLast? =
+/-- What `tailOf` leaves: the task at `ti` keeps the place, count of returns and line it was written with,
+and the last effect is the run's `end_step`. -/
+theorem tailOf_spec (st : Stepping) (ti : Nat) (t : Task) (c : Handoff) (reason : String) (ended : Notice)
+    (w : StepRecord) (hti : ti < st.s.tasks.length) (hid : (st.s.tasks.getD ti default).id = t.id)
+    (hfirst : (taskIndex st.s.tasks t.id).1 = ti) :
+    key ((tailOf st ti t c reason ended w).s.tasks.getD ti default) = key t ∧
+      ∃ i, (tailOf st ti t c reason ended w).effects.getLast? =
         some { (default : Effect) with id := i, kind := EffectEndStep, step := w } := by
   let st1 : Stepping := { st with s.tasks := putTask st.s.tasks ti t }
   have hids : st1.s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_put hid
@@ -278,14 +261,10 @@ theorem tailOf_spec (st : Stepping) (ti : Nat) (t : Task) (tells : List Effect) 
   have hframe := enter_frame st1 t true c reason ended (by rw [hidx, hget])
   rw [hidx] at hframe
   unfold tailOf
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  generalize hl : (forIn tells (enter st1 t true c reason ended) fun e r =>
-    (pure (ForInStep.yield (emit r e).2) : Id (ForInStep Stepping))) = loop
-  have htasks : loop.s.tasks = (enter st1 t true c reason ended).s.tasks := by
-    rw [← hl]
-    exact forIn_inv (β := Stepping) _ _ _ (fun p => p.s.tasks = (enter st1 t true c reason ended).s.tasks) rfl
-      (fun e p hp => hp)
-  refine ⟨?_, loop.s.lastEffect + 1, ?_⟩
-  · show key ((emit loop _).2.s.tasks.getD ti default) = key t
-    rw [emit_tasks, htasks, hframe.key_eq ti, hget]
+  refine ⟨?_, (enter st1 t true c reason ended).s.lastEffect + 1, ?_⟩
+  · show key ((emit (enter st1 t true c reason ended) _).2.s.tasks.getD ti default) = key t
+    rw [emit_tasks, hframe.key_eq ti, hget]
   · simp [emit]
+    rfl
+
+end Workflow.Rows

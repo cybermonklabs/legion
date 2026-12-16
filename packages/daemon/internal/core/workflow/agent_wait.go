@@ -212,14 +212,18 @@ func agentWaitsWithdrawn(s State, at core.Time, generation int64, by core.Withdr
 
 // agentAvailable checks a fresh record snapshot. At a work point it only attempts the named wait;
 // on a run-end or task-change event it also withdraws obsolete owned waits and checks every waiter.
+// Each pass visits as many waiters as the list held when the pass began, as the copy's agentAvailable
+// does: a waiter that an entry parks again during the pass is not visited again in that pass, so the
+// pass ends whatever an entry does (the copy's CHECK of 2026-12-16).
 func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (State, []Effect) {
 	if generation != s.Generation {
 		return s, nil
 	}
 	st := &stepping{s: s, at: at}
 	if point == nil {
-		for i := 0; i < len(st.s.AgentWaiters); {
-			w := st.s.AgentWaiters[i]
+		i := 0
+		for range len(s.AgentWaiters) {
+			w := waiterAt(st.s.AgentWaiters, i)
 			if w.Episode != 0 {
 				if by := invalidAgentWait(st.s, w); by != "" {
 					st.mootAgentWait(i, by)
@@ -232,8 +236,9 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 	if st.s.Lingers {
 		return st.s, st.effects
 	}
-	for i := 0; i < len(st.s.AgentWaiters); {
-		w := st.s.AgentWaiters[i]
+	i := 0
+	for range len(st.s.AgentWaiters) {
+		w := waiterAt(st.s.AgentWaiters, i)
 		if w.Episode == 0 || w.Generation != generation || invalidAgentWait(st.s, w) != "" ||
 			(point != nil && (point.Episode != int64(w.Episode) || point.Subject != agentWaitSubject(st.s.Issue, w))) ||
 			!agentWaitReady(st.s, i) {
@@ -258,6 +263,15 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
 	}
 	return st.s, st.effects
+}
+
+// waiterAt is waiters' waiter at i, the empty waiter (Episode 0, which no pass takes) past its end,
+// as the copy reads it (getD).
+func waiterAt(waiters []AgentWaiter, i int) AgentWaiter {
+	if i < len(waiters) {
+		return waiters[i]
+	}
+	return AgentWaiter{}
 }
 
 func agentWaitReady(s State, index int) bool {

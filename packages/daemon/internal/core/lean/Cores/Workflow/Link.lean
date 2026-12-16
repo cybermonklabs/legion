@@ -44,7 +44,7 @@ def recordedBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   (decode (α := Event) b).map fun e =>
     ((step s e).1, ⟨(Wire.put (e.kind == EventReport && recorded s e.report) []).toArray⟩)
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindDefect`. -/
+/-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with
@@ -91,7 +91,6 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 40 => marked AgentOccupant b
   | 41 => marked AgentWaiter b
   | 42 => marked AgentWaitIdentity b
-  | 43 => marked Defect b
   | _ => none
 
 end Workflow.Link

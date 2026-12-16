@@ -363,8 +363,8 @@ type seedRun struct {
 	events []workflow.Event
 }
 
-// seedRuns are the runs a seed draws: the generator's, and the busy retro's and the attestation
-// wait's, each on a stream of its own.
+// seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
+// the settle's, the hand-off's and the held completion's, each on a stream of its own.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -799,7 +799,6 @@ func (g *stepGen) start() workflow.State {
 			g.s.PlanRoles = append(g.s.PlanRoles, role)
 		}
 	}
-	g.s.RoundCap = []int64{0, 0, 1, 2, 3}[r.IntN(5)]
 	g.at = g.epoch()
 	g.held = r.IntN(4) == 0
 	var tasks []workflow.Task
@@ -1121,7 +1120,6 @@ func (g *stepGen) reviewRound() {
 		}
 	}
 	g.s.OutOfWorkflow = r.IntN(2) == 0
-	g.s.RoundCap = []int64{1, 1, 2, 3}[r.IntN(4)]
 }
 
 // reviewDecisions gives the reviewer's row of a task at reviewing a decision of the pull request's
@@ -1336,9 +1334,6 @@ func (g *stepGen) history(t *workflow.Task) {
 		}
 	}
 	climb(t.At)
-	if g.s.RoundCap > 0 && r.IntN(4) == 0 {
-		t.CapTold = g.s.RoundCap
-	}
 	switch t.State {
 	case workflow.TaskDone, workflow.TaskPassed:
 		g.complete(t, t.At, false)
@@ -1639,8 +1634,8 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 		if r.IntN(3) != 0 {
 			phase, role = workflow.Reviewing, workflow.Reviewer
 		}
-		// Now and then c reads no task, so its step attests nothing: a fail of it records a defect of the
-		// issue (defectOf), since no return can take its work back.
+		// Now and then c reads no task, so its step attests nothing: a fail of it runs its step again
+		// (returnPlace).
 		needs := inputs
 		if r.IntN(6) == 0 {
 			needs = nil
@@ -2178,7 +2173,6 @@ var stepRules = []string{
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect post", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
-	"effect record_defect",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice pr-blocked", "notice retro-held", "notice awaiting-children",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end", "moot backlog",
@@ -2189,7 +2183,6 @@ var stepRules = []string{
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
 	"an accepting task moves on after its sign-off",
 	"return to the step the fail names", "a fail with no step to return to runs its step again",
-	"a defect recorded for a step that attests no task", "a defect recorded for a fail of done inputs only",
 	"stale entry owed again", "stale entry refused while owed",
 	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
 	"work point of no owed task",
@@ -2276,13 +2269,6 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				// returns the work to the step itself (returnPlace).
 				if f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo != 0 && f.Step.ReturnedTo == f.Step.Place {
 					seen["a fail with no step to return to runs its step again"] = true
-				}
-			case workflow.EffectRecordDefect:
-				switch {
-				case strings.Contains(f.Defect.Why, "The step attests no task"):
-					seen["a defect recorded for a step that attests no task"] = true
-				case strings.Contains(f.Defect.Why, "Each of them is done"):
-					seen["a defect recorded for a fail of done inputs only"] = true
 				}
 			}
 		}
@@ -2917,7 +2903,6 @@ func stepCases() []stepCase {
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
 	capped := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Body: "fix it"}, reviewPull, true)
-	capped.RoundCap = 2
 	capped.Tasks[0].Rounds = 1
 
 	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
@@ -3103,20 +3088,6 @@ func stepCases() []stepCase {
 					ended.Result != workflow.ResultFailed || ended.ReturnedTo != 2 {
 					t.Fatalf("the rejected round owed %+v, ended %+v and counted %d rounds; want the implementer owed with the linked review's words, the reviewer's run ended failed to place 2, one round",
 						owed, ended, s.Tasks[0].Rounds)
-				}
-			},
-		},
-		{
-			name:   "review_cap_posts_and_prompts",
-			start:  capped,
-			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the round that reaches the cap", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice,
-					workflow.EffectPost, workflow.EffectNotice, workflow.EffectTell, workflow.EffectTell, workflow.EffectTell, workflow.EffectTell,
-					workflow.EffectEndStep)
-				if s := states[0]; s.Tasks[0].CapTold != 2 || s.Tasks[0].Rounds != 2 || effects[0][4].Notice.Kind != workflow.NoticePullRequestBlocked {
-					t.Fatalf("the capped round left CapTold %d, Rounds %d and told %q; want 2, 2 and pr-blocked",
-						s.Tasks[0].CapTold, s.Tasks[0].Rounds, effects[0][4].Notice.Kind)
 				}
 			},
 		},

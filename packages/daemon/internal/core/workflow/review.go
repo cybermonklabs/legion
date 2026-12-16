@@ -527,88 +527,16 @@ func reviewFails(t Task) bool {
 	return ok && t.ID != "" && step.Type == TypeReview && step.Role != Architect
 }
 
-// countRound is t counted one more review round, ended at place, and what the round cap tells of
-// it. A round with an open merge forward of pr's head counts as a conflict round and tells nothing;
-// from RoundCap on each counted round tells the owner, and the first counted round at each value of
-// the cap also posts on the issue and prompts the task's agents.
+// countRound is t counted one more review round, ended at place. A round with an open merge forward
+// of pr's head counts as a conflict round. The count moves nothing and tells nothing: the round cap
+// is the engine's (Engine.recordRound, internal/workflow/review.go), and the prompts carry what a
+// task that keeps coming back needs (Main's decision of 2026-12-16, INFRA-3570).
 func countRound(s State, t Task, pr PullRequest, place int64) (Task, []Effect) {
 	t.Rounds++
 	if openMergeForHead(pr) {
 		t.ConflictRounds++
-		return t, nil
 	}
-	counted := t.Rounds - t.ConflictRounds
-	capped := s.RoundCap > 0 && counted >= s.RoundCap
-	tell := capped && t.CapTold != s.RoundCap
-	if tell {
-		t.CapTold = s.RoundCap
-	}
-	if !capped {
-		return t, nil
-	}
-	message := capReachedWords(s.RoundCap, counted, t.ConflictRounds)
-	var tells []Effect
-	var agents []capAgent
-	if tell {
-		agents = capAgents(s, t)
-		message += capPromptedWords(t, agents)
-		tells = append(tells, Effect{Kind: EffectPost, Message: Message{Body: message + taskSentence(t)}})
-	}
-	tells = append(tells, Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestBlocked, Task: t.ID, Place: place,
-		Why: taskLabel(t) + message + " " + stalledWorkWords}})
-	if tell {
-		prompt := capPromptWords(s.Issue, t, s.RoundCap, counted, agents)
-		for _, to := range agents {
-			tells = append(tells, Effect{Kind: EffectTell, Tell: Tell{Claim: to.claim, Role: to.role, Task: t.ID, Why: prompt}})
-		}
-	}
-	return t, tells
-}
-
-// capAgent is one agent the round cap prompts: its claim, its role, and the types of the task's
-// steps it works.
-type capAgent struct {
-	claim string
-	role  string
-	types []string
-}
-
-// capPromptTypes are the types of the steps whose agents the round cap prompts.
-var capPromptTypes = []string{TypePlanning, TypeImplementation, TypeTesting, TypeReview}
-
-// capAgents is each agent of t's steps of a type the cap prompts that the owner does not work, by
-// the claim of the step's run of the highest entry, else the claim its start runs under; a claim
-// that works two steps is one agent of both types.
-func capAgents(s State, t Task) []capAgent {
-	var agents []capAgent
-	for place := int64(1); place <= int64(len(t.Line)); place++ {
-		step := t.Line[place-1]
-		if !isStepPlace(t, place) || !slices.Contains(capPromptTypes, step.Type) || step.Owner {
-			continue
-		}
-		claim := step.Claim
-		var latest Run
-		ran := false
-		for _, run := range s.Runs {
-			if run.Task == t.ID && run.Place == place && (!ran || run.Entry > latest.Entry) {
-				latest, ran = run, true
-			}
-		}
-		if ran {
-			claim = latest.Claim
-		}
-		if claim == "" {
-			continue
-		}
-		if i := slices.IndexFunc(agents, func(a capAgent) bool { return a.claim == claim }); i >= 0 {
-			if !slices.Contains(agents[i].types, step.Type) {
-				agents[i].types = append(agents[i].types, step.Type)
-			}
-			continue
-		}
-		agents = append(agents, capAgent{claim: claim, role: step.Role, types: []string{step.Type}})
-	}
-	return agents
+	return t, nil
 }
 
 // keepsOneCommit says whether a review step of role keeps one reviewed commit on its row rather than

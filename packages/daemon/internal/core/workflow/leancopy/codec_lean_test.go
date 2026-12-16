@@ -83,8 +83,8 @@ func (g *codecGen) state() workflow.State {
 		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
-		Resting: codecList(g, (*codecGen).restingRoot), RoundCap: g.num(),
-		Linked: codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
+		Resting: codecList(g, (*codecGen).restingRoot),
+		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
@@ -163,8 +163,7 @@ func (g *codecGen) task() workflow.Task {
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), Rounds: g.num(), ConflictRounds: g.num(), CapTold: g.num(),
-		AgentHeldByChildren: g.flag()}
+		PullMergeForward: g.mergeForward(), AgentHeldByChildren: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -254,7 +253,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(), Defect: g.defect()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -287,10 +286,6 @@ func (g *codecGen) join() workflow.Join {
 
 func (g *codecGen) message() workflow.Message {
 	return workflow.Message{To: g.text(), Role: g.text(), Body: g.text()}
-}
-
-func (g *codecGen) defect() workflow.Defect {
-	return workflow.Defect{Task: g.text(), Place: g.num(), Why: g.text()}
 }
 
 func (g *codecGen) owe() workflow.Owe {
@@ -425,8 +420,6 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaiter, leancopy.MarkAgentWaiter)},
 		{"AgentWaitIdentity", codecRoundTrip(leancopy.KindAgentWaitIdentity, (*codecGen).agentWaitIdentity, leancopy.PutAgentWaitIdentity,
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
-		{"Defect", codecRoundTrip(leancopy.KindDefect, (*codecGen).defect, leancopy.PutDefect,
-			leancopy.GetDefect, leancopy.MarkDefect)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

@@ -136,19 +136,15 @@ func TestAPostARoleMessageAndATellReachTheirRows(t *testing.T) {
 	}
 }
 
-// A notice carries the role, the phase, the summary, the verdict and the topic the core names;
-// the pull request's blocked notice is the architect's, of no phase.
+// A notice carries the role, the phase, the summary, the verdict and the topic the core names.
 func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
 	r.carry("notices", nil,
 		workflow.Effect{Kind: workflow.EffectNotice, Notice: workflow.Notice{Kind: workflow.NoticePhaseFinished, Task: "default", Place: 3,
-			Role: "tester", Phase: workflow.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"}},
-		workflow.Effect{Kind: workflow.EffectNotice, Notice: workflow.Notice{Kind: workflow.NoticePullRequestBlocked, Task: "default", Place: 4,
-			Why: "the cap is reached"}})
+			Role: "tester", Phase: workflow.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"}})
 	want := []record.Notice{
-		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"},
-		{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "the cap is reached"}}
+		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"}}
 	if got := payloads[record.Notice](r, "notice"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the issue's notices = %+v, want %+v", got, want)
 	}
@@ -322,7 +318,7 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	r.carry("fields", func(s *workflow.State) {
 		s.Rows = append(s.Rows, reviewed)
 		t := &s.Tasks[0]
-		t.Pass, t.Rounds, t.ConflictRounds, t.CapTold = 1, 2, 1, 3
+		t.Pass, t.Rounds, t.ConflictRounds = 1, 2, 1
 		t.PassedHead, t.JoinedHead, t.JoinedInputs = "h1", "h4", []workflow.Input{{Key: "b", Head: "h0"}}
 		t.Wait = workflow.WaitAttestation
 		s.Evidence = append(s.Evidence, evidence)
@@ -334,9 +330,9 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 		t.Errorf("the reviewer's row loads back as %+v, want %+v", row, reviewed)
 	}
 	task := s.Tasks[0]
-	if task.Pass != 1 || task.Rounds != 2 || task.ConflictRounds != 1 || task.CapTold != 3 || task.PassedHead != "h1" || task.JoinedHead != "h4" ||
+	if task.Pass != 1 || task.Rounds != 2 || task.ConflictRounds != 1 || task.PassedHead != "h1" || task.JoinedHead != "h4" ||
 		!reflect.DeepEqual(task.JoinedInputs, []workflow.Input{{Key: "b", Head: "h0"}}) || task.Wait != workflow.WaitAttestation {
-		t.Errorf("the task loads back as %+v, want its counts 1, 2, 1, 3, heads h1 and h4, input b at h0 and the attestation wait", task)
+		t.Errorf("the task loads back as %+v, want its counts 1, 2, 1, heads h1 and h4, input b at h0 and the attestation wait", task)
 	}
 	if !reflect.DeepEqual(s.Evidence, []workflow.Attestation{evidence}) || !reflect.DeepEqual(s.Told, []workflow.Told{told}) {
 		t.Errorf("the evidence %+v and the marks %+v load back, want %+v and %+v", s.Evidence, s.Told, evidence, told)
@@ -394,9 +390,9 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.OwnArchitect != string(own) || s.RoundCap != 3 || s.OutOfWorkflow || s.Implementer != s.Tasks[0].Line[1].Claim {
-		t.Errorf("the state reads its own architect %q, round cap %d, out of the workflow %v and implementer %q; want %q, 3, false and %q",
-			s.OwnArchitect, s.RoundCap, s.OutOfWorkflow, s.Implementer, own, s.Tasks[0].Line[1].Claim)
+	if s.OwnArchitect != string(own) || s.OutOfWorkflow || s.Implementer != s.Tasks[0].Line[1].Claim {
+		t.Errorf("the state reads its own architect %q, out of the workflow %v and implementer %q; want %q, false and %q",
+			s.OwnArchitect, s.OutOfWorkflow, s.Implementer, own, s.Tasks[0].Line[1].Claim)
 	}
 	line := s.Tasks[0].Line
 	if line[0].Type != "planning" || !line[2].Attests || !line[3].Attests || line[1].Attests || !line[4].Owner || line[3].Owner || line[5].Type != "" {

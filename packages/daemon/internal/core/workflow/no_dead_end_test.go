@@ -94,30 +94,6 @@ func againAt1End(id core.EffectID, role, claim string) Effect {
 	return stepEnd(id, StepRecord{Task: "b", Place: 1, Role: role, Claim: claim, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Commit: "h2"})
 }
 
-// capTells is what a counted return of task b that reaches review_round_cap=1 posts and tells from
-// effect id: the cap's message, the owner told pr-blocked, and role's agent on claim prompted, the
-// prompt naming who revises the plan (remedy).
-func capTells(id core.EffectID, role, claim, remedy string) []Effect {
-	message := "Issue reached review_round_cap=1: 1 rounds counted, 0 conflict rounds not counted. " +
-		"Legion prompted the " + role + " of task b to revise the plan and finish it together on Envoy, in place of another review round."
-	return []Effect{
-		{ID: id, Kind: EffectPost, Message: Message{Body: message + " Task: b."}},
-		{ID: id + 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePullRequestBlocked, Task: "b", Place: 1,
-			Why: "task b: " + message + " " + stalledWorkWords}},
-		{ID: id + 2, Kind: EffectTell, Tell: Tell{Claim: claim, Role: role, Task: "b",
-			Why: "Task b of LEG-7 reached review_round_cap=1 with 1 counted review rounds. Legion prompts each agent of the task's planning, implementation, testing and review steps: " +
-				"the " + role + " at `notifications.role." + claim + "`. " + remedy + " This prompt moves no phase and holds no step."}},
-	}
-}
-
-// noPlannerPrompt is the remedy a cap's prompt names for a task with no planning step, whose one
-// prompted agent is role.
-func noPlannerPrompt(role string) string {
-	return "The task has no planner step, so the architect, who writes its plan, takes the planner's part. " +
-		"The architect writes a revised plan that applies its choice of remedy and answers every finding. " +
-		"Then the " + role + " finishes it on Envoy, in place of another review round."
-}
-
 // refixing is task b with two fixes before its implementer: the coder at step 1 passed, and the
 // fixer, a second step of the type implementation, runs step 2.
 func refixing() State {
@@ -170,13 +146,10 @@ func reviewingFirst() State {
 func noDeadEndSequences() []sequence {
 	fixFails := failsAt1("coder-fail", "coder", cCoder, "fix fails")
 	planFails := failsAt1("outliner-fail", "outliner", cOutliner, "plan fails")
-	fixCapped := with(fixing(), func(s *State) { s.RoundCap = 1 })
-	planCapped := with(planning(), func(s *State) { s.RoundCap = 1 })
 	fixerFails := Report{Key: "fixer-fail", Claim: cFixer, Role: "fixer", Task: "b", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Verdict: VerdictFail, Summary: "fix fails"}
 	unattestedFail := cReport(cFail)
 	unattestedFail.Read = AttestationRead{}
-	failA := cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
 	auditingOwed := with(auditing(), func(s *State) {
 		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "b", Place: 2, Role: Implementer, Entry: 1}}
 		s.LastEffect = 1
@@ -192,16 +165,6 @@ func noDeadEndSequences() []sequence {
 				append(againAt1Owed("outliner", cOutliner, "plan fails", 1), againAt1End(4, "outliner", cOutliner))}},
 		},
 		{
-			name:    "a failed first step's run again that reaches the round cap tells the owner, as the other counted returns do",
-			control: "the run again counts no round, so the cap never tells the owner",
-			start:   planCapped,
-			steps: []step{{NewReport(200, planFails), with(againAt1(planCapped, "outliner-fail", "outliner", cOutliner, 1, 7), func(s *State) { s.Tasks[0].CapTold = 1 }),
-				append(append(againAt1Owed("outliner", cOutliner, "plan fails", 1), capTells(4, "outliner", cOutliner,
-					"The architect gives its choice of remedy to the outliner. With it, the outliner writes a revised plan that answers every finding. "+
-						"Then the agents of the task's implementation, testing and review steps finish it together on Envoy, in place of another review round.")...),
-					againAt1End(7, "outliner", cOutliner))}},
-		},
-		{
 			name:    "a failed fix that names no step, with no step of the type implementation before it, returns to itself, a counted return",
 			control: "a fix's failure looks for a step before it and stops its task; or the return is not counted",
 			start:   fixing(),
@@ -209,23 +172,15 @@ func noDeadEndSequences() []sequence {
 				append(againAt1Owed("coder", cCoder, "fix fails", 1), againAt1End(4, "coder", cCoder))}},
 		},
 		{
-			name:    "a failed fix's return to itself that reaches the round cap tells the owner, as the other counted returns do",
-			control: "a fix's return to itself counts no round, so the cap never tells the owner",
-			start:   fixCapped,
-			steps: []step{{NewReport(200, fixFails), with(againAt1(fixCapped, "coder-fail", "coder", cCoder, 1, 7), func(s *State) { s.Tasks[0].CapTold = 1 }),
-				append(append(againAt1Owed("coder", cCoder, "fix fails", 1), capTells(4, "coder", cCoder, noPlannerPrompt("coder"))...),
-					againAt1End(7, "coder", cCoder))}},
-		},
-		{
-			name:    "a failed fix with a step of the type implementation before it returns there, as any failed step does, and counts a review round",
-			control: "every failed fix returns to itself; or the return to the step before the fix counts no round",
+			name:    "a failed fix with a step of the type implementation before it returns there, as any failed step does, and counts no round",
+			control: "every failed fix returns to itself",
 			start:   refixing(),
 			steps: []step{{NewReport(200, fixerFails), with(refixing(), func(s *State) {
 				s.Applied = []Applied{{Key: "fixer-fail"}}
 				s.Rows = []Row{{Task: "b", Place: 1, Role: "coder", Claim: cCoder},
 					{Task: "b", Place: 2, Role: "fixer", Claim: cFixer, Commit: "h2", Verdict: VerdictFail, Summary: "fix fails", Completed: 200}}
 				s.MovedAt = 200
-				s.Tasks[0].At, s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1, 1
+				s.Tasks[0].At, s.Tasks[0].Pass = 1, 1
 				s.Runs = []Run{{Task: "b", Place: 1, Role: "coder", Claim: cCoder, Entry: 1, Given: true},
 					{Task: "b", Place: 1, Role: "coder", Claim: cCoder, Entry: 2, MovedBack: true, Given: true},
 					{Task: "b", Place: 2, Role: "fixer", Claim: cFixer, Entry: 1, Given: true}}
@@ -308,40 +263,23 @@ func noDeadEndSequences() []sequence {
 			}}},
 		},
 		{
-			name: "a failed attesting step whose run attests no input, in a task that implements nothing, records a defect of the issue and the task goes on",
-			control: "the failure looks for a step of the type implementation and stops its task; or no defect is recorded; " +
-				"or the task waits where it stands, or runs the step again",
-			start: unattested(),
+			name:    "a failed attesting step whose run attests no input, in a task that implements nothing, runs again itself",
+			control: "the failure looks for a step of the type implementation and stops its task; or the task waits where it stands, or moves on",
+			start:   unattested(),
 			steps: []step{{NewReport(200, unattestedFail), with(unattested(), func(s *State) {
 				s.Applied = []Applied{{Key: "c-fail", Report: failBody}}
-				s.Rows = []Row{cRow(unattestedFail, 200)}
+				s.Rows = []Row{{Task: "c", Place: 1, Role: Tester, Claim: cTester}}
 				s.MovedAt = 200
-				s.Tasks[2].State = TaskDone
-				s.LastEffect = 3
-			}), []Effect{
-				{ID: 1, Kind: EffectRecordDefect, Defect: Defect{Task: "c", Place: 1,
-					Why: "step 1 (tester) of task c of LEG-7 failed: tests fail. The step attests no task, so no return takes its work back."}},
-				finished(2, "c", 1, Tester, Testing, "tests fail", VerdictFail),
-				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-c", Commit: "c1"}),
-			}}},
-		},
-		{
-			name:    "an attester's failure that names only done tasks records a defect of the issue, and the attester goes on rather than reading them again",
-			control: "the done input is skipped and the attester waits, or is sent back to read the same inputs again; or no defect is recorded; or the done task is returned",
-			start:   doneInputs(),
-			steps: []step{{NewReport(200, failA), with(doneInputs(), func(s *State) {
-				s.Applied = []Applied{{Key: "c-fail", Report: failBody}}
-				s.Rows = []Row{cRow(failA, 200)}
-				s.MovedAt = 200
-				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictFail), evidenceOfC("b", "b1", VerdictPass)}
-				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+				s.Tasks[2].Pass, s.Tasks[2].Rounds = 1, 1
+				s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, MovedBack: true, Given: true})
+				s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "c", Place: 1, Role: Tester, Entry: 2}}
 				s.LastEffect = 4
 			}), []Effect{
-				{ID: 1, Kind: EffectRecordDefect, Defect: Defect{Task: "c", Place: 1,
-					Why: "step 1 (tester) of task c of LEG-7 failed a: tests fail. Each of them is done, so no return takes its work back."}},
-				finished(2, "c", 1, Tester, Testing, "tests fail", VerdictFail),
-				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-c", Commit: "c1"}),
-				{ID: 4, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 1}},
+				{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "c", Place: 1, Phase: Testing, Entry: 2, MovedBack: true,
+					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}}},
+				openStep(2, "LEG-7/c/1/tester/2", 1),
+				finished(3, "c", 1, Tester, Testing, "tests fail", VerdictFail),
+				stepEnd(4, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Record: "rec-c", Commit: "c1"}),
 			}}},
 		},
 	}

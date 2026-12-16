@@ -56,16 +56,16 @@ nothing on a plan that does not attest, on an implementing task, or where the st
 it returns on an attesting plan's non-implementing task that attests inputs; and it leaves the step
 as it was when no input failed.
 -/
-theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) (round : Bool) :
+theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
     let T := st.s.tasks.getD ti default
     let failed := failedInputs st.s T T.«at»
       (entryRun st.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1.entry
     ((st.s.attests = false ∨ implements T = true ∨ attestedInputs st.s T T.«at» = []) →
-      returnAttested st ti c round = (false, st)) ∧
+      returnAttested st ti c = (false, st)) ∧
     (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] →
-      (returnAttested st ti c round).1 = true) ∧
+      (returnAttested st ti c).1 = true) ∧
     (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
-      returnAttested st ti c round = (true, st)) := by
+      returnAttested st ti c = (true, st)) := by
   unfold returnAttested
   simp only [Id.run_pure, Id.run_bind]
   refine ⟨fun h => ?_, fun ha hi hne => ?_, fun ha hi hne hf => ?_⟩

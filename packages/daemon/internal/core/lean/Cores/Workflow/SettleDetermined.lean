@@ -732,14 +732,6 @@ theorem free_resting :
   settled_pair (fun A => A.s.resting) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- RoundCap: doc.go:121, the engine's review round cap. -/
-theorem free_roundCap :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with roundCap := 1 }) ∧
-      soloOut.s.roundCap ≠ (soloWith fun s => { s with roundCap := 1 }).s.roundCap ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with roundCap := 1 }) :=
-  settled_pair (fun A => A.s.roundCap) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
 /-- Linked: doc.go:122-125; only a reviewer's start drops their decisions (doc.go:623). -/
 theorem free_linked :
     OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with linked := [default] }) ∧
@@ -951,33 +943,6 @@ theorem old_moves_not_determined :
       OldMovesBody st A → OldMovesBody st A' → A = A' := fun h =>
   free_issue.2.2.1 (congrArg (fun A : Stepping => A.s.issue)
     (h soloCase _ _ (by decide) (by decide) (by decide) free_issue.1.2 free_issue.2.1.2))
-
-/-! ## The copy and doc.go disagree on the gate's read
-
-doc.go:569-574: where the merge's gate is read, "before it is read, each task whose attestation is complete is made
-done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The copy's
-`mergeAttested` (Attest.lean:643-651) returns before `queueAttestationRead` once another task is not done, so a gate
-that another task shuts asks no read. `gateRead` (GateRules.lean) states the read as the copy does. -/
-
-/-- A run of `m`'s implementer at its place, so that `m`'s ancestry read can be asked. -/
-def gateRun : Run := { (default : Run) with task := "m", place := 1, role := Implementer, entry := 1, given := true }
-
-/-- `SettleAttest.gateCase` (`m` waits at its last step before its merge, `o` not done) with that run. -/
-def gateReadCase : Stepping := { gateCase with s.runs := [gateRun] }
-
-/-- On `gateReadCase` the gate is read and stays shut, and `m`, once passed, has a read due. The copy's own
-`queueAttestationRead` after the rounds asks `m`'s read, but the copy's settle asks no read, and `m` still waits for
-attestation. -/
-theorem gate_read_not_asked :
-    SettleAttest.MovesOn gateReadCase.s (gateReadCase.s.tasks.getD 0 default) ∧
-    GateRead (gateReadCase.s.tasks.getD 0 default) ∧ ¬ GateOpensAt (settleAt gateReadCase 0) 0 ∧
-    ReadDue gateReadCase.s { gateReadCase.s.tasks.getD 0 default with state := TaskPassed } ∧
-    (queueAttestationRead (finishAttested gateReadCase) (finishAttested gateReadCase).s
-      ((finishAttested gateReadCase).s.tasks.getD 0 default)).effects.any
-        (fun f => f.kind == EffectReadInputs && f.inputs.task == "m") = true ∧
-    (settleAttestations gateReadCase).effects.any (fun f => f.kind == EffectReadInputs) = false ∧
-    ((settleAttestations gateReadCase).s.tasks.getD 0 default).wait = WaitAttestation := by
-  decide +kernel
 
 /-! ## Controls: the relations and the shape check can fail at `soloCase`
 
@@ -1223,10 +1188,6 @@ info: 'Workflow.SettleDetermined.free_resting' depends on axioms: [propext, Clas
 -/
 #guard_msgs in #print axioms free_resting
 /--
-info: 'Workflow.SettleDetermined.free_roundCap' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_roundCap
-/--
 info: 'Workflow.SettleDetermined.free_linked' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_linked
@@ -1310,10 +1271,6 @@ info: 'Workflow.SettleDetermined.free_runs_owed' depends on axioms: [propext, Cl
 info: 'Workflow.SettleDetermined.old_moves_not_determined' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms old_moves_not_determined
-/--
-info: 'Workflow.SettleDetermined.gate_read_not_asked' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_read_not_asked
 /--
 info: 'Workflow.SettleDetermined.solo_rejects' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

@@ -45,9 +45,6 @@ type Engine interface {
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// RecordDefect records text as a defect of the issue the core found, for role at head, as a
-	// role's report_defect records one, so the issue's next change carries it.
-	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64) error
@@ -73,8 +70,6 @@ type Engine interface {
 	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
 	// ReadMergeStateOnCommit asks GitHub's merge state of a pull request once the transaction commits.
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
-	// ReviewRoundCap is the deployment's review round cap.
-	ReviewRoundCap() int
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
@@ -224,7 +219,7 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
 		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
 		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
-		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds, workflow.EffectRecordDefect:
+		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds:
 		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true

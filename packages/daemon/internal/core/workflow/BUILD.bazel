@@ -28,13 +28,15 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
+        "agent_available_bound_test.go",
         "approval_fail_input_test.go",
+        "attester_done_inputs_test.go",
         "await_agent_handoff_test.go",
         "await_agent_opens_test.go",
         "await_agent_return_opens_test.go",
         "busy_entry_told_record_test.go",
         "busy_reentry_hold_test.go",
-        "failed_fix_test.go",
+        "gate_read_asked_test.go",
         "late_review_other_task_test.go",
         "no_dead_end_test.go",
         "resting_root_test.go",

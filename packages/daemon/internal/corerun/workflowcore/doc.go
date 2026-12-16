@@ -17,8 +17,8 @@
 //     its tasks put it with the status of the phase entered (Engine.PutTaskStanding), else a cleared
 //     MergerOwed through Engine.WriteIssue. The wait on children is the await_children carrier's.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
-//     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers), RoundCap
-//     (Engine.ReviewRoundCap), PlanRoles and Attests (the stored plan), CloseHeld
+//     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
+//     PlanRoles and Attests (the stored plan), CloseHeld
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion);
 //     Save marks each new one (record.MarkMergerCompletion).

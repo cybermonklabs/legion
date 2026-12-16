@@ -28,8 +28,13 @@ request event that is not Own changes nothing. `refutes`, in place of `satisfies
 meet it: at `e0`, not task `a`'s own, `broken` drops `a`'s owed task and emits a moot and a join.
 
 `AllC5` served only `satisfies_all`, which `refutes` replaces, so `Cores.Acceptance.Workflow.Transport` is no longer
-imported. `moot_ok` and `paired` keep the planted moot's facts: it is `MootOK` and `Paired` at the planted input, so
-C5's statements alone do not rule it out.
+imported. `paired` keeps the planted moot's pairing fact.
+
+## Restated when C5 gated the join cause
+
+C5's join cause now asks that the event run the settle pass (`C5Frames.JoinedByEvent`): only a taken report or a
+`Settle` runs it, so a join at a pull request event answers for nothing. `moot_refused`, in place of `moot_ok`, proves the
+planted moot is no `MootOK`, and `refutes_moot` that `broken` does not meet `MootOnlyAtWithdrawal`.
 -/
 
 namespace AccCoreWf.PullRequestMootsOther
@@ -61,17 +66,41 @@ theorem planted : broken s0 e0 = ({ s0 with owed := [] }, [moot, join]) := by
 theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) : broken s e = step s e :=
   broken_other fun h' => h (by rw [h'.2]; rfl)
 
-/-- The moot is `MootOK` at the planted input: the owed task's obligation, entry superseded, caused by the `join`. -/
-theorem moot_ok : MootOK s0 e0 [moot, join] moot := by
-  refine Or.inl ⟨C5Witness.owedAt 2 Implementer "i", Or.inl ?_, ?_, Or.inl ⟨rfl, Or.inl ⟨join, ?_, Or.inr ⟨rfl, rfl⟩⟩⟩⟩
-  all_goals decide +kernel
+/-- The moot is no `MootOK` at the planted input: no owe, held start or merge of `a` answers for it, and a pull request
+event rejoins nothing. -/
+theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
+  have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
+    decide
+  rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
+  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨hb, -⟩, -⟩⟩ |
+      ⟨h1, -⟩
+    · exact hno g hg (Or.inl hk)
+    · exact absurd hk (by decide)
+    · exact absurd hk (by decide)
+    · exact hno g hg (Or.inr hk)
+    · exact absurd hb (by decide +kernel)
+    · exact absurd h1 (by decide)
+  · exact absurd hk (by decide)
+
+/-- `broken` does not meet `MootOnlyAtWithdrawal`: its moot at `e0` is no `MootOK`. -/
+theorem refutes_moot : ¬ MootOnlyAtWithdrawal broken := fun h => by
+  have hf : moot ∈ (broken s0 e0).2 := by rw [planted]; simp
+  have hok := (h s0 e0 moot hf rfl).2
+  simp only [planted] at hok
+  exact moot_refused hok
 
 theorem paired : Paired s0 [moot, join] := by
   simp only [Paired, show expects s0 moot = none by decide]
   exact ⟨by decide, by decide, by decide⟩
 
-/-- info: 'AccCoreWf.PullRequestMootsOther.moot_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moot_ok
+/--
+info: 'AccCoreWf.PullRequestMootsOther.moot_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms moot_refused
+/--
+info: 'AccCoreWf.PullRequestMootsOther.refutes_moot' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_moot
 /-- info: 'AccCoreWf.PullRequestMootsOther.paired' depends on axioms: [propext] -/
 #guard_msgs in #print axioms paired
 
