@@ -81,10 +81,10 @@
 # (box_busy_gate_max) and the wait (box_busy_gate_wait_s).
 #
 # A step whose generator sent more than a tenth over its schedule in a second of the window, or
-# recorded nothing scheduled of a kind it was to send, is set aside (README.md, "The set-aside
-# rule"): neither a pass nor a failure. This script says so first in its closing lines, and
-# TABLES.md says so before its first table; it exits 0 for it, as for a step that ran, so a series
-# goes on to its next step.
+# recorded nothing scheduled of a kind it was to send, is set aside
+# (README.md#the-set-aside-rule): neither a pass nor a failure. This script says so first in its
+# closing lines, and TABLES.md says so before its first table; it exits 0 for it, as for a step
+# that ran, so a series goes on to its next step.
 #
 # LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS (common.sh, CPU pinning) pin the stack and
 # loadgen to two CPU lists. Before anything starts, a list taskset refuses, two lists that overlap,

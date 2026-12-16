@@ -163,7 +163,7 @@ It refuses:
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
   user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
-  ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
+  ([`gcp:Dispatch`'s inputs](../README.md#gcpdispatch)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
@@ -1121,7 +1121,7 @@ its first `pulumi up`:
 The whole `Pulumi.yaml` of a project with one hub in the project `example-project`, reading the
 tailnet auth key from a secret config value. `example-hub`, `example-project`, the
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
-`example-host-a`, the host whose listener [the module's YAML example](../README.md#yaml)
+`example-host-a`, the host whose listener [the module's YAML example](../README.md#examples)
 runs; `example-operator`, a client with permissions of its own; and `example-dispatch`, the user
 `envoy-dispatch` shares with its listener. It runs a listener of its own, whose seed is in the secret `example-hub-listener-seed`, and admits a client presenting no
 credential as `example-sessions`. The users' public keys are the placeholders `core`'s tests use,

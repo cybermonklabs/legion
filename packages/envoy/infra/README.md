@@ -586,7 +586,7 @@ Move a running listener to `<l>.natsAudience` in this order. First add its entry
 listener presents a token. Then, in one update, set `<l>.natsAudience` and unset `<l>.nkey`,
 `<l>.seedSecretName` and `<l>.seedSecretKey`. That update rolls the listener pod onto the token,
 and, since `auth_users` loses the listener's key, it changes the hub pods' callout annotation and
-restarts them one at a time as well ([Inputs](#inputs), `authCallout`). With `privateProjects` a
+restarts them one at a time as well ([`gcp:ClusteredNatsHub`'s inputs](#gcpclusterednatshub), `authCallout`). With `privateProjects` a
 listener with `<l>.natsAudience` is taken only where it requires a credential on `/v1`, the hub's
 own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.listener` with no
 `clientNamespaces` is refused, naming `tailnet.listener`, since its `/v1` would answer every
@@ -1075,7 +1075,7 @@ input turns on, and the app's policy admits the `allowedNamespaces` alone. The S
 is `false`, `DISPATCH_AGENT_TOKEN`, and nothing else, since the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
-a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret adds
+a rule that admits those ranges to port 8766 ([`gcp:Dispatch`'s inputs](#gcpdispatch)). Its Secret adds
 `DISPATCH_SIGNIN_CLIENT_SECRET` with the sign-in inputs.
 
 ### A cluster and a database instance the component does not make
@@ -1222,7 +1222,7 @@ anything:
   component makes, which existingCluster replaces with a cluster the component does not make: set
   the security group in the program that makes that cluster, or unset rbacSecurityGroup`.
 - `existingCluster` and `existingDatabaseInstance` under `clusterOnly`, which also refuses
-  `regionalNetwork: false` ([Inputs](#inputs-1)).
+  `regionalNetwork: false` ([`gcp:Dispatch`'s inputs](#gcpdispatch)).
 - An `existingCluster.name` that is not a GKE cluster name, as `existingCluster.name "<name>" must
   be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in
   a letter or digit, at most 40 characters`.
@@ -1243,7 +1243,7 @@ enforcement and the component's own network. It does not check where the pods ca
 Standard cluster with node auto-provisioning off needs a node pool or a compute class that fits
 the pods. A namespace's
 `cloud.google.com/default-compute-class` label gives the pods a compute class, with no input here.
-The component still holds the app pod to Autopilot's size bounds (`appCpu`, [Inputs](#inputs-1)),
+The component still holds the app pod to Autopilot's size bounds (`appCpu`, [`gcp:Dispatch`'s inputs](#gcpdispatch)),
 which an Autopilot-mode compute class applies too.
 
 **Outputs.** With `existingCluster`, `clusterName` is the name it gives, `kubeconfig` is the one
@@ -2509,7 +2509,7 @@ a call is made again on the shared token rather than refused. No send is ever ma
 old listener refuses fails its attempt, which the delivery records. The listener runs as machine
 `<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
 `hostname`, or, with `natsAudience`, the broker's two
-`dispatch/<hostname>/*` entries name it ([Inputs](#inputs-1)). Both Envoy containers mount the NATS
+`dispatch/<hostname>/*` entries name it ([`gcp:Dispatch`'s inputs](#gcpdispatch)). Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
@@ -2695,7 +2695,7 @@ output, so a consumer that hands it to its agents passes them the new value too.
 `<hostname>-tailnet-tls` carries no checksum: a renewed certificate rolls no pod.
 
 `DISPATCH_SIGNING_KEY` rotates by a roll too, but the variable holds a key set rather than one
-key, and which keys it holds is `signingKeyGenerations` ([Inputs](#inputs-1)): the list's
+key, and which keys it holds is `signingKeyGenerations` ([`gcp:Dispatch`'s inputs](#gcpdispatch)): the list's
 generations' keys, in the list's order, one space between them. Only the Secret
 `<hostname>-dispatch` carries that variable, so the `checksum/<hostname>-dispatch` annotation on
 the app's pod template is what rolls the app's pods when the set changes; the listener's and the
@@ -2850,7 +2850,7 @@ until you delete it.
 
 In either mode the component declares the Service itself. The Serve ConfigMap and the Deployment
 are registered after it, so no apply creates a pod before the Service exists. Set the tailnet
-policy's auto-approval for `tags` before that apply ([Inputs](#inputs-1)).
+policy's auto-approval for `tags` before that apply ([`gcp:Dispatch`'s inputs](#gcpdispatch)).
 
 No pod advertises the Service by itself (`TS_EXPERIMENTAL_SERVICE_AUTO_ADVERTISEMENT` is `false`).
 Each pod's advertiser, a script on the Tailscale image in a container of its own, advertises it
@@ -3162,7 +3162,7 @@ it at and turns outside sign-in on; every other property above is unchanged:
 ```
 
 Its app then carries `DISPATCH_OUTSIDE_ORIGIN=https://dispatch-outside.example.com` and
-`DISPATCH_SIGNIN_OUTSIDE=1` ([Inputs](#inputs-1)). A deployment that signs them in with a passkey
+`DISPATCH_SIGNIN_OUTSIDE=1` ([`gcp:Dispatch`'s inputs](#gcpdispatch)). A deployment that signs them in with a passkey
 instead sets `signInPasskey: true` in place of `signInOutside: true`; the component refuses the
 two together. Its app then carries `DISPATCH_SIGNIN_PASSKEY=1` right after
 `DISPATCH_OUTSIDE_ORIGIN`, and no `DISPATCH_SIGNIN_OUTSIDE`. Either deployment lists the other
@@ -3247,7 +3247,7 @@ setting. The app's NetworkPolicy admits the two ranges to port 8766 beside the p
 `example-agents`, and the app's Service carries the `cloud.google.com/neg` annotation that has GKE
 make the group `example-dispatch` in each zone of the cluster's region. The load balancer, its
 backend service with IAP on, whose backends are that group in each zone, and its certificate are
-the stack's own ([Inputs](#inputs-1)).
+the stack's own ([`gcp:Dispatch`'s inputs](#gcpdispatch)).
 
 One `pulumi up` cannot build all of this. Pulumi registers a component only once each of its
 inputs resolves, so Dispatch waits for the backend service whose id `iapAudience` holds. The
@@ -3379,7 +3379,7 @@ The listener's outputs are `containerName` and `port`.
 | `waitForHealthy` | `true` | Whether `pulumi up` waits on the container's health check. See [Readiness](#readiness). |
 | `hostUser` | `false` | `true` only for a listener whose NATS user is a host-kind entry, the user its host's sessions share (`HostPermissions`): it renders `ENVOY_LISTENER_ROLE=host`. A listener on its own user (`ListenerHostPermissions`, `ListenerPermissions`) leaves it unset. |
 | `watchdog` | unset | `{host}`: deploys the watchdog on that SSH address. See [The watchdog](#the-watchdog). |
-| `adopt` | unset | `{container, image, watchdog}`: root-level resources this listener takes over. See [Moving an existing deployment onto it](#moving-an-existing-deployment-onto-it). |
+| `adopt` | unset | `{container, image, watchdog}`: root-level resources this listener takes over. See [`host:Listener`](#hostlistener) for how to move an existing deployment onto it. |
 
 Only `natsUrls` and `seed` may come from another resource's output. Every other input takes a value
 the program knows when it runs, and the plugin refuses an output there, naming the input.

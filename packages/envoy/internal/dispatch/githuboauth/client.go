@@ -144,12 +144,12 @@ type tokenAnswer struct {
 }
 
 // parseTokens reads the token endpoint's answer, status and body. GitHub answers a refusal of the
-// App's own client 200 with a JSON error (oauth/README.md, "What they show"): the error
-// incorrect_client_credentials is ErrClient, and a 404, GitHub's answer to a client id it does not
-// know (with the body {"error":"Not Found"}), is ErrClient too. Every other OAuth error is
-// ErrRefused, named by its error code alone. A 200 with an access token is the pair, with its
-// lifetimes where the answer names them. Any other answer is an error of neither kind: GitHub may
-// or may not have spent the grant.
+// App's own client 200 with a JSON error (packages/dispatch/e2e/testdata/github-provider/oauth/README.md,
+// "What they show"): the error incorrect_client_credentials is ErrClient, and a 404, GitHub's answer
+// to a client id it does not know (with the body {"error":"Not Found"}), is ErrClient too. Every
+// other OAuth error is ErrRefused, named by its error code alone. A 200 with an access token is
+// the pair, with its lifetimes where the answer names them. Any other answer is an error of
+// neither kind: GitHub may or may not have spent the grant.
 func parseTokens(status int, body []byte) (Tokens, error) {
 	var answer tokenAnswer
 	decoded := json.Unmarshal(body, &answer) == nil
