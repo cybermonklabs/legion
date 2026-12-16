@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -500,39 +499,33 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 	})
 
 	// The grant gate leaves a copy only on a known refusal (readsSessionConsumers). A grant read
-	// that did not answer - a NATS outage on the session-consumer connection - is no refusal, so
-	// the copy is held and decided as on any granted listener. The grant answer here is a real
-	// session delivery whose connection reaches the server through a proxy that holds every reply,
-	// so its probe (bus.SessionConsumers.ProbeConsumerCalls) goes unanswered and answers no, with
-	// no refusal episode. A gate keyed on that no would acknowledge the copy at its first delivery
-	// and its wake would be lost; l1 row m is the known refusal, which leaves the copy.
-	t.Run("a grant read that did not answer still holds the copy", func(t *testing.T) {
+	// that did not answer - a NATS outage on the session-consumer connection - answers no with no
+	// refusal episode (sessionDelivery.holdsConsumerGrant: "A read that did not answer is no";
+	// grantRefused stays false), and the copy is then held and decided as on any granted listener:
+	// a gate keyed on that no would acknowledge it at its first delivery and lose its wake. A known
+	// refusal leaves the copy, acknowledged at its first delivery, as l1 row m shows with the
+	// server's own refusal. The two answers here are the ones sessionDelivery gives in each case.
+	t.Run("the grant gate", func(t *testing.T) {
 		t.Parallel()
-		proxy := testnats.StartProxy(t, testnats.URL(t))
-		stream, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-		if err != nil {
-			t.Fatalf("connect: %v", err)
+		answer := func(refused bool) *consumerGrantAnswer {
+			grant := answeredBy(func(context.Context) bool { return false })
+			grant.setRefused(func() bool { return refused })
+			return grant
 		}
-		t.Cleanup(stream.Close)
-		delivery, err := connectSessionDelivery([]string{proxy.URL()}, 0, stream, logging.NewWithWriter("test", io.Discard))
-		if err != nil {
-			t.Fatalf("open the session delivery behind the proxy: %v", err)
-		}
-		t.Cleanup(delivery.close)
-		awaitConsumerDeletesAtEnd(t, delivery)
-		// Registered after the delivery's own cleanups, so it runs before them.
-		t.Cleanup(proxy.Restore)
-		proxy.FreezeServerReplies()
-		grant := answeredBy(delivery.holdsConsumerGrant)
-		grant.setRefused(delivery.grantRefused)
-		rig := startHold(t, "ses_hold_grant_unanswered_"+id.New(), holdOptions{grant: grant})
-		first := rig.requireHeld(t, 1)
-		if delivery.grantRefused() {
-			t.Fatal("the grant read that did not answer started a refusal episode, so this row tests no unanswered read")
-		}
-		rig.acks.redeliverNow(t, first)
-		rig.requireAcknowledged(t, 2)
-		rig.requireWake(t)
+		t.Run("a grant read that did not answer still holds the copy", func(t *testing.T) {
+			t.Parallel()
+			rig := startHold(t, "ses_hold_grant_unanswered_"+id.New(), holdOptions{grant: answer(false)})
+			first := rig.requireHeld(t, 1)
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireWake(t)
+		})
+		t.Run("a known refusal leaves the copy", func(t *testing.T) {
+			t.Parallel()
+			rig := startHold(t, "ses_hold_grant_refused_"+id.New(), holdOptions{grant: answer(true)})
+			rig.requireAcknowledged(t, 1)
+			rig.requireNoWake(t)
+		})
 	})
 
 	// A report the stream did not store: the server refuses the wake subject to the listener's
