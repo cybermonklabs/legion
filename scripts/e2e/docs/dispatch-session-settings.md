@@ -204,8 +204,9 @@ Each item below names a check, then what it holds.
 
   while a prompt runs `sleep 45` in the bash tool, a pick of the second model.
   The session answers within 30 s, while `get_state` still says the turn is streaming.
-  Oh My Pi chooses the route that serves a run once, at the run boundary, so every request of that run is on the first model, each request started after the answer included, and at least one request starts after the answer.
-  The next composer prompt runs on the second model
+  The picked model serves the prompt's next turn: Oh My Pi ends the run before that turn's request and goes on in a new run on the picked model.
+  So each request started before the session file's `model_change` to the second model is on the first model, and the command's result comes after that `model_change` with no error.
+  At least one request starts after that `model_change`, and each of those, and each turn of the next composer prompt, is on the second model, the last of each with no error
 
 - `picker-refusal`
 

@@ -436,6 +436,30 @@ A call opens and locks that file, and the next call's journal sweep removes it o
 A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is posted unkeyed, as the agent wrote it: its answer cannot be rebuilt, so a key could only hold a run of it again for nothing.
 A read of the comments that did not reach GitHub, that GitHub answered with a 5xx, or whose GraphQL answer holds an error with no `type` (GitHub's own timeout) is no answer, and the relay reads again in the same way until the bound of its look. GitHub's refusal of a read ends the look at once: a 4xx, or a GraphQL answer whose every error carries a `type`, as GitHub answers its GraphQL rate limit (`RATE_LIMITED`) with a 200. A comment whose journal could not be written goes out unkeyed, and one whose earlier attempt could not be read for within the bound, or whose read GitHub refused, is posted again; the relay reports each on standard error.
 
+The relay keys a workflow dispatch (`POST /repos/{owner}/{repo}/actions/workflows/{id}/dispatches`, as `gh workflow run` sends it) the same way, by the session, the repository, the workflow, the ref and the inputs, where the workflow at that ref declares a `request_id` input under `on.workflow_dispatch.inputs` as a string (its `type` left out or `string`) and its top-level `run-name` carries `inputs.request_id`, since the relay finds the run by its title.
+GitHub refuses a dispatch that carries an input its workflow does not declare, so the relay first reads the workflow's file at the ref (`GET /repos/{owner}/{repo}/contents/{path}?ref=`, and once before that `GET /repos/{owner}/{repo}/actions/workflows/{id}` for the file's path, which the journal keeps) and keeps what it read in the journal for 15 minutes, so a later dispatch at that ref reads nothing again.
+A workflow that declares no `request_id`, declares it of another type (a `choice` or a `number`, which GitHub would refuse the relay's id for, with a 422 that names `request_id`), or whose `run-name` does not carry it, is dispatched as it was, with no key; so is a dispatch whose inputs name a `request_id` of their own, and one whose workflow could not be read, which the relay reports on standard error.
+For a keyed dispatch, the relay sends the attempt's id as the input `request_id`, and the workflow's `run-name` puts it in its run's title:
+
+```yaml
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+```
+
+A run-name that is empty gives the run GitHub's own title, so a run of any other start keeps its title.
+`ci.yaml`'s own `run-name` puts the merge bot's title first: a dispatch with `merge-bot-intent` is titled `merge-bot check <intent>`, which the merge bot binds its run by exactly and which carries no key, since the bot dispatches through Dispatch's GitHub App client, not `legion gh`; any other keyed dispatch is titled `CI · <request_id>`, and a dispatch with neither keeps GitHub's own title, `CI`.
+A dispatch sent through `legion gh` with a `merge-bot-intent` is still keyed, but its title carries no id, so a run of it again after a lost answer looks for up to 3 minutes, finds no run, and dispatches again, which leaves a second run. The merge bot cancels the extra unfinished runs only of an intent it tracks, so it never cancels a run of a hand-made dispatch with an intent of its own; `ci.yaml`'s route check (`.github/scripts/ci-route.sh`) refuses `merge-bot-intent` outside the merge bot's own route, for example unless `merge-bot-staging` is exactly `true`, the intent is a UUID and `migration-base` is named.
+A reader of a run that names the workflow reads the workflow file's path (`workflow_run.path`) and not the run's name, which is its run-name where it has one: `.github/workflows/image-candidate.yaml` does.
+A dispatch whose earlier attempt, made within 15 minutes, has no answer and is held by no call keeps that attempt's id and looks for the run that attempt made before it dispatches: it waits until the latest send is 15 seconds old, lists the workflow's runs of the event `workflow_dispatch` at the ref created since the attempt's first send less a minute for GitHub's own clock, 20 runs a page, and lists again every 5 seconds until the latest send is 3 minutes old, since GitHub's list has lagged a run it had made by as much as 79 seconds.
+It answers gh with the lowest run whose title holds the id, as GitHub answers a dispatch (the run's `workflow_run_id`, `run_url` and `html_url` where gh asked for them with `return_run_details`, else 204), and dispatches nothing again; where no run holds the id, it dispatches again under the same id and stamps that send.
+An answer below 500 settles a keyed dispatch, since GitHub starts no run of a dispatch it refuses: the same command again dispatches at once, under an id of its own, and lists nothing.
+A dispatch after an answered one gets an id of its own, and so does one that runs while an identical dispatch is being sent: that call holds the lock on its attempt, so two identical dispatches at the same moment are two dispatches, each with its own `request_id`, and GitHub starts two runs.
+A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a workflow no longer declares `request_id` at the ref and the kept read has gone stale, or the agent's own, such as a value an input does not take. The relay reads the workflow's file at the ref again and keeps that read. Where the workflow still declares `request_id`, the 422 is the agent's own, and gh gets it as GitHub wrote it, with nothing sent again. Where it no longer does, or the file cannot be read, the relay sends the agent's own body once, unkeyed, and GitHub either takes it or answers the agent's own fault.
+Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
+Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
+The workflows of this repository that agents dispatch declare `request_id` and carry it in their `run-name`: `ci.yaml`, `e2e.yaml`, `worker-image.yaml`, `ci-caches.yaml`, `ci-proof-reader.yaml`, `docs-pages.yaml`, `dispatch-browser-nightly.yaml`, `dispatch-grant-backfill.yaml`, `dispatch-unit-repeat.yaml`, `release-envoy-infra.yaml` and `release-envoy-listener.yaml`.
+`ci-image-build.yaml` does not: the file is part of the recipe two pinned CI images are built from (`.github/ci-images.yaml`), and a second run of a dispatch of it builds the same recipe into the same image, so a key would save nothing and would move both images.
+A merge group's replacement run of `ci.yaml` carries no `request_id`, so GitHub titles it as it does today; nothing in this repository gives a run the "CI replacement" title that `.github/scripts/merge-group-cancels.sh` matches, and whatever adds that title later adds its own term to this expression.
+
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
 `session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
@@ -949,7 +973,7 @@ A pane's Dispatch bearer is the daemon's own. The daemon reads `dispatch_token_f
 `<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in a 02750 directory
 of the pane user's group under a pane user), with
 `WriteDispatchTokenFile` (`packages/daemon/internal/runtime/secretfiles.go`, called from
-`prepareTmux` in `packages/daemon/internal/daemon/daemon.go`). It then tells every pane
+`prepareTmux` in `packages/daemon/internal/daemon/daemon_tmux.go`). It then tells every pane
 `DISPATCH_TOKEN_FILE` naming that file (`panePairs`,
 `packages/daemon/internal/runtime/tmux/spawn.go`). The value never enters tmux's argv or a pane's
 environment. So a pane holds the daemon's own credential, not one of its own.
@@ -2221,13 +2245,18 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer's pane starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
-Fresh and resumed reviewers use the same workspace launch path as other issue roles.
+The reviewer's pane, and the pane of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+Fresh and resumed review roles use the same workspace launch path as other issue roles.
 A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
-The reviewer can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
+A review role can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
 
+The recorded head is the head of the review role's current task pull request: the pull request of the task whose step the claim's agent runs as that role, a task branch's included.
+A claim whose agent runs a step of another role is given no head.
+While no pull request is recorded, a role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) is given no head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record.
+Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
+When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
-Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
+Before it starts the review role, the daemon fills missing commits in the issue's object store with the existing read credential.
 It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.
 The fetch does not change shared refs, the index or the working tree.
 Under `runtime.tmux.pane_user`, that preparation runs as the pane user through the helper's `prepare-review` act, because the shared clone and its object store belong to that user.
@@ -2235,7 +2264,7 @@ The daemon keeps the store lock and read token, which the helper asks for over i
 The daemon process removes retired reviewer clones itself when their issue workspace is removed; they are not pane-user state and their removal uses no helper act.
 On tmux, preparation and verified reads use the same compiled Git executable.
 If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
-If none is available, the reviewer launch stops and names `LEGION_GIT_PATH`.
+If none is available, the review role's launch stops and names `LEGION_GIT_PATH`.
 
 Review evidence identifies the recorded head in `LEGION_REVIEW_HEAD`, the base tip in `LEGION_REVIEW_BASE`, and the exact range.
 The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"` and the full change with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
@@ -2255,19 +2284,21 @@ Ordinary Git configuration can select external diff commands and text conversion
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
 Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
 In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes.md#contract-discipline)).
+A role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
+A review role's phase task adopts no working copy, and its turns, sends and background work hold another role's adoption of the shared working copy as every role's do.
 
-Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
+Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current review role process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.
-The daemon also compares the head when a reviewer's own turn ends.
+The daemon also compares the head when a review role's own turn ends.
 A replacement process uses the daemon's recorded head, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given
-(`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
+(`claims.review_launch_head`), so a daemon that restarts goes on sending a live review role its tasks
 in the pane it found while the head has not moved; only a pane an earlier release launched, whose
 row records no head, is started again at its next task. The task or message goes to the new pane
 once it is ready, and the old pane is sent nothing. A relaunch whose launch still gives the
-reviewer another head is not raised a second time for that head: the task waits, with one error
+review role another head is not raised a second time for that head: the task waits, with one error
 line, until the record holds another head.
 
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record

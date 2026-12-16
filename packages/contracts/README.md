@@ -58,6 +58,29 @@ Change the source and regenerate; never edit these by hand.
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
 
+## Browser snippet authority and accounts
+
+Both snippet routes keep the JSON `{snippet}` unchanged.
+Responses with source also carry `X-Dispatch-Snippet-Repository-ID` and `X-Dispatch-Snippet-Validity-Ms`.
+The validity is remaining authority in whole milliseconds, rounded down.
+`readGitHubSnippetMetadata` reads those headers with the request's start time.
+Missing, non-decimal, unsafe or spent values return null.
+Valid metadata holds `repositoryId` and `deadline`, measured from request start.
+`GitHubSnippetRead` pairs the unchanged wire answer with that client-only metadata.
+A cache hit never restarts the deadline.
+
+`AuthenticatedUser.principal_key` is optional on `/auth/whoami`.
+It is an opaque purpose-signed key of the verified issuer and subject, not an email address or an access grant.
+A signing-key rotation changes it and discards retained browser answers.
+Older clients ignore the added field.
+Without a verified principal, the field is absent.
+
+`DELETE /api/v1/me/github-account` and `DELETE /api/v2/me/github-account` answer the existing `GitHubAccountStatus` shape.
+They end only the caller's own connection generation and reader proofs.
+The v2 route uses the existing keyed-write path.
+Both versions require a verified browser principal and a same-origin request.
+The GET route's identity refusals also apply to DELETE.
+
 ## GitHub Topic Hierarchy
 
 The GitHub receiver publishes per-resource topics. Consumers subscribe at the
@@ -86,6 +109,10 @@ granularity they need using wildcard patterns.
 | Actions job finished on the default branch, of a run with no PR (`githubJobSubject`) | `notifications.github.{owner}.{repo}.job.{run_id}.completed` |
 | Workflow run with no PR (`githubWorkflowSubject`) | `notifications.github.{owner}.{repo}.workflow.{file}.{action}` |
 | The same run on the default branch, of the repository's own head (`githubDefaultBranchWorkflowSubject`) | `notifications.github.{owner}.{repo}.default_branch.workflow.{file}.{action}.{event}` |
+| Repository lifecycle or visibility | `notifications.github.{owner}.{repo}.repository` |
+| Installation deleted or suspended | `notifications.github.unknown.unknown.installation` |
+| Repositories removed from an installation | `notifications.github.unknown.unknown.installation_repositories` |
+| GitHub App authorization revoked | `notifications.github.unknown.unknown.github_app_authorization` |
 
 ### Subscription granularity
 
@@ -103,6 +130,34 @@ The `*` wildcard matches exactly one level.
 `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under
 `notifications.github.sjawhar._github`. The spelling is lossy (`a.b` and `a_b`
 share one), so a consumer takes the repository from the payload's `repo`.
+
+### Repository authority payloads
+
+These events retain the existing envelope and delivery deduplication key.
+Their payload remains a flat JSON object of strings, so existing readers can decode it.
+Readers ignore unknown kinds and fields.
+The numeric repository id identifies the repository even after a rename or transfer.
+
+- `repository`: `kind`, `action`, `repo`, `repository_id` and optional `installation_id`.
+  The actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+- `installation`: `kind`, `action`, `installation_id`, optional `account` and optional comma-separated `repository_ids`.
+  The actions are `deleted` and `suspend`.
+- `installation_repositories`: the same installation fields, with action `removed`.
+- `github_app_authorization`: `kind`, action `revoked`, `github_user_id` and optional `sender`.
+
+The listener publishes no unsupported action.
+An installation list longer than 2,048 characters becomes `repositories_truncated: "true"` instead of a partial list.
+Dispatch then invalidates every repository.
+Events can only end authority.
+A `publicized` event does not grant public source.
+
+The Dispatch browser stream carries `github_repository.invalidated` in the transaction that applies a repository event.
+Its payload is `{repository_ids: string[], every_repository: boolean}`.
+The ids are numeric GitHub ids as decimal strings, matching `X-Dispatch-Snippet-Repository-ID`.
+When `every_repository` is true, the array is empty and every repository is affected.
+This ownerless event wakes no agent, changes no document and grants no access.
+Older readers ignore the new event type.
+`GitHubRepositoryInvalidatedPayloadSchema` accepts additional fields for rolling releases.
 
 ### CI check settlement
 

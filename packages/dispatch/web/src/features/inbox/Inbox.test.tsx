@@ -7074,6 +7074,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
   const laidOut = layRowsDown(5 * LAID_ROW_PX);
   const scrolled = spyOn(window, "scrollBy");
   const { unmount } = renderInbox("/?group=waiting-on");
+  let moving: number | undefined;
   try {
     await screen.findByText("Question 12?");
     const [marked, last, nextRow, , , , resting] = rowIds().slice(2, 9) as [
@@ -7098,12 +7099,13 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     const trigger = screen.getByRole("button", { name: "Snooze selected asks" });
     act(() => trigger.focus());
     await user.keyboard("{Enter}");
+    // The pointer keeps travelling, a move every 100 ms, so the hold never finds it still for the
+    // 400 ms that would let it adopt the read it holds back, however long a step takes.
     travel();
+    moving = window.setInterval(travel, 100);
     await user.keyboard("tom");
-    travel();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
-    travel();
     await act(async () => {
       landed.resolve();
       await landed.promise;
@@ -7116,6 +7118,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     scrolled.mockClear();
 
     // The pointer rests, and the rows go.
+    window.clearInterval(moving);
     await waitFor(() => expect(rowIds()).not.toContain(last));
     const after = shortRow(nextRow);
     await waitFor(() => expect(after).toHaveFocus());
@@ -7127,6 +7130,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     expect(row.getBoundingClientRect().top).toBe(before + LAID_ROW_PX);
     expect(window.scrollY).toBe(2 * LAID_ROW_PX);
   } finally {
+    window.clearInterval(moving);
     unmount();
     scrolled.mockRestore();
     laidOut();

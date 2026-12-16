@@ -656,20 +656,24 @@ func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
 // statusWriteKey is the key callHold holds the status write of route on issue by.
 func statusWriteKey(route, issue string) string { return route + " " + issue }
 
-// outboxHold holds the outbox rows of one kind of an issue (overrides.holdOutbox) until the proof
-// releases them.
+// outboxHold defers selected kinds of an issue's outbox rows without keeping a lease.
+// release clears an issue's holds; releaseKind clears only one kind.
 type outboxHold struct {
-	mu   sync.Mutex
-	held map[string]record.OutboxKind
+	mu       sync.Mutex
+	held     map[string]map[record.OutboxKind]bool
+	released map[int64]bool
 }
 
 func (h *outboxHold) hold(issue string, kind record.OutboxKind) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.held == nil {
-		h.held = map[string]record.OutboxKind{}
+		h.held = map[string]map[record.OutboxKind]bool{}
 	}
-	h.held[issue] = kind
+	if h.held[issue] == nil {
+		h.held[issue] = map[record.OutboxKind]bool{}
+	}
+	h.held[issue][kind] = true
 }
 
 func (h *outboxHold) release(issue string) {
@@ -678,11 +682,26 @@ func (h *outboxHold) release(issue string) {
 	delete(h.held, issue)
 }
 
+func (h *outboxHold) releaseKind(issue string, kind record.OutboxKind) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.held[issue], kind)
+}
+
+// releaseRow lets one row run, while later rows of its kind remain held.
+func (h *outboxHold) releaseRow(id int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released == nil {
+		h.released = map[int64]bool{}
+	}
+	h.released[id] = true
+}
+
 func (h *outboxHold) holds(row record.OutboxRow) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	kind, held := h.held[row.Issue]
-	return held && kind == row.Kind
+	return h.held[row.Issue][row.Kind] && !h.released[row.ID]
 }
 
 // consumerDrop drops the one fact the Dispatch consumer delivers that the proof armed it for
@@ -1283,9 +1302,9 @@ func TestBasisGateRefusals(t *testing.T) {
 	// releases a root at a running status that no live tree holds (admit's releaseUnslotted).
 	r.quiet(parent.Key)
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, record.NewStore(), record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}); err != nil {
+			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}, phase.Merging); err != nil {
 			return err
 		}
 		return openTreeTx(ctx, tx, r.cfg.Project, parent.Key)

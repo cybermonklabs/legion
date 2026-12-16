@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // movedStreamURL and movedDaemonURL stand in for the daemon's own addresses after it moved:
@@ -187,6 +188,51 @@ func TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod
 	}
 	if obs, err := r2.Probe(g.ctx, newReviewer); err != nil || obs.Kind != runtime.Alive {
 		t.Fatalf("Probe the reviewer in the new pod: %+v, %v; want Alive", obs, err)
+	}
+}
+
+// The relaunch of a role whose launcher dials the stream the daemon moved from stops the process
+// before its start (the supervisor's stopsFirst). That stop is refused at once, naming the moved
+// stream, with nothing sent and the claim kept in the watch: the launcher never reaches this
+// daemon, and one whose connection is gone keeps its child. The relaunch goes on to its Resume,
+// which replaces the pod, and the role's next generation runs in the new one.
+func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePod(t *testing.T) {
+	t.Parallel()
+	// BootTimeout is the bound the refusal is measured against: the refusal makes no wait, while a
+	// stop waiting for a launcher that never connects takes a boot timeout and the termination grace.
+	g := newRig(t, nil, withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+	tester := workerSpec(t)
+	testerLoc := g.spawn(tester)
+	r2 := secondRuntime(t, g, moveStream)()
+	readopt(t, g.ctx, r2, testerLoc)
+	stops := stopsSent(g, workerToken)
+
+	began := time.Now()
+	err := r2.Suspend(g.ctx, testerLoc)
+	took := time.Since(began)
+	if moved := (movedAddress{connectFlag, testOptions().StreamURL, movedStreamURL}).String(); err == nil || !strings.Contains(err.Error(), moved) {
+		t.Fatalf("the relaunch's stop of the tester = %v after %s, want a refusal naming %q", err, took, moved)
+	}
+	if took >= g.opts.BootTimeout {
+		t.Fatalf("the relaunch's stop of the tester took %s, want its refusal before the boot timeout %s", took, g.opts.BootTimeout)
+	}
+	if watched, ok := r2.recorded(workerToken); !ok || watched.Incarnation != testerLoc.Incarnation {
+		t.Fatalf("the refused stop left the watch holding %+v (%t), want the tester's process %s still in it", watched, ok, testerLoc.Incarnation)
+	}
+	if got := stopsSent(g, workerToken); got != stops {
+		t.Fatalf("%d stops sent, want the %d before the relaunch: no launcher reaches this daemon", got, stops)
+	}
+
+	tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+	newTester, err := r2.Resume(g.ctx, &testerLoc, tester)
+	if err != nil {
+		t.Fatalf("Resume the tester after its refused stop: %v", err)
+	}
+	if newTester.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
+		t.Fatalf("Resume kept the pod %s; the pod dialing the moved stream was not replaced", testerLoc.Sandbox.PodUID)
+	}
+	if obs, err := r2.Probe(g.ctx, newTester); err != nil || obs.Kind != runtime.Alive {
+		t.Fatalf("Probe the replaced pod's tester: %+v, %v; want Alive", obs, err)
 	}
 }
 

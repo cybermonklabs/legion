@@ -138,31 +138,20 @@ func projectField(key string, project Project) string {
 	return memberField("projects", key, project.place)
 }
 
-// defaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// today's line up to the owner's acceptance. With the retro and the merge Legion runs after
-// them, that is today's seven phases. It is the one definition of the default steps.
-var defaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
-
-// unsetDefaultSteps is defaultStepWords read as steps, once.
-var unsetDefaultSteps = func() []plan.Step {
-	steps, err := plan.ParseSteps(strings.Join(defaultStepWords, " "))
-	if err != nil {
-		panic("config: the default steps are outside the plan's grammar: " + err.Error())
-	}
-	return steps
-}()
-
 // RunsByDefault is the project's default steps: the steps a task whose plan block names neither
 // steps nor a sub-owner runs, and the steps of the one task `default` of an issue whose owner
 // gives no plan or whose experiment's group takes none. They are `default_steps`, or today's line
-// up to the owner's acceptance for a project that names none, and for a Project the loader never
-// read, so a configuration built without the field runs today's line rather than no step. The
-// answer is the caller's own.
+// up to the owner's acceptance for a project that names none (plan.DefaultSteps, the one
+// definition of the default steps): the planner, implementer, tester, reviewer and owner's
+// acceptance, one step after another, after which a new run merges, with the retro beside the
+// merge and no retro phase. A Project the loader never read runs them too, so a configuration
+// built without the field runs the default steps rather than no step. The answer is the caller's
+// own.
 func (p Project) RunsByDefault() []plan.Step {
 	if p.DefaultSteps != nil {
 		return slices.Clone(p.DefaultSteps)
 	}
-	return slices.Clone(unsetDefaultSteps)
+	return plan.DefaultSteps()
 }
 
 // ProductionCheckOff is the one word of `production_check` that takes the check away, which the
@@ -395,18 +384,20 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
+// plan's grammar (plan.ParseSteps), a role or role:key, or two or more such steps joined by `+`
+// (plan.StepWords), which run together (plan.Step.Together). An entry is split at white space as
 // plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
-// of it (`"implementer "` is the step implementer). A list that is no list of non-empty strings, or
-// that names no step, is refused naming the key (readStrings, then the empty list); an entry of
-// white space alone, one of more than one step, or one whose role or key is no word of the role
-// grammar (roleWordShape), is refused by its place alone (roleEntryAt): a token pasted where a step
-// goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the entry
-// is never handed to it.
+// of it (`"implementer "` is the step implementer), and a `+` with white space beside it is no
+// join. A list that is no list of non-empty strings, or that names no step, is refused naming the
+// key (readStrings, then the empty list); an entry of white space alone, one of more than one
+// word, or one with a role or key that is no word of the role grammar (roleWordShape), a `+` that
+// joins no two steps among them, is refused by its place alone (roleEntryAt): a token pasted where
+// a step goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the
+// entry is never handed to it.
 // A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
-// the entry is the one step it names. It judges nothing else of the steps: the roles and types
-// they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
-// so checkDeploymentRoleKeys judges them once the whole file is read.
+// the entry is the steps it names. It judges nothing else of the steps: the roles and types they
+// may name are the deployment's (`roles`, `role_types`), read in any order beside this key, so
+// checkDeploymentRoleKeys judges them, and their joins, once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -419,16 +410,24 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	for index, word := range words {
 		fields := strings.Fields(word)
 		if len(fields) != 1 {
-			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+			return nil, roleEntryAt(key, index, defaultStepEntry)
 		}
-		role, stepKey, keyed := strings.Cut(fields[0], ":")
-		if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
-			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+		for at, part := range plan.StepWords(fields[0]) {
+			role, stepKey, keyed := strings.Cut(part, ":")
+			if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
+				return nil, roleEntryAt(key, index, defaultStepEntry)
+			}
+			steps = append(steps, plan.Step{Role: role, Key: stepKey, Together: at > 0})
 		}
-		steps = append(steps, plan.Step{Role: role, Key: stepKey})
 	}
 	return steps, nil
 }
+
+// defaultStepEntry is what an entry of `default_steps` is in this release, as the refusal of one
+// outside the role grammar says it (roleEntryAt): one step. The reader takes steps joined by `+`
+// only so that checkDefaultSteps refuses each join in the plan's own words (plan.Supported), so
+// this refusal names no join while that check refuses every one.
+const defaultStepEntry = "an entry is one step, a role or role:key, each"
 
 // readSlackChannels is a project's `slack_channels`: Slack channel ids, each named once. An empty
 // list is no channel, as an absent key is. An entry that is no channel id is named as written only

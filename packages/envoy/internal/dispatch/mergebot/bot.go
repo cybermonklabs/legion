@@ -151,6 +151,8 @@ type Bot struct {
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
+	// Intervals are the bot's pauses; zero ones take the deployment's (intervals.go).
+	Intervals Intervals
 
 	stagingLogs stagingLogState
 
@@ -298,10 +300,10 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 	b.mu.Unlock()
 }
 
-// Run runs a step at each wake OnEvaluation sends and at each StepInterval, until ctx ends.
+// Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.
 func (b *Bot) Run(ctx context.Context) {
 	b.init()
-	tick := time.NewTicker(StepInterval)
+	tick := time.NewTicker(b.intervals().Step)
 	defer tick.Stop()
 	for {
 		select {
@@ -387,7 +389,7 @@ func (b *Bot) Step(ctx context.Context) {
 		// A stage or land bot built without its staging or tree store stays dormant, as stageStep
 		// and treeStep do, rather than calling a method of a nil interface.
 		if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
-			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, StagingInterval)
+			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 			} else if claimed {
@@ -395,7 +397,7 @@ func (b *Bot) Step(ctx context.Context) {
 			}
 		}
 		if mode == ModeLand && b.TreeChecks != nil {
-			claimed, err := b.TreeChecks.ClaimTreeStep(ctx, repo, TreeInterval)
+			claimed, err := b.TreeChecks.ClaimTreeStep(ctx, repo, b.intervals().Step)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the tree step", "repo", repo, "error", err)
 			} else if claimed {

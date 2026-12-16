@@ -15,6 +15,8 @@
   The Envoy listener and GitHub are stand-ins that know no session and no installation.
   No test request reaches a cluster or a deployed instance of the broker, Dispatch or GitHub.
 
+For `scripts/red-at-base.sh`, the script prints `== <test>` for each test the mode selects before go test starts, and after go test `ok <test>` for each that printed its own `--- PASS` line or `FAIL <test>: <why>` for each that did not.
+
 [`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
 The test child receives `BROKER_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.
 Both variables hold the DSN.

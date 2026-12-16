@@ -1,4 +1,7 @@
 name: Dispatch unit suite repeated
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # The Dispatch unit suite's three lanes, each under several seeds and the web and harness lanes
 # many times over, to find the rows that fail only sometimes. The web lane is
@@ -107,6 +110,12 @@ on:
     # would queue with them for the account's runners. Off the hour, as codeql.yaml's cron is.
     - cron: "23 9 * * 6"
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # A running scheduled or dispatched run is never cancelled, so each of its legs ends with its
 # report. At most one more run of the group waits behind it, and a newer run replaces a waiting

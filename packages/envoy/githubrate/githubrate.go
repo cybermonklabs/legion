@@ -162,14 +162,17 @@ type Counter struct {
 	receipts *ReceiptStream
 }
 
-// registration names a token's installation or marks an App JWT, and records when it was registered.
+// registration names a token's installation or the credential of a token that is no
+// installation's, and records when it was registered.
 type registration struct {
 	installation string
 	at           time.Time
 
-	// app marks an App JWT (RegisterApp): it names no installation, so neither count nor
-	// noteSecondary takes it for an installation token, and native receipts name it app.
-	app bool
+	// credential marks a token that spends no installation's budget: "app" for an App JWT
+	// (RegisterApp), "user" for a person's user access token (RegisterUser). It names no
+	// installation, so neither count nor noteSecondary takes it for an installation token, and
+	// native receipts name it.
+	credential string
 }
 
 // window is one counter of one installation.
@@ -253,8 +256,9 @@ func (c *Counter) SetRecorder(record func(Call)) {
 // charges an authenticated request nothing for, is ever counted. It also notes each secondary
 // limit GitHub answers a registered installation token with (SecondaryUntil). An App JWT
 // registered with RegisterApp is no installation token: its calls are counted under the App only
-// where WithApp marks them, and under None otherwise. When a receipt stream is installed, every
-// attempt is also recorded on it, apart from these counts (SetReceiptStream).
+// where WithApp marks them, and under None otherwise. Nor is a user token RegisterUser registered:
+// its calls are counted under None. When a receipt stream is installed, every attempt is also
+// recorded on it, apart from these counts (SetReceiptStream).
 func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -327,7 +331,7 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	if !registered || held.app || at.Sub(held.at) > tokenLife {
+	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
 		return
 	}
 	message := strings.ToLower(peekBody(response))
@@ -393,12 +397,13 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 
 // count counts one call to request that took took (Transport): an answer of status with headers,
 // or no answer where headers is nil. The call is the installation's of the registered
-// installation token it carries (an App JWT that RegisterApp registered is none), else the App's
-// where the App's JWT signed it (WithApp), else None's. An answer to a registered installation
-// token on core or graphql moves that installation's window (countWindow), and an
-// answer to the App counts among the App's calls (AppJWT); no window is held for the App or for
-// None, so neither counts GraphQL points. The recorder is told of the call after the lock is let
-// go, so a slow recorder holds up no other call's count.
+// installation token it carries (an App JWT that RegisterApp registered, or a user token that
+// RegisterUser registered, is none), else the App's where the App's JWT signed it (WithApp), else
+// None's. An answer to a registered installation token on core or graphql moves that
+// installation's window (countWindow), and an answer to the App counts among the App's calls
+// (AppJWT); no window is held for the App or for None, so neither counts GraphQL points. The
+// recorder is told of the call after the lock is let go, so a slow recorder holds up no other
+// call's count.
 func (c *Counter) count(request *http.Request, status int, headers http.Header, took time.Duration) {
 	if skip, _ := request.Context().Value(withoutCountKey{}).(bool); skip {
 		return
@@ -431,7 +436,7 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 	now := c.now()
 	held, registered := c.tokens[hash]
 	switch {
-	case bearing && registered && !held.app && now.Sub(held.at) <= tokenLife:
+	case bearing && registered && held.credential == "" && now.Sub(held.at) <= tokenLife:
 		call.Installation = held.installation
 		if headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)

@@ -133,12 +133,17 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		branches.Since != 18 || branches.CreatableSince != served.Version+1 {
 		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 18 and created from %d", branches, declared, served.Version+1)
 	}
-	for name, kind := range map[string]pmdoc.BlockAttributeKind{
-		"size": pmdoc.BlockAttributeMinutes, "skills": pmdoc.BlockAttributeStringList, "docs": pmdoc.BlockAttributeStringList,
+	// plan_task's skills and docs are read and created from 16; its size is read from 16 and
+	// created only from 19, the version that creates check's branches, so this build reads a
+	// task's size and refuses a write that adds one.
+	for name, want := range map[string]pmdoc.BlockAttributeSchema{
+		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 19},
+		"skills": {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
+		"docs":   {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
 	} {
 		attribute, declared := served.Types[3].Attributes.Lookup(name)
-		if !declared || attribute.Kind != kind || attribute.Since != 16 || attribute.CreatableSince != 16 {
-			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read and created from 16", name, attribute, declared, kind)
+		if !declared || attribute.Kind != want.Kind || attribute.Since != want.Since || attribute.CreatableSince != want.CreatableSince {
+			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read from %d and created from %d", name, attribute, declared, want.Kind, want.Since, want.CreatableSince)
 		}
 	}
 	// plan_task's issue is read from version 17 and created only from the version after this
