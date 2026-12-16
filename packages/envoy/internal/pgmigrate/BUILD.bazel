@@ -72,7 +72,6 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL), which
     # testpg takes in place of a container.
     services = ["postgres"],  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

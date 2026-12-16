@@ -46,7 +46,6 @@ go_test(
             "path": "$(rlocationpath :natsd_test_plain)",
         }],
     })},  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

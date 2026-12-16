@@ -97,7 +97,6 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
     ],
     embed = [":cistore"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

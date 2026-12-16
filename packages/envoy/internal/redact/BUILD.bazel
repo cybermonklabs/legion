@@ -25,7 +25,6 @@ go_test(
         "walk_test.go",
     ],
     embed = [":redact"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/testport",

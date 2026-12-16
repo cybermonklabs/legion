@@ -30,7 +30,6 @@ go_test(
         "roles_test.go",
     ],
     embed = [":roles"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

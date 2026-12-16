@@ -37,7 +37,6 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":legionagents"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",

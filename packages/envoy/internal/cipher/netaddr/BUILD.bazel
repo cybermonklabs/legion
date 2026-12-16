@@ -18,5 +18,4 @@ go_test(
         "netaddr_test.go",
     ],
     embed = [":netaddr"],
-    tags = ["daily-compare"],  # keep
 )

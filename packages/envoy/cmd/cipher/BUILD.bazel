@@ -468,7 +468,6 @@ go_test(
     })},  # keep
     # Its rig tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",

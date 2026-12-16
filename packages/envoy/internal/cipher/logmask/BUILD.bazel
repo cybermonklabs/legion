@@ -19,7 +19,6 @@ go_test(
         "prefixes_test.go",
     ],
     embed = [":logmask"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/placeholder",

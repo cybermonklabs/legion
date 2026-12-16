@@ -84,7 +84,6 @@ go_test(
     embed = [":onepassword"],
     # Its budget tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/policy",
@@ -141,7 +140,7 @@ go_test_part(
         "//:go_work",
     ],
     services = [],
-    tags = ["daily-compare"],
+    tags = [],
     tools = [
         "go",
         "source_tree",

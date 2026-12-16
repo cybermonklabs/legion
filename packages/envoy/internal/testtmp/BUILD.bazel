@@ -12,5 +12,4 @@ go_test(
     srcs = ["placement_test.go"],
     data = ["//packages/envoy:tree"],  # keep
     embed = [":testtmp"],
-    tags = ["daily-compare"],  # keep
 )

@@ -46,7 +46,6 @@ go_test(
         "unreadable_artifact_test.go",
     ],
     data = glob(["testdata/**"]),
-    tags = ["daily-compare"],  # keep
     deps = [
         ":mergebotgithub",
         "//packages/envoy/internal/dispatch/auth",

@@ -60,7 +60,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":specform"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -87,7 +86,7 @@ go_test_part(
         "*_test.go",
         "testdata/**",
     ]) + [":counted_go_srcs"],
-    tags = ["daily-compare"],
+    tags = [],
     tools = [
         "go",
         "source_tree",

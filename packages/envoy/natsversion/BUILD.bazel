@@ -16,7 +16,6 @@ go_test(
         "parallel_rule_test.go",
     ],
     embed = [":natsversion"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

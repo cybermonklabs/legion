@@ -49,7 +49,6 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
         }],
     })},  # keep
-    tags = ["daily-compare"],  # keep
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [

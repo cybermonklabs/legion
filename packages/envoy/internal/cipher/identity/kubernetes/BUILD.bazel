@@ -39,7 +39,6 @@ go_test(
         "settings_test.go",
     ],
     embed = [":kubernetes"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",

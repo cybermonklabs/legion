@@ -300,7 +300,6 @@ go_test(
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
@@ -382,7 +381,7 @@ go_test_part(
         ":counted_go_srcs",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
     ],
-    tags = ["daily-compare"],
+    tags = [],
     tools = [
         "go",
         "source_tree",

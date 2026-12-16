@@ -18,7 +18,6 @@ go_test(
         "projectrepos_refusal_code_test.go",
         "projectrepos_test.go",
     ],
-    tags = ["daily-compare"],  # keep
     deps = [
         ":projectrepos",
         "//packages/envoy/internal/cipher/dispatchread",

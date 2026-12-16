@@ -55,7 +55,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
     ],
     embed = [":boot"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
@@ -91,7 +90,7 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
-    tags = ["daily-compare"],
+    tags = [],
     tools = [
         "go",
         "source_tree",

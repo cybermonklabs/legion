@@ -16,5 +16,4 @@ go_test(
     name = "plainwords_test",
     srcs = ["plainwords_test.go"],
     embed = [":plainwords"],
-    tags = ["daily-compare"],  # keep
 )

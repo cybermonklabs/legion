@@ -629,7 +629,6 @@ sh_binary(
         tags = [
             "browser",
             "cpu:4",
-            "daily-compare",
             "e2e-lane:" + lane,
             "e2e-shard:%d" % shard,
             "exclusive",

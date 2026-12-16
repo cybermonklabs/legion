@@ -44,7 +44,6 @@ go_test(
     name = "refillrig_test",
     srcs = ["fixture_test.go"],
     embed = [":refillrig_lib"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

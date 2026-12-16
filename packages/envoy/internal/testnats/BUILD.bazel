@@ -328,5 +328,5 @@ go_test_part(
     of = "testnats_test",
     args = [],
     race = "off",
-    tags = ["daily-compare"],
+    tags = [],
 )

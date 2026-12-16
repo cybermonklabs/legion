@@ -33,7 +33,6 @@ go_test(
             "path": "$(rlocationpath :calloutd)",
         }],
     })},  # keep
-    tags = ["daily-compare"],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",

@@ -87,7 +87,6 @@ go_test(
     env = {
         "LEGION_GOOGLE_AUTH_SOURCES": "$(rlocationpaths :google_auth_srcs)",
     },  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

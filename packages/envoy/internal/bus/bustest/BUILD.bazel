@@ -27,7 +27,6 @@ go_library(
 go_test(
     name = "bustest_test",
     srcs = ["provision_test.go"],
-    tags = ["daily-compare"],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             ":bustest",

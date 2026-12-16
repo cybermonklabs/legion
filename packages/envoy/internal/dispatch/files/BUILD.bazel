@@ -46,7 +46,6 @@ go_test(
         "postgres",
         "seaweedfs",
     ],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",

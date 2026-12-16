@@ -16,7 +16,6 @@ go_test(
     name = "wake_test",
     srcs = ["envoy_test.go"],
     embed = [":wake"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",

@@ -27,6 +27,5 @@ go_test(
         "main_test.go",
     ],
     embed = [":browsertype_lib"],
-    tags = ["daily-compare"],  # keep
     deps = ["@com_github_reearth_ygo//crdt"],
 )

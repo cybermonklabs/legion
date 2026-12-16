@@ -27,7 +27,6 @@ go_test(
         "print_test.go",
         "store_test.go",
     ],
-    tags = ["daily-compare"],  # keep
     deps = [
         ":secretstore",
         "//packages/envoy/cipheraddr",

@@ -36,7 +36,6 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":tables"],
-    tags = ["daily-compare"],  # keep
     tools = [
         "go",
         "source_tree",

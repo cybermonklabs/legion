@@ -33,7 +33,6 @@ go_test(
         "-test.skip",
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         ":backends",
         "//packages/envoy/internal/cipher/secretstore",
@@ -71,7 +70,7 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
-    tags = ["daily-compare"],  # keep
+    tags = [],  # keep
     tools = [
         "go",
         "source_tree",

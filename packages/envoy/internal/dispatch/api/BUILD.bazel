@@ -2036,12 +2036,10 @@ go_test(
     race = "on",  # keep
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
     # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
-    # is reused until an input changes. daily-compare: the scheduled run on main compares cached
-    # and fresh results. Its race binary's resident memory reached 7.1 GB in a test-arm64 leg, so
-    # Bazel reserves that much of the runner's memory while it runs.
+    # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
+    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
     services = ["postgres"],  # keep
     tags = [
-        "daily-compare",
         "resources:memory:7500",
         "slow",
     ],  # keep
@@ -2223,8 +2221,7 @@ go_test(
 
 # The tags of api_pg_stat_test and api_norace_test, which start their own Postgres and run at or
 # under 600 s uncached in .github/ci/test-times.json: api_test's without slow, which is only for a
-# test above 600 s. A part gives these in place of the tags it would inherit; daily-compare is each
-# target's own, so no part inherits it.
+# test above 600 s. A part gives these in place of the tags it would inherit.
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
@@ -2232,8 +2229,8 @@ _API_PART_TAGS = ["resources:memory:7500"]
 # test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
 # one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
 # -test.run makes it compile the group's whole pattern again for every test and subtest it
-# matches. Pairing and tools belong to each target, so the two paired parts give daily-compare
-# explicitly. Both are slow: .github/ci/test-times.json measures them above 600 s uncached.
+# matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
+# above 600 s uncached.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2246,7 +2243,6 @@ go_test_part(
     deadline = 4200,
     race = "on",
     tags = [
-        "daily-compare",
         "resources:memory:7500",
         "slow",
     ],
@@ -2270,7 +2266,6 @@ go_test_part(
     deadline = 4200,
     race = "on",
     tags = [
-        "daily-compare",
         "resources:memory:7500",
         "slow",
     ],

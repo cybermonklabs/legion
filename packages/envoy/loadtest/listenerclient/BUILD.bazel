@@ -12,6 +12,5 @@ go_test(
     name = "listenerclient_test",
     srcs = ["listenerclient_test.go"],
     embed = [":listenerclient"],
-    tags = ["daily-compare"],  # keep
     deps = ["//packages/envoy/listenerwire"],
 )

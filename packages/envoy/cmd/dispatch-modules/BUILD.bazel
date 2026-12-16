@@ -61,7 +61,6 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":dispatch-modules_lib"],
-    tags = ["daily-compare"],  # keep
     tools = [
         "go",
         "source_tree_git",

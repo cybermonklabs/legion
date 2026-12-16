@@ -40,7 +40,6 @@ go_test(
         "verify_test.go",
     ],
     embed = [":google"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",

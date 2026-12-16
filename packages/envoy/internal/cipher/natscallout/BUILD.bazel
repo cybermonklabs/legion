@@ -649,7 +649,7 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     race = "off",
-    tags = ["daily-compare"],
+    tags = [],
 )
 
 # The go list tests (GO_LIST), in a plain build: go list -deps -export compiles config's and

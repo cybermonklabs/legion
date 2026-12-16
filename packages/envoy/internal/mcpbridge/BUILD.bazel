@@ -46,6 +46,5 @@ go_test(
             "path": "$(rlocationpath :mcpbridge_test_mock_server)",
         }],
     })},  # keep
-    tags = ["daily-compare"],  # keep
     deps = ["//packages/envoy/internal/cmdtest"],
 )

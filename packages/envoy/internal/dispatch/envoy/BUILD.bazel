@@ -33,7 +33,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":envoy"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

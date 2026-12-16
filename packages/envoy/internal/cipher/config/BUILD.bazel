@@ -61,7 +61,6 @@ go_test(
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
     ],
     embed = [":config"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",

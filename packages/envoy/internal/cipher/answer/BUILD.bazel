@@ -18,7 +18,6 @@ go_test(
         "export_test.go",
     ],
     embed = [":answer"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

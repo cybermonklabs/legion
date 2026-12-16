@@ -16,7 +16,6 @@ go_library(
 go_test(
     name = "awssdk_test",
     srcs = ["awssdk_test.go"],
-    tags = ["daily-compare"],  # keep
     deps = [
         ":awssdk",
         "//packages/envoy/internal/logtest",

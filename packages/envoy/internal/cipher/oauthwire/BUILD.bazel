@@ -18,6 +18,5 @@ go_test(
         "projects_test.go",
         "valid_for_test.go",
     ],
-    tags = ["daily-compare"],  # keep
     deps = [":oauthwire"],
 )

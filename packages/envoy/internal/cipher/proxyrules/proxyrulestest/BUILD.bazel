@@ -25,7 +25,6 @@ go_test(
         "github_test.go",
     ],
     embed = [":proxyrulestest"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/githubname",

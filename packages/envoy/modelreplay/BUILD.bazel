@@ -31,7 +31,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":modelreplay"],
-    tags = ["daily-compare"],  # keep
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/testwait",

@@ -40,7 +40,6 @@ go_test(
     name = "fixturebuckets_test",
     srcs = ["main_test.go"],
     embed = [":fixturebuckets_lib"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",

@@ -104,7 +104,6 @@ go_test(
             ],
         },
     ])},  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
     ] + select({

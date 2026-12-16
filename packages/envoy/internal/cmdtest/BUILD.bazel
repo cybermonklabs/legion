@@ -82,7 +82,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testwait",

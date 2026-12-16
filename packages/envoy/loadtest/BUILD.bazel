@@ -246,7 +246,6 @@ go_test(
         }),
         "LEGION_TEST_PG_DSN": "",
     },  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

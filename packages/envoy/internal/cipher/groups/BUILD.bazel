@@ -24,7 +24,6 @@ go_test(
         "token_test.go",
     ],
     embed = [":groups"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",

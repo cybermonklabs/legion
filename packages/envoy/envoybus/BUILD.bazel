@@ -19,7 +19,6 @@ go_test(
         "rooms_test.go",
     ],
     data = glob(["testdata/**"]),
-    tags = ["daily-compare"],  # keep
     deps = [
         "@com_github_stretchr_testify//require",
     ] + select({

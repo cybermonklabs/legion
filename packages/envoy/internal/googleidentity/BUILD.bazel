@@ -19,7 +19,6 @@ go_test(
         "printed_test.go",
     ],
     embed = [":googleidentity"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testport",

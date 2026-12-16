@@ -26,7 +26,6 @@ go_test(
         "faults_test.go",
         "guard_test.go",
     ],
-    tags = ["daily-compare"],  # keep
     deps = [
         ":onepasswordtest",
         "//packages/envoy/internal/cipher/secretstore",

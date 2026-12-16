@@ -50,7 +50,6 @@ go_test(
     embed = [":access"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/events",

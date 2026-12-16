@@ -44,6 +44,5 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
     ],
     embed = [":webhook-corpus_lib"],
-    tags = ["daily-compare"],  # keep
     deps = ["//packages/envoy/internal/verify"],
 )

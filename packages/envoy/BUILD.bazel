@@ -1262,7 +1262,6 @@ with_tools_test(
         "./...",
     ],
     env = {"GOOS": "linux"},
-    tags = ["daily-compare"],
     test = ":go_vet_linux_command",
     tools = [
         "go",

@@ -28,7 +28,6 @@ go_test(
     name = "awstest_test",
     srcs = ["local_test.go"],
     embed = [":awstest"],
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/aws",

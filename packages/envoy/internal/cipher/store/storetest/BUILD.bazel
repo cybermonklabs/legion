@@ -55,7 +55,6 @@ go_test(
     env = {"BROKER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},  # keep
     # Its other tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
-    tags = ["daily-compare"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",
@@ -86,7 +85,7 @@ go_test_part(
     ],
     env = {},
     services = [],
-    tags = ["daily-compare"],
+    tags = [],
     tools = [
         "go",
         "source_tree",

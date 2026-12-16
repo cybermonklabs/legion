@@ -38,7 +38,6 @@ go_test(
         "write_unix_test.go",
         "writer_test.go",
     ],
-    tags = ["daily-compare"],  # keep
     deps = [
         ":memory",
         "//packages/envoy/internal/cipher/secretstore",
