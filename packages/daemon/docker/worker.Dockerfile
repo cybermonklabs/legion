@@ -17,9 +17,10 @@
 #
 # Acquisition RUNs keep network; all other RUNs use --network=none, including publishing builds.
 # Fetches verify their bytes against the declared SHA-256, commit, module sum or committed lock
-# before use; proxy-verify checks the go-modules download's .info files, which go.sum does not
-# bind, against packages/daemon/docker/go-proxy-info.lock. The tar stage takes its Alpine packages
-# from the tar-build image's digest and fetches none.
+# before use. The three Go module downloads and the notices read no network: proxy-replay serves
+# each download only the answers of its recorded proxy, which also binds the .info files go.sum
+# does not, and the notices stage installs files a repository rule fetched by notices.lock. The tar
+# stage takes its Alpine packages from the tar-build image's digest and fetches none.
 # Mixed RUNs separate acquisition from offline configuration and assertions.
 # Corepack's pnpm/yarn calls are the one fetch-assertion, bound to ARG COREPACK_PNPM and
 # ARG COREPACK_YARN. The runtime-base offline RUN probes snapshot.debian.org, and the agent-browser
@@ -854,23 +855,26 @@ RUN set -eu; \
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
 WORKDIR /src
 
-# proxy.golang.org alone, with no `direct` fallback: go.sum, or a tool module's own go.sum, binds
-# every module a stage below downloads, and `direct` would clone a module's own repository with
-# git, which this base does not carry. Each download is an acquisition RUN that runs its command
-# through retry-fetch.sh, which gives a proxy error one more attempt.
-ENV GOPROXY=https://proxy.golang.org
+# No module proxy: every RUN of the Go stages has no network, so a go command that would fetch a
+# module fails at once, naming it, rather than trying a network it cannot reach. Each of the three
+# downloads below runs under proxy-replay, which points the download's proxy variable at its own
+# loopback address and serves only the answers of the recorded proxy its stage binds.
+ENV GOPROXY=off
 
 # ------------------------------------------------------------------------------------------------
 # go-licenses (locked in scripts/go-licenses), for the go-notices stage, and gopls, for the
 # runtime stage, each in a stage of its own. Neither reads application sources, so a source
 # change rebuilds neither tool, and the two build beside each other and beside go-modules. For
-# each, the download of its tool module is the acquisition, which that module's go.sum checks, and
-# the RUN after it builds the tool from that download with no network.
+# each, proxy-replay serves the download of its tool module from that module's recorded proxy
+# (gomod-go-licenses, gomod-gopls), the module's go.sum checks what it downloads, and the RUN after
+# it builds the tool from that download.
 FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY scripts/go-licenses/go.mod scripts/go-licenses/go.sum /usr/local/bin/go-licenses/
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go-third-party-notices.sh --download
+RUN --network=none --mount=type=bind,from=gomod-go-licenses,target=/tmp/gomod \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/usr/local/bin/proxy-replay \
+    proxy-replay --record /tmp/gomod/record.json --bodies /tmp/gomod/bodies --env GO_LICENSES_PROXY \
+      -- go-third-party-notices.sh --download
 RUN --network=none go-third-party-notices.sh --build
 
 # gopls builds from its own tool module, packages/daemon/docker/gopls, whose go.mod names gopls in
@@ -880,8 +884,10 @@ RUN --network=none go-third-party-notices.sh --build
 FROM go-base AS gopls
 COPY packages/daemon/docker/gopls/go.mod packages/daemon/docker/gopls/go.sum /src/gopls/
 WORKDIR /src/gopls
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    GOWORK=off GOFLAGS=-mod=readonly sh /tmp/retry-fetch.sh go mod download
+RUN --network=none --mount=type=bind,from=gomod-gopls,target=/tmp/gomod \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/usr/local/bin/proxy-replay \
+    GOWORK=off GOFLAGS=-mod=readonly proxy-replay --record /tmp/gomod/record.json --bodies /tmp/gomod/bodies \
+      --env GOPROXY -- go mod download
 ARG GOPLS_VERSION
 RUN --network=none set -eu; \
     export GOWORK=off GOFLAGS=-mod=readonly GOPROXY=off; \
@@ -890,19 +896,19 @@ RUN --network=none set -eu; \
     mkdir -p /out; \
     CGO_ENABLED=0 go build -o /out/gopls golang.org/x/tools/gopls
 
-# proxy-replay and proxy-verify (tools/proxyreplay/cmd/), for the webkit-check and go-modules
-# stages. proxy-replay checks every body of the playwright-archives tree against its row, serves
-# only the tree's recorded paths on 127.0.0.1 to the one command it runs, and exits 1 when that
-# command asked for any other path. proxy-verify checks the module cache's .info files against
-# go-proxy-info.lock. Both commands and their library import the standard library alone, so the
+# proxy-replay (tools/proxyreplay/cmd/proxy-replay), for every install that replays a recorded
+# proxy: the go-modules, gopls and go-licenses downloads, the plugin-deps stage's three bun
+# installs, the toolchain stage's npm ci, webkit-check's Playwright install and the runtime stage's
+# Corepack commands. It checks every body of the record against its row, serves only its recorded
+# paths on 127.0.0.1 to the one command it runs, and exits 1, naming each path, when that command
+# asked for any other path. The command and its library import the standard library alone, so the
 # build reads tools/go.mod and those sources, and no module, with no network and no workspace.
 FROM go-base AS proxy-replay
 WORKDIR /src/tools
 COPY tools/go.mod ./
 COPY tools/proxyreplay/*.go proxyreplay/
 COPY tools/proxyreplay/cmd/proxy-replay proxyreplay/cmd/proxy-replay
-COPY tools/proxyreplay/cmd/proxy-verify proxyreplay/cmd/proxy-verify
-RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/ ./proxyreplay/cmd/proxy-replay ./proxyreplay/cmd/proxy-verify
+RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/ ./proxyreplay/cmd/proxy-replay
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
@@ -910,7 +916,7 @@ RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/ ./proxyr
 # default, so the modules of those two tools stay out of this cache. The runtime stage ships
 # /gomodcache/cache/download to the workers as their warm module cache, and the build stages below
 # build on this stage, so one download serves the build and the workers: a second download for either
-# would read the same 380 MiB from proxy.golang.org again on every build that reruns this layer,
+# would serve the same 380 MiB again on every build that reruns this layer,
 # and this image's change (sjawhar/legion#2512) counts every such read.
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
@@ -938,30 +944,29 @@ RUN --network=none go work edit -dropuse=./packages/envoy/infra
 # `.zip` of a pinned version still come from the cache. The final stage's toolchain step refuses
 # an image that ships one of these files again.
 # The root go.work.sum and the three modules' go.sum files hold every checksum this download needs.
-# The test job's .github/scripts/check-go-work-sum.sh checks that they stay complete. The download
-# asks sum.golang.org for nothing and writes no sumdb directory into the cache. On a branch that
-# the check has not yet run on, a missing checksum can make the download fetch into that directory
-# tiles and lookups that differ with the hour they are read, so the RUN still deletes it: the
-# cache it ships is then the same bytes for the same module files, and the runtime stage's layer of
-# it, with every layer after it, is reused. A pod's go reads this cache only through GOPROXY's file
+# Without packages/envoy/infra the workspace selects some versions the four-module one does not, so
+# go.work.sum also holds their checksums; the test job's .github/scripts/check-go-work-sum.sh
+# checks the four-module workspace. The download asks sum.golang.org for nothing and writes no
+# sumdb directory into the cache: a missing checksum would make it ask its proxy for the checksum
+# database, which no record holds, and proxy-replay would fail the download, naming that path
+# (/sumdb/sum.golang.org/supported). The RUN still deletes the directory, so the cache it ships
+# never holds one. A pod's go reads this cache only through GOPROXY's file
 # proxy, and a go asks a proxy for the checksum database at <proxy>/sumdb/<name>/supported, which
 # this cache has never held. A go whose own GOMODCACHE is the image's (`docker run`, with no pod's
 # GOMODCACHE) would read a sumdb directory there as its checksum cache, and with none it fetches
 # from sum.golang.org the checksums it lacks, as it does for any module not in the cache.
 # go.sum and go.work.sum bind each .mod and .zip the download fetches, and nothing binds the .info
 # files beside them, whose Version, Time and Origin the workers' go reads through the file proxy.
-# go-proxy-info.lock holds the SHA-256 of each of those .info files, and is copied before the
-# download so that its bytes enter this layer's cache key; the restricted RUN after it checks every
-# .info file the cache ships against the lock, and refuses one the lock does not name, before any
-# stage builds on the cache. tools/proxyreplay/cmd/proxy-info-lock writes the lock again after a
-# change to these module files.
-COPY packages/daemon/docker/go-proxy-info.lock packages/daemon/docker/
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go mod download \
+# proxy-replay serves the download only the answers of the recorded proxy gomod-workspace
+# (packages/daemon/docker/gomod/workspace.lock.json), each checked against its SHA-256 before the
+# download starts, the .info answers among them, so the .info files the cache ships are the ones
+# the lock binds. A change to these module files that asks for another file makes proxy-replay
+# exit 1 and name the path; packages/daemon/docker/relock.sh gomod workspace records the lock again.
+RUN --network=none --mount=type=bind,from=gomod-workspace,target=/tmp/gomod \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/usr/local/bin/proxy-replay \
+    proxy-replay --record /tmp/gomod/record.json --bodies /tmp/gomod/bodies --env GOPROXY -- go mod download \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
-RUN --network=none --mount=type=bind,from=proxy-replay,source=/out/proxy-verify,target=/usr/local/bin/proxy-verify \
-    proxy-verify --record packages/daemon/docker/go-proxy-info.lock --root /gomodcache/cache/download --suffix .info
 
 # ------------------------------------------------------------------------------------------------
 # go-source: this checkout's daemon and Envoy modules and the carry command's tools source on
@@ -1836,13 +1841,13 @@ RUN --network=none dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dp
 # its distribution ships (Node's LICENSE, the AWS CLI's THIRD_PARTY_LICENSES, the Google Cloud SDK's
 # LICENSE, the LICENSE.txt of the CPython it bundles, those of azure-cli's wheel and the CPython
 # uv installs for it, and the LICENSE and two axe-core license files of agent-browser's npm
-# package) and those its source repository holds at the pinned release, fetched here by the commit
-# packages/daemon/docker/notices.lock names for the release's tag and checked against that lock's
-# SHA-256. jj, uv, mise and agent-browser link Rust crates whose license
-# texts none of their releases ships, so their sections name the Cargo.lock that lists those
-# crates (agent-browser's is cli/Cargo.lock). agent-browser also embeds axe-core, whose two license
-# files the npm package ships from beside the copy it embeds (cli/src/native/a11y); React
-# DevTools' installHook.js, which it vendors from facebook/react and whose section is the
+# package) and those its source repository holds at the pinned release, which the repository rule
+# notices_lock_files fetched by the commit packages/daemon/docker/notices.lock names for the
+# release's tag, each checked against that lock's SHA-256. jj, uv, mise and agent-browser link Rust
+# crates whose license texts none of their releases ships, so their sections name the Cargo.lock
+# that lists those crates (agent-browser's is cli/Cargo.lock). agent-browser also embeds axe-core,
+# whose two license files the npm package ships from beside the copy it embeds (cli/src/native/a11y);
+# React DevTools' installHook.js, which it vendors from facebook/react and whose section is the
 # copyright and MIT license that head that file at the pinned release (the fetch RUN below keeps
 # that head alone, and fails unless the head ends at the close of the file's first comment and
 # names the MIT license); and a static build of its packages/dashboard web app, whose section
@@ -1913,28 +1918,26 @@ RUN --network=none set -eu; \
     printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\n' \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env
-# The thirty-two reads below, the acquisition: nineteen license and notice files, agent-browser's
-# vendored React DevTools hook, whose license head the notices keep, and the twelve lockfiles and
-# module files the stubs after them link to. Each reads the file at the commit
+# The thirty-two files below: nineteen license and notice files, agent-browser's vendored React
+# DevTools hook, whose license head the notices keep, and the twelve lockfiles and module files the
+# stubs after them link to. They come from the named context fetch-notices, where the repository
+# rule notices_lock_files (bazel/oci/inputs.bzl) put each file it read at the commit
 # packages/daemon/docker/notices.lock names (tools/notices-lock writes that lock), never at a tag
-# that can move, and checks it against the lock's SHA-256 before anything reads it. Before the first
-# read, the RUN refuses a lock whose tag for a read is not the tag this build derives from its pins,
-# so a pin bump that leaves the lock as it was fails here. The reads are independent of each other
-# and left sequential rather than backgrounded: this whole RUN is the cached layer the stage comment
-# above describes (a source change, not a pin bump, reuses it, so it rebuilds rarely), and running
-# unauthenticated GitHub raw-content requests in parallel risks tripping its secondary rate limit for
-# a build-time saving that doesn't matter on a layer this cold.
-RUN --mount=type=bind,source=packages/daemon/docker/notices.lock,target=/in/notices.lock \
+# that can move, after checking it against the lock's SHA-256; the lock is beside them. Before the
+# first file, the RUN refuses a lock whose tag for a read is not the tag this build derives from its
+# pins, so a pin bump that leaves the lock as it was fails here. It checks each file against the
+# lock's SHA-256 again and installs it with mode 0644, since a named context's files are 0555.
+RUN --network=none --mount=type=bind,from=fetch-notices,target=/tmp/notices \
     set -eu; . /in/tags.env; \
     scratch="$(mktemp -d)"; \
-    locked() { awk -F '\t' -v repo="$1" -v path="$2" -v field="$3" 'NR > 1 && $1 == repo && $4 == path { print $field; n++ } END { if (n != 1) exit 1 }' /in/notices.lock; }; \
+    locked() { awk -F '\t' -v repo="$1" -v path="$2" -v field="$3" 'NR > 1 && $1 == repo && $4 == path { print $field; n++ } END { if (n != 1) exit 1 }' /tmp/notices/notices.lock; }; \
     check() { \
       tag="$(locked "$1" "$3" 2)" || { echo "notices: packages/daemon/docker/notices.lock holds no one row for $1 $3; run tools/notices-lock" >&2; exit 1; }; \
       [ "$tag" = "$2" ] || { echo "notices: packages/daemon/docker/notices.lock reads $1 $3 at the tag $tag, and this build's pins name $2; run tools/notices-lock" >&2; exit 1; }; \
     }; \
     get() { \
-      commit="$(locked "$1" "$3" 3)"; sha256="$(locked "$1" "$3" 5)"; \
-      curl --retry 1 --retry-all-errors -fsSL "https://raw.githubusercontent.com/$1/$commit/$3" -o "$4"; \
+      sha256="$(locked "$1" "$3" 5)"; \
+      install -m 0644 "/tmp/notices/$1/$3" "$4"; \
       printf '%s  %s\n' "$sha256" "$4" > "$scratch/SHA256SUMS"; \
       sha256sum --check --strict "$scratch/SHA256SUMS"; \
     }; \

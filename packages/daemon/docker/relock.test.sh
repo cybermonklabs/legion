@@ -145,4 +145,102 @@ check 'a context that is a path exits 2' "$(is "$status" 2)"
 relock pins
 check 'pins without a context exits 2' "$(is "$status" 2)"
 
+# ------------------------------------------------------------------------------------------ gomod
+# The gomod verb runs its download in docker. A stand-in docker on PATH writes down its arguments
+# and writes the record proxy-record would write, $DOCKER_RECORD, into the directory mounted at /out.
+standins=$work/bin
+mkdir -p "$standins"
+cat >"$standins/docker" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$DOCKER_ARGS"
+for arg; do case $arg in *:/out) out=${arg%:/out} ;; esac; done
+mkdir -p "$out/record"
+cp "$DOCKER_RECORD" "$out/record/record.json"
+SH
+chmod +x "$standins/docker"
+# go_record <path> <file>: a record of one row, path <path> with file <file>, as proxy-record writes it.
+go_record() {
+  printf '{\n  "responses": [\n    {\n      "content_type": "application/json",\n      "file": "%s",\n      "path": "%s",\n      "sha256": "%064d",\n      "status": 200\n    }\n  ],\n  "upstream": "https://proxy.golang.org"\n}\n' "$2" "$1" 1
+}
+go_record /example.org/m/@v/v1.0.0.info '' >"$work/good.json"
+go_record /example.org/m/@v/list "responses/$(printf '%064d' 1)" >"$work/list.json"
+go_base=ghcr.io/example/ci@sha256:$(printf '%064d' 7)
+# relock_gomod <record> <set>: relock.sh gomod <set> from /, with the stand-in docker writing <record>.
+relock_gomod() {
+  set +e
+  output=$(cd / && PATH="$standins:$PATH" DOCKER_ARGS="$work/docker-args" DOCKER_RECORD="$1" \
+    "$docker/relock.sh" gomod "$2" 2>&1)
+  status=$?
+  set -e
+}
+
+echo 'case: gomod refuses a Dockerfile with no go-base stage on a digest'
+relock_gomod "$work/good.json" workspace
+check 'exits 1' "$(is "$status" 1)"
+check 'names the go-base FROM it looked for' "$(contains "$output" 'FROM <image>@sha256:<digest> AS go-base')"
+check 'writes no lock' "$([ ! -e "$docker/gomod/workspace.lock.json" ] && echo true || echo false)"
+
+printf 'FROM %s AS go-base\n' "$go_base" >>"$docker/worker.Dockerfile"
+echo 'case: gomod workspace writes the record as the lock, from the go-base image'
+relock_gomod "$work/good.json" workspace
+check 'exits 0' "$(is "$status" 0)"
+check 'writes the record to packages/daemon/docker/gomod/workspace.lock.json' \
+  "$(cmp -s "$work/good.json" "$docker/gomod/workspace.lock.json" && echo true || echo false)"
+check 'says how many rows it wrote' "$(has_line "$output" 'relock: wrote packages/daemon/docker/gomod/workspace.lock.json: 1 rows')"
+check 'runs the go-base FROM image' "$(has_line "$(<"$work/docker-args")" "$go_base")"
+check 'runs as this user' "$(has_line "$(<"$work/docker-args")" "$(id -u):$(id -g)")"
+check 'mounts the checkout read-only' "$(has_line "$(<"$work/docker-args")" "$(cd "$root" && pwd):/repo:ro")"
+check 'names the set last' "$(is "$(tail -n 1 "$work/docker-args")" workspace)"
+
+echo 'case: gomod gopls and go-licenses write their own locks'
+relock_gomod "$work/good.json" gopls
+check 'gopls exits 0' "$(is "$status" 0)"
+check 'gopls writes packages/daemon/docker/gopls/proxy.lock.json' \
+  "$(cmp -s "$work/good.json" "$docker/gopls/proxy.lock.json" && echo true || echo false)"
+relock_gomod "$work/good.json" go-licenses
+check 'go-licenses exits 0' "$(is "$status" 0)"
+check 'go-licenses writes scripts/go-licenses/proxy.lock.json' \
+  "$(cmp -s "$work/good.json" "$root/scripts/go-licenses/proxy.lock.json" && echo true || echo false)"
+check 'the download runs for go-licenses' "$(is "$(tail -n 1 "$work/docker-args")" go-licenses)"
+
+echo 'case: gomod refuses a record with an answer no go.sum binds, and keeps the lock'
+relock_gomod "$work/list.json" workspace
+check 'exits 1' "$(is "$status" 1)"
+check 'names the unbound path' "$(contains "$output" '/example.org/m/@v/list')"
+check 'says a go.sum or go.work.sum lacks a checksum' "$(contains "$output" 'a go.sum or go.work.sum lacks a checksum this download needs')"
+check 'leaves the lock as it was' "$(cmp -s "$work/good.json" "$docker/gomod/workspace.lock.json" && echo true || echo false)"
+
+echo 'case: gomod usage errors'
+relock_gomod "$work/good.json" nope
+check 'an unknown set exits 2' "$(is "$status" 2)"
+check 'names the sets' "$(contains "$output" 'nope is no Go module set: workspace, gopls or go-licenses')"
+relock gomod
+check 'no set exits 2' "$(is "$status" 2)"
+
+# ---------------------------------------------------------------------------------------- notices
+# The notices verb runs tools/notices-lock with go. A stand-in go on PATH writes down its arguments.
+cat >"$standins/go" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$PWD" "$@" >"$GO_ARGS"
+SH
+chmod +x "$standins/go"
+printf 'v24.22.1\n' >"$work/node-version"
+
+echo 'case: notices runs tools/notices-lock in the root, on the version file the caller named'
+set +e
+output=$(cd "$work" && PATH="$standins:$PATH" GO_ARGS="$work/go-args" "$docker/relock.sh" notices node-version 2>&1)
+status=$?
+set -e
+check 'exits 0' "$(is "$status" 0)"
+real_root=$(cd "$root" && pwd)
+check 'runs go run ./tools/notices-lock in the root, with the root, the version file from the caller'"'"'s directory and the lock' \
+  "$(is "$(<"$work/go-args")" "$(printf '%s\n' "$real_root" run ./tools/notices-lock "$real_root" "$work/node-version" packages/daemon/docker/notices.lock)")"
+
+echo 'case: notices usage errors'
+relock notices
+check 'no file exits 2' "$(is "$status" 2)"
+relock notices /nonexistent/node-version
+check 'a missing file exits 2' "$(is "$status" 2)"
+check 'names the missing file' "$(contains "$output" 'no file /nonexistent/node-version')"
+
 summary 'relock.sh: the pins verb, its rewrite and its usage errors'

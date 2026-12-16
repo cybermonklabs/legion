@@ -47,7 +47,7 @@ The worker image generates them from the committed schema entries in its plugin 
 
 The reads below found no image build from the root context that reads either kind of file.
 The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
-Its separate proxy-replay stage builds `./proxyreplay/cmd/proxy-replay` from tools for the WebKit gate, and `./proxyreplay/cmd/proxy-verify` for the go-modules stage, which checks every shipped `.info` file against `packages/daemon/docker/go-proxy-info.lock`; both commands import only the standard library and `tools/proxyreplay`.
+Its separate proxy-replay stage builds `./proxyreplay/cmd/proxy-replay` from tools, which serves the WebKit gate and the three Go module downloads from their recorded proxies; the command imports only the standard library and `tools/proxyreplay`.
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
@@ -87,10 +87,10 @@ The go-source stage copies only `tools/moves/cmd` and `tools/moves/internal` fro
 The context excludes tools' `_test.go` files, every `testdata` directory, and `internal/testrepo` and `internal/splittest`.
 Only tests import those two helper packages.
 The moves registry and README are not image inputs.
-The separate proxy-replay stage copies the tools module's `go.mod`, the Go files at the top of `tools/proxyreplay` and its `cmd/proxy-replay` and `cmd/proxy-verify` directories, and builds with no workspace or network.
+The separate proxy-replay stage copies the tools module's `go.mod`, the Go files at the top of `tools/proxyreplay` and its `cmd/proxy-replay` directory, and builds with no workspace or network.
 The TypeScript bridge, its manifest and its lockfile remain inputs under `internal/tsbridge`.
 The image target holds `//tools:go.mod`, `//tools:go.sum` and the `context_files` of `tools/moves/cmd/legion-carry` and of each of the eight `tools/moves/internal` packages the context keeps.
-The target also holds `//tools/proxyreplay:context_files`, `//tools/proxyreplay/cmd/proxy-replay:context_files` and `//tools/proxyreplay/cmd/proxy-verify:context_files`, and the two shared apt installer scripts that its locked package transactions bind.
+The target also holds `//tools/proxyreplay:context_files` and `//tools/proxyreplay/cmd/proxy-replay:context_files`, and the two shared apt installer scripts that its locked package transactions bind.
 It holds no file of `internal/testrepo` or `internal/splittest`, so a change to only those two packages, or only to tools' Go test files or testdata, reaches no target of the job's unit.
 
 On 2026-12-09, `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools list -deps ./moves/cmd/legion-carry`, which reads the root `go.work`, listed 178 packages.
@@ -107,6 +107,19 @@ Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper p
 `.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
 `.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
 
+## The worker image's Go module downloads read recorded proxies
+
+Three RUNs of worker.Dockerfile download Go modules: the go-modules stage's, for the root workspace without `packages/envoy/infra`; the gopls stage's, for `packages/daemon/docker/gopls`; and the go-licenses stage's, `scripts/go-third-party-notices.sh --download` for `scripts/go-licenses`.
+Each runs with no network, under `proxy-replay`, which sets the download's proxy variable to its own loopback address (`GOPROXY`, or `GO_LICENSES_PROXY` for the script) and serves only the answers of one recorded proxy.
+The records are `packages/daemon/docker/gomod/workspace.lock.json`, `packages/daemon/docker/gopls/proxy.lock.json` and `scripts/go-licenses/proxy.lock.json`: each row is a path go asked proxy.golang.org for, with the status, content type and SHA-256 of the answer.
+The repository rule `recorded_proxy` (`bazel/oci/inputs.bzl`) downloads each row's answer from proxy.golang.org with that SHA-256, and the build gets the tree as the named contexts `gomod-workspace`, `gomod-gopls` and `gomod-go-licenses`.
+`proxy-replay` checks every answer against its row again before the download starts.
+go.sum and go.work.sum still bind each `.mod` and `.zip`; the record also binds each `.info` answer, whose `Version`, `Time` and `Origin` the workers' go reads from the shipped module cache and which no go.sum binds.
+A go.mod, go.sum or go.work.sum change that asks for another file makes `proxy-replay` exit 1 and name the path.
+`packages/daemon/docker/relock.sh gomod <workspace|gopls|go-licenses>` records the lock again: it runs the stage's download on the module files the stage copies, in the image of the go-base stage's FROM, under `proxy-record` against proxy.golang.org.
+It refuses a record holding an answer that is not a version-fixed `.info`, `.mod` or `.zip` (a version list, a checksum database lookup), since one means a go.sum or go.work.sum lacks a checksum.
+The workspace download runs without `packages/envoy/infra`, which selects some versions the four-module workspace does not, so `go.work.sum` also holds their checksums; `.github/scripts/check-go-work-sum.sh` checks the four-module workspace, and for the image's a missing checksum fails the download (proxy-replay names `/sumdb/sum.golang.org/supported`) and the relock.
+
 ## The APT fixtures
 
 `bash scripts/apt-lock.test.sh` keeps the native amd64 and arm64 URI parser cases, including escaped epochs and malformed-row refusals, and replays the real generator over captured package records.
@@ -121,11 +134,13 @@ These fixture replays do not prove signed-index resolution, native cross-executi
 
 ## The worker image's notices lock
 
-The worker image's notices stage reads 32 files from GitHub by release tag: the nineteen license and notice files it ships, agent-browser's vendored React DevTools `installHook.js`, whose license head it ships, and the twelve lockfiles and module files its sections link to.
-`packages/daemon/docker/notices.lock` binds each of those reads to a commit and to the SHA-256 of the file at that commit.
-It is a TSV file: a header line that names the columns `repo`, `tag`, `commit`, `path` and `sha256`, then one row for each read, sorted by repo, tag and path, with a newline after every line.
-`go run ./tools/notices-lock "$GITHUB_WORKSPACE" <codegraph node version file> <lock path>`, run from the checkout root, writes it.
-It reads the pins as the stage reads them, from `.omp-pin`, the `@colbymchenry/codegraph` dependency of `packages/daemon/docker/codegraph/package.json`, and the `ARG <name>=<value>` lines of worker.Dockerfile, and it spells each tag as the stage spells it.
+The worker image's notices stage installs 32 files of GitHub repositories at their release tags: the nineteen license and notice files it ships, agent-browser's vendored React DevTools `installHook.js`, whose license head it ships, and the twelve lockfiles and module files its sections link to.
+`packages/daemon/docker/notices.lock` binds each of those files to a commit and to the SHA-256 of the file at that commit.
+The repository rule `notices_lock_files` (`bazel/oci/inputs.bzl`) downloads each from `https://raw.githubusercontent.com/<repo>/<commit>/<path>` with that SHA-256, and the build gets them, with the lock beside them, as the named context `fetch-notices`.
+The stage's RUN has no network: it refuses a lock whose tag for a read is not the tag the build's pins name ("run tools/notices-lock"), checks each file's SHA-256 again, and installs it with `install -m 0644`, since a named context's files are 0555.
+The lock is a TSV file: a header line that names the columns `repo`, `tag`, `commit`, `path` and `sha256`, then one row for each read, sorted by repo, tag and path, with a newline after every line.
+`packages/daemon/docker/relock.sh notices <codegraph node version file>` writes it: it runs `go run ./tools/notices-lock <checkout root> <codegraph node version file> packages/daemon/docker/notices.lock` from the checkout root.
+notices-lock reads the pins as the stage reads them, from `.omp-pin`, the `@colbymchenry/codegraph` dependency of `packages/daemon/docker/codegraph/package.json`, and the `ARG <name>=<value>` lines of worker.Dockerfile, and it spells each tag as the stage spells it.
 No pin file holds the version of the Node.js inside the CodeGraph bundle, whose LICENSE the stage reads: the second argument is a copy of the `/out/codegraph-node-version` that a build of worker.Dockerfile's plugin-deps stage writes, and the writer refuses to run without it rather than read the `node` on `PATH` or `ARG NODE_VERSION`, which is the image's other Node.js.
 It resolves each tag with `git ls-remote https://github.com/<repo>.git refs/tags/<tag> 'refs/tags/<tag>^{}'`, which reads no git configuration of the machine or the user, and takes the commit an annotated tag peels to; a ref listed with two objects, or a tag not listed, fails the run.
 It reads each file from `https://raw.githubusercontent.com/<repo>/<commit>/<path>` and hashes its bytes as they arrive, one read at a time and with no retry.
