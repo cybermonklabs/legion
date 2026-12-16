@@ -11,8 +11,10 @@
 #   one-collection.sh check <collection> <server log> [<master> [<filer>]]
 #       after writes
 #
-# It drives the `weed server` whose master and filer are at the addresses given, by default this
-# machine's default ports (master 127.0.0.1:9333, filer 127.0.0.1:8888), which the containers use.
+# It drives the `weed server` whose master and filer are at the addresses given. Without positional
+# addresses, SEAWEED_MASTER_PORT and SEAWEED_FILER_PORT select their loopback HTTP ports and the
+# corresponding SEAWEED_*_GRPC_PORT variables select gRPC ports; unset variables retain the defaults
+# master 127.0.0.1:9333 and filer 127.0.0.1:8888. Positional addresses take precedence.
 # An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a `weed shell` reaches
 # an unnamed gRPC port at its HTTP port plus 10000, which can pass 65535 for an assigned port.
 # It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`,
@@ -51,8 +53,12 @@ usage() {
 step=$1
 collection=$2
 log=$3
-master=${4:-127.0.0.1:9333}
-filer=${5:-127.0.0.1:8888}
+master_default=127.0.0.1:${SEAWEED_MASTER_PORT:-9333}
+filer_default=127.0.0.1:${SEAWEED_FILER_PORT:-8888}
+[ -z "${SEAWEED_MASTER_GRPC_PORT:-}" ] || master_default=$master_default.$SEAWEED_MASTER_GRPC_PORT
+[ -z "${SEAWEED_FILER_GRPC_PORT:-}" ] || filer_default=$filer_default.$SEAWEED_FILER_GRPC_PORT
+master=${4:-$master_default}
+filer=${5:-$filer_default}
 # The master's HTTP address, which wget asks: the address without a .<gRPC port> after its port.
 case $master in
   *:*.*) master_http=${master%.*} ;;
