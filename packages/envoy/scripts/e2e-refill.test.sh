@@ -21,9 +21,11 @@
 # the out beside the link: the run passes, takes its lock where mkdir -p made the directory, and
 # leaves the bundle alone; and (l) lib/nats-host.sh's claim_nats_host, given its loopbackhost by a
 # bare relative name, runs that file and keeps its absolute path, and (m), given it through a link
-# and its .. (link/../claimer), runs the file beside the link's target. Before any case, the
-# snapshot that "as they were" compares is shown to see a changed byte, mode and link target under
-# the same names.
+# and its .. (link/../claimer), runs the file beside the link's target. Names with newlines are
+# taken whole: (n) an --out whose name holds a newline and climbs into the bundle is refused, (o)
+# an --out beside the bundle whose name ends in a newline is admitted, and (p) a loopbackhost whose
+# name ends in a newline runs as itself. Before any case, the snapshot that "as they were" compares
+# is shown to see a changed byte, mode and link target under the same names.
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/e2e-refill.sh"
@@ -181,7 +183,7 @@ mkdir -p "${work}/l"
 printf '#!/usr/bin/env bash\necho 127.0.0.1\n' >"${work}/l/claimer"
 chmod +x "${work}/l/claimer"
 claimed="$(cd "${work}/l" && PATH=/usr/bin:/bin bash -c '. "$1" && claim_nats_host unused claimer && printf "%s %s\n" "$nats_host" "$nats_host_bin"' _ "$(dirname "$script")/lib/nats-host.sh" 2>&1)" || true
-if [[ "$claimed" == "127.0.0.1 $(cd "${work}/l" && pwd)/claimer" ]]; then
+if [[ "$claimed" == "127.0.0.1 $(cd -P "${work}/l" && pwd -P)/claimer" ]]; then
   printf 'PASS: l-bare-loopbackhost-name\n'
 else
   fail "l-bare-loopbackhost-name: got '${claimed}'"
@@ -201,8 +203,30 @@ else
   fail "m-loopbackhost-through-link-and-dotdot: got '${claimed}'"
 fi
 
+# (n) an --out whose name holds a newline (x<newline>/../bin) is checked whole: it is the bundle,
+# not the x beside it that the line before the newline names.
+bundle "${work}/n/bin"
+refused "n-newline-in-out" "${work}/n/bin" "${work}/n/x"$'\n'"/../bin" "${work}/n"
+
+# (o) an --out whose name ends in a newline (bin<newline>, a directory beside the bundle) is that
+# directory: the run passes, takes its lock there, and leaves the bundle alone.
+bundle "${work}/o/bin"
+admitted "o-trailing-newline-out" "${work}/o/bin" "${work}/o/bin"$'\n' "${work}/o/bin"$'\n'"/run.lock"
+
+# (p) a loopbackhost whose name ends in a newline runs as itself, not as the file named without it.
+mkdir -p "${work}/p"
+printf '#!/usr/bin/env bash\necho 127.0.0.3\n' >"${work}/p/claimer"$'\n'
+printf '#!/usr/bin/env bash\necho 127.0.0.9\n' >"${work}/p/claimer"
+chmod +x "${work}/p/claimer"$'\n' "${work}/p/claimer"
+claimed="$(PATH=/usr/bin:/bin bash -c '. "$1" && claim_nats_host unused "$2" && printf "%s %s|" "$nats_host" "$nats_host_bin"' _ "$(dirname "$script")/lib/nats-host.sh" "${work}/p/claimer"$'\n' 2>&1)" || true
+if [[ "$claimed" == "127.0.0.3 $(cd -P "${work}/p" && pwd -P)/claimer"$'\n'"|" ]]; then
+  printf 'PASS: p-trailing-newline-loopbackhost\n'
+else
+  fail "p-trailing-newline-loopbackhost: got '${claimed}'"
+fi
+
 if ((failures)); then
   printf '%d check(s) failed\n' "$failures"
   exit 1
 fi
-printf 'all 13 cases passed, and the snapshot control\n'
+printf 'all 16 cases passed, and the snapshot control\n'

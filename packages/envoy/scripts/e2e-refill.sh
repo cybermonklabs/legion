@@ -134,12 +134,22 @@ for binary in "$listener_bin" "$natsd_bin"; do
     exit 2
   fi
 done
+# resolve PATH sets resolved to PATH as the kernel resolves it once mkdir -p has made what is
+# missing, and creates nothing: realpath -m follows each link where it meets it, keeps a missing
+# name and applies a .. after it. The x keeps the name's own trailing newlines from the command
+# substitution.
+resolve() {
+  resolved="$(realpath -m -- "$1" && printf x)" || return 1
+  resolved=${resolved%$'\n'x}
+}
+
 if [[ -n "$binaries" ]]; then
   if [[ ! -d "$binaries" ]]; then
     printf 'ERR: --binaries names no directory: %s\n' "$binaries" >&2
     exit 2
   fi
-  binaries="$(cd -P "$binaries" && pwd -P)"
+  resolve "$binaries" || exit 2
+  binaries=$resolved
   given=(refillrig fixturebuckets loopbackhost)
   [[ -n "$listener_bin" ]] || given+=(listener)
   [[ -n "$natsd_bin" ]] || given+=(natsd)
@@ -151,31 +161,13 @@ if [[ -n "$binaries" ]]; then
   done
 fi
 
-# physical_path PATH prints the directory PATH names once mkdir -p has made it, as the kernel
-# resolves it, and creates nothing: one component at a time, a directory that exists already (a
-# link to one included) becomes its physical path (cd -P), a name that does not exist is kept as
-# it is, and .. goes to the parent of what is resolved so far. So a link reached after a missing
-# name and its .. (missing/../link) is resolved too.
-physical_path() {
-  local path=$1 resolved=/ part
-  local -a parts=()
-  [[ "$path" == /* ]] || path="${PWD}/${path}"
-  IFS=/ read -r -a parts <<<"$path"
-  for part in "${parts[@]}"; do
-    case "$part" in
-      '' | .) continue ;;
-      ..)
-        resolved="$(dirname "$resolved")"
-        continue
-        ;;
-    esac
-    resolved="${resolved%/}/${part}"
-    if [[ -d "$resolved" ]]; then
-      resolved="$(cd -P "$resolved" && pwd -P)" || return 1
-    fi
-  done
-  printf '%s\n' "$resolved"
+# The output directory as the kernel names it: the run checks this path and then makes, locks and
+# empties this same path.
+resolve "$out_dir" || {
+  printf 'ERR: cannot resolve --out %s\n' "$out_dir" >&2
+  exit 2
 }
+out_dir=$resolved
 
 # within A B: A is B or a path inside B.
 within() {
@@ -185,16 +177,10 @@ within() {
 # The run replaces what its output directory holds and writes its lock there, so it never shares a
 # tree with the binaries it was given: the same directory, one inside the other, or either reached
 # through a link to the other. It refuses before it creates or removes anything.
-if [[ -n "$binaries" ]]; then
-  out_physical="$(physical_path "$out_dir")" || {
-    printf 'ERR: cannot resolve --out %s\n' "$out_dir" >&2
-    exit 2
-  }
-  if within "$out_physical" "$binaries" || within "$binaries" "$out_physical"; then
-    printf 'ERR: --out %s (%s) and --binaries %s overlap; give them separate directories\n' \
-      "$out_dir" "$out_physical" "$binaries" >&2
-    exit 2
-  fi
+if [[ -n "$binaries" ]] && { within "$out_dir" "$binaries" || within "$binaries" "$out_dir"; }; then
+  printf 'ERR: --out %s and --binaries %s overlap; give them separate directories\n' \
+    "$out_dir" "$binaries" >&2
+  exit 2
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -246,10 +232,9 @@ readonly stale_bound_seconds=120
 readonly refill_role="refill-rig"
 readonly refill_holder="ses_refill_api_0"
 
-mkdir -p "$out_dir"
-# Physically, as physical_path resolved it for the overlap check: a logical cd would fold link/..
-# into the link's own parent, a directory other than the one mkdir -p made.
-out_dir="$(cd -P "$out_dir" && pwd -P)"
+# The path the overlap check read (resolve, above), as it is: every later use of the output
+# directory is this one.
+mkdir -p -- "$out_dir"
 readonly out_dir
 # Where refillrig, fixturebuckets and loopbackhost, and the listener and natsd unless given, come
 # from: the --binaries directory, or the bin/ of the output directory, which this run builds.
