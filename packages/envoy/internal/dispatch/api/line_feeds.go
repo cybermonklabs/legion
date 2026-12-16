@@ -72,7 +72,7 @@ func loneCRActorIDRefusal(supplied *model.Actor) error {
 	if !lonecr.HoldsALoneCR(supplied.ID) {
 		return nil
 	}
-	return loneCRActorIDError{api: newLoneCRFieldError(apicode.ActorKind, "actor.id")}
+	return nil
 }
 
 // loneCRActSessionRefusal refuses value, the acting session a write names in field, where it holds
