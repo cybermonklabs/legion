@@ -100,7 +100,11 @@ func (f *savedFixture) remoteRefs() string {
 
 func (p savedPod) save() ([]SavedCopy, error) {
 	p.f.t.Helper()
-	return SaveWork(p.f.runner(), p.f.jj, p.f.git, p.ws, savedIssue, nil)
+	gitDir, err := CloneGitDir(p.f.runner(), p.f.jj, p.ws)
+	if err != nil {
+		return nil, err
+	}
+	return SaveWork(p.f.runner(), p.f.jj, p.ws, savedIssue, nil, CloneOrigin{Run: p.f.runner(), Git: p.f.git, Dir: p.ws, GitDir: gitDir})
 }
 
 func (p savedPod) restore(dir string) (bool, error) {

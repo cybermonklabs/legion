@@ -40,7 +40,12 @@ func (s *shim) runSave(request shimwire.WorkspaceWork) (string, []shimwire.Saved
 		return "", nil, fmt.Errorf("worker-shim: git is not on PATH (%s); no git to save the workspace with", os.Getenv("PATH"))
 	}
 	runIn := func(dir string, args ...string) (string, error) { return opened.runIn(dir, nil, args...) }
-	copies, err := workspace.SaveWork(runIn, opened.jj, git, opened.dir, request.Issue, request.MergedHeads)
+	gitDir, err := workspace.CloneGitDir(runIn, opened.jj, opened.dir)
+	if err != nil {
+		return "", nil, err
+	}
+	origin := workspace.CloneOrigin{Run: runIn, Git: git, Dir: opened.dir, GitDir: gitDir}
+	copies, err := workspace.SaveWork(runIn, opened.jj, opened.dir, request.Issue, request.MergedHeads, origin)
 	if err != nil {
 		return "", nil, err
 	}

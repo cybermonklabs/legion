@@ -35,15 +35,59 @@ func SavedRef(issue, copy string) string {
 	return SavedRefPrefix + issue + "/" + copy
 }
 
+// Origin is how a save reaches origin: the saved branches of an issue that origin holds, and the
+// forced push of each saved copy's commit to its ref. A role's shim reaches it through the clone
+// (CloneOrigin); the pod's launcher, which pushes once every role's process has stopped, through a
+// repository of its own that reads nothing of the clone but its objects (IsolatedOrigin).
+type Origin interface {
+	// SavedRefs is each saved branch of issue on origin, by ref, with the commit it holds.
+	SavedRefs(issue string) (map[string]string, error)
+	// Push sets each copy's ref on origin to its commit, forced.
+	Push(copies []SavedCopy) error
+}
+
+// CloneOrigin reaches origin through the clone's own remote named origin, with the git credential
+// of the environment Run runs in and every configuration the clone holds: the save a role's shim
+// makes, in the role's own environment. Dir is the working copy the commands run in, and GitDir
+// the clone's git directory (CloneGitDir).
+type CloneOrigin struct {
+	Run         func(dir string, args ...string) (string, error)
+	Git         string
+	Dir, GitDir string
+}
+
+func (o CloneOrigin) SavedRefs(issue string) (map[string]string, error) {
+	return savedRefs(o.Run, o.Git, o.Dir, o.GitDir, issue)
+}
+
+func (o CloneOrigin) Push(copies []SavedCopy) error {
+	_, err := o.Run(o.Dir, append([]string{o.Git, "--git-dir=" + o.GitDir, "push", "--quiet", "origin"}, pushSpecs(copies)...)...)
+	return err
+}
+
+// pushSpecs is the forced refspec of each saved copy: its commit to its ref.
+func pushSpecs(copies []SavedCopy) []string {
+	specs := make([]string, len(copies))
+	for i, copy := range copies {
+		specs[i] = "+" + copy.Commit + ":" + copy.Ref
+	}
+	return specs
+}
+
+// CloneGitDir is the git directory of the clone the working copy dir is a workspace of.
+func CloneGitDir(run func(dir string, args ...string) (string, error), jj, dir string) (string, error) {
+	return run(dir, jj, "git", "root", "-R", dir)
+}
+
 // SaveWork pushes, for each working copy of issue in the clone of dir (the issue's own working
-// copy) that holds work origin does not hold, its working-copy commit to SavedRef on origin, with
-// the git credential of the environment run runs in. A copy that holds nothing saves nothing. It
+// copy) that holds work origin does not hold, its working-copy commit to SavedRef on origin,
+// through origin. A copy that holds nothing saves nothing. It
 // answers the refs it pushed. Work that no working copy reaches, such as a commit under a local
 // bookmark alone, is refused naming its commits, since no copy's ref would carry it; so is a
 // merged head that is not a commit id (CheckMergedHeads). mergedHeads are left out as ReadWork
 // leaves them out. A saved branch whose commit the copy's working copy does not reach is saved work
 // a restore has not put back, and the save is refused naming it rather than push over it.
-func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir, issue string, mergedHeads []string) ([]SavedCopy, error) {
+func SaveWork(run func(dir string, args ...string) (string, error), jj, dir, issue string, mergedHeads []string, origin Origin) ([]SavedCopy, error) {
 	if err := CheckMergedHeads(mergedHeads); err != nil {
 		return nil, err
 	}
@@ -72,16 +116,11 @@ func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir
 		}
 		saved = append(saved, SavedCopy{Ref: SavedRef(issue, filepath.Base(copy)), Commit: head})
 	}
-	gitDir, err := run(dir, jj, "git", "root", "-R", dir)
-	if err != nil {
-		return nil, err
-	}
 	if len(saved) > 0 {
-		onOrigin, err := savedRefs(run, git, dir, gitDir, issue)
+		onOrigin, err := origin.SavedRefs(issue)
 		if err != nil {
 			return nil, err
 		}
-		push := []string{git, "--git-dir=" + gitDir, "push", "--quiet", "origin"}
 		for _, copy := range saved {
 			if old := onOrigin[copy.Ref]; old != "" && old != copy.Commit {
 				copyDir := filepath.Join(filepath.Dir(dir), strings.TrimPrefix(copy.Ref, SavedRef(issue, "")))
@@ -94,9 +133,8 @@ func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir
 						strings.TrimPrefix(copy.Ref, "refs/heads/"), old, copyDir, strings.TrimPrefix(copy.Ref, "refs/heads/"), old)
 				}
 			}
-			push = append(push, "+"+copy.Commit+":"+copy.Ref)
 		}
-		if _, err := run(dir, push...); err != nil {
+		if err := origin.Push(saved); err != nil {
 			return nil, err
 		}
 	}
