@@ -51,11 +51,13 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * `prompt_result` takes its `httpStatus` from), and the report of a turn that ran no prompt of the
  * daemon's says so (`unprompted`). Such a turn — a phase reminder this plugin starts itself with
  * `pi.sendMessage`, an Envoy message, a background job's result — has no prompt result, so the
- * daemon judges it from this report alone, as it judges a prompted turn from that prompt's result:
- * a refusal whose status cannot clear, and that the host does not class as OpenAI's cyber-policy
- * refusal, fails the claim, and any other refusal counts in the claim's run of provider-error
- * turns, unless the clean report of a later turn reached the daemon first. No status is ever read
- * out of the refusal's words.
+ * daemon judges it from this report alone, as it judges a prompted turn from that prompt's result,
+ * when the report is new and in the window of reports the daemon keeps for the claim's current
+ * launch (`turnOutcome` in `packages/daemon/internal/supervise/turnoutcome.go`): a refusal whose
+ * status cannot clear, and that the host does not class as OpenAI's cyber-policy refusal, fails the
+ * claim, and any other refusal counts in the claim's run of provider-error turns, unless the clean
+ * report of a later turn reached the daemon first. No status is ever read out of the refusal's
+ * words.
  *
  * A refused turn the host classes as OpenAI's cyber-policy refusal carries `code: "cyber_policy"`.
  * The class is the host's own: its `isCyberPolicyRefusal` (`@oh-my-pi/pi-ai/error`), handed the
@@ -63,9 +65,8 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * `prompt_result`'s `code`; this plugin reads none of the provider's words itself. The class wins
  * over the status, which says nothing the daemon can act on there: a gateway relays the refusal
  * as a 503 or a 400. The daemon fails nothing for that class, whatever the status: the refusal
- * ends only the turn that got it, the claim stays live in the same session, and the turn is judged
- * as every refusal that can clear is, so it counts in the claim's run of provider-error turns
- * unless the clean report of a later turn reached the daemon first (`codeCyberPolicy` and
+ * ends only the turn that got it, the claim stays live in the same session, and the daemon judges
+ * the turn as it judges every other refusal that can clear, above (`codeCyberPolicy` and
  * `classifyProviderError` in `packages/daemon/internal/supervise/providererror.go`, over the
  * `cyber_policy` rule of `packages/daemon/internal/fault/provider.go`). A prompt's turn carries the
  * class too, and the daemon reads it there not at all: that prompt's result carries the same

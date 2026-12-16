@@ -878,7 +878,9 @@ them, and one whose report carries no status and no code, and logs `supervise: a
 ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
 every 5 minutes, and the turn counts in the claim's run of provider-error turns below, unless its
 report reaches the daemon after the report of a later turn that ended with no provider error: the
-run that refusal was part of ended at that later turn, so it counts in none. Nothing is sent again
+run that refusal was part of ended at that later turn, so it counts in none. A report too old for
+the window of reports the daemon keeps for the claim's launch is judged not at all: it fails nothing
+and counts in no run. Nothing is sent again
 for such a turn: it carried no task. The code comes from Oh My Pi's own classifier alone: on a
 build without it, pi-legion warns and reports the refusal with no code, and the daemon judges that
 refusal by its status alone, so an uncoded 400 fails the claim as above.
