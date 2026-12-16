@@ -26,6 +26,7 @@ targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-n
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
+A Go test whose builds go through `cmdtest` can build in the sandbox instead: with `tools = ["go"]`, it names a `go_source_tree` (`bazel/go/srcs.bzl`) of its `go_srcs` and `//:go_work` in `ENVOY_TEST_GO_SOURCES`, and `cmdtest` builds every command `ENVOY_TEST_BINARIES` does not declare in a copy of that tree in real files, since `go:embed` refuses the links a runfiles tree holds (`//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_next_release_test`).
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:

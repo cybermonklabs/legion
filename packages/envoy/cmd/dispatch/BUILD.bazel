@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_tree_build")  # keep
 
@@ -374,13 +374,15 @@ harness_test(
 # tests run them. Their 1,800 s deadline covers a build's preparation (a build of a release takes
 # about two minutes on a miss), the servers' start and the run.
 #
-# The cacheable scenarios, dispatch_twobuild_previous_test and dispatch_twobuild_same_test, hold
-# every build they run as a Bazel output and read nothing else of the machine: the pinned releases
-# (//packages/envoy/scripts:dispatch_*_release), this tree's own build (dispatch_current_build),
-# this tree's servers, CLI bundle and broker (_CURRENT), a Postgres server of their own and the
-# pinned Bun. So they run in the sandbox, and Bazel reuses a result whose inputs did not change.
-# The other scenarios build from git history or with the host go in the checkout (testcheckout),
-# read the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stay external.
+# The cacheable scenarios, dispatch_twobuild_previous_test, dispatch_twobuild_same_test and their
+# next-release rows, hold every build they run as a Bazel output and read nothing else of the
+# machine: the pinned releases (//packages/envoy/scripts:dispatch_*_release), this tree's own build
+# (dispatch_current_build), this tree's servers, CLI bundle and broker (_CURRENT), a Postgres
+# server of their own, the pinned Bun, and for the next-release rows the declared go tool and this
+# command's sources (dispatch_go_sources). So they run in the sandbox, and Bazel reuses a result
+# whose inputs did not change. The other scenarios build from git history or with the host go in
+# the checkout (testcheckout), read the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stay
+# external.
 #
 # release-comparison: the release route's population (a two-builds-previous dispatch runs these
 # with the previous build that dispatch names, TWO_BUILDS_PREVIOUS). merge-group-placement: these
@@ -550,10 +552,13 @@ dispatch_build_test(
     ],
 )
 
-# The next-release rows beside each cacheable scenario's earlier build: the host go builds this
-# tree with the edited migration in the checkout, so these stay external, and they read the job's
-# Postgres. This tree's commit is the cacheable scenarios' (DISPATCH_CURRENT_COMMIT), so the
-# same-build pair still runs this tree's unstamped control beside this tree's own build.
+# The next-release rows beside each cacheable scenario's earlier build. Release N+1 is this tree
+# with shipped migrations edited, which no Bazel build gives (nextRelease, go build -overlay):
+# cmdtest builds it with the declared go tool (bazel/tools/defs.bzl, its modules from the declared
+# module tree) in a copy of dispatch_go_sources, and the rows run on a Postgres server of their
+# own, so these too run in the sandbox and are cacheable. This tree's server is the cacheable
+# scenarios' (_CURRENT), so the same-build pair still runs this tree's unstamped control beside
+# this tree's own build.
 # keep
 [
     dispatch_build_test(
@@ -563,23 +568,40 @@ dispatch_build_test(
             anchored(_NEXT_RELEASE_ROWS),
         ],
         builds = {"DISPATCH_PREVIOUS_BUILD": previous},
-        data = ["//:go_work"],
+        data = _CURRENT_DATA + [":dispatch_go_sources"],
         deadline = 1800,
-        env = {"DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT},
+        env = _CURRENT_ENV | {"ENVOY_TEST_GO_SOURCES": "$(rlocationpath :dispatch_go_sources)"},
         inner = ":dispatch_twobuild_inner",
+        services = ["postgres"],
         tag = "twobuild",
         tags = [
             "merge-group-placement",
-            "no-sandbox",
-            "requires-network",
             "x86_64",
         ],
+        tools = ["go"],
     )
     for scenario, previous in [
         ("previous", "//packages/envoy/scripts:dispatch_previous_release"),
         ("same", ":dispatch_current_build"),
     ]
 ]
+
+# The sources a host go build of this package's command reads, at their paths from the root, which
+# the next-release targets build release N+1 from (ENVOY_TEST_GO_SOURCES, cmdtest).
+# keep
+go_srcs(
+    name = "dispatch_go_srcs",
+    deps = [":dispatch"],
+)
+
+# keep
+go_source_tree(
+    name = "dispatch_go_sources",
+    srcs = [
+        ":dispatch_go_srcs",
+        "//:go_work",
+    ],
+)
 
 # The owner lock gate's boot row beside the first-rollout build, protocol 0, as the previous
 # build: beside the newest release the row skips (skipGateRowBeside), so it runs here, and the
