@@ -168,12 +168,22 @@ case "$mode" in
     fetched=no
     # fetch <refspec>: fetches commits without their trees into the history repository. The filter
     # makes origin a promisor remote, from which any read that meets a missing object would fetch
-    # it with its whole history and every tree; removing the two settings that make it one turns
-    # such a read into a git error, which keeps the entry.
+    # it with its whole history and every tree. git writes the two settings that make it one before
+    # it fetches, so they are removed after every fetch, failed or not, and such a read is a git
+    # error, which keeps the entry. Where they cannot be removed, no later entry is ordered.
     fetch() {
-      git -C "$history" fetch --quiet --no-tags --filter=tree:0 origin "$1" &&
-        git -C "$history" config --unset remote.origin.promisor &&
-        git -C "$history" config --unset remote.origin.partialclonefilter
+      local status=0 key rc
+      git -C "$history" fetch --quiet --no-tags --filter=tree:0 origin "$1" || status=$?
+      for key in promisor partialclonefilter; do
+        rc=0
+        git -C "$history" config --unset-all "remote.origin.$key" || rc=$?
+        # 5: the key is not set, as after a fetch that failed before writing it.
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 5 ]; then
+          fetched=failed
+          status=$rc
+        fi
+      done
+      return "$status"
     }
     # held <commit>: whether the history repository holds <commit>, fetching it by its SHA, with
     # the history main's lacks, when it does not.

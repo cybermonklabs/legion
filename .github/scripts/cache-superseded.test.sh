@@ -265,6 +265,28 @@ check "warns that entry 403's build order could not be read" \
 check "tried main's history and the commit, two fetches" "$(is "$(git_runs fetch)" 2)"
 check "makes no API read" "$(is "$(api_reads)" 0)"
 
+echo "case: build mode: after a by-SHA fetch fails, a later commit outside main's history gets a fetch of its own"
+caches_after_failure=$(cat <<JSON
+[
+  {"id": 910, "key": "$BASE_KEEP", "ref": "refs/heads/main"},
+  {"id": 911, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$UNFETCHABLE", "ref": "refs/heads/main"},
+  {"id": 912, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$SIDE", "ref": "refs/heads/main"},
+  {"id": 913, "key": "dispatch-base-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"}
+]
+JSON
+)
+KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_after_failure" "" build
+check "exits 0" "$(is "$status" 0)"
+check "deletes the entry of NEW's ancestor OLD (913) alone" "$(is "$deleted" "913")"
+check "warns that entry 911's build order could not be read" \
+  "$(contains "$out" "::warning::entry 911: the order of its build commit and this run's could not be read")"
+check "warns that entry 912 built a diverged commit" \
+  "$(contains "$out" '::warning::entry 912 built a commit that diverged')"
+check "fetches main's history, UNFETCHABLE and SIDE, each by name" \
+  "$(is "$(git_runs fetch)/$(contains "$(cat "$work/git-trace")" "built-in: git fetch .* origin $UNFETCHABLE")/$(contains "$(cat "$work/git-trace")" "built-in: git fetch .* origin $SIDE")" 3/true/true)"
+check "makes no lazy fetch (git's own fetch, which reads the objects it wants from stdin)" \
+  "$(is "$(contains "$(cat "$work/git-trace")" 'built-in: git fetch .*--stdin')" false)"
+
 echo "case: build mode: a kept build commit main's history lacks is fetched by its SHA"
 side_keep="dispatch-base-build-Linux-X64-$HASH_NEW-$SIDE"
 caches_side=$(cat <<JSON
