@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
@@ -18,7 +18,11 @@ const CONFIG = {
   owner: { email: "ada@example.org", github: "ada" },
   records: "dispatch://REC",
   kinds: { code_owner_reviews: "shadow", graph_items: "shadow" },
-  graph: { person: "Ada Lovelace", server: "http://ctx.example.ts.net", repository: "acme/graph" },
+  graph: {
+    person: "Ada Lovelace",
+    server: "http://ctx.example-tailnet.ts.net",
+    repository: "acme/graph",
+  },
   due: { graph_item: "24h" },
   github: { orgs: ["acme"], teams: ["acme/infra"] },
 };
@@ -413,4 +417,297 @@ test("the report lists the latest wake, the verdicts and what the kind would ask
   expect(report).toContain("## Would ask the owner (1)");
   expect(report).toContain(B);
   expect(report).toContain("Do you renew the contract?");
+});
+
+test("an ask with no question is refused, never an ask of the marker line alone", async () => {
+  const h = harness({
+    answers: {
+      [A]: [() => ({ text: fenced({ ...ASK, act: { ...ASK.act, question: "" } }) })],
+      [B]: [() => ({ text: fenced(CLOSE) })],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(entries().find((e) => e.item === A && e.state !== "in_progress")).toMatchObject({
+    state: "retry",
+    reason: "the judge's answer is refused: act.question must not be empty",
+  });
+});
+
+test("a wake record of another shape stops the wake, never reads as no earlier read", async () => {
+  const partial = { at: "2026-12-10T11:00:00.000Z", source: "graph_items", ok: true };
+  writeFileSync(join(state, "wakes.jsonl"), `${JSON.stringify({ ...partial, waiting_on: [A] })}\n`);
+  await expect(
+    main(["wake", "--config", "c.yaml", "--state", state], harness().deps)
+  ).rejects.toThrow("wakes.jsonl record 1: a readable wake without its paths and counts");
+});
+
+test("the report stops on a judge run it cannot count, never counts it as no tool", async () => {
+  const h = harness({
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  const dir = join(state, "judgements");
+  writeFileSync(join(dir, readdirSync(dir)[0] as string), JSON.stringify({ item: A, round: 1 }));
+  await expect(main(["report", "--state", state], h.deps)).rejects.toThrow(
+    "holds no list of tools and cost"
+  );
+});
+
+test("github orgs that are not a list refuse the config, never read as no organization", async () => {
+  const h = harness({ config: { ...CONFIG, github: { orgs: "acme", teams: [] } } });
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(2);
+  expect(h.output).toEqual([
+    "graph_items: the config is refused: github.orgs and github.teams must be lists",
+  ]);
+});
+
+test("a judge crash records retry and lets the other judge finish before the wake returns", async () => {
+  const h = harness({
+    answers: {
+      [A]: [
+        () => {
+          throw new Error("judge unavailable");
+        },
+      ],
+      [B]: [() => ({ text: fenced(CLOSE) })],
+    },
+  });
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  expect(entries().find((e) => e.item === A && e.state === "retry")?.reason).toContain(
+    "judge unavailable"
+  );
+  expect(entries().find((e) => e.item === B && e.state === "final")?.verdict).toBe("close");
+});
+
+test("resumed judgements preserve every run and packet and count all costs", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: "not JSON" }), () => ({ text: fenced(CLOSE) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  const id = entries()[0]?.id as string;
+  const packet = join(state, "packets", id);
+  const original = readdirSync(packet);
+  writeFileSync(join(packet, "first-attempt.txt"), "first attempt evidence");
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(readFileSync(join(packet, "first-attempt.txt"), "utf8")).toBe("first attempt evidence");
+  expect(readdirSync(join(state, "judgements")).length).toBe(2);
+  expect(original).toContain("record.md");
+  h.output.length = 0;
+  await main(["report", "--state", state], h.deps);
+  expect(h.output.join("\n")).toContain("Judge cost: $0.20 over 2 judge runs");
+});
+
+test("a failed needs search is marked unreadable in the second-round packet", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: {
+      [A]: [
+        () => ({ text: fenced({ verdict: null, needs: { search: ["renew contract"] } }) }),
+        (dir) => {
+          expect(readFileSync(join(dir, "search-1.md"), "utf8")).toContain("error:");
+          return { text: fenced(CLOSE) };
+        },
+      ],
+    },
+  });
+  h.deps.dispatchSearch = async () => ({ ok: false, text: "upstream unavailable" });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(entries().at(-1)?.verdict).toBe("close");
+});
+
+test("issues discovered by a needs search are read before the final round", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: {
+      [A]: [
+        () => ({ text: fenced({ verdict: null, needs: { search: ["renew contract"] } }) }),
+        (dir) => {
+          expect(readFileSync(join(dir, "dispatch-ACME-3.md"), "utf8")).toContain("Status: todo");
+          return { text: fenced(CLOSE) };
+        },
+      ],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(h.calls).toContain("dispatch read ACME-3");
+  expect(entries().at(-1)?.verdict).toBe("close");
+});
+
+test("malformed project rows make the wake unreadable instead of hiding known issue keys", async () => {
+  const h = harness();
+  const get = h.deps.dispatchGet;
+  h.deps.dispatchGet = async (path) =>
+    path === "/api/v1/projects" ? { status: 200, body: [null] } : get(path);
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(1);
+  expect(h.judged).toEqual([]);
+  expect(wakes().at(-1)?.ok).toBe(false);
+});
+
+test("the report does not count an obsolete verdict while its changed record is in progress", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: fenced(ASK) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  const latest = entries().at(-1) as GraphEntry;
+  writeFileSync(
+    join(state, "entries.jsonl"),
+    `${readFileSync(join(state, "entries.jsonl"), "utf8")}${JSON.stringify({
+      ...latest,
+      id: "changed",
+      at: "2026-12-10T12:01:00.000Z",
+      revision: "f".repeat(64),
+      state: "in_progress",
+      verdict: null,
+      act: null,
+    })}\n`
+  );
+  h.output.length = 0;
+  await main(["report", "--state", state], h.deps);
+  expect(h.output.join("\n")).toContain("0 items judged:");
+  expect(h.output.join("\n")).toContain("in progress 1");
+  expect(h.output.join("\n")).toContain("## Would ask the owner (0)");
+});
+
+test("concurrent judges append complete large JSON lines to the same log", async () => {
+  const reasonA = "A".repeat(2_000_000);
+  const reasonB = "B".repeat(2_000_000);
+  const h = harness({
+    answers: {
+      [A]: [() => ({ text: fenced({ ...CLOSE, reason: reasonA }) })],
+      [B]: [() => ({ text: fenced({ ...CLOSE, reason: reasonB }) })],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  const finals = byItem(entries().filter((e) => e.state === "final"));
+  expect(finals.map((e) => e.reason)).toEqual([reasonA, reasonB]);
+});
+
+test("overlapping wakes cannot both reserve the same two judge slots", async () => {
+  const first = harness({
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ctx = first.deps.ctx;
+  first.deps.ctx = (server) => async (args, options) => {
+    entered.resolve();
+    await release.promise;
+    return ctx(server)(args, options);
+  };
+  const active = main(["wake", "--config", "c.yaml", "--state", state], first.deps);
+  await entered.promise;
+  try {
+    const second = harness();
+    expect(await main(["wake", "--config", "c.yaml", "--state", state], second.deps)).toBe(1);
+    expect(second.judged).toEqual([]);
+    expect(second.output.join("\n")).toContain("already running");
+  } finally {
+    release.resolve();
+    await active;
+  }
+});
+
+test("a report with a forbidden judge tool does not claim that no judge wrote", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: fenced(CLOSE), tools: ["write"] })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  h.output.length = 0;
+  await main(["report", "--state", state], h.deps);
+  expect(h.output.join("\n")).toContain("Writes: UNKNOWN");
+  expect(h.output.join("\n")).not.toContain("Writes: none.");
+});
+
+test.each([
+  { ...CLOSE, act: null },
+  { ...CLOSE, act: { type: "link", urls: ["https://dispatch.example/issues/ACME-3"] } },
+  { ...CLOSE, act: { ...CLOSE.act, evidence: "not an evidence object" } },
+  { ...CLOSE, verdict: "link", act: { type: "link", urls: [""] } },
+])("a malformed judge act is retried rather than recorded as a final verdict", async (answer) => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: fenced(answer) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(entries().at(-1)).toMatchObject({
+    state: "retry",
+    reason: expect.stringContaining("the judge's answer is refused"),
+  });
+});
+
+test("a wake reservation is exclusive across processes and released if its holder dies", async () => {
+  const child = Bun.spawn({
+    cmd: [
+      process.execPath,
+      "-e",
+      'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); db.exec("BEGIN EXCLUSIVE"); console.log("locked"); await Bun.stdin.text();',
+      join(state, "wake.sqlite"),
+    ],
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const reader = child.stdout.getReader();
+  try {
+    const started = await reader.read();
+    expect(new TextDecoder().decode(started.value)).toContain("locked");
+    const h = harness({ owner: [], waiting: [] });
+    expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(1);
+    child.kill("SIGKILL");
+    await child.exited;
+    expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+    await reader.cancel();
+  }
+});
+
+test("needs beyond the advertised search limit retry instead of silently omitting reads", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: {
+      [A]: [
+        () => ({
+          text: fenced({
+            verdict: null,
+            needs: {
+              search: ["renew contract", "contract tracking", "renewal issue", "contract owner"],
+            },
+          }),
+        }),
+      ],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(h.calls.filter((call) => call.startsWith("dispatch search"))).toEqual([]);
+  expect(entries().at(-1)?.reason).toContain("needs");
+});
+
+test("a final verdict with unserved needs is retried, including in round two", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: {
+      [A]: [
+        () => ({ text: fenced({ verdict: null, needs: { search: ["renew contract"] } }) }),
+        () => ({ text: fenced({ ...CLOSE, needs: { issues: ["ACME-7"] } }) }),
+      ],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(entries().at(-1)).toMatchObject({
+    state: "retry",
+    reason: expect.stringContaining("needs"),
+  });
 });

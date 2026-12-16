@@ -95,7 +95,7 @@ function list(input: {
     mode: input.mode ?? "shadow",
     declared: true,
     person: "Ada Lovelace",
-    server: "http://ctx.example.ts.net",
+    server: "http://ctx.example-tailnet.ts.net",
     repository: "acme/graph",
     recordsProject: "ACME",
     ownerEmail: "ada@example.org",

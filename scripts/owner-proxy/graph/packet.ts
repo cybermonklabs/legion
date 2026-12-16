@@ -1,15 +1,15 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { graphAskLine } from "./ask-marker.ts";
 import { askRef, type Coverage, type GhGet, type PullRequest } from "./coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
 import { type RecordFacts, RecordTextError, recordFacts } from "./frontmatter.ts";
-import { field, listField, stringField } from "./json.ts";
+import { asObject, field, listField, stringField } from "./json.ts";
 import type { GraphWorkItem } from "./listing.ts";
 import {
   type DispatchGet,
   envelopeData,
-  getOk,
+  listOk,
   type ShownRecord,
   showRecord,
   Unreadable,
@@ -52,6 +52,17 @@ const ISSUE_BYTES = 12_000;
 const GITHUB_BODY = 2_000;
 const ASK_QUESTION = 1_500;
 
+const ISSUE_KEY = /^([A-Z][A-Z0-9]*)-\d+$/;
+
+/** The first `max` of `candidates` that are issue keys of one of Dispatch's projects. */
+export function knownIssueKeys(
+  candidates: readonly string[],
+  projects: ReadonlySet<string>,
+  max: number
+): string[] {
+  return candidates.filter((key) => projects.has(ISSUE_KEY.exec(key)?.[1] ?? "")).slice(0, max);
+}
+
 /** The issue read without its reference lists, which can run to thousands of lines. */
 export function issueText(text: string): string {
   const kept: string[] = [];
@@ -75,28 +86,47 @@ async function threadText(pointer: string, run: RunCtx): Promise<string> {
       timeoutMs: CTX_READ_TIMEOUT_MS,
     }
   );
-  const data = r.code === 0 ? envelopeData(r.stdout, "resolve") : null;
+  const data = !r.timedOut && r.code === 0 ? envelopeData(r.stdout, "resolve") : null;
   if (data === null) {
     return `# ${pointer}\n\nerror: ctx resolve ${r.timedOut ? "ran past its limit" : `exited ${r.code}`}\n`;
   }
-  const parts = listField(data, "results").map((result) => {
+  if (!Array.isArray(data.results) || data.results.length === 0)
+    return `# ${pointer}\n\nerror: ctx resolve printed no results\n`;
+  const parts = data.results.map((result) => {
     const error = field(result, "error");
-    return error === null || error === undefined
-      ? stringField(result, "text")
-      : `error: ${typeof error === "string" ? error : JSON.stringify(error)}`;
+    const text = field(result, "text");
+    if (error !== null && error !== undefined) {
+      return `error: ${typeof error === "string" ? error : JSON.stringify(error)}`;
+    }
+    return typeof text === "string" ? text : "error: ctx resolve gave a result with no text";
   });
   return `# ${pointer}\n\n${parts.join("\n\n")}`.slice(-THREAD_BYTES);
 }
 
-function githubFacts(body: unknown): Record<string, unknown> {
-  const pull = field(body, "pull_request");
+/** What a packet holds of one GitHub issue or pull request. */
+interface GithubFacts {
+  html_url: string;
+  title: string;
+  state: string;
+  state_reason: unknown;
+  closed_at: unknown;
+  author: string;
+  assignees: string[];
+  is_pull_request: boolean;
+  merged_at: unknown;
+  body: string;
+  coverage?: Coverage;
+}
+
+function githubFacts(body: Record<string, unknown>): GithubFacts {
+  const pull = body.pull_request;
   return {
     html_url: stringField(body, "html_url"),
     title: stringField(body, "title"),
     state: stringField(body, "state"),
-    state_reason: field(body, "state_reason") ?? null,
-    closed_at: field(body, "closed_at") ?? null,
-    author: stringField(field(body, "user"), "login"),
+    state_reason: body.state_reason ?? null,
+    closed_at: body.closed_at ?? null,
+    author: stringField(body.user, "login"),
     assignees: listField(body, "assignees").map((a) => stringField(a, "login")),
     is_pull_request: pull !== undefined && pull !== null,
     merged_at: field(pull, "merged_at") ?? null,
@@ -117,9 +147,14 @@ export async function buildPacket(
   deps: PacketDeps,
   root: string
 ): Promise<Packet> {
-  const dir = join(root, work.entry_id);
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
+  await mkdir(root, { recursive: true });
+  let dir = join(root, work.entry_id);
+  try {
+    await mkdir(dir);
+  } catch (error) {
+    if (field(error, "code") !== "EEXIST") throw error;
+    dir = await mkdtemp(`${dir}-`);
+  }
   const skipped: string[] = [];
 
   let shown: ShownRecord;
@@ -166,9 +201,7 @@ export async function buildPacket(
     await writeFile(join(dir, `thread-${i + 1}.md`), await threadText(pointer, deps.run));
   }
 
-  const keys = facts.dispatch
-    .filter((key) => deps.projects.has(key.split("-")[0] as string))
-    .slice(0, MAX_ISSUES);
+  const keys = knownIssueKeys(facts.dispatch, deps.projects, MAX_ISSUES);
   for (const key of keys) {
     const read = await deps.dispatchRead(key);
     if (read.ok) await writeFile(join(dir, `dispatch-${key}.md`), issueText(read.text));
@@ -194,12 +227,26 @@ export async function buildPacket(
       skipped.push(`github ${ref}: answered ${read.status}`);
       continue;
     }
-    const github = githubFacts(read.body);
-    if (github.is_pull_request === true) {
+    const body = asObject(read.body);
+    if (body === null) {
+      skipped.push(`github ${ref}: answered no JSON object`);
+      continue;
+    }
+    if (
+      (body.state !== "open" && body.state !== "closed") ||
+      typeof body.html_url !== "string" ||
+      body.html_url === ""
+    ) {
+      skipped.push(`github ${ref}: answered no issue state or URL`);
+      continue;
+    }
+    const github = githubFacts(body);
+    if (github.is_pull_request) {
       try {
         github.coverage = await deps.coverage(pr);
       } catch (error) {
-        throw new PacketUnreadable(`coverage of ${ref}: ${(error as Error).message}`);
+        const why = error instanceof Error ? error.message : String(error);
+        throw new PacketUnreadable(`coverage of ${ref}: ${why}`);
       }
     }
     await writeFile(
@@ -209,19 +256,29 @@ export async function buildPacket(
   }
 
   const asks = new Map<string, unknown>();
-  for (const project of projects) {
-    try {
-      for (const row of listField(
-        await getOk(deps.dispatchGet, `/api/v1/asks/open?project=${project}`),
-        "asks"
-      )) {
-        if (stringField(row, "waiting_on_person") === deps.ownerEmail)
-          asks.set(stringField(row, "id"), row);
+  try {
+    for (const project of projects) {
+      const path = `/api/v1/asks/open?project=${project}`;
+      for (const row of await listOk(deps.dispatchGet, path, "asks")) {
+        if (
+          stringField(row, "id") === "" ||
+          typeof field(row, "waiting_on_person") !== "string" ||
+          typeof field(row, "question") !== "string"
+        ) {
+          throw new Unreadable(`${path} gave an unreadable ask`);
+        }
+        if (stringField(row, "waiting_on_person") === deps.ownerEmail) {
+          const id = stringField(row, "id");
+          if (askRef(row, id) === null) {
+            throw new Unreadable(`${path} gave ask ${id} no usable reference`);
+          }
+          asks.set(id, row);
+        }
       }
-    } catch (error) {
-      if (!(error instanceof Unreadable)) throw error;
-      throw new PacketUnreadable(error.message);
     }
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error;
+    throw new PacketUnreadable(error.message);
   }
   const openAsks = [...asks.values()].map((row) => ({
     ref: askRef(row, stringField(row, "id")),
@@ -229,6 +286,7 @@ export async function buildPacket(
     created_at: stringField(row, "created_at"),
   }));
   await writeFile(join(dir, "asks-open.json"), `${JSON.stringify(openAsks, null, 2)}\n`);
+  await writeFile(join(dir, "packet-status.json"), `${JSON.stringify({ skipped }, null, 2)}\n`);
 
   return { dir, revision: shown.sha256, skipped };
 }

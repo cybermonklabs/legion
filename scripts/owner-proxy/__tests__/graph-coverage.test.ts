@@ -193,3 +193,13 @@ test("a failed read is unreadable, never not covered", async () => {
   await expect(cover(PR1, { reviewers: 502 })).rejects.toThrow(CoverageUnreadable);
   await expect(cover(PR1, { asks: { ACME: 503 } })).rejects.toThrow(CoverageUnreadable);
 });
+
+test("a pull request or reviewers answer without its fields is unreadable, never not covered", async () => {
+  await expect(cover(PR1, { pull: { merged: false } })).rejects.toThrow(
+    "repos/acme/app/pulls/1 answered no state"
+  );
+  const noUsers = { teams: [] } as unknown as Stubs["reviewers"];
+  await expect(cover(PR1, { reviewers: noUsers })).rejects.toThrow(
+    "repos/acme/app/pulls/1/requested_reviewers answered no users list"
+  );
+});

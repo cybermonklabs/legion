@@ -1,5 +1,5 @@
 import type { GraphConfig } from "./config.ts";
-import type { GraphEntry, Role } from "./entry.ts";
+import { type GraphEntry, latestEntries, type Role } from "./entry.ts";
 import type { AskState, GraphOpenItem } from "./source.ts";
 
 export interface GraphWorkItem {
@@ -29,15 +29,6 @@ const ORDER: Record<GraphWorkItem["reason"], number> = {
   new: 3,
 };
 
-function latestOf(entries: readonly GraphEntry[]): Map<string, GraphEntry> {
-  const latest = new Map<string, GraphEntry>();
-  for (const entry of entries) {
-    const known = latest.get(entry.item);
-    if (known === undefined || entry.at >= known.at) latest.set(entry.item, entry);
-  }
-  return latest;
-}
-
 /** Oldest first; an item with no opening date after every dated one. */
 function byOpened(a: string | null, b: string | null): number {
   if (a === b) return 0;
@@ -63,16 +54,13 @@ export function listGraphWork(input: {
   const { config, now } = input;
   if (config.mode === "off") return { work: [], running: 0, waiting: 0 };
   const mode = config.mode;
-  const latest = latestOf(input.entries);
+  const latest = latestEntries(input.entries);
+  const pastLimit = (entry: GraphEntry) =>
+    now.getTime() - Date.parse(entry.at) >= GRAPH_JUDGE_LIMIT_MS;
 
   let running = 0;
   for (const entry of latest.values()) {
-    if (
-      entry.state === "in_progress" &&
-      now.getTime() - Date.parse(entry.at) < GRAPH_JUDGE_LIMIT_MS
-    ) {
-      running += 1;
-    }
+    if (entry.state === "in_progress" && !pastLimit(entry)) running += 1;
   }
 
   const candidates: {
@@ -89,9 +77,7 @@ export function listGraphWork(input: {
     }
     switch (entry.state) {
       case "in_progress":
-        if (now.getTime() - Date.parse(entry.at) >= GRAPH_JUDGE_LIMIT_MS) {
-          candidates.push({ item, reason: "resume", entry, answer: null });
-        }
+        if (pastLimit(entry)) candidates.push({ item, reason: "resume", entry, answer: null });
         break;
       case "retry":
         candidates.push({ item, reason: "resume", entry, answer: null });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { asObject, field, listField } from "./json.ts";
+import { asObject, field, isStrings, listField } from "./json.ts";
 
 export class RecordTextError extends Error {}
 
@@ -18,7 +18,7 @@ export interface RecordFacts {
   dispatch: string[];
 }
 
-const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
+const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const GITHUB_POINTER = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/;
 const GITHUB_URL =
   /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/(\d+)/;
@@ -36,10 +36,25 @@ export function recordFacts(text: string): RecordFacts {
   try {
     parsed = Bun.YAML.parse(match[1] as string);
   } catch (error) {
-    throw new RecordTextError(`the record's frontmatter is not YAML: ${(error as Error).message}`);
+    const why = error instanceof Error ? error.message : String(error);
+    throw new RecordTextError(`the record's frontmatter is not YAML: ${why}`);
   }
   const front = asObject(parsed);
   if (front === null) throw new RecordTextError("the record's frontmatter is not a mapping");
+  if (front.quotes !== undefined && !Array.isArray(front.quotes)) {
+    throw new RecordTextError("the record's quotes is not a list");
+  }
+  if (
+    listField(front, "quotes").some(
+      (quote) => asObject(quote) === null || typeof field(quote, "source") !== "string"
+    ) ||
+    (front.source !== undefined && typeof front.source !== "string")
+  ) {
+    throw new RecordTextError("the record has a claim with no source string");
+  }
+  if (front.tracked_by !== undefined && !isStrings(front.tracked_by)) {
+    throw new RecordTextError("the record's tracked_by is not a list of strings");
+  }
 
   const claims = [
     field(front, "source"),

@@ -1,3 +1,5 @@
+import { captureCommand } from "./commands.ts";
+
 export interface CtxResult {
   code: number | null;
   stdout: string;
@@ -23,30 +25,6 @@ export function spawnCtx(server: string, bin = "ctx"): RunCtx {
     const env: Record<string, string | undefined> = { ...process.env, CTX_SERVER: server };
     if (options.session === undefined) delete env.CTX_SESSION;
     else env.CTX_SESSION = options.session;
-    const child = Bun.spawn({
-      cmd: [bin, ...args],
-      env,
-      stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const finished = Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    const limit = Promise.withResolvers<null>();
-    const timer = setTimeout(() => limit.resolve(null), options.timeoutMs);
-    try {
-      const done = await Promise.race([finished, limit.promise]);
-      if (done === null) {
-        child.kill("SIGKILL");
-        return { code: null, stdout: "", stderr: "", timedOut: true };
-      }
-      const [stdout, stderr, code] = done;
-      return { code, stdout, stderr, timedOut: false };
-    } finally {
-      clearTimeout(timer);
-    }
+    return captureCommand([bin, ...args], { ...options, env });
   };
 }

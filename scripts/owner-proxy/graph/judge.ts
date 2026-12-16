@@ -1,6 +1,7 @@
 import { copyFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { asObject, field, listField, stringField } from "./json.ts";
+import { captureCommand } from "./commands.ts";
+import { asObject, field, listField, numberField, stringField } from "./json.ts";
 
 /**
  * The profile every judge runs under, in a home of its own: it holds the operator's models file
@@ -93,8 +94,7 @@ export function readJudgeStream(stdout: string): JudgeStream {
     if (field(event, "type") !== "message_end") continue;
     const message = field(event, "message");
     if (field(message, "role") !== "assistant") continue;
-    const cost = field(field(field(message, "usage"), "cost"), "total");
-    if (typeof cost === "number") stream.cost += cost;
+    stream.cost += numberField(field(field(message, "usage"), "cost"), "total");
     const texts: string[] = [];
     for (const part of listField(message, "content")) {
       if (field(part, "type") === "toolCall") {
@@ -132,28 +132,16 @@ export async function runJudge(
   timeoutMs: number
 ): Promise<JudgeRun> {
   const command = judgeCommand(request);
-  const child = Bun.spawn({
-    cmd: command.cmd,
+  const result = await captureCommand(command.cmd, {
     cwd: command.cwd,
     env: command.env,
-    stdin: new Blob([prompt]),
-    stdout: "pipe",
-    stderr: "pipe",
+    stdin: prompt,
+    timeoutMs,
   });
-  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-  try {
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    const stream = readJudgeStream(stdout);
-    const failure =
-      code === 0
-        ? null
-        : `the judge exited ${code}: ${stderr.trim().split("\n").slice(-3).join(" ")}`;
-    return { ...stream, failure };
-  } finally {
-    clearTimeout(timer);
-  }
+  const failure = result.timedOut
+    ? `the judge ran past ${timeoutMs} ms`
+    : result.code === 0
+      ? null
+      : `the judge exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`;
+  return { ...readJudgeStream(result.stdout), failure };
 }

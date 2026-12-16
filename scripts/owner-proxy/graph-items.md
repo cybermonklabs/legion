@@ -10,6 +10,7 @@ The working directory holds the evidence. Read what you need:
 
 1. `work-item.json`: the record path, its roles, why it is listed (`new`, `changed`, `resume`, `answered`), the previous entry, the answer to the kind's earlier ask, the records project and the ask line.
 2. `record.md` and `record.json`: the record as the graph holds it now.
+   `packet-status.json` lists failed reads. A skipped read is unavailable evidence, not an empty source.
 3. `thread-<n>.md`: the newest messages of each source the record cites. A file that says `error` is a source you could not read.
 4. `dispatch-<KEY>.md`: each Dispatch issue the record names: its link, status, holder, open asks and recent events.
 5. `github-<owner>-<repo>-<n>.json`: each GitHub issue or pull request the record cites, its state, and for a pull request `coverage`: whether the code-owner review kind lists its review request (`covered`) and which open ask to the owner names it (`ask`).
@@ -75,5 +76,5 @@ End your reply with one JSON object in a `json` fenced block:
 - ask: `{"type": "ask", "ask_id": null, "project": "<records project>", "reused": false, "tracked_by": null, "question": "<text with the ask line>", "options": [{"label": "Done", "description": "<cost>"}], "drafts": ["<text>"]}`
 
 `needs` is for your first round only.
-When a Dispatch search could find an issue that tracks the work and no file shows one, answer `verdict: null` with up to 3 searches of 2 or 3 words each, or up to 5 issue keys to read.
+When a Dispatch search could find an issue that tracks the work and no file shows one, answer `verdict: null` with up to 3 searches of 2 or 3 words each, or up to 5 issue keys to read. The runner also reads issues discovered in search results, within the same 5-issue limit.
 The second round gets the results and no further `needs`: choose then.

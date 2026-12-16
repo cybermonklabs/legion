@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
   judgeCommand,
   prepareJudgeHome,
   readJudgeStream,
+  runJudge,
 } from "../graph/judge.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "graph-judge-"));
@@ -90,4 +91,40 @@ test("the answer is the last fenced JSON object of the final text", () => {
   ).toEqual({ verdict: "ask" });
   expect(answerOf('{"verdict": "link"}')).toEqual({ verdict: "link" });
   expect(answerOf("no JSON here")).toBeNull();
+});
+
+test("a timed-out judge fails promptly even when a descendant keeps its output pipes open", async () => {
+  // A real descendant must hold the OS pipe open; a fake clock cannot exercise that condition.
+  const bin = join(dir, "hanging-judge");
+  writeFileSync(bin, "#!/bin/sh\nsleep 2 &\nwait\n");
+  chmodSync(bin, 0o755);
+  const started = Date.now();
+  const result = await runJudge(
+    { omp: bin, dir, home: join(dir, "home"), model: "unused" },
+    "Judge the record.",
+    50
+  );
+  expect(result.failure).toContain("ran past");
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
+
+test("a killed judge is a failure even if it printed a verdict before its process died", async () => {
+  const bin = join(dir, "killed-judge");
+  writeFileSync(
+    bin,
+    `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: '{"verdict":"close"}' }],
+      },
+    })}'\nkill -KILL $$\n`
+  );
+  chmodSync(bin, 0o755);
+  const result = await runJudge(
+    { omp: bin, dir, home: join(dir, "home"), model: "unused" },
+    "Judge the record.",
+    1_000
+  );
+  expect(result.failure).not.toBeNull();
 });

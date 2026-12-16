@@ -141,3 +141,10 @@ test("the marker line names one record path", () => {
   expect(graphAskPath("see Owner proxy graph item: questions/a.md")).toBeNull();
   expect(graphAskPath("A question with no marker")).toBeNull();
 });
+
+test("an at in another form than toISOString's is refused: the latest entry compares at as text", () => {
+  for (const at of ["2026-12-10T01:00:00+01:00", "2026-12-10T00:00:00Z", "Dec 10 2026"]) {
+    expect(() => parseGraphEntry(entry({ at }))).toThrow("entry.at must be an RFC 3339 UTC time");
+  }
+  expect(parseGraphEntry(entry({})).at).toBe("2026-12-10T00:00:00.000Z");
+});

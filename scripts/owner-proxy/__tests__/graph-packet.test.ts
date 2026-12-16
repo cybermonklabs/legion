@@ -177,6 +177,7 @@ test("a packet holds the record, each thread, each named issue of a known projec
     "dispatch-ACME-7.md",
     "dispatch-ACME-9.md",
     "github-acme-app-4.json",
+    "packet-status.json",
     "record.json",
     "record.md",
     "thread-1.md",
@@ -256,4 +257,104 @@ test("a failed coverage read makes the packet unreadable, never not covered", as
       root
     )
   ).rejects.toThrow("coverage of acme/app#4: requested_reviewers answered 502");
+});
+
+test("a GitHub answer that is not a JSON object is skipped, and a thread with no results says error", async () => {
+  const d = deps({ gh: async () => ({ status: 200, body: "<html>" }) });
+  const run: RunCtx = async (args, options) =>
+    args[1] === "resolve"
+      ? ok(JSON.stringify({ version: 1, command: "resolve", data: {} }))
+      : d.run(args, options);
+  const packet = await buildPacket(work(), { ...d, run }, root);
+  expect(packet.skipped).toEqual(["github acme/app#4: answered no JSON object"]);
+  expect(readFileSync(join(packet.dir, "thread-1.md"), "utf8")).toContain(
+    "error: ctx resolve printed no results"
+  );
+});
+
+test("a malformed GitHub object is named unreadable instead of losing its review coverage", async () => {
+  const packet = await buildPacket(
+    work(),
+    deps({ gh: async () => ({ status: 200, body: {} }) }),
+    root
+  );
+  expect(packet.skipped).toContain("github acme/app#4: answered no issue state or URL");
+  expect(readdirSync(packet.dir)).not.toContain("github-acme-app-4.json");
+});
+
+test("a malformed open ask row makes the packet unreadable instead of disappearing", async () => {
+  await expect(
+    buildPacket(
+      work(),
+      deps({ dispatchGet: async () => ({ status: 200, body: { asks: [null] } }) }),
+      root
+    )
+  ).rejects.toThrow(PacketUnreadable);
+});
+
+test("an empty resolve result says unreadable rather than presenting a blank source", async () => {
+  const d = deps();
+  const packet = await buildPacket(
+    work(),
+    {
+      ...d,
+      run: (args, options) =>
+        args[1] === "resolve"
+          ? Promise.resolve(ok(JSON.stringify({ command: "resolve", data: { results: [] } })))
+          : d.run(args, options),
+    },
+    root
+  );
+  expect(readFileSync(join(packet.dir, "thread-1.md"), "utf8")).toContain("error:");
+});
+
+test.each(["no frontmatter\n", "---\n[question, open]\n---\n"])(
+  "an unreadable record text is a packet error",
+  async (text) => {
+    await expect(
+      buildPacket(
+        work(),
+        deps({
+          run: async () =>
+            ok(
+              JSON.stringify({
+                command: "record show",
+                data: { text, sha256: sha256Hex(text), frontmatter: {} },
+              })
+            ),
+        }),
+        root
+      )
+    ).rejects.toThrow(PacketUnreadable);
+  }
+);
+
+test("a skipped read is visible in the packet, not just in the builder's return value", async () => {
+  const packet = await buildPacket(
+    work(),
+    deps({ dispatchRead: async () => ({ ok: false, text: "read unavailable" }) }),
+    root
+  );
+  const status = JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"));
+  expect(status.skipped).toEqual([
+    "dispatch ACME-7: read unavailable",
+    "dispatch ACME-9: read unavailable",
+  ]);
+});
+
+test("an owner ask without a usable reference makes the packet unreadable", async () => {
+  await expect(
+    buildPacket(
+      work(),
+      deps({
+        dispatchGet: async () => ({
+          status: 200,
+          body: {
+            asks: [{ id: "a1", question: "Review?", waiting_on_person: "ada@example.org" }],
+          },
+        }),
+      }),
+      root
+    )
+  ).rejects.toThrow(PacketUnreadable);
 });

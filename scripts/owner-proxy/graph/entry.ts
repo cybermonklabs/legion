@@ -1,3 +1,5 @@
+import { asObject, isStrings } from "./json.ts";
+
 export type Role = "owner" | "waiting_on";
 export type GraphVerdict = "close" | "link" | "hand_on" | "ask";
 export type CloseStatus = "completed" | "answered" | "decided" | "closed";
@@ -58,16 +60,15 @@ const STATES: readonly EntryState[] = ["in_progress", "final", "retry", "unknown
 const HASH = /^[0-9a-f]{64}$/;
 /** Within ctx's 128-character session id once `owner-proxy.graph_items.` is put before it. */
 const ID = /^[A-Za-z0-9._:-]{1,100}$/;
+/** `toISOString`'s form: the latest entry is chosen by comparing `at` as text, so one form only. */
+const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 function fail(message: string): never {
   throw new GraphEntryError(message);
 }
 
 function objectOf(value: unknown, what: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    fail(`${what} must be an object`);
-  }
-  return value as Record<string, unknown>;
+  return asObject(value) ?? fail(`${what} must be an object`);
 }
 
 function stringOf(value: unknown, what: string): string {
@@ -80,10 +81,8 @@ function nullableOf<T>(value: unknown, read: (v: unknown) => T): T | null {
 }
 
 function stringsOf(value: unknown, what: string): string[] {
-  if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) {
-    fail(`${what} must be a list of strings`);
-  }
-  return value as string[];
+  if (!isStrings(value)) fail(`${what} must be a list of strings`);
+  return value;
 }
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], what: string): T {
@@ -121,6 +120,7 @@ export function parseGraphAct(value: unknown): GraphAct {
     case "link": {
       const urls = stringsOf(raw.urls, "act.urls");
       if (urls.length === 0) fail("a link act needs at least one URL");
+      if (urls.some((url) => url.trim() === "")) fail("a link act needs non-empty URLs");
       return { type, urls };
     }
     case "hand_on":
@@ -162,7 +162,9 @@ export function parseGraphEntry(value: unknown): GraphEntry {
   const id = stringOf(raw.id, "entry.id");
   if (!ID.test(id)) fail("entry.id must be 1 to 100 ASCII letters, digits, '.', '_', ':' or '-'");
   const at = stringOf(raw.at, "entry.at");
-  if (Number.isNaN(Date.parse(at))) fail("entry.at must be an RFC 3339 time");
+  if (!AT.test(at) || Number.isNaN(Date.parse(at))) {
+    fail("entry.at must be an RFC 3339 UTC time with milliseconds, as toISOString writes it");
+  }
   const session = stringOf(raw.session, "entry.session");
   if (session === "") fail("entry.session must not be empty");
   const item = stringOf(raw.item, "entry.item");
@@ -213,4 +215,18 @@ export function renderGraphEntry(entry: GraphEntry): string {
   }
   lines.push("", "```json", JSON.stringify(entry, null, 2), "```", "");
   return lines.join("\n");
+}
+
+/** The newest entry of each item, among the entries `keep` admits. */
+export function latestEntries(
+  entries: readonly GraphEntry[],
+  keep: (entry: GraphEntry) => boolean = () => true
+): Map<string, GraphEntry> {
+  const latest = new Map<string, GraphEntry>();
+  for (const entry of entries) {
+    if (!keep(entry)) continue;
+    const known = latest.get(entry.item);
+    if (known === undefined || entry.at >= known.at) latest.set(entry.item, entry);
+  }
+  return latest;
 }

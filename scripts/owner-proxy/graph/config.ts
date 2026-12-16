@@ -33,6 +33,11 @@ export function parseDuration(text: string): number {
   return Number(match[1]) * (UNIT_MS[match[2] as string] as number);
 }
 
+/** True when `value` is one of the modes a kind takes. */
+export function isMode(value: unknown): value is Mode {
+  return MODES.some((mode) => mode === value);
+}
+
 /**
  * The graph_items part of a parsed owner-proxy config. The kind takes its mode from
  * `kinds.graph_items` alone, since a graph record belongs to no Dispatch project, and an owner's
@@ -42,9 +47,10 @@ export function graphConfigOf(
   raw: Record<string, unknown>,
   parseDue: (value: string) => number
 ): GraphConfig {
-  const declared = field(raw.kinds, "graph_items") !== undefined;
-  const mode = (declared ? field(raw.kinds, "graph_items") : "off") as Mode;
-  if (!MODES.includes(mode)) {
+  const kind = field(raw.kinds, "graph_items");
+  const declared = kind !== undefined;
+  const mode = declared ? kind : "off";
+  if (!isMode(mode)) {
     throw new GraphConfigError("kinds.graph_items must be off, shadow or decide");
   }
 

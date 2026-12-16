@@ -1,17 +1,21 @@
-import { expect, test } from "bun:test";
-import { dispatchApiAnswer, ghAnswer } from "../graph/commands.ts";
+import { afterAll, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { captureCommand, dispatchApiAnswer, ghAnswer } from "../graph/commands.ts";
 
 test("gh api --include gives its status and JSON body, after any line a wrapper printed first", () => {
   expect(
     ghAnswer(
-      'a wrapper line\nHTTP/2.0 200 OK\nContent-Type: application/json\n\n{"state":"open"}\n'
+      'a wrapper line\nHTTP/2.0 200 OK\nContent-Type: application/json\n\n{"state":"open"}\n',
+      0
     )
   ).toEqual({ status: 200, body: { state: "open" } });
-  expect(ghAnswer("HTTP/2.0 404 Not Found\nX: y\n\n{}")).toEqual({ status: 404, body: {} });
+  expect(ghAnswer("HTTP/2.0 404 Not Found\nX: y\n\n{}", 1)).toEqual({ status: 404, body: {} });
 });
 
 test("gh output with no status line is a failure, never an empty answer", () => {
-  expect(ghAnswer("").status).toBe(500);
+  expect(ghAnswer("", 0).status).toBe(500);
 });
 
 test("dispatch api answers 200 with its body, and its error code names the status", () => {
@@ -19,4 +23,29 @@ test("dispatch api answers 200 with its body, and its error code names the statu
   expect(dispatchApiAnswer(1, "", "NOT_FOUND: not found\n").status).toBe(404);
   expect(dispatchApiAnswer(1, "FORBIDDEN: no", "").status).toBe(403);
   expect(dispatchApiAnswer(1, "", "connection refused").status).toBe(500);
+});
+
+test("dispatch api output that is not JSON is a failure, never a crash", () => {
+  expect(dispatchApiAnswer(0, "<html>", "").status).toBe(500);
+});
+
+const dir = mkdtempSync(join(tmpdir(), "graph-commands-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+test("a failed gh command cannot turn its partial HTTP 200 output into a successful read", () => {
+  expect(ghAnswer('HTTP/2.0 200 OK\n\n{"state":"open"}', 137).status).toBe(500);
+  expect(ghAnswer('HTTP/2.0 200 OK\n\n{"state":"open"}', null).status).toBe(500);
+  expect(ghAnswer("HTTP/2.0 404 Not Found\n\n{}", null).status).toBe(500);
+  expect(ghAnswer("HTTP/2.0 404 Not Found\n\n{}", 137).status).toBe(500);
+});
+
+test("a hanging read command times out even while a descendant holds its pipes open", async () => {
+  // The OS pipe must outlive its parent process, so this exercises the real deadline.
+  const bin = join(dir, "hanging-reader");
+  writeFileSync(bin, "#!/bin/sh\nprintf 'partial output\\n'\nsleep 2 &\nwait\n");
+  chmodSync(bin, 0o755);
+  const started = Date.now();
+  const result = await captureCommand([bin], { timeoutMs: 50 });
+  expect(result).toMatchObject({ code: null, timedOut: true, stdout: "partial output\n" });
+  expect(Date.now() - started).toBeLessThan(1_000);
 });

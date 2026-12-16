@@ -17,7 +17,7 @@ chmodSync(bin, 0o755);
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 test("spawnCtx passes CTX_SERVER and CTX_SESSION and its standard input", async () => {
-  const run = spawnCtx("http://ctx.example.ts.net", bin);
+  const run = spawnCtx("http://ctx.example-tailnet.ts.net", bin);
   const r = await run(["--json", "open"], {
     timeoutMs: 5_000,
     session: "owner-proxy.graph_items.e1",
@@ -25,14 +25,14 @@ test("spawnCtx passes CTX_SERVER and CTX_SESSION and its standard input", async 
   });
   expect(r).toMatchObject({ code: 0, timedOut: false });
   expect(JSON.parse(r.stdout)).toEqual({
-    server: "http://ctx.example.ts.net",
+    server: "http://ctx.example-tailnet.ts.net",
     session: "owner-proxy.graph_items.e1",
     stdin: "body",
   });
 });
 
 test("spawnCtx leaves CTX_SESSION out when no session is given", async () => {
-  const r = await spawnCtx("http://ctx.example.ts.net", bin)(["--json", "open"], {
+  const r = await spawnCtx("http://ctx.example-tailnet.ts.net", bin)(["--json", "open"], {
     timeoutMs: 5_000,
   });
   expect(JSON.parse(r.stdout)).toMatchObject({ session: "" });
@@ -40,7 +40,7 @@ test("spawnCtx leaves CTX_SESSION out when no session is given", async () => {
 
 test("spawnCtx kills at the limit", async () => {
   const started = Date.now();
-  const r = await spawnCtx("http://ctx.example.ts.net", bin)(["sleep"], { timeoutMs: 200 });
+  const r = await spawnCtx("http://ctx.example-tailnet.ts.net", bin)(["sleep"], { timeoutMs: 200 });
   expect(r.timedOut).toBe(true);
   expect(Date.now() - started).toBeLessThan(2_000);
 });

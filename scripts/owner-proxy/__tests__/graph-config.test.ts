@@ -3,7 +3,7 @@ import { GraphConfigError, graphConfigOf, parseDuration } from "../graph/config.
 
 const GRAPH = {
   person: "Ada Lovelace",
-  server: "http://ctx.example.ts.net",
+  server: "http://ctx.example-tailnet.ts.net",
   repository: "acme/graph",
 };
 

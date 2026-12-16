@@ -8,7 +8,7 @@ const cfg: GraphConfig = {
   mode: "shadow",
   declared: true,
   person: "Ada Lovelace",
-  server: "http://ctx.example.ts.net",
+  server: "http://ctx.example-tailnet.ts.net",
   repository: "acme/graph",
   recordsProject: "ACME",
   ownerEmail: "ada@example.org",
@@ -291,4 +291,76 @@ test("asks: a failed Dispatch read is unreadable, never no asks", async () => {
       get({ open: { ACME: 503 } })
     )
   ).toEqual({ ok: false, reason: "/api/v1/asks/open?project=ACME answered 503" });
+});
+
+test("an item whose sha256 is not 64 lowercase hex characters is unreadable", async () => {
+  expect(
+    await readGraphItems(cfg, run({ owner: [item("questions/q.md", { sha256: "abc" })] }), null)
+  ).toEqual({
+    ok: false,
+    reason: "ctx open gave questions/q.md a sha256 that is not 64 lowercase hex characters",
+  });
+});
+
+test("asks: an ask off the open list that still reads open is not answered", async () => {
+  const r = await readGraphAsks(
+    cfg,
+    [finalAsk("questions/b.md", "ask-1", "ACME")],
+    get({ open: { ACME: [] }, ask: { "ask-1": { state: "open", answer: null } } })
+  );
+  expect(r).toEqual({
+    ok: true,
+    asks: new Map([
+      ["ask-1", { id: "ask-1", open: true, state: "open", selected: [], text: null }],
+    ]),
+  });
+});
+
+test("asks: an answer without its list or its ask is unreadable, never no asks", async () => {
+  const entries = [finalAsk("questions/q.md", "ask-1", "ACME")];
+  const base = get({ open: { ACME: [] } });
+  const noList: DispatchGet = async (path) =>
+    path.startsWith("/api/v1/asks/open") ? { status: 200, body: { count: 0 } } : base(path);
+  expect(await readGraphAsks(cfg, entries, noList)).toEqual({
+    ok: false,
+    reason: "/api/v1/asks/open?project=ACME answered no asks list",
+  });
+  const noAsk: DispatchGet = async (path) =>
+    path === "/api/v1/asks/ask-1" ? { status: 200, body: {} } : base(path);
+  expect(await readGraphAsks(cfg, entries, noAsk)).toEqual({
+    ok: false,
+    reason: "/api/v1/asks/ask-1 gave no ask ask-1 in state open, answered or resolved",
+  });
+});
+
+test("a ctx process that cannot start is an unreadable source, not an unlogged exception", async () => {
+  expect(
+    await readGraphItems(
+      cfg,
+      async () => {
+        throw new Error("ctx unavailable");
+      },
+      null
+    )
+  ).toMatchObject({ ok: false, reason: expect.stringContaining("ctx unavailable") });
+});
+
+test("a malformed answered ask is unreadable instead of an answer with no selections", async () => {
+  expect(
+    await readGraphAsks(
+      cfg,
+      [finalAsk("questions/q.md", "ask-1", "ACME")],
+      get({ ask: { "ask-1": { state: "answered", answer: { selected: "Done", text: null } } } })
+    )
+  ).toMatchObject({ ok: false, reason: expect.stringContaining("answer") });
+});
+
+test("a Dispatch transport failure is an unreadable source, not an unlogged exception", async () => {
+  const result = await readGraphAsks(cfg, [], async () => {
+    throw new Error("Dispatch unavailable");
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("Dispatch unavailable"),
+  });
 });

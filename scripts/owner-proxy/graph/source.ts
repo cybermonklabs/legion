@@ -1,7 +1,7 @@
 import type { GraphConfig } from "./config.ts";
-import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
-import type { GraphEntry, Role } from "./entry.ts";
-import { asObject, field, listField, stringField, stringsField } from "./json.ts";
+import { CTX_READ_TIMEOUT_MS, type CtxResult, type RunCtx } from "./ctx.ts";
+import { type GraphEntry, latestEntries, type Role } from "./entry.ts";
+import { asObject, field, isStrings, stringField, stringsField } from "./json.ts";
 
 export interface GraphOpenItem {
   path: string;
@@ -41,7 +41,13 @@ export type GraphAsksRead =
 
 /** A record status that still lists it as open (ctx-memory's schema). */
 const OPEN_STATUSES = ["open", "deferred", "proposed"];
-const KINDS = ["commitment", "question", "decision"];
+const KINDS: readonly GraphOpenItem["kind"][] = ["commitment", "question", "decision"];
+/** The form of the `sha256` ctx gives: the lowercase hex SHA-256 of the record's text. */
+const SHA256 = /^[0-9a-f]{64}$/;
+
+function isKind(value: unknown): value is GraphOpenItem["kind"] {
+  return KINDS.some((kind) => kind === value);
+}
 
 export class Unreadable extends Error {}
 
@@ -70,14 +76,17 @@ function openItemOf(raw: unknown, role: Role): GraphOpenItem {
     );
   }
   const path = stringField(raw, "path");
-  const kind = stringField(raw, "kind");
-  if (path === "" || !KINDS.includes(kind)) {
+  const kind = field(raw, "kind");
+  if (path === "" || !isKind(kind)) {
     throw new Unreadable(`ctx open gave an item with no path or kind: ${JSON.stringify(raw)}`);
+  }
+  if (!SHA256.test(sha256)) {
+    throw new Unreadable(`ctx open gave ${path} a sha256 that is not 64 lowercase hex characters`);
   }
   const opened = field(raw, "opened");
   return {
     path,
-    kind: kind as GraphOpenItem["kind"],
+    kind,
     status: stringField(raw, "status"),
     sha256,
     title: stringField(raw, "title"),
@@ -87,19 +96,36 @@ function openItemOf(raw: unknown, role: Role): GraphOpenItem {
   };
 }
 
+/** The `data` of one ctx JSON read, or an Unreadable that names `name` and how it failed. */
+async function ctxData(
+  run: RunCtx,
+  args: readonly string[],
+  command: string,
+  name: string
+): Promise<Record<string, unknown>> {
+  let r: CtxResult;
+  try {
+    r = await run(["--json", ...args], { timeoutMs: CTX_READ_TIMEOUT_MS });
+  } catch (error) {
+    throw new Unreadable(
+      `${name} failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (r.timedOut) throw new Unreadable(`${name} ran past ${CTX_READ_TIMEOUT_MS / 1000} s`);
+  if (r.code !== 0) throw new Unreadable(`${name} exited ${r.code}`);
+  const data = envelopeData(r.stdout, command);
+  if (data === null) throw new Unreadable(`${name} printed no JSON envelope`);
+  return data;
+}
+
 async function readQuery(
   person: string,
   query: { role: Role; flag: string },
   run: RunCtx
 ): Promise<GraphOpenItem[]> {
   const name = `ctx open ${query.flag}`;
-  const r = await run(["--json", "open", query.flag, person], { timeoutMs: CTX_READ_TIMEOUT_MS });
-  if (r.timedOut) throw new Unreadable(`${name} ran past ${CTX_READ_TIMEOUT_MS / 1000} s`);
-  if (r.code !== 0) throw new Unreadable(`${name} exited ${r.code}`);
-  const data = envelopeData(r.stdout, "open");
-  if (data === null || !Array.isArray(data.items)) {
-    throw new Unreadable(`${name} printed no JSON envelope`);
-  }
+  const data = await ctxData(run, ["open", query.flag, person], "open", name);
+  if (!Array.isArray(data.items)) throw new Unreadable(`${name} printed no JSON envelope`);
   return data.items.map((raw) => openItemOf(raw, query.role));
 }
 
@@ -113,19 +139,16 @@ export interface ShownRecord {
 
 export async function showRecord(path: string, run: RunCtx): Promise<ShownRecord> {
   const name = `ctx record show ${path}`;
-  const r = await run(["--json", "record", "show", path], { timeoutMs: CTX_READ_TIMEOUT_MS });
-  if (r.timedOut) throw new Unreadable(`${name} ran past ${CTX_READ_TIMEOUT_MS / 1000} s`);
-  if (r.code !== 0) throw new Unreadable(`${name} exited ${r.code}`);
-  const data = envelopeData(r.stdout, "record show");
-  const frontmatter = asObject(data?.frontmatter);
-  if (data === null || frontmatter === null)
+  const data = await ctxData(run, ["record", "show", path], "record show", name);
+  const frontmatter = asObject(data.frontmatter);
+  const { sha256, text } = data;
+  if (frontmatter === null || typeof text !== "string") {
     throw new Unreadable(`${name} printed no JSON envelope`);
-  return {
-    path,
-    sha256: stringField(data, "sha256"),
-    text: stringField(data, "text"),
-    frontmatter,
-  };
+  }
+  if (typeof sha256 !== "string" || !SHA256.test(sha256)) {
+    throw new Unreadable(`${name} gives no sha256 of 64 lowercase hex characters`);
+  }
+  return { path, sha256, text, frontmatter };
 }
 
 /**
@@ -189,32 +212,52 @@ export async function readGraphItems(
 
 /** The body of a GET that answered 200; any other status is unreadable, never empty. */
 export async function getOk(get: DispatchGet, path: string): Promise<unknown> {
-  const r = await get(path);
+  let r: { status: number; body: unknown };
+  try {
+    r = await get(path);
+  } catch (error) {
+    throw new Unreadable(
+      `${path} failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
   if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
   return r.body;
 }
 
-function askStateOf(raw: unknown, open: boolean): AskState {
+/** The list `key` of a 200 body; a body without that list is unreadable, never an empty list. */
+export async function listOk(get: DispatchGet, path: string, key: string): Promise<unknown[]> {
+  const list = field(await getOk(get, path), key);
+  if (!Array.isArray(list)) throw new Unreadable(`${path} answered no ${key} list`);
+  return list;
+}
+
+/** Dispatch's ask states (its `asks_state_check`). */
+const ASK_STATES = ["open", "answered", "resolved"];
+
+function askIdOf(row: unknown, path: string): string {
+  const id = field(row, "id");
+  if (typeof id !== "string" || id === "") throw new Unreadable(`${path} gave an ask with no id`);
+  return id;
+}
+
+function askStateOf(raw: unknown, id: string, state: string): AskState {
   const answer = field(raw, "answer");
   const text = field(answer, "text");
+  if (
+    state === "answered" &&
+    (asObject(answer) === null ||
+      !isStrings(field(answer, "selected")) ||
+      (text !== null && typeof text !== "string"))
+  ) {
+    throw new Unreadable(`ask ${id} gave no readable answer`);
+  }
   return {
-    id: String(field(raw, "id")),
-    open,
-    state: stringField(raw, "state", open ? "open" : "closed"),
+    id,
+    open: state === "open",
+    state,
     selected: stringsField(answer, "selected"),
     text: typeof text === "string" ? text : null,
   };
-}
-
-/** The latest final or reversed entry of each item. */
-export function latestFinals(entries: readonly GraphEntry[]): Map<string, GraphEntry> {
-  const latest = new Map<string, GraphEntry>();
-  for (const entry of entries) {
-    if (entry.state !== "final" && entry.state !== "reversed") continue;
-    const known = latest.get(entry.item);
-    if (known === undefined || entry.at >= known.at) latest.set(entry.item, entry);
-  }
-  return latest;
 }
 
 /**
@@ -228,10 +271,10 @@ export async function readGraphAsks(
   get: DispatchGet
 ): Promise<GraphAsksRead> {
   try {
-    const assignees = await getOk(get, "/api/v1/settings/project-default-assignees");
-    const row = (Array.isArray(assignees) ? assignees : []).find(
-      (a) => field(a, "project") === config.recordsProject
-    );
+    const path = "/api/v1/settings/project-default-assignees";
+    const assignees = await getOk(get, path);
+    if (!Array.isArray(assignees)) throw new Unreadable(`${path} answered no list`);
+    const row = assignees.find((a) => field(a, "project") === config.recordsProject);
     const assignee = stringField(row, "assignee", "nobody");
     if (assignee !== config.ownerEmail) {
       return {
@@ -241,7 +284,8 @@ export async function readGraphAsks(
     }
 
     const kindAsks = new Map<string, string>();
-    for (const entry of latestFinals(entries).values()) {
+    const finals = latestEntries(entries, (e) => e.state === "final" || e.state === "reversed");
+    for (const entry of finals.values()) {
       if (entry.act?.type === "ask" && entry.act.ask_id !== null) {
         kindAsks.set(entry.act.ask_id, entry.act.project);
       }
@@ -250,18 +294,25 @@ export async function readGraphAsks(
     const projects = new Set([config.recordsProject, ...kindAsks.values()]);
     const openRows = new Map<string, unknown>();
     for (const project of projects) {
-      const body = await getOk(get, `/api/v1/asks/open?project=${project}`);
-      for (const ask of listField(body, "asks")) openRows.set(String(field(ask, "id")), ask);
+      const path = `/api/v1/asks/open?project=${project}`;
+      for (const ask of await listOk(get, path, "asks")) openRows.set(askIdOf(ask, path), ask);
     }
 
     const asks = new Map<string, AskState>();
     for (const id of kindAsks.keys()) {
       const open = openRows.get(id);
       if (open !== undefined) {
-        asks.set(id, askStateOf(open, true));
+        asks.set(id, askStateOf(open, id, "open"));
         continue;
       }
-      asks.set(id, askStateOf(field(await getOk(get, `/api/v1/asks/${id}`), "ask"), false));
+      // Its own state decides, not its absence from the list: an ask that reads open is unanswered.
+      const path = `/api/v1/asks/${id}`;
+      const ask = field(await getOk(get, path), "ask");
+      const state = field(ask, "state");
+      if (field(ask, "id") !== id || typeof state !== "string" || !ASK_STATES.includes(state)) {
+        throw new Unreadable(`${path} gave no ask ${id} in state open, answered or resolved`);
+      }
+      asks.set(id, askStateOf(ask, id, state));
     }
     return { ok: true, asks };
   } catch (error) {

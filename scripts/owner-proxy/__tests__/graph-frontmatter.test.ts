@@ -77,3 +77,26 @@ test("CRLF line ends are read", () => {
     status: "open",
   });
 });
+
+test("a record ending at its closing frontmatter delimiter can be read", () => {
+  expect(recordFacts("---\ntype: question\nstatus: open\n---").front).toMatchObject({
+    type: "question",
+    status: "open",
+  });
+});
+
+test.each(["---\n[question, open]\n---\n", "---\nquotes: [\n---\n"])(
+  "odd YAML is refused as a record error",
+  (text) => {
+    expect(() => recordFacts(text)).toThrow(RecordTextError);
+  }
+);
+
+test.each([
+  "quotes: {source: 'github:acme/app#4'}",
+  "quotes: [null]",
+  "quotes: [{source: 123}]",
+  "tracked_by: https://github.com/acme/app/pull/4",
+])("malformed citation fields are not read as no citations: %s", (field) => {
+  expect(() => recordFacts(`---\ntype: question\n${field}\n---\n`)).toThrow(RecordTextError);
+});

@@ -26,3 +26,14 @@ export function listField(value: unknown, key: string): unknown[] {
 export function stringsField(value: unknown, key: string): string[] {
   return listField(value, key).filter((v): v is string => typeof v === "string");
 }
+
+/** True when `value` is a list of strings. */
+export function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === "string");
+}
+
+/** The field as a number, or `fallback` when it is not one. */
+export function numberField(value: unknown, key: string, fallback = 0): number {
+  const v = field(value, key);
+  return typeof v === "number" ? v : fallback;
+}

@@ -1,5 +1,5 @@
 import type { Mode } from "./config.ts";
-import { field, listField, stringField } from "./json.ts";
+import { field, stringField } from "./json.ts";
 import type { DispatchGet } from "./source.ts";
 
 export type GhGet = (path: string) => Promise<{ status: number; body: unknown }>;
@@ -79,6 +79,13 @@ async function ok(
   return r.body;
 }
 
+/** The list `key` of a body; a body without it is unreadable, never an empty list. */
+function listOf(body: unknown, key: string, path: string): unknown[] {
+  const list = field(body, key);
+  if (!Array.isArray(list)) throw new CoverageUnreadable(`${path} answered no ${key} list`);
+  return list;
+}
+
 /**
  * Whether the `code_owner_reviews` kind covers a review request of the owner on this pull
  * request (its own rule: an open pull request, in one of the config's organizations, that asks the
@@ -103,7 +110,8 @@ export async function reviewCoverage(
 
   const rows: unknown[] = [];
   for (const p of new Set([project, input.recordsProject].filter((v): v is string => v !== null))) {
-    rows.push(...listField(await ok(get, `/api/v1/asks/open?project=${p}`), "asks"));
+    const path = `/api/v1/asks/open?project=${p}`;
+    rows.push(...listOf(await ok(get, path), "asks", path));
   }
   const ask = askCovering(pr, rows, input.ownerEmail);
 
@@ -115,12 +123,14 @@ export async function reviewCoverage(
   const base = `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`;
   const pull = await ok(gh, base, true);
   if (pull === null) return notCovered("not a pull request");
-  if (stringField(pull, "state") !== "open")
-    return notCovered(`the pull request is ${stringField(pull, "state")}`);
-  const reviewers = await ok(gh, `${base}/requested_reviewers`);
-  const login = listField(reviewers, "users")
+  const state = field(pull, "state");
+  if (typeof state !== "string") throw new CoverageUnreadable(`${base} answered no state`);
+  if (state !== "open") return notCovered(`the pull request is ${state}`);
+  const path = `${base}/requested_reviewers`;
+  const reviewers = await ok(gh, path);
+  const login = listOf(reviewers, "users", path)
     .map((u) => stringField(u, "login"))
-    .find((l) => l.toLowerCase() === input.ownerGithub.toLowerCase());
+    .find((l) => l !== "" && l.toLowerCase() === input.ownerGithub.toLowerCase());
   if (login !== undefined) {
     return {
       covered: true,
@@ -129,7 +139,7 @@ export async function reviewCoverage(
       ask,
     };
   }
-  const team = listField(reviewers, "teams")
+  const team = listOf(reviewers, "teams", path)
     .map((t) => `${pr.owner}/${stringField(t, "slug")}`)
     .find((t) => input.teams.some((name) => name.toLowerCase() === t.toLowerCase()));
   if (team !== undefined)
