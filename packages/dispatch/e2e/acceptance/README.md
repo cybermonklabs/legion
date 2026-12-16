@@ -741,15 +741,19 @@ DATABASE_URL=<a PostgreSQL this run may empty> \
 ```
 
 Each row is a spec file and, after a colon, a Playwright `--grep`.
-The digest wanted is `crane digest` of `<envoy image>:<the tag's commit>`, the index the release pushed for that commit.
-The stack runs that image's `envoy-dispatch` and web app, copied out of it by digest with `packages/envoy/scripts/extract-envoy-image.sh`, since no container runs where the harness runs.
-The digest served is the copied image's where the stack's Dispatch process runs that `envoy-dispatch` (the SHA-256 of its `/proc/<pid>/exe`), reports the image's commit on `/healthz` and serves its entry chunk, and `UNKNOWN` otherwise.
+The digest wanted is `crane digest` of `<envoy image>:X.Y.Z`, the tag the release writes once it has checked that it names the index it attested.
+A release from before that tag, `legion-envoy-v37.0.0` among them, has none (`MANIFEST_UNKNOWN`), and the digest wanted is then that of `<envoy image>:<the tag's commit>`.
+The commit tag is read either way, since a later run can push another image under it: two tags that name different digests, or a read that gives neither a digest nor `MANIFEST_UNKNOWN`, make the digest wanted `UNKNOWN`.
+Before the stack starts, the script runs `bun run build:contracts`, since the rows' Playwright configuration imports `@legion/contracts` from its build.
+The stack runs the image's `envoy-dispatch` and web app, copied out of it by digest with `packages/envoy/scripts/extract-envoy-image.sh`, since no container runs where the harness runs.
+Three readings of the stack's Dispatch process are taken, each whatever the others gave: the SHA-256 of its `/proc/<pid>/exe`, its `/healthz` commit, and the entry chunk it serves with that chunk's SHA-256.
+The digest served is the copied image's where all three match the image's `envoy-dispatch`, revision label and entry chunk, and `UNKNOWN` otherwise.
 The rows run only when the digest served is the digest wanted.
-With `--earlier`, a build directory of `packages/envoy/scripts/build-dispatch-build.sh` or of `extract-envoy-image.sh`, the stack is the two-process harness with Dispatch B on that build.
+With `--earlier`, a build directory of `packages/envoy/scripts/build-dispatch-build.sh` or of `extract-envoy-image.sh`, the stack is the two-process harness with Dispatch B on that build, and the same three readings of B must match that directory, or no row runs.
 Before each row, `e2e/acceptance/release-smoke-precondition.spec.ts` then checks that B's page loads that build's entry chunk and sends no `Dispatch-Web-Capabilities`; a row whose precondition fails does not run, and is `UNKNOWN`.
-The run prints one JSON record on stdout: the tag, the digest wanted, the digest served, the earlier build's commit as B's `/healthz` reports it, each row's result and the result.
-It exits 0 only when the digest served is the tag's and every row passes with no skip, 1 when another image served or a row failed or skipped, and 2 when nothing is proved.
-Its two controls: `--serve-digest <another release's digest>` runs that image, and the run fails the digest step; `--no-earlier-page` gives B no web dist of its own, so it serves A's page, and the precondition reports each row `UNKNOWN`.
+The run prints one JSON record on stdout: the tag, the commit the row specs came from and whether its tracked files differ, the digest wanted with the reference that gave it, the digest served, each process's three readings beside its build's values, the earlier build's commit as B's `/healthz` reports it, each requested row's result and the result.
+It exits 0 only when every reading matches, the digest served is the tag's and every requested row passes with no skip, 1 when another image served or a row failed or skipped, and 2 when nothing is proved.
+Its two controls: `--serve-digest <another release's digest>` runs that image, and the run fails the digest step; `--no-earlier-page` gives B no web dist of its own, so it serves A's page, B's entry chunk reading differs, and each row is `UNKNOWN`.
 
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
