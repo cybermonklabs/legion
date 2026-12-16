@@ -34,11 +34,11 @@
 # script: postgres exits, and the job fails in "Initialize containers".
 #
 # Why the workflow revision: a service's `command:` line is in the workflow file that defines its
-# job, and that file need not be at the commit the job checked out. A push run of a branch runs
-# ci-results-push.yaml, which calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so
-# ci-results' go-checks job starts its service on main's command line while its checkout, and this
-# file in it, is the branch's: a branch that changes this list would fail that job against main's
-# server. So each read-back step sets, in its own `env:`, WORKFLOW_REPOSITORY to
+# job, and that file need not be at the commit the job checked out: a reusable workflow called at
+# another ref (`uses: <owner>/<repo>/.github/workflows/<file>@<ref>`) starts its services on that
+# ref's command line while its checkout, and this file in it, is the caller's commit, so a commit
+# that changes this list would fail that job against the called ref's server. So each read-back
+# step sets, in its own `env:`, WORKFLOW_REPOSITORY to
 # `${{ job.workflow_repository }}` and WORKFLOW_SHA to `${{ job.workflow_sha }}`, the repository
 # and commit of the workflow file that defines the current job, a reusable workflow's own included
 # (docs.github.com, "Contexts reference", "job context"). `github.workflow_sha` and
