@@ -40,7 +40,7 @@ const IMPLEMENTING: LegionIssueState = {
     { role: "architect", state: "working" },
     { role: "implementer", state: "working" },
     { role: "tester", state: "idle" },
-    { role: "planner", state: "queued" },
+    { role: "planner", state: "suspended" },
   ],
   slot: 0,
   waiting_line: null,
@@ -89,7 +89,7 @@ function waitingOn(waiting_on: LegionIssueWaitingOn | null): Partial<LegionIssue
 const AT_WORK: LegionPlacePart = { kind: "at_work" };
 
 describe("the block reads each state", () => {
-  test("A1: implementing, a slot, two roles in a turn, one idle, one starting, a good read", () => {
+  test("A1: implementing, a slot, two roles in a turn, one idle, one paused, a good read", () => {
     expect(blockOf({})).toEqual({
       phase: "Implementing",
       place: [AT_WORK],
@@ -98,7 +98,7 @@ describe("the block reads each state", () => {
         { name: "architect", own: false, state: "in a turn" },
         { name: "implementer", own: false, state: "in a turn" },
         { name: "tester", own: false, state: "idle" },
-        { name: "planner", own: false, state: "starting" },
+        { name: "planner", own: false, state: "paused" },
       ],
       since: { at: PHASE_SINCE, before: false },
     });

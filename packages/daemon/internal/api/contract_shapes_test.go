@@ -1065,8 +1065,7 @@ func openAt(field EnumeratedField, contract int) bool {
 }
 
 // domainsOf is what one contract admits at each enumerated field of one answer: the values whose
-// arrival is at or below it and that did not leave at or below it (EnumeratedValue.LeftAt),
-// sorted, by the field's key path (valueDomainRule), and no domain of
+// arrival is at or below it, sorted, by the field's key path (valueDomainRule), and no domain of
 // a field open at it. An answer with no declared field reads as an empty map, never nil, so every
 // record writes `domains`.
 func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][]string {
@@ -1077,7 +1076,7 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 		}
 		admitted := []string{}
 		for _, value := range field.Values {
-			if value.Since <= contract && (value.LeftAt == 0 || contract < value.LeftAt) {
+			if value.Since <= contract {
 				admitted = append(admitted, value.Value)
 			}
 		}
@@ -1918,10 +1917,6 @@ func recordSetProblems(t *testing.T, dir string) []string {
 				errorf("answers.go's EnumeratedFields gives `%s` of `%s` the arrival %d, outside the floor %d and this daemon's own contract %d: a value older than the floor is recorded from the floor up, as an answer is",
 					value.Value, field.KeyPath, value.Since, ServingFloor, DaemonAPIVersion())
 			}
-			if value.LeftAt != 0 && (value.LeftAt <= value.Since || value.LeftAt > DaemonAPIVersion()) {
-				errorf("answers.go's EnumeratedFields gives `%s` of `%s` the arrival %d and the leaving %d: a value leaves after it arrived, at a contract no greater than this daemon's own %d",
-					value.Value, field.KeyPath, value.Since, value.LeftAt, DaemonAPIVersion())
-			}
 		}
 	}
 	seen := map[shapeKey]bool{}
@@ -2589,11 +2584,7 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 				field.Answer, field.KeyPath)
 		}
 		for _, value := range field.Values {
-			// A value that left (EnumeratedValue.LeftAt) is one this daemon serves no caller, so no
-			// fixture body may carry it: the gate refuses it from its leaving up, and the records
-			// below that contract hold its domain as they were frozen or as the entry fixture that
-			// took it out composes them.
-			if value.Since <= ServingFloor || value.LeftAt != 0 {
+			if value.Since <= ServingFloor {
 				continue
 			}
 			asked++

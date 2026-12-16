@@ -38,28 +38,14 @@ func init() {
 	})
 }
 
-// agentActionBodies is one AgentActionResponse per state the daemon still serves in the agent
-// actions' `state`: each value of agentActionStates that has not left the field (the
-// claim-suspension-removed entry takes `suspended` out). Each carries the retry's
-// `phaseNotRestarted` too, which the claim start entry added (claimStartContract), so the records
-// from that entry on describe it and shapeAnswer takes it off every record below. No body carries
-// `suspendedBy`, `suspensionHeld` or `suspensionHeldBy`, which the claim-suspension-removed entry
-// took off the answer (optionalKeysNoLongerWritten).
+// agentActionBodies is one AgentActionResponse per state of agentActionStates. Each carries the
+// retry's `phaseNotRestarted` too, which the claim start entry added (claimStartContract), so the
+// records from that entry on describe it and shapeAnswer takes it off every record below. No body
+// carries `suspendedBy`, `suspensionHeld` or `suspensionHeldBy`, which the claim-suspension-removed
+// entry took off the answer (optionalKeysNoLongerWritten).
 func agentActionBodies() []any {
-	left := map[string]bool{}
-	for _, field := range EnumeratedFields() {
-		if field.Answer != AnswerAgentAction || field.KeyPath != "state" {
-			continue
-		}
-		for _, value := range field.Values {
-			left[value.Value] = value.LeftAt != 0
-		}
-	}
 	bodies := make([]any, 0, len(agentActionStates))
 	for _, state := range agentActionStates {
-		if left[state.Value] {
-			continue
-		}
 		bodies = append(bodies, AgentActionResponse{
 			State:             state.Value,
 			PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",

@@ -256,8 +256,8 @@ type EnumeratedField struct {
 	// records use (`packages/contracts/fixtures/daemon-api/contract-shapes.json`).
 	KeyPath string `json:"keyPath"`
 	// Values is every value the field may take below OpenFrom, each with the contract it arrived
-	// at and the contract it left at where it left, sorted by value. A value older than
-	// ServingFloor is recorded from the floor up, as an answer is.
+	// at, sorted by value. A value older than ServingFloor is recorded from the floor up, as an
+	// answer is.
 	Values []EnumeratedValue `json:"values"`
 	// OpenFrom is the contract from which the field is no enumeration, and 0 for a field that is
 	// one at every contract. An entry ends a field's enumeration at its own number
@@ -270,17 +270,10 @@ type EnumeratedField struct {
 	OpenFrom int `json:"openFrom,omitempty"`
 }
 
-// EnumeratedValue is one value of an enumerated field, the contract that value arrived at, and
-// LeftAt, the contract from which no reader admits it, 0 for a value every reader from its
-// arrival up admits. An entry takes a value out of the field's enumeration at its own number
-// (contracts.go's retiredValues) when the daemon serves the value to no caller any more, as no
-// claim view is `suspended` from the claim-suspension-removed entry: a reader at or above LeftAt
-// names no such value, so the record of such a contract holds it in no domain, and a reader
-// below it still admits it, so the records below it stay as they were.
+// EnumeratedValue is one value of an enumerated field and the contract that value arrived at.
 type EnumeratedValue struct {
-	Value  string `json:"value"`
-	Since  int    `json:"since"`
-	LeftAt int    `json:"leftAt,omitempty"`
+	Value string `json:"value"`
+	Since int    `json:"since"`
 }
 
 // EnumeratedFields is one row per field of an answer that a plugin reads with a strict
@@ -716,9 +709,8 @@ var holdReasons = []EnumeratedValue{
 }
 
 // claimViewStates is every value of a claim view's `state`, in the order a launch reaches them.
-// The field is older than the floor. `suspended` is literal: no claim is suspended any more, the
-// claim-suspension-removed entry takes the word out of the field (its retiredValues), and the
-// readers below that entry still admit it.
+// The field is older than the floor and the list has not moved since. `suspended` is literal: no
+// claim is suspended any more, and its readers still admit the word.
 var claimViewStates = valuesFrom(ServingFloor,
 	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,

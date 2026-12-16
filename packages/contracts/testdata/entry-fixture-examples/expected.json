@@ -60,7 +60,7 @@
       "values": [
         { "value": "done", "since": 46 },
         { "value": "held", "since": 101 },
-        { "value": "implementing", "since": 46, "leftAt": 103 }
+        { "value": "implementing", "since": 46 }
       ]
     },
     {

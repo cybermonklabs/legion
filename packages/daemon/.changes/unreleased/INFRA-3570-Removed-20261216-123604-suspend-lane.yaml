@@ -16,10 +16,8 @@ body: |-
     `/agents/resume`, `/legion/v1/operator/claims/{token}/suspend`, `/resume` and `/forget-session`
     answer 410 ROUTE_REMOVED for the clients already released that call them, and `legion claims
     forget-session` is gone: `legion claims retry --fresh-session` leaves the recorded session behind
-    and starts the agent in a new one. The claim-suspension-removed entry takes `suspended` out of
-    the claim view's `state` and the agent actions' `state` (an entry's new `retiredValues`, each
-    value's `LeftAt`), so a reader of that entry admits the word no more; the readers below it still
-    do.
+    and starts the agent in a new one. No answer carries `suspended` as a claim's state any more;
+    the word stays a recorded value of each contract, and every reader still parses it.
 time: 2026-12-16T12:36:04Z
 custom:
     Issue: INFRA-3570

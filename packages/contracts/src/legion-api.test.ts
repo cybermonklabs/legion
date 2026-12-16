@@ -994,13 +994,8 @@ test("every enumerated field the daemon declares holds this build's own values",
     if (read === undefined) {
       continue;
     }
-    // A value that left at or below this build's contract (`leftAt`) is one no reader from there
-    // admits, so this module names it no more; the readers below that contract still do.
-    const admitted = row.values.filter(
-      (value) => value.leftAt === undefined || value.leftAt > build.contract
-    );
     expect(
-      admitted.map((value) => value.value).sort(),
+      row.values.map((value) => value.value).sort(),
       `the daemon's \`${row.keyPath}\` of the ${row.answer} answer and this build's enumeration name different values`
     ).toEqual([...read].sort());
   }

@@ -58,13 +58,12 @@ const EntryAnswerRow = z.strictObject({
   typedSettings: z.array(z.strictObject({ key: word })).optional(),
 });
 
-/** One row an entry adds to or changes in `enumerated-fields.json`, as `EntryFixture` says. */
+/** One row an entry adds to `enumerated-fields.json`, as `EntryFixture` says. */
 const EntryEnumeratedRow = z.strictObject({
   answer: word,
   keyPath: word,
   values: words,
   open: z.literal(true).optional(),
-  retire: words.optional(),
 });
 
 /**
@@ -89,14 +88,11 @@ const EntryEnumeratedRow = z.strictObject({
  *   before it names holds only the routes and the typed settings the entry adds to that row, and
  *   that row's own `noBody`. A typed setting is its key alone: it is typed from the entry on.
  * - `enumeratedRows`: the rows the entry adds to `enumerated-fields.json`, without `since`: one for
- *   each enumerated field the entry adds a value to, opens or takes a value out of, its `values`
- *   being those the entry adds. A field no row before it declares is a new row. `open: true` says
- *   the entry ends the field's enumeration at its own number, the row's `openFrom`: from there a
- *   reader takes any word of a grammar no list holds. Such a row is one a row before it declares
- *   and no entry before it opened, and its `values` are empty unless the entry adds a value too.
- *   `retire` is the values the entry takes out of the field at its own number, each one's
- *   `leftAt`: from there no reader admits it. Each is a value of the row before it that has not
- *   left already.
+ *   each enumerated field the entry adds a value to or opens, its `values` being those the entry
+ *   adds. A field no row before it declares is a new row. `open: true` says the entry ends the
+ *   field's enumeration at its own number, the row's `openFrom`: from there a reader takes any
+ *   word of a grammar no list holds. Such a row is one a row before it declares and no entry
+ *   before it opened, and its `values` are empty unless the entry adds a value too.
  */
 export const EntryFixture = z.strictObject({
   answers: z.array(AnswerChange),
@@ -136,13 +132,11 @@ export interface AnswerRow {
 
 /** One row of `enumerated-fields.json` (`internal/api`'s `EnumeratedField`). `openFrom`, absent
  *  for a field that is an enumeration at every contract, is the contract from which it is none:
- *  `values` are its domain below that contract, and a reader at or above it takes any value. A
- *  value's `leftAt`, absent for a value every reader from its arrival up admits, is the contract
- *  from which no reader admits it. */
+ *  `values` are its domain below that contract, and a reader at or above it takes any value. */
 export interface EnumeratedFieldRow {
   readonly answer: string;
   readonly keyPath: string;
-  readonly values: readonly { readonly value: string; readonly since: number; readonly leftAt?: number }[];
+  readonly values: readonly { readonly value: string; readonly since: number }[];
   readonly openFrom?: number;
 }
 
@@ -465,10 +459,9 @@ function withAnswerRows(
 }
 
 /** `rows` with `entry`'s rows of `enumerated-fields.json` added, each value arriving at the
- *  entry's number and each row's values sorted by value, each row it opens open from that number,
- *  and each value it retires leaving at that number; `refused` names a row that adds a value the
- *  row already holds, a row it opens that no row before it declares or that an entry before it
- *  opened, and a value it retires that the row before it does not hold or that left already. */
+ *  entry's number and each row's values sorted by value, and each row it opens open from that
+ *  number; `refused` names a row that adds a value the row already holds, and a row it opens that
+ *  no row before it declares or that an entry before it opened. */
 function withEnumeratedRows(
   entry: NumberedEntry,
   rows: readonly EnumeratedFieldRow[],
@@ -509,24 +502,10 @@ function withEnumeratedRows(
       }
       held.add(value);
     }
-    const values: { value: string; since: number; leftAt?: number }[] = [
-      ...(before?.values ?? []).map((value) => ({ ...value })),
+    const values = [
+      ...(before?.values ?? []),
       ...added.values.map((value) => ({ value, since: entry.number })),
     ].sort((a, b) => byString(a.value, b.value));
-    for (const value of added.retire ?? []) {
-      const held = before === undefined ? undefined : values.find((row) => row.value === value);
-      if (held === undefined) {
-        throw refused(
-          `takes \`${value}\` out of \`${added.keyPath}\` of the ${added.answer} answer in enumerated-fields.json, and the rows before it hold no such value there`
-        );
-      }
-      if (held.leftAt !== undefined) {
-        throw refused(
-          `takes \`${value}\` out of \`${added.keyPath}\` of the ${added.answer} answer in enumerated-fields.json, and that value left at ${held.leftAt} already`
-        );
-      }
-      held.leftAt = entry.number;
-    }
     const row = {
       answer: added.answer,
       keyPath: added.keyPath,

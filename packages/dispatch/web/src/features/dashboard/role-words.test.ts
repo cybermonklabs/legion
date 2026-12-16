@@ -23,6 +23,7 @@ const ROLE_TABLE: readonly { readonly state: string; readonly words: string | un
   { state: "ready", words: ROLE_STATE_WORDS.idle },
   { state: "idle", words: ROLE_STATE_WORDS.idle },
   { state: "registered", words: ROLE_STATE_WORDS.idle },
+  { state: "suspended", words: ROLE_STATE_WORDS.paused },
   { state: "queued", words: ROLE_STATE_WORDS.starting },
   { state: "launching", words: ROLE_STATE_WORDS.starting },
   { state: "launch_uncertain", words: ROLE_STATE_WORDS.starting },
@@ -69,7 +70,7 @@ test("the table holds every claim state the daemon names, and one it does not", 
 test("the role words are INFRA-1336's words for the state, each once", () => {
   const words: readonly string[] = Object.values(ROLE_STATE_WORDS);
   expect([...words].sort()).toEqual(
-    ["in a turn", "idle", "starting", "failed", "in another state"].sort()
+    ["in a turn", "idle", "paused", "starting", "failed", "in another state"].sort()
   );
 });
 

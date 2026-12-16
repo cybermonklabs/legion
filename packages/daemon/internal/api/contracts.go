@@ -11,7 +11,6 @@ package api
 // and the rows of its entries in that order.
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -83,11 +82,6 @@ type contractEntry struct {
 	// that number. A field of the state under issueKeyPath is opened at its record's key path
 	// too, since the two are one field (withIssueRecordRows).
 	openedFields []openedField
-	// retiredValues are values of fields older than the entry that the entry takes out of their
-	// enumeration: from the entry's number no reader admits them, and each one's LeftAt is that
-	// number. A field of the state under issueKeyPath leaves them at its record's key path too,
-	// since the two are one field (withIssueRecordRows).
-	retiredValues []retiredValues
 	// typedSettings, removedRoutes and acceptedByName are rows of typedSettings, RemovedRoutes and
 	// AcceptedByName.
 	typedSettings  []TypedSetting
@@ -116,14 +110,6 @@ type enumeratedValues struct {
 type openedField struct {
 	answer  AnswerID
 	keyPath string
-}
-
-// retiredValues is the values an entry takes out of the field of answer at keyPath, a row of
-// EnumeratedFields older than the entry (contractEntry.retiredValues).
-type retiredValues struct {
-	answer  AnswerID
-	keyPath string
-	values  []string
 }
 
 // fileName is the name of the entry's file, by which every refusal names the entry.
@@ -358,11 +344,6 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 					entry.fileName(), opened.keyPath, opened.answer)
 			}
 		}
-		for _, retired := range entry.retiredValues {
-			if err := withValuesRetired(fields, retired, entry); err != nil {
-				return err
-			}
-		}
 	}
 
 	resolved := func(contract int) int {
@@ -381,7 +362,6 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 		values := slices.Clone(fields[place].Values)
 		for at := range values {
 			values[at].Since = resolved(values[at].Since)
-			values[at].LeftAt = resolved(values[at].LeftAt)
 		}
 		fields[place].Values = values
 		fields[place].OpenFrom = resolved(fields[place].OpenFrom)
@@ -423,37 +403,6 @@ func withValuesAdded(fields []EnumeratedField, added enumeratedValues) bool {
 		slices.SortFunc(values, func(a, b EnumeratedValue) int { return strings.Compare(a.Value, b.Value) })
 		row.Values = values
 	})
-}
-
-// withValuesRetired sets the LeftAt of each of retired's values to entry's id, which the registry
-// resolves to its number with every other row's contract, at the row of fields retired names and
-// at that row's record row where the row is an issue's field of the state (eachRowAt), copying each
-// list before it writes it. It refuses a row fields does not hold, and a value the row does not
-// hold or an entry before it took out, naming the entry.
-func withValuesRetired(fields []EnumeratedField, retired retiredValues, entry contractEntry) error {
-	var refused error
-	held := eachRowAt(fields, retired.answer, retired.keyPath, func(row *EnumeratedField) {
-		values := slices.Clone(row.Values)
-		for _, value := range retired.values {
-			at := slices.IndexFunc(values, func(held EnumeratedValue) bool { return held.Value == value })
-			switch {
-			case at < 0:
-				refused = cmp.Or(refused, fmt.Errorf("%s takes `%s` out of `%s` of the %s answer, which that row does not hold",
-					entry.fileName(), value, row.KeyPath, row.Answer))
-			case values[at].LeftAt != 0:
-				refused = cmp.Or(refused, fmt.Errorf("%s takes `%s` out of `%s` of the %s answer, which an entry before it took out",
-					entry.fileName(), value, row.KeyPath, row.Answer))
-			default:
-				values[at].LeftAt = entry.id
-			}
-		}
-		row.Values = values
-	})
-	if !held {
-		return fmt.Errorf("%s takes values out of `%s` of the %s answer, which EnumeratedFields has no row for",
-			entry.fileName(), retired.keyPath, retired.answer)
-	}
-	return refused
 }
 
 // eachRowAt applies change to the row of fields of answer at keyPath, and to that row's record row
