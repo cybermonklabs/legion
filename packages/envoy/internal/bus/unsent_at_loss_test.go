@@ -54,7 +54,7 @@ func TestACallSentBeforeTheDropIsLostAtIt(t *testing.T) {
 	h.letDrainGo()
 	testwait.Receive(t, "the drain to end the life the call took", life)
 
-	if callWatch(h.conn, life, before, true).unsentAtLoss() {
+	if watch := callWatch(h.conn, life, before, true); watch.unsentAtLoss() {
 		t.Fatal("a call whose send nats.go accepted before the drop is kept past it, want it lost at the drop: its answer may never come")
 	}
 }
@@ -94,7 +94,7 @@ func TestACallMadeWhileReconnectingIsNotLostAtAFailedAttempt(t *testing.T) {
 	testwait.Receive(t, "control: the drain to take nats.go's report of the failed attempt", taken)
 	testwait.Receive(t, "control: the failed attempt's report to end the life the call took", life)
 
-	if !callWatch(conn, life, before, true).unsentAtLoss() {
+	if watch := callWatch(conn, life, before, true); !watch.unsentAtLoss() {
 		t.Fatal("a call made while nats.go reconnects is lost at a reconnect attempt that failed, want its own answer to decide: nothing was sent")
 	}
 }
