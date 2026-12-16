@@ -324,9 +324,9 @@ var insertMissingIssues = coverStatement{
 // rows it reads need no lock, since a write of an issue's text with its trigger on rewrites the
 // row's content_hash, and one with its trigger off is the next pass's to repair. Its update takes
 // its rows without SKIP LOCKED, so it would wait for a row another transaction holds, a worker's
-// commit or a trigger write; the statement's 1 ms lock try (runBounded, writeBoundSetting), which
-// ends every heavyweight lock wait, pgvector's HNSW update page lock included, refuses it instead,
-// and the pass leaves its keys to the next pass (apply).
+// commit or a trigger write; the statement's 1 ms lock try (transactionWriteBound,
+// transactionBoundSetting), which ends every heavyweight lock wait, pgvector's HNSW update page
+// lock included, refuses it instead, and the pass leaves its keys to the next pass (apply).
 var repairStaleIssues = coverStatement{
 	find: coverFind(issuesWindow("$2", "$3", "$4"), `
 		select e.id as key, e.content_hash as seen, e.embedding is not null as vector
@@ -599,7 +599,7 @@ func (step coverStep) walk(ctx context.Context, q querier, changed func(), kind 
 		for start := 0; start < len(window.keys); {
 			end := len(window.keys)
 			if step.statement.keepsVectors {
-				end = window.changeEnd(start, kind)
+				end = window.changeEnd(start)
 			}
 			n, cut, err := step.statement.apply(ctx, q, own, kind, window, start, end)
 			if err != nil {
@@ -661,31 +661,42 @@ func (s coverStatement) read(ctx context.Context, q querier, own []any, limit in
 	return window, nil
 }
 
-// changeEnd sizes a change using the find's vector flags, so a normal change takes only the rows
-// it can update within the HNSW insert budget (statementBudget): one row holding a vector, and the
-// rows holding none around it. These flags are hints: retainedVectorChange checks the budget again
-// on the rows it reads, in case a worker has committed a vector since the find.
-func (window coverWindow) changeEnd(start int, kind string) int {
-	inserts := 0
-	for i := start; i < len(window.keys); i++ {
-		if !window.vectors[i] {
-			continue
-		}
-		inserts += hnswInserts(kind)
-		if inserts > statementBudget(kind) {
+// changeEnd sizes a change using the find's vector flags: a row holding a vector is a change of its
+// own, and the rows holding none between such rows go in changes of at most coverChangeKeys keys.
+// A change that carries a row's HNSW inserts then builds that row's text alone, so the inserts,
+// which no timer ends, have all of the change's transaction bound (transactionWriteBound), and a
+// change of rows holding none, which makes no insert, spends its bound on their texts. These flags
+// are hints: retainedVectorChange checks the budget again on the rows it reads, in case a worker
+// has committed a vector since the find.
+func (window coverWindow) changeEnd(start int) int {
+	if window.vectors[start] {
+		return start + 1
+	}
+	for i := start + 1; i < len(window.keys); i++ {
+		if i-start == coverChangeKeys || window.vectors[i] {
 			return i
 		}
 	}
 	return len(window.keys)
 }
 
+// coverChangeKeys is the most keys one change of rows holding no vector carries, so the texts it
+// builds stay within its transaction's bound on a cold cache. On the recipe's fixture with the
+// shared buffers emptied, at 0.687 ms a page read, repairStaleIssues built the texts of 500 issues
+// in 4,642 page reads (3.3 to 5.5 s) and of 50 in 638 (0.73 s). One issue row's HNSW inserts read
+// 2,170 to 2,920 pages (1.5 to 2.0 s, the most on a connection's first statement, which also reads
+// the catalogs), so a row holding a vector leaves no room for other texts and goes alone.
+const coverChangeKeys = 32
+
 // apply changes the owed keys of window in [start, end). A change that keeps vectors runs under the
-// server's bound (runBounded) and returns its changed count and the first key past its HNSW insert
-// budget, if any (retainedVectorChange); one PostgreSQL ended at the bound warns of each key it
-// carried (warnRolledBack). A change runBounded sends that PostgreSQL refused a lock at its 1 ms
-// try (errLockRefused), such as a row a worker's commit holds, changed nothing: it logs each key it
-// carried (store.MeaningVectorOwnerBusy) and leaves them to the next pass, as a row SKIP LOCKED
-// skips. Any other change runs within statementBound and consumes all the given keys.
+// server's whole-transaction bound on a write (transactionWriteBound), as a claim statement does,
+// and returns its changed count and the first key past its HNSW insert budget, if any
+// (retainedVectorChange); one PostgreSQL ended at the bound warns of each key it carried
+// (warnRolledBack). A change that answers refusals runs under runBounded's bound. Either bounded
+// change that PostgreSQL refused a lock at its 1 ms try (errLockRefused), such as a row a worker's
+// commit holds, changed nothing: it logs each key it carried (store.MeaningVectorOwnerBusy) and
+// leaves them to the next pass, as a row SKIP LOCKED skips. Any other change runs within
+// statementBound and consumes all the given keys.
 func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind string, window coverWindow, start, end int) (int64, *string, error) {
 	// The largest change has four additional arguments: keys, hashes, budget and weight.
 	args := make([]any, len(own), len(own)+4)
@@ -699,12 +710,12 @@ func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind st
 	var err error
 	if s.keepsVectors {
 		args = append(args, statementBudget(kind), hnswInserts(kind))
-		err = runBounded(ctx, q, func(results pgx.BatchResults) error {
+		err = runWithin(ctx, q, transactionWriteBound, func(results pgx.BatchResults) error {
 			return results.QueryRow().Scan(&n, &cut)
 		}, s.change, args...)
 		if errors.Is(err, errPassedBound) {
 			for _, key := range window.keys[start:end] {
-				warnRolledBack("coverage", kind, key)
+				warnRolledBack(err, "coverage", kind, key)
 			}
 		}
 	} else if s.refusals {

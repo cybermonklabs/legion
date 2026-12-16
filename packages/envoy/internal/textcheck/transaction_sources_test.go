@@ -159,11 +159,17 @@ type inventoriedTransaction struct {
 	bound transactionBound
 }
 
-// transactions is the inventory of the transactions of the meaning vector work and the task
-// progress beside it, keyed by the function that opens each, as transactionSources keys a
-// function. Each function must be in the server program, its way in transactionWays, and its bound
-// held where it names one.
+// transactions is the inventory of the transactions of the meaning vector work, the task progress
+// beside it and the block index's scope read, keyed by the function that opens each, as
+// transactionSources keys a function. Each function must be in the server program, its way in
+// transactionWays, and its bound held where it names one.
 var transactions = map[string]inventoriedTransaction{
+	"internal/dispatch/embedqueue.claimBound": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/embedqueue.runWithin", text: "boundSetting",
+		why: "one read, its whole implicit transaction, within the 2.5 s of a failover (claimBoundRead): statement_timeout writeStatementBound (2 s) ends it on the server and the client waits 250 ms past it; it walks embeddings_pending from its head through the entries the queue's claims and commits leave until a vacuum, and a read the bound ends claims nothing that pass"}},
+	"internal/dispatch/refs.ScopeSources": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/refs.ScopeSources", text: "scopeSourcesBoundSetting",
+		why: "one read, its whole implicit transaction, within the 2.5 s of a failover: statement_timeout scopeSourcesBound (2 s) ends it on the server and the client waits scopeSourcesDeadline (2.25 s); each of its arms reads asks and comments through an index of the column that names the document, so its work follows the document's own sources, not the tables' size"}},
 	"internal/dispatch/store.nextMeaningVectorOwnerRepair": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
 		why: "statement_timeout 5 s per statement and lock_timeout 1 ms, so each lock is a try (meaningVectorOwnerRepairBounds); it reads, and picks the next entry FOR UPDATE SKIP LOCKED; the 10 s client deadline of RepairMeaningVectorOwners spans its pass"}},
 	"internal/dispatch/store.repairOneMeaningVectorOwner": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
@@ -182,6 +188,15 @@ var transactions = map[string]inventoriedTransaction{
 	"internal/dispatch/embedqueue.commitEmbeddings": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
 		function: "internal/dispatch/embedqueue.runWithin", text: "writeBoundSetting",
 		why: "each statement is its whole implicit transaction, under statement_timeout statementBound (3.5 s), which its one row's HNSW inserts can run past, and lock_timeout 1 ms. Accepted: its vector trigger's delete for a source whose owner is gone and whose row names no project (meaning_vectors_sync, migration 20261216010614) names no partition, so it reads every partition of meaning_vectors, the default one among them, in this one short transaction, which can refuse one partition attach's NOWAIT, not every attach; no other write of a project with no partition of its own touches the default partition"}},
+	"internal/dispatch/embedqueue.claimSome": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/embedqueue.runWithin", text: "transactionBoundSetting",
+		why: "the claim statement is its whole implicit transaction, within the 2.5 s of a failover: transaction_timeout writeTransactionBound (2.25 s), set to 0 first, ends it on the server, commit included, 250 ms before the client's writeDeadline (2.5 s), so a session default's timer does not run on past the client; inside it statement_timeout writeStatementBound (2 s) and lock_timeout 1 ms. It reads embeddings_pending from the batch's first row (claimEnd.pendingFrom), not through the dead entries below it. Neither timer ends a row's HNSW insert in progress, which pgvector does not interrupt: the statement takes one row holding a vector (statementInserts), and its settle clears vectors, which the meaning vector clear trigger follows under the owner key the statement tries (store.MeaningVectorOwnerTry)"}},
+	"internal/dispatch/embedqueue.writeOwed": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/embedqueue.runWithin", text: "transactionBoundSetting",
+		why: "each owed write is its whole implicit transaction under the claim statement's bounds (transactionWriteBound): transaction_timeout 2.25 s set to 0 first, statement_timeout 2 s and lock_timeout 1 ms, the client's deadline 2.5 s. It writes one issue's row with its vector, whose HNSW inserts (embeddings_cosine, embeddings_cosine_issue and the copy's partition graph) no timer ends, so they are its floor; the vector trigger's copy takes the owner key the statement tries (store.MeaningVectorOwnerTry)"}},
+	"internal/dispatch/embedqueue.(coverStatement).apply": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/embedqueue.runWithin", text: "transactionBoundSetting",
+		why: "a change that keeps vectors (repairStaleIssues) is its whole implicit transaction under the claim statement's bounds (transactionWriteBound): transaction_timeout 2.25 s set to 0 first, statement_timeout 2 s and lock_timeout 1 ms, the client's deadline 2.5 s. It changes at most one row holding a vector (changeEnd, retainedVectorChange), whose HNSW inserts no timer ends, so they are its floor"}},
 	"internal/dispatch/store.(*Store).FillMeaningVectorsBatch": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
 		function: "internal/dispatch/store.(*Store).FillMeaningVectorsBatch", text: "meaningVectorsFillBounds",
 		why: "the batch's statement is its whole implicit transaction, under statement_timeout MeaningVectorsFillStatementBound (3.5 s) and lock_timeout 1 ms"}},

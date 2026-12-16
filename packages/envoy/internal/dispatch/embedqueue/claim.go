@@ -51,6 +51,25 @@ const statementBound = 3500 * time.Millisecond
 // renews its claim with this need before each statement.
 const statementDeadline = 5 * time.Second
 
+// The bounds of a claim statement and of an owed write (claimSome, writeOwed; transactionWriteBound),
+// each a transaction of its own that keeps within the 2.5 s a transaction of Dispatch keeps after a
+// failover. writeStatementBound is its statement_timeout, which ends the statement's work that
+// checks for interrupts with an error that leaves the session open (SQLSTATE 57014).
+// writeTransactionBound is its transaction_timeout, which ends the whole transaction with a FATAL
+// (25P04) where the statement's timer does not reach: the commit, and a timer a role's, a
+// database's or a connection's default arms at the begin, which a positive value leaves running and
+// only 0 stops (transactionBoundSetting). writeDeadline is the client's deadline, writeClientMargin
+// past it, so PostgreSQL's own timer ends the transaction before the client gives up and closes the
+// connection, which PostgreSQL notices only when it next writes to it. Neither timer ends an HNSW
+// insert in progress (statementBound says why), so the inserts of the one row holding a vector a
+// statement carries (statementInserts) are the floor of its time.
+const (
+	writeStatementBound   = 2 * time.Second
+	writeTransactionBound = 2250 * time.Millisecond
+	writeClientMargin     = 250 * time.Millisecond
+	writeDeadline         = writeTransactionBound + writeClientMargin
+)
+
 // boundSetting is the statement runWithin sends before the one it bounds: statement_timeout local
 // to the batch's implicit transaction, so the connection goes back to its pool with its own.
 // writeBoundSetting is boundSetting with a lock_timeout of 1 ms beside it, for a write
@@ -63,18 +82,26 @@ const statementDeadline = 5 * time.Second
 // share mode and an insert that moves the graph's entry point, or a vacuum of the index, takes
 // exclusive. The meaning vector owner key is not among them: the statement tries it
 // (store.MeaningVectorOwnerTry), and the vector trigger's request then finds it held.
+//
+// transactionBoundSetting is writeBoundSetting with writeTransactionBound beside it
+// (serverBound.transaction), set to 0 first, since PostgreSQL arms the timer at the begin from the
+// session's default and arms one anew only from 0.
 const (
-	boundSetting      = `select set_config('statement_timeout', $1, true)`
-	writeBoundSetting = `select set_config('statement_timeout', $1, true), set_config('lock_timeout', '1ms', true)`
+	boundSetting            = `select set_config('statement_timeout', $1, true)`
+	writeBoundSetting       = `select set_config('statement_timeout', $1, true), set_config('lock_timeout', '1ms', true)`
+	transactionBoundSetting = `select set_config('statement_timeout', $1, true), set_config('lock_timeout', '1ms', true),
+		set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $2, true)`
 )
 
 // serverBound is the bound runWithin puts on a statement: the statement_timeout PostgreSQL ends it
-// at, as boundSetting takes it (a bare number of milliseconds), the client's deadline on it, and
+// at, as boundSetting takes it (a bare number of milliseconds), the transaction_timeout of its
+// whole transaction where it has one (transactionBoundSetting), the client's deadline on it, and
 // whether each of its lock waits is a try (writeBoundSetting).
 type serverBound struct {
-	timeout  string
-	deadline time.Duration
-	lockTry  bool
+	timeout     string
+	transaction string
+	deadline    time.Duration
+	lockTry     bool
 }
 
 // boundOf is the serverBound of a statement PostgreSQL ends at server, whose client waits deadline.
@@ -90,7 +117,18 @@ var writeBound = func() serverBound {
 	return bound
 }()
 
-// errPassedBound marks the error of a statement PostgreSQL ended at its server bound (runWithin).
+// transactionWriteBound is the bound of a claim statement and of an owed write: writeStatementBound
+// on the statement, writeTransactionBound on its transaction, the client's writeDeadline, and each
+// lock wait a try.
+var transactionWriteBound = func() serverBound {
+	bound := boundOf(writeStatementBound, writeDeadline)
+	bound.transaction = strconv.FormatInt(writeTransactionBound.Milliseconds(), 10)
+	bound.lockTry = true
+	return bound
+}()
+
+// errPassedBound marks the error of a statement PostgreSQL ended at a server bound (runWithin): its
+// statement_timeout (SQLSTATE 57014) or its transaction's transaction_timeout (25P04).
 var errPassedBound = errors.New("PostgreSQL ended the statement at its server bound")
 
 // errLockRefused marks the error of a write PostgreSQL ended at its 1 ms lock_timeout
@@ -121,16 +159,21 @@ func runBounded(ctx context.Context, q batcher, read func(pgx.BatchResults) erro
 // statement, so one Sync and one implicit transaction, whose statement read reads from results
 // once the setting's has been read. PostgreSQL starts the statement's timer at the statement's own
 // Bind, not at the setting's: it stops the timer as each Execute completes and starts it again at
-// the next message. The client waits bound's deadline. A statement PostgreSQL ended at the bound
-// while that deadline was live rolled back, and its error carries errPassedBound beside
-// PostgreSQL's own (SQLSTATE 57014).
+// the next message. A transaction_timeout (serverBound.transaction) runs from the setting's
+// Execute to the transaction's end, its commit included. The client waits bound's deadline. A
+// statement PostgreSQL ended at a bound while that deadline was live rolled back, and its error
+// carries errPassedBound beside PostgreSQL's own (SQLSTATE 57014, or 25P04, whose FATAL also ends
+// the session).
 func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.BatchResults) error, sql string, args ...any) error {
 	ctx, cancel := context.WithTimeout(ctx, bound.deadline)
 	defer cancel()
 	batch := &pgx.Batch{}
-	if bound.lockTry {
+	switch {
+	case bound.transaction != "":
+		batch.Queue(transactionBoundSetting, bound.timeout, bound.transaction)
+	case bound.lockTry:
 		batch.Queue(writeBoundSetting, bound.timeout)
-	} else {
+	default:
 		batch.Queue(boundSetting, bound.timeout)
 	}
 	batch.Queue(sql, args...)
@@ -145,7 +188,7 @@ func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.
 	var pgErr *pgconn.PgError
 	switch {
 	case err == nil || ctx.Err() != nil:
-	case errors.As(err, &pgErr) && pgErr.Code == "57014":
+	case errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "25P04"):
 		return fmt.Errorf("%w: %w", errPassedBound, err)
 	case bound.lockTry && store.IsLockNotAvailable(err):
 		return fmt.Errorf("%w: %w", errLockRefused, err)
@@ -153,9 +196,9 @@ func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.
 	return err
 }
 
-// leftToClaim reports whether err, a runBounded statement's error while the caller's ctx is live,
-// is the statement's own end at its bound, PostgreSQL's at statementBound or the client's at
-// statementDeadline, or at its lock try (errLockRefused). Such an end says nothing of the database
+// leftToClaim reports whether err, a bounded write's error (runWithin) while the caller's ctx is
+// live, is the statement's own end at its bound, PostgreSQL's at its server bound or the client's at
+// its deadline, or at its lock try (errLockRefused). Such an end says nothing of the database
 // or of the batch's other rows, so the caller leaves the statement's rows to their claim and goes
 // on; any other error ends the caller.
 func leftToClaim(ctx context.Context, err error) bool {
@@ -168,12 +211,17 @@ func execResult(results pgx.BatchResults) error {
 	return err
 }
 
-// warnRolledBack writes the warning of one row a statement PostgreSQL ended at statementBound
+// warnRolledBack writes the warning of one row a statement PostgreSQL ended at a server bound
 // carried, by the path that sent it (claim, renewal, commit, owed, retry, coverage), the row's kind
-// and its id: a run's log counts the rollbacks of each path, and a later commit of the row matches
-// its rollback.
-func warnRolledBack(path, kind, id string) {
-	slog.Warn(rolledBackMessage, "path", path, "kind", kind, "id", id)
+// and its id, and the SQLSTATE that ended it (err's code: 57014 or 25P04): a run's log counts the
+// rollbacks of each path, and a later commit of the row matches its rollback.
+func warnRolledBack(err error, path, kind, id string) {
+	var pgErr *pgconn.PgError
+	code := ""
+	if errors.As(err, &pgErr) {
+		code = pgErr.Code
+	}
+	slog.Warn(rolledBackMessage, "path", path, "kind", kind, "id", id, "code", code)
 }
 
 // warnRolledBackRows writes warnRolledBack's warning for each of rows where err carries
@@ -183,7 +231,7 @@ func warnRolledBackRows(err error, path string, rows []pendingRow) {
 	switch {
 	case errors.Is(err, errPassedBound):
 		for _, row := range rows {
-			warnRolledBack(path, row.kind, row.id)
+			warnRolledBack(err, path, row.kind, row.id)
 		}
 	case errors.Is(err, errLockRefused):
 		for _, row := range rows {
