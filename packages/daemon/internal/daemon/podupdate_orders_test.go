@@ -632,15 +632,16 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		rig, refusals = rig.restarted()
 		rig.loseSessionRefused(refusals, implementer, podUpdatePod)
 	case restartEmpty:
-		// The daemon suspends the waiting implementer, which ends its wait, before the daemon
+		// The daemon ends the waiting implementer's session, which ends its wait, before the daemon
 		// restarts: the stored claim shows no session, so the restarted machine's set is known
-		// and empty. Its resume is refused for P.
+		// and empty. Its start is refused for P.
 		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestEnd{Claim: rig.tokens[implementer]}); err != nil &&
 			!errors.Is(err, supervise.ErrInTurn) {
-			t.Fatalf("suspend the waiting implementer: %v", err)
+			t.Fatalf("end the waiting implementer's session: %v", err)
+		} else if err != nil {
+			rig.retryLaunch()
 		}
-		rig.retryLaunch()
-		rig.awaitClaim(implementer, "the held suspension to suspend it", func(c supervise.Claim) bool {
+		rig.awaitClaim(implementer, "the end to leave it queued", func(c supervise.Claim) bool {
 			return c.State == supervise.StateQueued && c.AwaitsPod == nil
 		})
 		rig, refusals = rig.restarted()
@@ -1266,8 +1267,9 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestEnd{Claim: rig.tokens[implementer]}); err != nil &&
 			!errors.Is(err, supervise.ErrInTurn) {
 			t.Fatalf("end the waiting implementer's session: %v", err)
+		} else if err != nil {
+			rig.retryLaunch()
 		}
-		rig.retryLaunch()
 		c := rig.awaitClaim(implementer, "the end to leave it queued", func(c supervise.Claim) bool {
 			return c.State == supervise.StateQueued && c.AwaitsPod == nil
 		})
