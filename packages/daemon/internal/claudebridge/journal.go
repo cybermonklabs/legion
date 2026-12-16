@@ -132,10 +132,13 @@ const (
 	JournalSealed JournalKind = "sealed"
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
 	JournalFailedWrite JournalKind = "failed_write"
-	// JournalDecided is a restart's recorded decision: ID, UUID, Outcome, which is taken
-	// (JournalOutcomeTaken), and RowFound where a sync had made the take's own row, or a fold naming
-	// it, which the restart's read found, durable. Where no sync had covered that row yet, a later
-	// decided record says RowFound once one does (recordRowsFound).
+	// JournalDecided is a recorded decision of an attempt: ID, UUID and Outcome. A restart records
+	// taken (JournalOutcomeTaken), with RowFound where a sync had made the take's own row, or a fold
+	// naming it, which the restart's read found, durable; where no sync had covered that row yet, a
+	// later decided record says RowFound once one does (recordRowsFound). The bridge records not
+	// taken (JournalOutcomeNotTaken) when it answers a frame whose handover the journal may hold not
+	// taken on its own evidence, before that answer: no restart then judges that handover as one
+	// Claude Code may have taken, until a later handover of the attempt.
 	JournalDecided JournalKind = "decided"
 	// JournalOwed and JournalUndecided keep an obligation: ID and UUID. Where the delivery's
 	// handover has ReceiptRequired, each also marks that its take or refusal, recorded before or
@@ -289,8 +292,10 @@ const (
 	JournalEvidenceEcho   = "echo"
 	JournalEvidenceResult = "result"
 
-	// JournalOutcomeTaken settles its delivery only with RowFound.
-	JournalOutcomeTaken = "taken"
+	// JournalOutcomeTaken settles its delivery only with RowFound. JournalOutcomeNotTaken settles
+	// its attempt only while it is newer than the attempt's newest handover (keptJournal).
+	JournalOutcomeTaken    = "taken"
+	JournalOutcomeNotTaken = "not_taken"
 
 	JournalAckSettled  = "settled"
 	JournalAckRefused  = "refused"
@@ -444,7 +449,7 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("an ack of a settled line carries no refusal number")
 		case r.Kind == JournalAck && r.Of == JournalAckUnsynced && r.Count != 0:
 			return errors.New("an ack of a transcript_unread line carries no refusal number")
-		case r.Kind == JournalDecided && r.Outcome != JournalOutcomeTaken:
+		case r.Kind == JournalDecided && r.Outcome != JournalOutcomeTaken && r.Outcome != JournalOutcomeNotTaken:
 			return fmt.Errorf("a decided record of unknown outcome %q", r.Outcome)
 		case r.Kind == JournalAck && r.Of != JournalAckSettled && r.Of != JournalAckRefused && r.Of != JournalAckUnsynced:
 			return fmt.Errorf("an ack of unknown line %q", r.Of)
@@ -809,9 +814,11 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 
 // keptJournal is entries less every record of a delivery settled for good and every response
 // record recovery does not read, or all of them where holds fails. A delivery is settled for good
-// where a read of the transcript found its row, a decided record says taken with row_found, or a
-// withdrawn record that is not provisional names its message, and no receipt answer it owes waits
-// (receiptsOwed); the withdrawn and released records themselves stay. A provisional withdrawal
+// where a read of the transcript found its row, a decided record says taken with row_found, a
+// decided record says not taken after the attempt's newest handover, or a withdrawn record that is
+// not provisional names its message, and no receipt answer it owes waits (receiptsOwed); the
+// withdrawn and released records themselves stay, and so do the refused records of an attempt
+// that only a not-taken decision settles, which keep its give-up count. A provisional withdrawal
 // settles nothing: its stop may yet give the line back (JournalReleased), which then needs its
 // held and handover records, and a stop that made it confirms it. Of the response records, each
 // unsettled handover keeps the first model answer's one of the capture it names after it, which
@@ -830,7 +837,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		return entries, nil
 	}
 	_, waiting := receiptsOwed(entries)
-	decided := make(map[JournalAttempt]bool)
+	decided, notTaken := make(map[JournalAttempt]bool), make(map[JournalAttempt]bool)
 	message := make(map[JournalAttempt]string)
 	withdrawn := make(map[string]bool)
 	var order []JournalAttempt
@@ -848,7 +855,13 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if r.Outcome == JournalOutcomeTaken && r.RowFound {
 				decided[a] = true
 			}
+			if r.Outcome == JournalOutcomeNotTaken {
+				notTaken[a] = true
+			}
 		case JournalHandover, JournalHeld:
+			if r.Kind == JournalHandover {
+				notTaken[a] = false
+			}
 			if r.DispatchMessageID != "" {
 				message[a] = r.DispatchMessageID
 			}
@@ -859,13 +872,15 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		}
 	}
 	settled := make(map[JournalAttempt]bool, len(order))
+	countKept := make(map[JournalAttempt]bool)
 	for _, a := range order {
 		held, err := holds(a)
 		if err != nil {
 			return entries, err
 		}
 		over := held || decided[a] || message[a] != "" && withdrawn[message[a]]
-		settled[a] = over && !waiting[a]
+		settled[a] = (over || notTaken[a]) && !waiting[a]
+		countKept[a] = !over && notTaken[a]
 	}
 	owing, closed := openRepairs(entries)
 	rowHeld := make(map[string]bool)
@@ -950,6 +965,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case JournalSyncFailed:
 			if barring[transcriptInode{dev: r.Dev, ino: r.Ino}] == i {
+				kept = append(kept, entry)
+			}
+		case JournalRefused:
+			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); countKept[a] || !settled[a] {
 				kept = append(kept, entry)
 			}
 		default:

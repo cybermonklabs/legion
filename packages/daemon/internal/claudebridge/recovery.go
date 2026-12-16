@@ -77,6 +77,7 @@ type attemptState struct {
 	earlier       bool // its newest handover came before this bridge's start
 	taken         bool
 	decidedTaken  bool
+	notTaken      bool // a not-taken decision follows its newest handover
 	refused       int
 	refusedUnread bool
 	marked        bool
@@ -135,7 +136,7 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 		switch r.Kind {
 		case JournalHandover:
 			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
-			s.handover, s.earlier = &r, b.journal == nil || !b.recovered
+			s.handover, s.earlier, s.notTaken = &r, b.journal == nil || !b.recovered, false
 			if r.RowUUID != "" {
 				b.relate(JournalAttempt{ID: r.ID, UUID: r.UUID}, r.RowUUID)
 			}
@@ -147,9 +148,12 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 				b.restsOn(JournalAttempt{ID: r.ID, UUID: r.UUID}, r.Row)
 			}
 		case JournalDecided:
-			if r.Outcome == JournalOutcomeTaken {
-				s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
+			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
+			switch r.Outcome {
+			case JournalOutcomeTaken:
 				s.taken, s.decidedTaken = true, true
+			case JournalOutcomeNotTaken:
+				s.notTaken = true
 			}
 		case JournalRefused:
 			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
@@ -420,11 +424,13 @@ func (b *bridge) recoverJournal() {
 }
 
 // earlierUndecided is each attempt an earlier bridge handed over that the journal leaves
-// undecided, in handover order.
+// undecided, in handover order. One that bridge decided not taken after its newest handover is
+// not among them: the frame never reached Claude Code, so a later line of it goes to Claude Code
+// as any new frame does.
 func (b *bridge) earlierUndecided() []JournalAttempt {
 	var open []JournalAttempt
 	for a, s := range b.attempts {
-		if s.handover != nil && s.earlier && s.outcome == "" {
+		if s.handover != nil && s.earlier && s.outcome == "" && !s.notTaken {
 			open = append(open, a)
 		}
 	}
