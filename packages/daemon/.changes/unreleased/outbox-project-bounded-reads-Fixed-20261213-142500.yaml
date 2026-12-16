@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The daemon's outbox reads stay inside their own project whatever the planner's statistics. The
+  held todo wake read no longer starts from the held moment every project shares on `outbox_due`,
+  and the due reads' per-issue probes for an earlier or a running row no longer read other
+  projects' `issue_branch`, `issue_release` and lifecycle rows for each start.
+time: 2026-12-13T14:25:00Z
+custom:
+    Issue: INFRA-8926

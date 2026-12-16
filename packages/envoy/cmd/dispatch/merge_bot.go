@@ -66,6 +66,9 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Flaky:           mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
 		Writes:          mergebotgithub.NewLandWrites(gitHub, pool),
 	}
+	if boot.MergeBotFast {
+		bot.Intervals = mergebot.FastIntervals()
+	}
 	// A nil *conflicts.Client in the interface field would read as a configured worker, and the
 	// staging step's nil check would let it through to a nil dereference.
 	if worker != nil {

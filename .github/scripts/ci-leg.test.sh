@@ -19,11 +19,11 @@
 #     passes as a validated empty part;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
-#     identities of `runtime-inputs browser <lane>` in place of the services' (the lane
-#     pull-request on a pull request, full on a group), built and run from the checkout's root with
-#     the container's image and options, and refused with no output, one assignment, a failed run
-#     or a job service; a non-browser leg and a browser leg with no Playwright target keep the
-#     services' identities;
+#     identities of `runtime-inputs browser <lane>` (the lane pull-request on a pull request, full
+#     on a group), built and run from the checkout's root with the container's image and options,
+#     and refused with no output, one assignment or a failed run; a non-browser leg identifies no
+#     service, and a browser leg with no Playwright target identifies its container's image and
+#     options, and fails without BROWSER_IMAGE;
 #   - the ordinary run's command line, the fuzz and property variables, the change base
 #     (LEGION_BASE_SHA) and the event reaching Bazel's client environment, a failed run recorded
 #     while the step succeeds, and a fresh dispatch;
@@ -38,13 +38,12 @@
 #     set's record, a refused changed runtime.bazelrc, a comparator difference, and a pair owed and
 #     never run;
 #   - validate's change base in the checkout: origin/main pointed at base.txt's commit, which
-#     edited-migrations-base.sh fetched, and a checkout whose base differs, or a fetch that fails,
-#     refused by name;
+#     edited-migrations-base.sh --hold fetched, and a base that is not an ancestor of HEAD, or a
+#     fetch that fails, refused by name; and, with the real git, a merge group whose group ahead
+#     merged after targets ran (run 49732616412) holding targets' base rather than main's tip;
 #   - prepare's publication of @bun_checkout; its `go mod download` in tools for a part under
 #     //tools and for no other; its list of the part's Go tests, a go_test and a wrapper whose data
-#     holds a ci-inner go_test, never a shell harness or the inner; its second Postgres, started
-#     where a test uses it and also by every arm64 service step so the identity is stable;
-#     a wrong service setting is refused;
+#     holds a ci-inner go_test, never a shell harness or the inner;
 #     the listener image, built in the leg (uncached) only for its inheritors and the held-port
 #     image's, before the held-port image built on it, each built once (the ordinary run builds
 #     neither again) and read back by its ID and its linux/amd64 platform; a part with no
@@ -198,7 +197,6 @@ case "$command" in
     printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
-    printf 'runtime LEGION_TEST_RUNTIME_ID=%s\n' "${LEGION_TEST_RUNTIME_ID-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -293,19 +291,14 @@ printf '%s' "${STUB_BROWSER_OUTPUT-$(printf 'LEGION_SERVICE_IMAGES=v1:sha256:%06
 printf '\n'
 STUB
 chmod +x "$work/execroot/bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs"
-# The stand-in Docker: logs each call to $STUB_DOCKER_LOG and answers the second Postgres's start,
-# its readiness and its two settings, shared_preload_libraries from $STUB_PRELOAD where set, and an
-# `image inspect` of a built image: its ID and platform, linux/amd64 unless $STUB_IMAGE_PLATFORM
-# names another, and no such image (exit 1) where $STUB_IMAGE_MISSING is set.
+# The stand-in Docker: logs each call to $STUB_DOCKER_LOG and answers an `image inspect` of a
+# built image: its ID and platform, linux/amd64 unless $STUB_IMAGE_PLATFORM names another, and no
+# such image (exit 1) where $STUB_IMAGE_MISSING is set.
 cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_DOCKER_LOG"
 case "$*" in
-  "run -d --name pg-stat-statements "*) echo 0123456789ab ;;
-  "exec pg-stat-statements pg_isready "*) ;;
-  *"show shared_preload_libraries") echo "${STUB_PRELOAD:-pg_stat_statements,pg_textsearch}" ;;
-  *"show pg_textsearch.compress_segments") echo off ;;
   "image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} "*)
     if [ -n "${STUB_IMAGE_MISSING:-}" ]; then
       echo "Error response from daemon: No such image: ${!#}" >&2
@@ -316,10 +309,11 @@ case "$*" in
   *) echo "stand-in docker: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
-# The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh asks
-# on a pull_request or schedule event (a shallow checkout, its fetch, which exits
-# $STUB_GIT_FETCH_EXIT, and HEAD's first parent, $STUB_FIRST_PARENT), ci-leg.sh's update-ref, and
-# prepare's fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too.
+# The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh
+# --hold asks (a shallow checkout; its fetch, which exits $STUB_GIT_FETCH_EXIT; whether the base
+# is an ancestor of HEAD, which exits $STUB_IS_ANCESTOR_EXIT; and a shallow file that holds no
+# commit, so the range from the base to HEAD is whole), ci-leg.sh's update-ref, and prepare's
+# fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -327,7 +321,8 @@ printf '%s\n' "$*" >> "$STUB_GIT_LOG"
 case "$*" in
   "rev-parse --is-shallow-repository") echo true ;;
   "fetch "*) exit "${STUB_GIT_FETCH_EXIT:-0}" ;;
-  "rev-parse HEAD^1") echo "$STUB_FIRST_PARENT" ;;
+  "merge-base --is-ancestor "*) exit "${STUB_IS_ANCESTOR_EXIT:-0}" ;;
+  "rev-parse --git-path shallow") echo /dev/null ;;
   "update-ref refs/remotes/origin/main "*) ;;
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
@@ -360,13 +355,12 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    STUB_TEST_WORK_JSON CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
+    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_IS_ANCESTOR_EXIT CI_LEG_FRESH \
+    STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS CI_LEG_SERVICE_IMAGES_JSON CI_LEG_SERVICE_SETTINGS_JSON
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS
   event=pull_request
   ref=refs/pull/7/merge
-  first_parent=$base_sha
   actions=true
 }
 
@@ -397,7 +391,7 @@ leg() {
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
-    STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
+    STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
@@ -631,16 +625,6 @@ unset REGISTRY_BASE_SHA
 check "a no-base run does not inherit a stale registry base" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=unset")"
 
-new_case "the runtime identity reaches the ordinary and fresh Bazel runs"
-select_leg test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
-leg service test-arm64 1
-leg ordinary test-arm64 1
-leg daily test-arm64 1
-expected_runtime=$(cd "$root" && { sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc; } | sha256sum)
-expected_runtime=${expected_runtime%% *}
-check "both runs receive the image, tool and Bazel option identity" \
-  "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=$expected_runtime")" 2)"
-
 new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
 select_leg test-arm64 1 '["//:pass_test"]'
 export CI_COMPARISON_KIND=none
@@ -659,20 +643,22 @@ new_case "validate fetches the change base and points origin/main at it"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "edited-migrations-base.sh fetches HEAD's parents, and origin/main is set to base.txt's commit" \
+check "edited-migrations-base.sh --hold fetches base.txt's commit, finds it under HEAD, and origin/main is set to it" \
   "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --depth=2 --no-tags origin $head_sha
-rev-parse HEAD^1
+fetch --depth=1 --no-tags origin $base_sha
+merge-base --is-ancestor $base_sha $head_sha
+rev-parse --git-path shallow
 update-ref refs/remotes/origin/main $base_sha")"
 check "says so" "$(contains "$out" "origin/main is the change base $base_sha")"
 
-new_case "a checkout whose change base is not base.txt's fails validate by name, before an empty part's record"
+new_case "a change base that is not an ancestor of HEAD fails validate by name, before an empty part's record"
 select_leg test-browser 2 '[]'
-first_parent=ffffffffffffffffffffffffffffffffffffffff
+export STUB_IS_ANCESTOR_EXIT=1
 leg validate test-browser 2
 check "exits 1" "$(is "$status" 1)"
-check "names both commits" \
-  "$(contains "$err" "the checkout's change base is ffffffffffffffffffffffffffffffffffffffff, and the targets job's base.txt names $base_sha")"
+check "names the base and HEAD" "$(contains "$err" "the change base $base_sha is not an ancestor of $head_sha")"
+check "and the step that failed" \
+  "$(contains "$err" "edited-migrations-base.sh --hold $base_sha failed, so the checkout does not hold the change base the targets job's base.txt names")"
 check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
 check "records no empty part" "$(is "$(test -e "$temp/leg/empty-part" && echo yes || echo no)" no)"
 
@@ -681,8 +667,111 @@ select_leg test-arm64 1 '["//:pass_test"]'
 export STUB_GIT_FETCH_EXIT=128
 leg validate test-arm64 1
 check "exits 1" "$(is "$status" 1)"
-check "names it" "$(contains "$err" "edited-migrations-base.sh --require-ancestor failed, so the checkout does not hold the change base $base_sha")"
+check "names it" "$(contains "$err" "edited-migrations-base.sh --hold $base_sha failed, so the checkout does not hold the change base the targets job's base.txt names")"
 check "does not move origin/main" "$(is "$(count "$git_calls" "update-ref")" 0)"
+
+# ------------------------------------------ the base after the group ahead merged, with real git
+# Run 49732616412, #9758's merge group: its targets job wrote main's commit of that moment,
+# 62dcd0c3, to base.txt; #9763's group ahead merged before the legs started, so main moved to that
+# group's head, 31c43bc4, which is under this group's head. A leg that worked the base out again
+# from main found 31c43bc4 and refused itself; a leg holds base.txt's commit. These cases run
+# ci-leg.sh validate with the real git (no stand-in) in a checkout of a file:// origin, one commit
+# deep as actions/checkout leaves it, with ci-leg.sh and the scripts it runs beside it.
+real=$work/real-git
+mkdir -p "$real"
+rgit() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c user.name=fixture \
+    -c user.email=fixture@example.com -c init.defaultBranch=main "$@"
+}
+rgit init -q --bare "$real/origin.git"
+# GitHub serves any commit reachable from a ref by its sha; a bare repository serves only its tips
+# unless told otherwise.
+rgit -C "$real/origin.git" config uploadpack.allowReachableSHA1InWant true
+rgit init -q "$real/build"
+for n in 1 2 3; do
+  printf '%s\n' "$n" > "$real/build/main.txt"
+  rgit -C "$real/build" add main.txt
+  rgit -C "$real/build" commit -qm "main $n"
+done
+main_then=$(rgit -C "$real/build" rev-parse HEAD)
+rgit -C "$real/build" checkout -q -b side HEAD~1
+printf 'side\n' > "$real/build/side.txt"
+rgit -C "$real/build" add side.txt
+rgit -C "$real/build" commit -qm "a commit under no group's head"
+side=$(rgit -C "$real/build" rev-parse HEAD)
+rgit -C "$real/build" checkout -q --detach "$main_then"
+printf 'ahead\n' > "$real/build/group.txt"
+rgit -C "$real/build" add group.txt
+rgit -C "$real/build" commit -qm "the group ahead's entry (#9763)"
+ahead=$(rgit -C "$real/build" rev-parse HEAD)
+printf 'this\n' > "$real/build/group.txt"
+rgit -C "$real/build" commit -qam "this group's entry (#9758)"
+group_head=$(rgit -C "$real/build" rev-parse HEAD)
+group_ref=refs/heads/gh-readonly-queue/main/pr-9758-$ahead
+rgit -C "$real/build" push -q "$real/origin.git" "$main_then:refs/heads/main" "$side:refs/heads/side" \
+  "$group_head:$group_ref"
+
+# real_checkout: a fresh checkout of the group's head, one commit deep, with ci-leg.sh and the
+# scripts it runs beside it; prints its directory.
+real_checkout() {
+  local dir
+  dir=$(mktemp -d "$real/checkout.XXXXXX")
+  rgit init -q "$dir"
+  rgit -C "$dir" remote add origin "file://$real/origin.git"
+  rgit -C "$dir" fetch -q --depth=1 --no-tags origin "$group_ref"
+  rgit -C "$dir" checkout -q --detach FETCH_HEAD
+  mkdir -p "$dir/.github/scripts"
+  cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
+    "$script_dir/fetch-depth-if-shallow.sh" "$dir/.github/scripts/"
+  echo "$dir"
+}
+
+# real_validate <checkout> <base>: ci-leg.sh validate for test-arm64 leg 1 of the group's merge
+# group run, base.txt holding <base>, with the real git; stdout in $out, stderr in $err, exit
+# status in $status.
+real_validate() {
+  local dir=$1
+  temp=$(mktemp -d "$real/temp.XXXXXX")
+  mkdir -p "$temp/ci-targets/parts"
+  jq -n --arg head "$group_head" '{run_id: "4711", run_attempt: "1", head_sha: $head, route: "group", complete: true,
+    legs: {"test-arm64": {"1": {labels: ["//:pass_test"], bun_checkout: false, playwright: false, dispatch_host: false,
+      docs_chromium: false, machine_watch: false, dispatch_build_cache: false, daily: []}}}}' \
+    > "$temp/ci-targets/selection.json"
+  printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
+  printf '%s\n' "$2" > "$temp/ci-targets/base.txt"
+  status=0
+  out=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+    GITHUB_RUN_ATTEMPT=1 GITHUB_SHA="$group_head" GITHUB_EVENT_NAME=merge_group GITHUB_REF="$group_ref" \
+    GITHUB_ACTIONS=true timeout 120 bash "$dir/.github/scripts/ci-leg.sh" validate test-arm64 1 2> "$work/err") ||
+    status=$?
+  err=$(< "$work/err")
+}
+
+echo "case: a merge group whose group ahead merged after targets ran holds targets' base (run 49732616412)"
+dir=$(real_checkout)
+rgit -C "$real/build" push -q -f "$real/origin.git" "$ahead:refs/heads/main"
+real_validate "$dir" "$main_then"
+check "the control holds: main moved onto the group ahead's head, which is under this group's head" \
+  "$(is "$(rgit -C "$real/origin.git" rev-parse refs/heads/main):$(rgit -C "$real/build" rev-parse "$group_head^")" "$ahead:$ahead")"
+check "validate exits 0" "$(is "$status" 0)"
+check "it computes no base of its own from the moved main" \
+  "$(is "$(contains "$err" "the checkout's change base is $ahead")" false)"
+check "origin/main is base.txt's commit, not main's tip" \
+  "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main)" "$main_then")"
+check "the first-parent range from the base to the head is whole: both entries, neither cut off" \
+  "$(is "$(rgit -C "$dir" rev-list --first-parent "$group_head" "^$main_then" | tr '\n' ' ')" "$group_head $ahead ")"
+shallow_file=$(rgit -C "$dir" rev-parse --path-format=absolute --git-path shallow)
+check "and no commit of it is in the shallow file" \
+  "$(is "$({ cat "$shallow_file" 2> /dev/null || true; } | grep -cE "^($group_head|$ahead)\$" || true)" 0)"
+rgit -C "$real/build" push -q -f "$real/origin.git" "$main_then:refs/heads/main"
+
+echo "case: a base.txt commit that is not an ancestor of the group's head still fails validate"
+dir=$(real_checkout)
+real_validate "$dir" "$side"
+check "validate exits 1" "$(is "$status" 1)"
+check "names the base and the head" "$(contains "$err" "the change base $side is not an ancestor of $group_head")"
+check "and the step that failed" "$(contains "$err" "edited-migrations-base.sh --hold $side failed")"
+check "origin/main is not set" "$(is "$(rgit -C "$dir" rev-parse -q --verify refs/remotes/origin/main || echo unset)" unset)"
 
 new_case "a non-empty part whose ordinary run left no BEP fails by name"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -703,14 +792,12 @@ new_case "the service step writes runtime.bazelrc once, with every identity, and
 select_leg test-arm64 1 '["//:pass_test"]'
 mkdir -p "$temp/runtime.bazelrc.d"
 printf 'test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc\n\n' > "$temp/runtime.bazelrc.d/ids.bazelrc"
-export CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
 leg service test-arm64 1
 rc="$temp/runtime.bazelrc"
 check "exits 0" "$(is "$status" 0)"
-check "runs runtime-inputs over the complete arm64 service set into the file" \
-  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --services-json {\"postgres\":{\"id\":\"c0ffee\"},\"pg-stat-statements\":{\"id\":\"pg-stat-statements\"}} --images-json  --settings-json  --bazelrc $rc")"
-check "starts the same pg-stat service even when the selected test does not use it" \
-  "$(contains "$docker_calls" '^run -d --name pg-stat-statements ')"
+check "runs runtime-inputs over no job service and no container, a host leg's, into the file" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {} --settings-json {} --bazelrc $rc")"
+check "starts no container of its own" "$(is "$docker_calls" "")"
 expected="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
 test:ci --test_env=GOCACHE=/home/runner/.cache/go-build
@@ -728,8 +815,8 @@ select_leg test-x86_64 1 '["//:pass_test"]'
 leg service test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "two service identity lines, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "2 0")"
-check "a services JSON left unset is passed as empty, which runtime-inputs reads as no services" \
-  "$(contains "$calls" "services --services-json  --images-json")"
+check "the job's services are no input: runtime-inputs reads no --services-json" \
+  "$(is "$(count "$calls" "--services-json")" 0)"
 
 # A test-browser leg whose entry says playwright takes its two service identities from
 # `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
@@ -744,7 +831,7 @@ for route in pull_request group; do
   new_case "a Playwright browser leg on the $route route freezes the $lane lane's browser identities"
   select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' \
     ".route = \"$route\" | .legs[\"test-browser\"][\"1\"].playwright = true"
-  export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options CI_LEG_SERVICES_JSON=null
+  export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
   leg service test-browser 1
   check "exits 0" "$(is "$status" 0)"
   check "runs the built runtime-inputs over the lane from the checkout's root, with the container's image and options" \
@@ -765,12 +852,24 @@ check "exits 0" "$(is "$status" 0)"
 check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
 check "holds the services' identities" "$(is "$(cat "$temp/runtime.bazelrc")" "test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)")"
+check "passes no container: a host leg runs in none, whatever BROWSER_IMAGE says" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {} --settings-json {} --bazelrc $temp/runtime.bazelrc")"
 
-new_case "a browser leg with no Playwright target holds the services' identities"
+new_case "a browser leg with no Playwright target identifies its container's image and options"
 select_leg test-browser 1 '["//:pass_test"]'
+export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
 leg service test-browser 1
 check "exits 0" "$(is "$status" 0)"
 check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
+check "passes the image and the options as the container service's inputs" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {\"container\":\"$browser_image\"} --settings-json {\"container\":{\"options\":\"$browser_options\"}} --bazelrc $temp/runtime.bazelrc")"
+
+new_case "a browser leg without its container's image fails by name"
+select_leg test-browser 1 '["//:pass_test"]'
+leg service test-browser 1
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "BROWSER_IMAGE is unset: every test of a test-browser leg runs in the job's container")"
+check "writes no runtime.bazelrc" "$(is "$(test -e "$temp/runtime.bazelrc" && echo rc)" "")"
 
 # browser_refused <what> <the reason's text>: the service step of a Playwright browser leg fails,
 # writing and recording no runtime.bazelrc.
@@ -781,7 +880,7 @@ browser_refused() {
   check "$1: writes no runtime.bazelrc and records none" \
     "$(is "$(test -e "$temp/runtime.bazelrc" && echo rc)$(test -e "$temp/leg/runtime.bazelrc.sha256" && echo sha)" "")"
 }
-for refusal in missing partial failed services; do
+for refusal in missing partial failed; do
   new_case "a Playwright browser leg's service step refuses: $refusal"
   select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' '.legs["test-browser"]["1"].playwright = true'
   export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
@@ -799,11 +898,6 @@ for refusal in missing partial failed services; do
       export STUB_BROWSER_EXIT=1
       browser_refused "a failed run" "runtime-inputs browser pull-request failed (its error is above)"
       check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime input is missing or empty: packages/contracts/dist")"
-      ;;
-    services)
-      export CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
-      browser_refused "a job service" "a test-browser leg takes its service identities from runtime-inputs browser, which holds no job service"
-      check "a job service: runs no runtime-inputs" "$(is "$(count "$calls" "runtime-inputs")" 0)"
       ;;
   esac
 done
@@ -1041,7 +1135,6 @@ check "the fresh run and the comparator ran" \
 
 # ------------------------------------------------------------------------- prepare and usage
 
-pg_stat_test=//packages/envoy/internal/dispatch/api:api_pg_stat_test
 smoke_test=//packages/envoy/internal/smoke:smoke_test
 held_port_test=//packages/envoy/infra/host:host_pulumilive_test
 smoke_tag=legion-envoy-smoke:$head_sha
@@ -1051,10 +1144,9 @@ group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
 smoke_role_test=//packages/pi-envoy:smoke_role_takeover
 nats_stall_test=//packages/envoy-client:bun_test_nats_stall
 stack_bin=envoy-stack-bin
-# inherits_all: STUB_INHERITS's lines for each of the four variables prepare asks about, two tests
+# inherits_all: STUB_INHERITS's lines for each of the three variables prepare asks about, two tests
 # for the last, and the contract order, which the merge-order wrapper's inner links.
-inherits_all="DISPATCH_PG_STAT_DATABASE_URL $pg_stat_test
-ENVOY_SMOKE_IMAGE $smoke_test
+inherits_all="ENVOY_SMOKE_IMAGE $smoke_test
 ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test
 LEGION_ENVOY_STACK_BIN $smoke_role_test
 LEGION_ENVOY_STACK_BIN $nats_stall_test
@@ -1068,8 +1160,6 @@ check "exits 0" "$(is "$status" 0)"
 check "publishes through Bazel, then asks which of the part's tests inherit each variable, which targets link the contract order and which tests are Go tests, and runs no other Bazel command" \
   "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
 query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bDISPATCH_PG_STAT_DATABASE_URL\\b\", set(\"//:pass_test\" \"//:reports_test\"))
-query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
@@ -1081,7 +1171,6 @@ query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto
 query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "runs no Docker command" "$(is "$docker_calls" "")"
-check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
 check "downloads no Go module for a part with no label under //tools, and builds no Envoy stack" "$(is "$go_calls" "")"
 check "records no stack directory, and makes none" \
@@ -1198,31 +1287,6 @@ select_leg test-arm64 1 '["//toolsx:x_test", "//packages/tools:y_test"]' '[]' '.
 rm -f "$temp/go.log"
 leg prepare test-arm64 1
 check "a package whose name only starts with tools, or holds tools deeper, does not" "$(is "$go_calls" "")"
-
-new_case "prepare starts the second Postgres where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL, and the service step identifies it"
-select_leg test-arm64 1 "[\"//:pass_test\", \"$pg_stat_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all CI_LEG_SERVICES_JSON='{"postgres":{"id":"c0ffee"}}'
-leg prepare test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-check "says which test it starts it for" "$(has "$out" "  $pg_stat_test")"
-check "starts it as the envoy-go job did, waits for it, and reads back its two settings" \
-  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
-exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1
-exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show shared_preload_libraries
-exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show pg_textsearch.compress_segments")"
-check "records the tests it started it for" "$(is "$(cat "$temp/leg/pg-stat-statements")" "$pg_stat_test")"
-leg service test-arm64 1
-check "the service step exits 0" "$(is "$status" 0)"
-check "the service step adds the container to the job's services" \
-  "$(contains "$calls" "services --services-json {\"postgres\":{\"id\":\"c0ffee\"},\"pg-stat-statements\":{\"id\":\"pg-stat-statements\"}} --images-json")"
-
-new_case "prepare fails the leg when the second Postgres does not hold a setting asked for"
-select_leg test-arm64 1 "[\"$pg_stat_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_PRELOAD=pg_stat_statements
-leg prepare test-arm64 1
-check "exits 1" "$(is "$status" 1)"
-check "names the setting" "$(contains "$err" "the Postgres on port 5433 preloads \"pg_stat_statements\", not pg_stat_statements,pg_textsearch")"
-check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
 
 # The image cases run in test-x86_64's image leg, its last (15 here, the job's most), where
 # targets.py puts every reader; prepare follows the part's inheritors whatever its job and leg.
@@ -1492,8 +1556,27 @@ check "writes empty=true, which every restore, install and setup step of ci.yaml
   "$(has "$(cat "$temp/output")" "empty=true")"
 check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
 check "runs no Bazel command" "$(is "$calls" "")"
+
+new_case "restores names go-envoy-darwin-vet for a part that holds the envoy module's darwin vet"
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]'
+GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-darwin-vet=true" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")"
+check "writes go-envoy-infra=false, as the vet is no test of the infra module" \
+  "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+check "says so" "$(contains "$out" "go-envoy-darwin-vet=true")"
+check "runs no Bazel command" "$(is "$calls" "")"
+
+new_case "restores writes go-envoy-darwin-vet=false for the other darwin vets and a near name"
+select_leg test-arm64 1 '["//packages/envoy/infra:go_vet_darwin", "//packages/daemon:go_vet_darwin", "//packages/envoy:go_vet_darwin_extra"]'
+GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
+check "writes no go-envoy-darwin-vet=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")" false)"
+check "writes go-envoy-infra=true for the infra module's vet" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 
 # targets.py writes each job's legs 1 to the count its selection needs, and the job's matrix is
 # those numbers: restores, the leg's first step after the download, accepts each and refuses

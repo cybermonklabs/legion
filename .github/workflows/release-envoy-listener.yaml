@@ -1,4 +1,7 @@
 name: Release Envoy Listener
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 on:
   push:
@@ -40,6 +43,11 @@ on:
         description: "How many runs before this one lost their version to another run, each starting the next (set by release_publish; leave 0)"
         type: number
         default: 0
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # why: .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
 concurrency:
