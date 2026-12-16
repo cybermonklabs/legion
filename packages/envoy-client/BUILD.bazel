@@ -36,11 +36,9 @@ _TEST_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
-# The four files test:long runs, with its longer per-test timeout.
+# The two files test:long runs, with its longer per-test timeout.
 _LONG = [
-    "src/__tests__/askgate-record.test.ts",
     "src/__tests__/broker-credential-signins.test.ts",
-    "src/__tests__/dispatch-askgate.test.ts",
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
