@@ -965,8 +965,8 @@ test("a picture from another website at the top of a body, answered after the bo
 });
 
 /** Where the body `body` and the element `moved` below it stand now: the body's height, the
- *  element's top under the column's top, whether the record reads it in view, and the record's
- *  number for it. */
+ *  element's top under the top of the column's view, the height of that view, whether the record
+ *  reads the element in view, and the record's number for it. */
 function standing(page: Page, body: string, moved: string) {
   return page.evaluate(
     ({ body, moved }) => {
@@ -979,10 +979,13 @@ function standing(page: Page, body: string, moved: string) {
       }
       state.flush();
       return {
+        columnHeight: column.clientHeight,
         element: state.idOf(element),
         height: box.getBoundingClientRect().height,
         inView: state.inView(element),
-        top: element.getBoundingClientRect().top - column.getBoundingClientRect().top,
+        top:
+          element.getBoundingClientRect().top -
+          (column.getBoundingClientRect().top + column.clientTop),
       };
     },
     { body, moved }
@@ -1048,9 +1051,9 @@ test("a long reply with no stored tree at the column's top, formatted after its 
   await expect(pane.locator(below)).toBeAttached();
   const before = await standing(page, body, below);
   expect(
-    before.inView,
-    "cannot decide: the reply below the long one was in view while the raw text stood above it"
-  ).toBe(false);
+    before.top,
+    `cannot decide: the reply below the long one stood inside the column's view (${before.columnHeight} px tall) while the raw text stood above it`
+  ).toBeGreaterThanOrEqual(before.columnHeight);
   const released = await page.evaluate(() => performance.now());
   worker.release();
   const opened = await awaitMark(page, from, target);
@@ -1124,9 +1127,9 @@ test("a Mermaid block at the column's top in a thread standing alone, drawn afte
   await expect(pane.locator(below)).toBeAttached();
   const before = await standing(page, body, below);
   expect(
-    before.inView,
-    "cannot decide: the reply below the diagram was in view while its code stood above it"
-  ).toBe(false);
+    before.top,
+    `cannot decide: the reply below the diagram stood inside the column's view (${before.columnHeight} px tall) while its code stood above it`
+  ).toBeGreaterThanOrEqual(before.columnHeight);
   await page.evaluate(() => window.__releaseMermaid?.());
   await expect(
     pane.locator(`${body} .dispatch-mermaid svg`),
@@ -1193,6 +1196,9 @@ interface HoldWatch {
     readonly at: number;
     readonly parts: Readonly<Record<string, string | null>>;
   } | null;
+  /** For each watched part, the first frame or mutation callback that read it visible; null
+   *  while none did. */
+  readonly visibleAt: Readonly<Record<string, number | null>>;
 }
 
 /** Starts reading thread `thread` and each of `parts` at every frame (`HoldFrame`), and every
@@ -1229,6 +1235,14 @@ async function watchHold(
       const hides: { at: number; element: string }[] = [];
       let appeared: HoldWatch["appeared"] = null;
       let stopped = false;
+      const visibleAt: Record<string, number | null> = Object.fromEntries(
+        named.map(([name]) => [name, null])
+      );
+      const noteShown = (at: number) => {
+        for (const [name, selector] of named) {
+          if (visibleAt[name] === null && visibility(selector) === "visible") visibleAt[name] = at;
+        }
+      };
       const sample = () => {
         const scope = document.querySelector(thread);
         frames.push({
@@ -1240,6 +1254,7 @@ async function watchHold(
           scrollTop: column.scrollTop,
           unsettled: scope?.querySelectorAll(unsettled).length ?? 0,
         });
+        noteShown(performance.now());
         if (!stopped) requestAnimationFrame(sample);
       };
       const changes = new MutationObserver((records) => {
@@ -1257,6 +1272,7 @@ async function watchHold(
             });
           }
         }
+        noteShown(at);
         if (until !== null && appeared === null && document.querySelector(until) !== null) {
           appeared = {
             at,
@@ -1275,7 +1291,7 @@ async function watchHold(
       Reflect.set(window, "__stopHoldWatch", (): HoldWatch => {
         stopped = true;
         changes.disconnect();
-        return { appeared, frames, hides };
+        return { appeared, frames, hides, visibleAt };
       });
       sample();
     },
@@ -1367,8 +1383,8 @@ test("a reply held back under a long reply still formatting shows at the reader'
     "cannot decide: no frame read the column scrolled by the wheel"
   ).toBeGreaterThan(0);
   expect(
-    scrolled.filter((frame) => frame.parts.reply?.visibility !== "visible"),
-    "frames in which the column stood scrolled by the reader and the held reply was not shown"
+    scrolled.filter((frame) => frame.held > 0 || frame.parts.reply?.visibility !== "visible"),
+    "frames in which the column stood scrolled by the reader and something of the thread was still held back"
   ).toEqual([]);
   expect(
     seen.frames.filter(
@@ -1445,6 +1461,12 @@ test("what a pending diagram held back shows in the same frame as the renderer's
     seen.appeared?.parts.reply,
     "the held reply in the mutation callback that saw the refusal"
   ).toBe("visible");
+  const earlier = seen.frames.filter((frame) => frame.at < refusedAt);
+  expect(earlier.length, "cannot decide: no frame came before the refusal").toBeGreaterThan(0);
+  expect(
+    earlier.filter((frame) => frame.parts.reply?.visibility !== "hidden"),
+    "frames before the refusal in which the reply under the pending diagram was not held back"
+  ).toEqual([]);
   const later = seen.frames.filter((frame) => frame.at > refusedAt);
   expect(later.length, "cannot decide: no frame followed the refusal").toBeGreaterThan(0);
   expect(
@@ -1528,6 +1550,9 @@ test("diagrams whose drawings land after the thread's opening has ended, one of 
       {
         message:
           "the thread's opening, which waits on no diagram, ends once its bylines settle and its bodies have formatted, diagram A still to draw: elements of the thread with an inline visibility",
+        // Far short of the hold's own bound (`PRESS_LIMIT_MS`), so an end that came only with
+        // that bound is no pass.
+        timeout: 2_000,
       }
     )
     .toBe(0);
@@ -1575,6 +1600,103 @@ test("diagrams whose drawings land after the thread's opening has ended, one of 
     ),
     "frames in which a reply, or the words after a diagram, were not shown"
   ).toEqual([]);
+});
+
+// SLOW(>=2s): a thread whose root, alice's, holds a diagram still to draw above a session's reply whose name the registry answers late; the registry answers first, then the drawing.
+test("a reply held back in view by position keeps the open waiting: its mark comes after the reply shows, and counts it in view", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const diagram = ["```mermaid", "graph TD", "  Held1[Held starts] --> Held2[Held ends]", "```"];
+  const thread = await seedThread(
+    issue,
+    ["Alice's root holds a diagram still to draw.", "", ...diagram].join("\n"),
+    [{ body: "The session's reply, held back under the diagram.", by: "other" }]
+  );
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await readAll(thread.root);
+  await awaitListed([thread.root, other.root]);
+  await readyPage(page);
+  await holdMermaidWorkers(page);
+  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
+  await openInbox(page);
+  const [reply] = thread.replies;
+  const target = threadTarget(thread.root, { kinds: { reply: turnOf(reply) } });
+  const scope = `[data-testid="inbox-pane"] ${target.scope}`;
+  const words = `${turnOf(reply)} [data-inbox-open-body] p`;
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  const pane = inboxPane(page);
+  await expect(
+    pane.locator(`${turnOf(thread.root)} pre[data-mermaid-pending]`),
+    "cannot decide: the root's diagram never stood pending"
+  ).toHaveCount(1);
+  await expect(
+    pane.locator(`${turnOf(reply)} [data-agent-name][data-inbox-open-naming]`),
+    "cannot decide: the reply's byline never stood unsettled, holding the thread's opening"
+  ).toHaveCount(1);
+  await expect
+    .poll(() => visibilityIn(page, words), {
+      message: "cannot decide: the diagram never held the reply back",
+    })
+    .toBe("hidden");
+  const held = await page.evaluate(
+    ({ scope, turn }) => {
+      const column = document.querySelector("[data-inbox-pane-scroller]");
+      const mark = document.querySelector(`${scope} ${turn}`)?.closest("[data-inbox-open-held]");
+      if (column === null || mark === null || mark === undefined) return null;
+      const outer = column.getBoundingClientRect();
+      const top = outer.top + column.clientTop;
+      const left = outer.left + column.clientLeft;
+      const box = mark.getBoundingClientRect();
+      return {
+        box: { bottom: box.bottom, left: box.left, right: box.right, top: box.top },
+        inView:
+          box.height > 0 &&
+          box.width > 0 &&
+          box.bottom > top &&
+          box.top < top + column.clientHeight &&
+          box.right > left &&
+          box.left < left + column.clientWidth,
+      };
+    },
+    { scope, turn: turnOf(reply) }
+  );
+  expect(
+    held,
+    "cannot decide: no element around the held reply carries the hold's mark (data-inbox-open-held)"
+  ).not.toBeNull();
+  expect(
+    held?.inView,
+    `cannot decide: the box held back around the reply does not lie in the column's view by position (${JSON.stringify(held?.box)})`
+  ).toBe(true);
+  expect(registry.seen(), "cannot decide: the page read the session elsewhere").toBeGreaterThan(0);
+  const stop = await watchHold(page, scope, { reply: words });
+  registry.release();
+  await page.evaluate(() => window.__releaseMermaid?.());
+  await expect
+    .poll(() => visibilityIn(page, words), {
+      message: "the reply held back under the diagram shows once its name and the diagram settle",
+    })
+    .toBe("visible");
+  await expect(
+    pane.locator(`${turnOf(thread.root)} .dispatch-mermaid svg`),
+    "cannot decide: the diagram never drew"
+  ).toHaveCount(1);
+  const opened = await awaitMark(page, from, target);
+  const seen = await stop();
+  const shownAt = seen.visibleAt.reply;
+  expect(shownAt, "cannot decide: the watch never read the reply shown").not.toBeNull();
+  expect(opened.mark, "cannot decide: the open made no mark").not.toBeNull();
+  expect(
+    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
+    `the open's mark against the reply it held back showing, at ${shownAt}: an end rule that reads a held box as out of view completes on what is visible, before the reply shows`
+  ).toBeGreaterThan(shownAt ?? Number.POSITIVE_INFINITY);
+  expect(
+    shownOf(judge(opened), "reply").length,
+    "the reply that showed, among the open's demanded elements in view at the mark"
+  ).toBeGreaterThan(0);
 });
 
 // SLOW(>=2s): a thread whose root is deleted, opened once.
@@ -2632,14 +2754,16 @@ test("Escape from a question's More actions menu, its split button wheeled out o
 
 /** The seed guard (c)'s script reads: an issue thread G whose root holds a ten-column table that
  *  overflows the column at 1280 px, a body drawn in slices, a code block, a Mermaid diagram and a
- *  snippet's link, answered by a session the registry names late and by bob, and a plain thread
- *  H, every write at a fixed time so each run draws the same dates. */
+ *  snippet's link, answered by a session the registry names late and by bob, then by bob with a
+ *  diagram above a reply of his whose diagram the renderer refuses, and a plain thread H, every
+ *  write at a fixed time so each run draws the same dates. */
 interface GuardSeed {
   readonly g: string;
   readonly h: string;
   readonly reviewer: string;
   readonly bob: string;
   readonly bobWords: string;
+  readonly refused: string;
 }
 
 async function seedGuard(): Promise<GuardSeed> {
@@ -2659,6 +2783,23 @@ async function seedGuard(): Promise<GuardSeed> {
     [
       { body: "The reviewer's reply, whose byline the registry names late.", by: "other" },
       { body: bobWords, by: "bob" },
+      {
+        body: [
+          "Bob's diagram, above his refused one.",
+          ["```mermaid", "graph TD", "  Bob1[Bob starts] --> Bob2[Bob ends]", "```"].join("\n"),
+          "Words after Bob's diagram.",
+        ].join("\n\n"),
+        by: "bob",
+      },
+      {
+        body: [
+          "Bob's refused diagram.",
+          // A source of no diagram type Mermaid knows, which its renderer refuses.
+          ["```mermaid", "no-such-diagram-type", "  A --> B", "```"].join("\n"),
+          "Words after the refused diagram.",
+        ].join("\n\n"),
+        by: "bob",
+      },
     ]
   );
   const h = await seedThread(issue, "Thread H's root.", [{ body: "Thread H's reply." }]);
@@ -2666,7 +2807,14 @@ async function seedGuard(): Promise<GuardSeed> {
     `update comments set created_at = '2026-01-01T00:00:00Z'::timestamptz + (case when id = ${sqlLiteral(h.root)}::uuid or reply_to = ${sqlLiteral(h.root)}::uuid then interval '1 hour' else interval '0' end) + (case when reply_to is null then interval '0' else interval '1 minute' end) where issue_key = ${sqlLiteral(issue)}`
   );
   await awaitListed([g.root, h.root]);
-  return { bob: g.replies[1], bobWords, g: g.root, h: h.root, reviewer: g.replies[0] };
+  return {
+    bob: g.replies[1],
+    bobWords,
+    g: g.root,
+    h: h.root,
+    refused: g.replies[3],
+    reviewer: g.replies[0],
+  };
 }
 
 /** One run of guard (c)'s script in a context of its own: armed, with RUM configured so the press
@@ -2708,13 +2856,18 @@ async function guardRun(
     await expect(g.locator(`${turnOf(seed.g)} [data-markdown-pending]`)).toHaveCount(0);
     await expect(g.locator("[data-inbox-open-naming]")).toHaveCount(1);
     await take("the sliced body complete");
+    // The diagrams draw, and the renderer refuses one, while the reviewer's byline still holds
+    // the thread's opening, so each run's hold answers each of them.
+    await page.evaluate(() => window.__releaseMermaid?.());
+    await expect(g.locator(`${turnOf(seed.refused)} [role="status"]`)).toContainText(
+      "Unable to render Mermaid diagram"
+    );
+    await expect(g.locator(".dispatch-mermaid svg")).toHaveCount(2);
+    await expect(g.locator("pre > code .proof-code-token").first()).toBeAttached();
+    await take("the refusal, the other diagrams drawn and the code coloured");
     registry.release();
     await expect(g.locator("[data-inbox-open-naming]")).toHaveCount(0);
     await take("the byline settled");
-    await page.evaluate(() => window.__releaseMermaid?.());
-    await expect(g.locator(".dispatch-mermaid svg")).toHaveCount(1);
-    await expect(g.locator("pre > code .proof-code-token").first()).toBeAttached();
-    await take("the code coloured and the diagram drawn");
     snippet.release();
     await expect(g.locator("figure[data-github-snippet] pre code")).toHaveText(/\S/);
     await take("the snippet drawn");
@@ -2751,7 +2904,7 @@ async function guardRun(
     await expect(pane.locator(`[data-inbox-thread="${seed.h}"]`)).toBeVisible();
     await selectRow(page, replyRowId(seed.g));
     await expect(g.locator(`${turnOf(seed.g)} [data-markdown-pending]`)).toHaveCount(0);
-    await expect(g.locator(".dispatch-mermaid svg")).toHaveCount(1);
+    await expect(g.locator(".dispatch-mermaid svg")).toHaveCount(2);
     await expect(g.locator("figure[data-github-snippet] pre code")).toHaveText(/\S/);
     await take("the reselection");
     const timed = await page.evaluate(() => ({
@@ -2764,7 +2917,7 @@ async function guardRun(
   }
 }
 
-// SLOW(>=2s): one script of a sliced body, add-on draws, a byline, a live edit, a withdrawal, a give-back and a reselection, run three times.
+// SLOW(>=2s): one script of a sliced body, add-on draws, a refused diagram, a byline, a live edit, a withdrawal, a give-back and a reselection, run three times.
 test("guard (c): the same script run twice unarmed and once armed draws and tags the same at every checkpoint, so no draw or tag depends on whether an open is timed", async ({
   browser,
 }, info) => {
@@ -2785,6 +2938,22 @@ test("guard (c): the same script run twice unarmed and once armed draws and tags
     checkpointDifferences(first.checkpoints, second.checkpoints),
     "cannot decide: the two unarmed runs of one script differ"
   ).toEqual([]);
+  // Each run holds back what follows a diagram still to draw in checkpoint 1, hidden and marked,
+  // so the comparison reads the hold armed and unarmed alike.
+  expect(
+    [first, second, armed].map(({ checkpoints }) => {
+      const dom = checkpoints[0]?.dom ?? "";
+      return {
+        hidden: /\sstyle="[^"]*visibility: hidden/.test(dom),
+        marked: dom.includes(" data-inbox-open-held="),
+      };
+    }),
+    "checkpoint 1 of the unarmed, unarmed and armed runs: what follows a diagram still to draw, held back by an inline visibility: hidden and marked data-inbox-open-held"
+  ).toEqual([
+    { hidden: true, marked: true },
+    { hidden: true, marked: true },
+    { hidden: true, marked: true },
+  ]);
   expect(
     checkpointDifferences(first.checkpoints, armed.checkpoints),
     "the armed run against the unarmed runs"

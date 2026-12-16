@@ -164,12 +164,15 @@ const RESIZE_AFTER_MS = 200;
 const RESIZE_PX = 300;
 
 /** One Element Timing entry as a passive observer saw it: whether Chromium painted it in view (a
- *  non-empty intersection), and whether its element is the picture or B a sequence moved. */
+ *  non-empty intersection), when the paint was made (`paintTime`, null where the browser gives
+ *  none) and when its frame was presented (`renderTime`), which can come after a task the page ran
+ *  after that paint, and whether its element is the picture or B a sequence moved. */
 interface SeenEntry {
   readonly arrival: number;
   readonly connected: boolean | null;
   readonly identifier: string;
   readonly inView: boolean;
+  readonly paintTime: number | null;
   readonly renderTime: number;
   readonly role: "b" | "picture" | null;
 }
@@ -345,6 +348,7 @@ function instrument({
     for (const entry of list.getEntries() as (PerformanceEntry & {
       element: Element | null;
       identifier: string;
+      paintTime?: number;
       renderTime: number;
       intersectionRect: DOMRectReadOnly;
     })[]) {
@@ -353,6 +357,7 @@ function instrument({
         connected: entry.element === null ? null : entry.element.isConnected,
         identifier: entry.identifier,
         inView: entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0,
+        paintTime: typeof entry.paintTime === "number" ? entry.paintTime : null,
         renderTime: entry.renderTime,
         role: entry.element !== null && entry.element === state.moving ? moved : null,
       });
@@ -1013,10 +1018,15 @@ function forcedProblems(
       if (clipped?.delivered !== false) {
         problems.push("had the picture's paint delivered before it scrolled the picture out");
       }
+      // The paint's own time, as the end rule reads it: the frame that painted the picture can be
+      // presented after the task that scrolled it out, so its `renderTime` follows the scroll.
       if (
         clipped === undefined ||
         !seen.entries.some(
-          (entry) => entry.role === "picture" && entry.inView && entry.renderTime < clipped.at
+          (entry) =>
+            entry.role === "picture" &&
+            entry.inView &&
+            (entry.paintTime ?? entry.renderTime) < clipped.at
         )
       ) {
         problems.push(
