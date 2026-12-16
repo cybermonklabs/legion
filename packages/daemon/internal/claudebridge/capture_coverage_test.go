@@ -102,13 +102,15 @@ func callSitesBar(version string, calls int) string {
 // credential or the system prompt every request body carries. A listed setting records itself in
 // the capture's start, and a provider switch starts no capture, so recovery stays closed for each.
 //
-// Where user, project or local settings, or the launch's own --settings, name the provider, and
-// the bridge's environment and each source before it in Claude Code's order name a decoy, every
-// call reaches the provider through the capture and none reaches the decoy: the --settings the
-// bridge passes wins over each of them, and the capture forwards to the URL Claude Code would
-// call without it. Settings files changed while Claude Code runs, to name the decoy and turn a
-// provider switch on, send no call past the capture either, though Claude Code applies the
-// change: a request after it carries the header only the changed files name. A gateway login
+// Where the global config, user, project or local settings, or the launch's own --settings, name
+// the provider, and the bridge's environment and each source before it in Claude Code's order
+// name a decoy, every call reaches the provider through the capture and none reaches the decoy:
+// the --settings the bridge passes wins over each of them, and the capture forwards to the URL
+// Claude Code would call without it. Settings files changed while Claude Code runs, to name the
+// decoy and turn a provider switch on, send no call past the capture either, though Claude Code
+// applies the change: a request after it carries the header only the changed files name. Nor does
+// the bridge's own --settings file rewritten while Claude Code runs, to name the decoy or to drop
+// the capture's URL and the provider switches, as user settings change beside it. A gateway login
 // stored before Claude Code starts turns it to that gateway, and no capture starts; one stored
 // while Claude Code runs sends no call there, since Claude Code restores a stored login only as it
 // starts.
