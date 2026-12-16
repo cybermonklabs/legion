@@ -65,9 +65,9 @@ func TestRoomReplyShapes(t *testing.T) {
 					require.NoError(t, queries.Unsubscribe())
 					require.NoError(t, responder.Flush())
 				})
-				require.NoError(t, responder.Flush())
+				require.NoError(t, responder.FlushWithContext(testnats.Context(t)))
 				require.NoError(t, requester.PublishRequest(subject, reply, []byte("query")))
-				query, err := queries.NextMsg(2 * time.Second)
+				query, err := queries.NextMsgWithContext(testnats.Context(t))
 				require.NoError(t, err)
 				require.NoError(t, query.Respond(row.body))
 			} else {
@@ -226,7 +226,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 			}
 			published.Store(number)
 			if number == 1 {
-				started <- publisher.Flush()
+				started <- publisher.FlushWithContext(testnats.Context(t))
 			}
 			select {
 			case <-ctx.Done():
@@ -275,7 +275,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		conn := client.Connection()
 		return conn, conn != nil && conn != old
 	})
-	require.NoError(t, next.Flush())
+	require.NoError(t, next.FlushWithContext(testnats.Context(t)))
 	after := published.Load()
 	testwait.Until(t, "room deliveries published after replacement", func() (uint64, bool) {
 		checkBound()
@@ -284,7 +284,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	})
 	cancel()
 	require.NoError(t, testwait.Receive(t, "the publisher to stop", publisherDone))
-	_, err = publisher.Request(stoppedSubject, nil, 2*time.Second)
+	_, err = publisher.RequestWithContext(testnats.Context(t), stoppedSubject, nil)
 	require.ErrorIs(t, err, nats.ErrNoResponders)
 }
 

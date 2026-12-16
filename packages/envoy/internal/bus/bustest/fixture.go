@@ -44,12 +44,37 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 // bound but the bus's, as a program with no test deadline, the fixturebuckets command, needs; a
 // test takes ProvisionURL, whose waits are the test's.
 func Provision(conn *natsgo.Conn, replicas int) error {
-	return provision(context.Background(), conn, replicas)
+	return provision(context.Background(), conn, replicas, createCopied)
 }
 
-// provision is Provision with ctx bounding each bucket's create (bus.CreateCopiedBucket), through
-// a JetStream context opened on conn with jsOpts.
-func provision(ctx context.Context, conn *natsgo.Conn, replicas int, jsOpts ...natsgo.JSOpt) error {
+// copiedOpen opens bucket, one a listener copies, at replicas copies on conn, creating it when it
+// is missing: the one step of provision that Provision and ProvisionURL make differently.
+type copiedOpen func(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error
+
+// createCopied is Provision's copiedOpen: bus.CreateCopiedBucket, whose create ends at ctx or at
+// the bus's own start hang guard, the bound a program with no test deadline keeps.
+func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
+	_, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, replicas)
+	return err
+}
+
+// ensureCopied is ProvisionURL's copiedOpen: the bucket's configuration (bus.CopiedBucketConfig)
+// opened through bus.EnsureKeyValue, on conn, a fixture's connection (Fixture) that a client owns.
+// EnsureKeyValue creates a copied bucket it finds missing only on such a connection, and it bounds
+// the create by the owning client's start hang guard (bus.WithStartHangGuard), where
+// bus.CreateCopiedBucket keeps the bus's own 36 s whoever owns the connection.
+func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
+	config, ok := bus.CopiedBucketConfig(bucket, replicas)
+	if !ok {
+		return fmt.Errorf("%s is no bucket a listener copies", bucket)
+	}
+	_, err := bus.EnsureKeyValue(ctx, conn, js, &config)
+	return err
+}
+
+// provision is Provision with ctx bounding each bucket's open, which open makes, through a
+// JetStream context opened on conn with jsOpts.
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
 	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
 		return err
@@ -60,7 +85,7 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, jsOpts ...n
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
 	}
 	for _, bucket := range bus.CopiedBuckets() {
-		if _, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, replicas); err != nil {
+		if err := open(ctx, conn, js, bucket, replicas); err != nil {
 			return fmt.Errorf("create %s: %w", bucket, err)
 		}
 	}
@@ -70,26 +95,27 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, jsOpts ...n
 	return nil
 }
 
-// ProvisionURL is Provision of the server at uri, a test's own, through a connection of its own
-// (testnats.Connect, with opts) that it closes before it returns, so the server's connections are
-// as the test left them. A server that admits no client without a credential is given one in opts
-// (testnats.SeedOption). A failed provisioning fails t. Its requests wait to the end of a wait on
-// the server's own fact (testnats.MaxWait) and its creates to the test's give-up
-// (testwait.Context), not nats.go's five seconds, which a loaded runner can pass with nothing
-// wrong.
+// ProvisionURL is Provision of the server at uri, a test's own, through a client of its own that it
+// closes before it returns, so the server's connections are as the test left them. A server that
+// admits no client without a credential is given one in options
+// (bus.WithEnvironment(testnats.SeedOnly(seed))). A failed provisioning fails t.
 //
-// Each create still ends at the bus's own start hang guard (startHangGuard, 36 s), which no
-// option of a connection no client owns reaches (bus.CreateCopiedBucket). That guard is the
-// product's bound for a start, not a span this helper chose, and the rows it provisions say
-// nothing about it; a create it ends fails the test by name. Moving the creates onto an owned
-// client, whose guard is the test's (bus.WithStartHangGuard through Answered), needs the seed
-// this helper takes as a nats.go option (testnats.SeedOption) given as a bus option instead, and
-// is left to the change that does that.
-func ProvisionURL(t testing.TB, uri string, replicas int, opts ...natsgo.Option) {
+// Every wait it makes is the test's, not a margin a loaded runner can pass with nothing wrong: the
+// client is Answered's, so its requests wait to the test's give-up and its start hang guard is the
+// time left to it; its JetStream requests, the marker read among them, wait to the end of a wait on
+// the server's own fact (testnats.MaxWait), where nats.go's own five seconds once failed a run
+// (CI run 49177066539: "provision … with the buckets a listener copies: read ENVOY_TEST_FIXTURE:
+// context deadline exceeded"); and each bucket is created through bus.EnsureKeyValue (ensureCopied),
+// whose create ends at the test's give-up (testwait.Context) or the client's guard, where
+// bus.CreateCopiedBucket's ends at the bus's own 36 s.
+func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
 	t.Helper()
-	conn := testnats.Connect(t, uri, opts...)
-	defer conn.Close()
-	if err := provision(testwait.Context(t), conn, replicas, testnats.MaxWait(t)); err != nil {
+	client, err := bus.Connect([]string{uri}, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision")}, options...)...)...)
+	if err != nil {
+		t.Fatalf("provision %s: connect: %v", uri, err)
+	}
+	defer client.Close()
+	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}
 }

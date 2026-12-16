@@ -755,7 +755,7 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe the subscriber that never answers: %v", err)
 	}
-	if err := silent.Flush(); err != nil {
+	if err := silent.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber that never answers: %v", err)
 	}
 	link := newReconnectAfterTheAnswer(t, uri)

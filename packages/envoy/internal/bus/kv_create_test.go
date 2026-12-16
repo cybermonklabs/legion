@@ -77,7 +77,7 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("watch the stream's updates: %v", err)
 			}
-			if err := watcher.Flush(); err != nil {
+			if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the watcher: %v", err)
 			}
 			t.Cleanup(func() { _ = js.DeleteStream(stream) })
