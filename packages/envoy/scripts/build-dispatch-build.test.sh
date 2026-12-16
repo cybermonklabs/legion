@@ -318,10 +318,10 @@ snapshot_written web-held "$out" "$work/outputs-web-held/build-dispatch-build-re
 printf 'PASS: a web-only request on a held full build snapshots exactly the immediate JavaScript files with unchanged bytes\n'
 printf 'PASS: a --web-only run on a directory that holds a full build lists only the digests of web/index.html and its entry chunk\n'
 
-# --- A full build from --repo reads the commit from that repository alone, which need not hold
-# the floor release nor share this checkout's history: a pinned commit fetched alone into a
-# scratch repository (dispatch_release_build). Without --repo, the same commit is refused as no
-# commit of this checkout. --repo with --resolve is a usage error. ---
+# --- A full build from --archive reads the commit's tree from a tar (git archive's output), with
+# no repository and no git on PATH: a pinned commit fetched alone (dispatch_release_source). It
+# needs neither the floor release nor this checkout's history. Without --archive, the same commit
+# is refused as no commit of this checkout. ---
 readonly other="$work/other.git"
 git clone -q --bare "$fx" "$other"
 git -C "$other" tag -d legion-envoy-v30.11.0 >/dev/null
@@ -331,18 +331,19 @@ git -C "$work/other-work" -c user.name=fixture -c user.email=fixture@example.inv
 git -C "$work/other-work" push -q origin HEAD:refs/heads/pinned
 other_sha="$(git -C "$work/other-work" rev-parse HEAD)"
 readonly other_sha
-mkdir "$work/outputs-repo-built"
-run repo-built - --commit "$other_sha" --repo "$other" --out "$work/repo-out" \
-  --receipt "$work/outputs-repo-built/build-dispatch-build-receipt"
-[[ "$status" -eq 0 && "$(<"$work/repo-out/COMMIT")" == "$other_sha" ]] ||
-  fail "the full build from --repo exited $status, or wrote no COMMIT $other_sha" repo-built
-want "$work/want-repo-built" "$work/repo-out" "built $other_sha ($other_sha) in $work/repo-out" "${full_parts[@]}"
-receipt_written repo-built "$work/want-repo-built" "$work/outputs-repo-built/build-dispatch-build-receipt"
-printf 'PASS: a full build from --repo builds a commit outside this checkout without its floor tag, and lists every part\n'
+git -C "$other" archive --format=tar "$other_sha" > "$work/source.tar"
+mkdir "$work/outputs-archived"
+run archive-built - --commit "$other_sha" --archive "$work/source.tar" --out "$work/archive-out" \
+  --receipt "$work/outputs-archived/build-dispatch-build-receipt"
+[[ "$status" -eq 0 && "$(<"$work/archive-out/COMMIT")" == "$other_sha" ]] ||
+  fail "the full build from --archive exited $status, or wrote no COMMIT $other_sha" archive-built
+want "$work/want-archive-built" "$work/archive-out" "built $other_sha ($other_sha) in $work/archive-out" "${full_parts[@]}"
+receipt_written archive-built "$work/want-archive-built" "$work/outputs-archived/build-dispatch-build-receipt"
+printf 'PASS: a full build from --archive builds a commit outside this checkout without its floor tag, and lists every part\n'
 run repo-unnamed - --commit "$other_sha" --out "$work/repo-unnamed-out"
 [[ "$status" -eq 1 ]] && grep -q "^build-dispatch-build: $other_sha is not a commit of " "$work/repo-unnamed.err" ||
-  fail "the same commit without --repo exited $status without naming it as no commit of this checkout" repo-unnamed
-printf 'PASS: without --repo, a commit outside this checkout is refused\n'
+  fail "the same commit without --archive exited $status without naming it as no commit of this checkout" repo-unnamed
+printf 'PASS: without --archive, a commit outside this checkout is refused\n'
 
 # --- --node-modules extracts the caller's install into the archive and runs no bun install: a
 # stand-in bun that refuses install and finds the install's marker from the contracts' codegen. ---
@@ -367,18 +368,15 @@ installed() {
   (cd "$work/cwd/$name" && env "PATH=$work/bin-installed:$work/bin:$PATH" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
     >"$work/$name.out" 2>"$work/$name.err" || status=$?
 }
-installed installed --commit "$other_sha" --repo "$other" --node-modules "$work/install.tar" --out "$work/installed-out"
+installed installed --commit "$other_sha" --archive "$work/source.tar" --node-modules "$work/install.tar" --out "$work/installed-out"
 [[ "$status" -eq 0 && "$(<"$work/installed-out/COMMIT")" == "$other_sha" ]] ||
   fail "the build with --node-modules exited $status, or wrote no COMMIT $other_sha" installed
-installed not-installed --commit "$other_sha" --repo "$other" --out "$work/not-installed-out"
+installed not-installed --commit "$other_sha" --archive "$work/source.tar" --out "$work/not-installed-out"
 [[ "$status" -eq 1 ]] && grep -q "^build-dispatch-build: bun install --frozen-lockfile --ignore-scripts failed" "$work/not-installed.err" ||
   fail "without --node-modules the refusing stand-in's install exited $status without failing the run" not-installed
 printf 'PASS: --node-modules extracts the given install and runs no bun install; without it the build installs\n'
 
-# --- --archive reads the commit's tree from a tar (git archive's output), with no repository and
-# no git on PATH, and --commit gives the sha COMMIT records. A commit no repository holds still
-# builds. --archive with --repo is a usage error. ---
-git -C "$other" archive --format=tar "$other_sha" > "$work/source.tar"
+# --- --archive needs no git at all: the same build with a PATH that holds none. ---
 mkdir -p "$work/nogit-bin"
 ln -sf "$work/bin/bun" "$work/nogit-bin/bun"
 ln -sf "$work/bin/go" "$work/nogit-bin/go"
@@ -439,6 +437,9 @@ printf "PASS: --receipt '' exits 2 with the usage, printing no receipt and creat
 run repo-resolve - --commit "$other_sha" --repo "$other" --resolve
 usage_refused repo-resolve "--repo with --resolve"
 printf 'PASS: --repo with --resolve exits 2 with the usage: a commit outside this checkout has no history to resolve against\n'
+run repo-full - --commit "$other_sha" --repo "$other" --out "$work/repo-full-out"
+usage_refused repo-full "--repo without --web-only"
+printf 'PASS: --repo without --web-only exits 2 with the usage: a full build of a commit outside this checkout goes through --archive\n'
 run archive-and-repo - --commit "$other_sha" --archive "$work/source.tar" --repo "$other" --out "$work/aar-out"
 usage_refused archive-and-repo "--archive with --repo"
 printf 'PASS: --archive with --repo exits 2 with the usage\n'

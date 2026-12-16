@@ -1019,22 +1019,25 @@ exports_files(
 
 # The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
 # directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
-# release, which release-envoy-listener.yaml's release_publish moves on a branch release-pin/<tag>,
-# the first-rollout release and the keyed-write rollback build. Each commit is fetched first, with
-# its install and its Go modules (dispatch_release_source, the one action that reads the network),
-# then built from that alone with no network (dispatch_release_build). The remote cache keeps both,
-# so a run fetches and builds one only when its pin moves or the script or the pinned Go and Bun
-# change.
+# release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
+# first-rollout release and the keyed-write rollback build. Each commit is fetched first, with its
+# install and its Go modules (dispatch_release_source, the one action that reads the network), then
+# built from that alone with no network (dispatch_release_build). The remote cache keeps both, so a
+# run fetches and builds one only when its pin moves or the script or the pinned Go and Bun change.
+# Both are manual, so `bazel build //...` on a machine with no warm cache runs no fetch; the tests
+# that hold them build them all the same.
 [
     [
         dispatch_release_source(
             name = "dispatch_%s_release_source" % build,
             commit = PINS[pin],
             remote = "https://github.com/cybermonklabs/legion.git",
+            tags = ["manual"],
         ),
         dispatch_release_build(
             name = "dispatch_%s_release" % build,
             source = ":dispatch_%s_release_source" % build,
+            tags = ["manual"],
             visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
         ),
     ]

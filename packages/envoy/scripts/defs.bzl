@@ -267,9 +267,10 @@ set -euo pipefail
 bun=$(readlink -f "$1")
 go=$(readlink -f "$2")
 pinned=$PWD/$3
-remote=$4
-commit=$5
-out=$PWD/$6
+downloader=$PWD/$4
+remote=$5
+commit=$6
+out=$PWD/$7
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-release-source.XXXXXX")
 # Go's module cache and a package can hold directories without their write bit, which rm needs.
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
@@ -278,41 +279,26 @@ for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
 git init -q --bare "$work/repo"
 git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
+# The pin must be a commit of main, not one of refs/pull/*: a fetch by sha takes any commit the
+# remote holds, and a pull request's head is one. main's history alone, without its trees or blobs,
+# answers that in a second (measured 1-2 s, about 8 MB).
+git -C "$work/repo" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
+git -C "$work/repo" merge-base --is-ancestor "$commit" refs/heads/main ||
+  { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
 # A tar of the commit, not a bare repository: Bazel drops a tree artifact's empty directories, which
 # leaves a bare repo's refs/ missing, so git no longer recognizes it. build-dispatch-build.sh
 # --archive extracts this tar in place of `git archive`.
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
 git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
-cd "$work/src"
 # The commit's install, each node_modules directory at its path from the root, which the build
 # extracts in place of `bun install` (build-dispatch-build.sh --node-modules).
-BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts >&2
-find . -name node_modules -type d -prune -print | LC_ALL=C sort > "$work/installs"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_modules.tar" -T "$work/installs"
-# The commit's Go modules, downloaded and kept as go_module_proxy keeps this tree's
-# (bazel/go/module_proxy.bzl): verified against the commit's sums, every zip pinned by one of them.
-export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \\
-  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \\
-  GOINSECURE= GOENV=off GOWORK= GOPATH="$work/path"
-if [ -f go.work ]; then
-  "$go" mod download
-fi
-while IFS= read -r mod; do
-  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
-done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
-find . -name node_modules -prune -o \\( -name go.sum -o -name go.work.sum \\) -print0 | xargs -0 cat > "$work/sums"
-download=$GOMODCACHE/cache/download
-(cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-bash "$pinned" "$work/sums" "$work/zips"
-mkdir -p "$out/goproxy"
-cd "$download"
-find . -path ./sumdb -prune -o -type f \\( -name '*.mod' -o -name '*.zip' \\) -print0 | xargs -0 cp --parents -t "$out/goproxy"
-find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
-  version=$(sed -n 's/^{"Version":"\\([^"]*\\)".*/\\1/p' "$info")
-  [ -n "$version" ] || { echo "dispatch_release_source: $info names no Version" >&2; exit 1; }
-  mkdir -p "$out/goproxy/${info%/*}"
-  printf '{"Version":"%s"}\\n' "$version" > "$out/goproxy/$info"
-done
+(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts >&2)
+(cd "$work/src" && find . -name node_modules -type d -prune -print | LC_ALL=C sort) > "$work/installs"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_modules.tar" -C "$work/src" -T "$work/installs"
+# The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),
+# which go_module_proxy runs over this tree: every zip pinned by an h1: line of the commit's own
+# sums, read before the download.
+bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source
 """
 
 def _is_commit(text):
@@ -330,9 +316,9 @@ def _dispatch_release_source_impl(ctx):
     out = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run_shell(
         command = _SOURCE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.attr.remote, ctx.attr.commit, out.path],
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.file._downloader.path, ctx.attr.remote, ctx.attr.commit, out.path],
         inputs = depset(
-            [ctx.file._bun, ctx.file._pinned, sdk.go, sdk.root_file, sdk.package_list],
+            [ctx.file._bun, ctx.file._pinned, ctx.file._downloader, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [out],
@@ -351,6 +337,7 @@ dispatch_release_source = rule(
         "commit": attr.string(mandatory = True, doc = "The full sha of the commit to fetch."),
         "remote": attr.string(mandatory = True, doc = "The public repository the action fetches the commit from."),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with go_module_proxy."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the commit's sums."),
     },
     toolchains = ["@rules_go//go:toolchain"],

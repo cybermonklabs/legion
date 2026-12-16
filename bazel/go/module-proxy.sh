@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Downloads the Go modules a tree names and keeps them as a GOPROXY=file:// tree, holding every
+# module to the tree's own checked-in sums. The one downloader of this repository: go_module_proxy
+# (bazel/go/module_proxy.bzl) runs it over the workspace's module files, and dispatch_release_source
+# (packages/envoy/scripts/defs.bzl) over a release commit's whole tree.
+#
+#   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who>
+#
+# <tree> is a writable directory holding go.work, go.work.sum and each go.mod and go.sum at their
+# paths from the repository's root; the download runs there, and the caller may delete it after.
+# <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
+#
+# It takes the sums as the tree holds them before the download: `go mod download` in workspace mode
+# writes a sum to go.work.sum for every module it downloads that no sums file records
+# (cmd/go/internal/modcmd/download.go, "If we're in workspace mode, update go.work.sum"), so sums
+# read after the download would pin whatever was downloaded. The run fails where the download
+# changed a sums file, and where a module zip it kept has no `h1:` line in those sums: go in module
+# mode verifies such a zip against sum.golang.org and writes no sum, so the sums diff alone cannot
+# see it.
+set -euo pipefail
+
+go=$1
+pinned=$2
+tree=$3
+out=$4
+who=$5
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
+# Go's module cache holds directories without their write bit, which rm needs.
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+
+# The sums as they stand, before any download: their paths and their bytes.
+sums_of() {
+  (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
+    LC_ALL=C sort -z | xargs -0 -r sha256sum)
+}
+sums_of > "$work/sums-before"
+(cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
+  xargs -0 -r cat) > "$work/sums"
+
+export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \
+  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
+
+cd "$tree"
+if [ -f go.work ]; then
+  "$go" mod download
+fi
+while IFS= read -r mod; do
+  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
+done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
+
+sums_of > "$work/sums-after"
+if ! diff "$work/sums-before" "$work/sums-after" >&2; then
+  echo "$who: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so run go mod tidy and commit them" >&2
+  exit 1
+fi
+
+download=$GOMODCACHE/cache/download
+(cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
+if ! bash "$pinned" "$work/sums" "$work/zips"; then
+  echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
+  exit 1
+fi
+
+mkdir -p "$out"
+cd "$download"
+# The .mod and .zip files are the form a GOPROXY serves. Each .info is written as its version
+# alone: the proxy's also carries a time and the module's VCS origin, which no checksum covers and
+# no build reads.
+find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
+  xargs -0 cp --parents -t "$out"
+find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
+  version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
+  [ -n "$version" ] || {
+    echo "$who: $info names no Version" >&2
+    exit 1
+  }
+  mkdir -p "$out/${info%/*}"
+  printf '{"Version":"%s"}\n' "$version" > "$out/$info"
+done

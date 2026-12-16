@@ -540,7 +540,7 @@ dispatch_build_test(
 
 # The newest release: every test the twobuild tag adds, this tree beside the newest
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), which the pin
-# of dispatch_twobuild_previous_test can trail until its release-pin/<tag> pull request merges.
+# of dispatch_twobuild_previous_test can trail until the release-pin pull request merges.
 # It builds that release from git history, so it is external, and a merge group leaves it out
 # (merge-group-excluded): the scheduled run and the release route run it, uncached. Its current side
 # is the checkout's, as every release comparison's was: the host go builds the server, and
