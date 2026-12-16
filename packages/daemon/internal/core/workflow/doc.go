@@ -582,7 +582,10 @@
 // implementing place, running, its Pass raised, a review round counted on it where the return
 // counts one (To count a review round, ended at the place it left, read on its own pull request),
 // and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
-// failed. A failure that failed no input returns nothing.
+// failed. A failure that failed no input returns nothing. A failure every one of whose failed
+// inputs is done returns the inputs not at all and waits for nothing: no return takes a done
+// input's work back, so it goes back as any failed step does (To return), which runs T's own step
+// again, since no step of a task that attests its inputs implements (Main's ruling of 2026-12-16).
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,

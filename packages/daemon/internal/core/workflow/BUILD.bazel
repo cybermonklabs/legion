@@ -30,6 +30,7 @@ go_test(
     srcs = [
         "agent_available_bound_test.go",
         "approval_fail_input_test.go",
+        "attester_done_inputs_test.go",
         "await_agent_handoff_test.go",
         "await_agent_opens_test.go",
         "await_agent_return_opens_test.go",

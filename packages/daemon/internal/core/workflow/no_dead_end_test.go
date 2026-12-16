@@ -42,41 +42,6 @@ func TestNoDeadEnd(t *testing.T) {
 	}
 }
 
-// An attester's failure that names only done inputs has no decided behaviour yet, so this test is
-// skipped and nothing in the core was changed for it (Main, 2026-12-16, after CHECK's corrected
-// copy: head-failed-lean a70c6d37, Step.lean:302 and :316-324). Today the Go waits: returnAttested
-// (attest.go:693) claims the failure because it failed an input, holds the task in its attestation
-// wait and returns nothing, since a done input is no passed input (attest.go:714); the same step's
-// settle then rejoins the attester (rejoinAttester), so it runs again from its first attesting
-// place. The copy says the same. The two candidate behaviours Main chooses between are: the
-// failure falls to returnPlace, so the attester's own step runs again at once, which is what the
-// case below states; or the wait stays as it is and a prompt rule carries the rest. Run it with
-// -run to see what the core does today.
-func TestAnAttestersFailureOfDoneInputsOnly(t *testing.T) {
-	t.Parallel()
-	t.Skip("Main has not ruled on what a failure of done inputs alone does (INFRA-3570, 2026-12-16)")
-	failA := cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
-	start := doneInputs()
-	want := with(doneInputs(), func(s *State) {
-		s.Applied = []Applied{{Key: "c-fail", Report: failBody}}
-		s.Rows = []Row{{Task: "c", Place: 1, Role: Tester, Claim: cTester}}
-		s.MovedAt = 200
-		s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictFail), evidenceOfC("b", "b1", VerdictPass)}
-		s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", bothInputs
-		s.Tasks[2].Pass, s.Tasks[2].Rounds = 1, 1
-		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, MovedBack: true, Given: true})
-		s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "c", Place: 1, Role: Tester, Entry: 2}}
-		s.LastEffect = 4
-	})
-	got, effects := Step(start, NewReport(200, failA))
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the state is\n%s\nwant\n%s", encoded(got), encoded(want))
-	}
-	if n := len(effects); n != 4 {
-		t.Errorf("the failure emitted %d effects, want the 4 of a return to its own place", n)
-	}
-}
-
 // firstStep is task b of LEG-7 whose first step, before its implementer, runs as step with role on
 // claim, of the type typ ("" for none).
 func firstStep(role, claim, typ string) State {
