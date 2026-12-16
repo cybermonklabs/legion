@@ -1201,18 +1201,8 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	// one that resolves the prefixes. Each set reads what the caller reads of the projects
 	// (access.Resolve) once, for the documents it names and the prefixes' lookup both
 	// (withRequestViewer).
-	resolves := 0
-	for _, statement := range shortCounts[20] {
-		if strings.Contains(statement, access.Marker+"VisibleProjectsSQL") {
-			resolves++
-		}
-	}
-	wholeResolves := 0
-	for _, statement := range counts[20] {
-		if strings.Contains(statement, access.Marker+"VisibleProjectsSQL") {
-			wholeResolves++
-		}
-	}
+	resolves := countStatements(shortCounts[20], access.Marker+"VisibleProjectsSQL")
+	wholeResolves := countStatements(counts[20], access.Marker+"VisibleProjectsSQL")
 	if len(shortCounts[20]) != len(counts[20])+1 || resolves != 1 || wholeResolves != 1 {
 		t.Errorf("a set of 20 short block references made %d statements, %d of them reading the caller's projects, and the same set written whole made %d, %d of them reading them, want one more, the one that resolves the prefixes, and the caller's projects read once in each:\n%s",
 			len(shortCounts[20]), resolves, len(counts[20]), wholeResolves, strings.Join(roundTripLines(shortCounts[20]), "\n"))
