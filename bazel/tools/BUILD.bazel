@@ -113,6 +113,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "uv",
+    arm64 = False,
+    repository = "uv",
+    target = "uv",
+)
+
+linux_tool(
     name = "pulumi",
     repository = "pulumi_cli",
     target = "cli",
@@ -202,7 +209,8 @@ linux_tool(
 # each under block-network, so a tool that reads the network fails here. Each tool's control runs
 # on both CPUs: tool_<tool>_test in the arm64 class and tool_<tool>_x86_64_test, which carries the
 # x86_64 tag, in the x86_64 class (.github/scripts/ci-targets), so each CPU's repository is fetched
-# and run. Oh My Pi has an x86_64 build alone, so its one control, tool_omp_test, carries the tag.
+# and run. Oh My Pi and uv have an x86_64 build alone, so each has one control, tool_omp_test and
+# tool_uv_test, which carries the tag.
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
@@ -235,8 +243,12 @@ linux_tool(
         ],
         "shellcheck": ["shellcheck"],
         "squawk": ["squawk"],
+        "uv": ["uv"],
     }.items()
-    for suffix, x86_64 in ([("", True)] if tool == "omp" else [
+    for suffix, x86_64 in ([("", True)] if tool in [
+        "omp",
+        "uv",
+    ] else [
         ("", False),
         ("_x86_64", True),
     ])

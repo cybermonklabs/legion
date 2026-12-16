@@ -88,6 +88,10 @@ TOOLS = {
     ),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
+    # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
+    # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
+    "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
