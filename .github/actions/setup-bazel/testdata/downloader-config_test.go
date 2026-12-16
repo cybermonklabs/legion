@@ -291,9 +291,11 @@ var (
 //   - bazel_tools' bazel_deps, read from the MODULE.bazel at the root of the install base's
 //     embedded_tools, which `bazel version` extracts into an install base of the test's own;
 //   - those of local_config_platform, whose module file Bazel writes itself, so no file of the
-//     install base holds it: a probe workspace that depends on nothing resolves its module graph
-//     against the fixture registry alone, and each module version Bazel finds in no registry gets a
-//     stub, until the graph resolves.
+//     install base holds it: in a probe workspace that depends on nothing, Bazel fetches
+//     bazel_tools, as a case fetches a fixture module, after it resolves the module graph against
+//     the fixture registry alone, and each module version it finds in no registry gets a stub,
+//     until the fetch passes. A fetch, unlike `bazel mod graph`, evaluates no module extension,
+//     so it fetches no stub's repository.
 //
 // It returns the stubs, each name@version.
 func stubBazelTools(t *testing.T, f *fixture, work, registry, pinned string) []string {
@@ -336,8 +338,8 @@ func stubBazelTools(t *testing.T, f *fixture, work, registry, pinned string) []s
 	write(t, filepath.Join(probe, "MODULE.bazel"), "module(name = \"probe\")\n")
 	for {
 		cmd := exec.Command(f.bazel, "--batch", "--ignore_all_rc_files", "--install_base="+installBase,
-			"--output_base="+filepath.Join(work, "probe-output-base"), "mod", "graph", "--lockfile_mode=off",
-			"--registry="+f.registry)
+			"--output_base="+filepath.Join(work, "probe-output-base"), "fetch", "--lockfile_mode=off",
+			"--registry="+f.registry, "--repo=@bazel_tools")
 		cmd.Dir, cmd.Env = probe, f.env()
 		out, err := cmd.CombinedOutput()
 		if err == nil {
@@ -345,7 +347,7 @@ func stubBazelTools(t *testing.T, f *fixture, work, registry, pinned string) []s
 		}
 		missing := missingModule.FindStringSubmatch(string(out))
 		if missing == nil || slices.Contains(stubs, missing[1]+"@"+missing[2]) {
-			t.Fatalf("the module graph of a workspace that depends on nothing does not resolve from the fixture registry with the stubs %s: %v\n%s", strings.Join(stubs, ", "), err, out)
+			t.Fatalf("in a workspace that depends on nothing, bazel fetch of bazel_tools fails with the fixture registry and the stubs %s: %v\n%s", strings.Join(stubs, ", "), err, out)
 		}
 		addStub(t, registry, missing[1], missing[2])
 		stubs = append(stubs, missing[1]+"@"+missing[2])
