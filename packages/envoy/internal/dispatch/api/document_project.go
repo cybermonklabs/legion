@@ -256,16 +256,16 @@ const (
 )
 
 // hiddenDocumentRefs is, at the index of each of references, whether it names a document, or a
-// block of one, that documentsHiddenFrom answers hidden from the caller viewer resolves; nil where
-// none is.
-func (s *server) hiddenDocumentRefs(ctx context.Context, viewer func() (model.Viewer, error), references []text.Ref) ([]bool, error) {
+// block of one, that documentsHiddenFrom answers hidden from the caller ctx carries; nil where none
+// is.
+func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) ([]bool, error) {
 	addresses := make([]string, 0, len(references))
 	for _, ref := range references {
 		if address, named := documentAddressOf(ref); named {
 			addresses = append(addresses, address)
 		}
 	}
-	hiddenAt, err := s.documentsHiddenFrom(ctx, viewer, documentProjectsByAddress, addresses)
+	hiddenAt, err := s.documentsHiddenFrom(ctx, documentProjectsByAddress, addresses)
 	if err != nil || len(hiddenAt) == 0 {
 		return nil, err
 	}
@@ -279,11 +279,11 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, viewer func() (model.Vi
 
 // documentsHiddenFrom is the documents of keys, read by statement (documentProjectsByAddress or
 // documentProjectsByID), that belong to a project the caller does not read now (viewerReads), its
-// projects read by viewer (viewerOnce, or the request's viewer already resolved). A key no document
-// holds and a document of no project, a file of an agent's conversation, are not hidden. The
-// documents are read in one statement, as they stand now (asof.WithoutCut), since nothing moves a
-// document between projects, and viewer is called only where one of them belongs to a project.
-func (s *server) documentsHiddenFrom(ctx context.Context, viewer func() (model.Viewer, error), statement string, keys []string) (map[string]bool, error) {
+// projects the ones ctx carries (requestViewer). A key no document holds and a document of no
+// project, a file of an agent's conversation, are not hidden. The documents are read in one
+// statement, as they stand now (asof.WithoutCut), since nothing moves a document between projects,
+// and the caller's projects are read only where one of them belongs to a project.
+func (s *server) documentsHiddenFrom(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -296,7 +296,7 @@ func (s *server) documentsHiddenFrom(ctx context.Context, viewer func() (model.V
 	if err != nil || len(projects) == 0 {
 		return nil, err
 	}
-	reads, err := viewer()
+	reads, err := s.requestViewer(ctx)
 	if err != nil {
 		return nil, err
 	}

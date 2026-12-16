@@ -1200,7 +1200,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	// A set that writes short ids makes one statement more than the same set written whole: the
 	// one that resolves the prefixes. Each set reads what the caller reads of the projects
 	// (access.Resolve) once, for the documents it names and the prefixes' lookup both
-	// (viewerOnce).
+	// (withRequestViewer).
 	resolves := 0
 	for _, statement := range shortCounts[20] {
 		if strings.Contains(statement, access.Marker+"VisibleProjectsSQL") {

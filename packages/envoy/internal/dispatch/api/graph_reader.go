@@ -99,8 +99,9 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 // now, it hands the request to hidden, which answers it as documents that do not exist are
 // answered (withinSeenDocument: their handler, marked so that its read by id finds no document, or
 // the missing documents' own refusal), and answers false. The caller is the request's own
-// credential as optionalActor resolves it, read through access.Resolve (viewerOf): a personal token
-// or a broker token is held to what it reads, never to what its person reads at a browser. A
+// credential as optionalActor resolves it, whose projects are the request's (requestViewer, read
+// through access.Resolve where no layer outside read them): a personal token or a broker token is
+// held to what it reads, never to what its person reads at a browser. A
 // credential that does not resolve is refused first, as actingViewer refuses
 // it, before anything of the path is read: so it gets the same 401 or 503 whether the document,
 // issue or project the path names exists or not, and never a handler's refusal of its input that a
@@ -109,7 +110,8 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 // no row holds - is the handler's to answer, as it always was. resolve reads the rows as they stand
 // now (asof.WithoutCut), since nothing moves a document between projects and the viewer is today's
 // (viewerOf). A failed read of the project is a 500. The request it answers, and the one it hands
-// hidden, carries the caller it resolved (withResolvedCaller), so the handler resolves none again.
+// hidden, carries the caller it resolved (withResolvedCaller) and that caller's projects
+// (withRequestViewer), so the handler resolves neither again.
 // withinSeenDocument asks it for every route whose path names a document.
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
 	r = s.withResolvedCaller(r)
@@ -126,7 +128,8 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 	if project == "" {
 		return r, true
 	}
-	viewer, err := s.viewerOf(r, caller)
+	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return r, false
@@ -162,14 +165,60 @@ func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, er
 	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
 }
 
-// viewerOnce is viewerOf for caller on ctx, resolved the first time it is called and that answer
-// kept for every later call: a request that needs the caller's projects in more than one place -
-// the documents a set of references names (hiddenDocumentRefs) and the short ids it writes
-// (refs.Viewer.Projects) - resolves them once, and never where no place asks.
-func (s *server) viewerOnce(ctx context.Context, caller model.Actor) func() (model.Viewer, error) {
-	return sync.OnceValues(func() (model.Viewer, error) {
-		return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+// requestViewerKey is the request-context key of the projects the request's caller reads
+// (withRequestViewer).
+type requestViewerKey struct{}
+
+// lazyViewer is the projects caller reads now, read the first time a read asks for them
+// (requestViewer) and kept for every later one.
+type lazyViewer struct {
+	caller model.Actor
+	once   sync.Once
+	viewer model.Viewer
+	err    error
+}
+
+// errNoRequestViewer is the failure of a read of the caller's projects on a context no layer put
+// them on (withRequestViewer): a fault of the code, answered 500 rather than read as a caller who
+// reads nothing.
+var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
+
+// withRequestViewer is ctx carrying the projects caller reads now (viewerOf), read the first time
+// a read on ctx, or on a context made from it, asks for them (requestViewer) and kept for every
+// later read: so a request that needs them in more than one place - the short id the prefix layer
+// resolves (refs.Viewer.Projects), the project check of a write to a private project
+// (withinProjectScope), the document check (readsDocumentProjectOf), and the documents and the
+// short ids a handler's query names (hiddenDocumentRefs, wholeReferences) - reads them once, and
+// never where nothing asks. caller is the request's own credential as optionalActor resolves it; a
+// request has one caller (resolvedCallerKey), so a ctx that already carries its projects is
+// answered as it stands.
+func withRequestViewer(ctx context.Context, caller model.Actor) context.Context {
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		return ctx
+	}
+	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller})
+}
+
+// requestWithViewer is r whose context carries the projects caller reads (withRequestViewer), and
+// r itself where it already carries them.
+func requestWithViewer(r *http.Request, caller model.Actor) *http.Request {
+	if ctx := withRequestViewer(r.Context(), caller); ctx != r.Context() {
+		return r.WithContext(ctx)
+	}
+	return r
+}
+
+// requestViewer is the projects the caller ctx carries reads now (withRequestViewer), read with no
+// cut (viewerOf) the first time any read asks, on the context of that read.
+func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried {
+		return model.Viewer{}, errNoRequestViewer
+	}
+	lazy.once.Do(func() {
+		lazy.viewer, lazy.err = access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, lazy.caller)
 	})
+	return lazy.viewer, lazy.err
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

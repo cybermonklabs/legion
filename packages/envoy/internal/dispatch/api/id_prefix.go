@@ -140,20 +140,20 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		// The caller is resolved once a request: every layer below and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		// The caller is resolved once a request, and so are the projects its credential reads
+		// (withRequestViewer): every layer below and the handler read both.
+		r = r.WithContext(withRequestViewer(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}), actor))
 		// Who asks: the acting person decides which items a prefix may name at all, since an
 		// item reserved for another author is no candidate (refs.ResolvePrefix), and so do the
-		// projects the request's credential reads (refs.Viewer.Projects), resolved once for the
-		// request (viewerOnce) and read again below for the document a block id is matched in;
-		// and whether a direct message's first line is listed among the candidates: a person
-		// reads any, and a bearer the conversations the session it names in ?session= is in,
-		// the claim the message routes already read. A route the decoder reads names the
-		// session it decoded (requestSession, R4); every other route reads it off the raw query,
-		// as it always did.
+		// projects the request's credential reads (refs.Viewer.Projects), read here once for the
+		// request (requestViewer) and read again from it below, for the document a block id is
+		// matched in, and by the document check (readsDocumentProjectOf); and whether a direct
+		// message's first line is listed among the candidates: a person reads any, and a bearer
+		// the conversations the session it names in ?session= is in, the claim the message
+		// routes already read. A route the decoder reads names the session it decoded
+		// (requestSession, R4); every other route reads it off the raw query, as it always did.
 		who := actor.Recorded()
-		reads := s.viewerOnce(r.Context(), actor)
-		projects, err := reads()
+		projects, err := s.requestViewer(r.Context())
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -185,7 +185,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			// the path wrote it in (postgresUUID).
 			canonical, spelled := postgresUUID(r.PathValue("id"))
 			if document != "" && spelled {
-				if hidden, err = s.documentsHiddenFrom(r.Context(), reads, documentProjectsByID, []string{canonical}); err != nil {
+				if hidden, err = s.documentsHiddenFrom(r.Context(), documentProjectsByID, []string{canonical}); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}

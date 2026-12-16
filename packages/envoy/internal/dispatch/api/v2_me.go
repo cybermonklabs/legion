@@ -887,7 +887,7 @@ func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map
 	if err != nil {
 		return nil, err
 	}
-	return s.documentsHiddenFrom(r.Context(), s.viewerOnce(r.Context(), caller), documentProjectsByID, documents)
+	return s.documentsHiddenFrom(withRequestViewer(r.Context(), caller), documentProjectsByID, documents)
 }
 
 // writeMarksIn is writeMarks' one transaction, which answers how many marks changed and the events
