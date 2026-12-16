@@ -325,7 +325,7 @@ func (r *rigDaemon) closeMergedForRetro() {
 	r.mergeAtMoment()
 	// A merge before merging records the merge but does not close the issue. A person's
 	// subsequent done closes the merged child, which still owes its retro.
-	r.moveMomentIssue(r.key, "done", phase.Done)
+	r.moveMomentIssue(r.key, "done", func(row record.Issue) bool { return row.Status == "done" && row.Phase == phase.Done })
 	r.releaseRetroStart()
 }
 
@@ -337,14 +337,17 @@ func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path
 		testwait.Eventually(r.t, "Dispatch shows the root's retro status", func() bool {
 			return r.dispatchIssue(r.key).Status == "retro"
 		})
-		r.moveMomentIssue(file.Child.Issue, "todo", phase.Admitted)
+		// The todo re-enters the parked child in the root's tree at admitted. Nothing holds a child
+		// under an accepted root there, so the next admission pass can start it before the wait
+		// reads the record: the wait asks only that the todo re-entered it.
+		r.moveMomentIssue(file.Child.Issue, "todo", func(row record.Issue) bool { return row.Tree == r.key && row.Phase != phase.Done })
 		if file.Child.Comment != "" {
 			person(http.MethodPost, "/api/v1/issues/"+file.Child.Issue+"/comments", map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)
 		}
 	}
 }
 
-func (r *rigDaemon) moveMomentIssue(issue, status string, want phase.Phase) {
+func (r *rigDaemon) moveMomentIssue(issue, status string, moved func(record.Issue) bool) {
 	r.t.Helper()
 	var changed createdIssue
 	if r.personStatus != nil {
@@ -355,7 +358,7 @@ func (r *rigDaemon) moveMomentIssue(issue, status string, want phase.Phase) {
 	// Wait for Dispatch's event to be consumed; writing the board alone does not move Legion.
 	testwait.Eventually(r.t, fmt.Sprintf("Dispatch %s seq %d applied to %s", status, changed.LastSeq, issue), func() bool {
 		row := r.issueRow(issue)
-		return row.LastDispatchSeq >= changed.LastSeq && row.Status == status && row.Phase == want
+		return row.LastDispatchSeq >= changed.LastSeq && moved(row)
 	})
 }
 
@@ -605,10 +608,15 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			return n.Kind == "phase-finished" && n.Role == recordtest.LineRole(previous) && n.Phase == previous
 		})
 	case "child-status":
-		child := r.issueRow(file.Child.Issue)
-		if child.Phase != phase.Admitted || child.Status != "todo" || child.Title != file.Child.Title ||
-			child.Tree != r.key || child.Parent == nil || *child.Parent != r.key {
-			r.t.Fatalf("the child record %+v, want %s at admitted/todo under %s", child, file.Child.Title, r.key)
+		// Nothing holds a child under an accepted root at admitted: the next admission pass starts
+		// the child the todo re-entered, in its first phase.
+		first := stepPhase(r.t, file.Steps[0])
+		var child record.Issue
+		if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+			child = r.issueRow(file.Child.Issue)
+			return child.Phase == first
+		}) || child.Title != file.Child.Title || child.Tree != r.key || child.Parent == nil || *child.Parent != r.key {
+			r.t.Fatalf("the child record %+v, want %s started in %s under %s", child, file.Child.Title, first, r.key)
 		}
 		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, false)
 		var root api.Issue
@@ -618,6 +626,10 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 		r.wantMomentNotice(pane.token, "the accepted root's child-status notice", func(n record.Notice) bool {
 			return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, file.Child.Issue) &&
 				strings.Contains(n.Reason, r.key) && strings.Contains(n.Reason, string(phase.Admitted))
+		})
+		started := fmt.Sprintf("%s starts %s under %s: ", file.Child.Issue, first, r.key)
+		r.wantMomentNotice(pane.token, "the child-status notice of the child's start", func(n record.Notice) bool {
+			return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, started)
 		})
 	default:
 		var want []string
