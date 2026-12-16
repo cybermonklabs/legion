@@ -358,11 +358,12 @@ func TestPutPlanStartsEachTaskAsTheDaemonDoes(t *testing.T) {
 
 // A run that takes task attestations writes a task's heads at the end of its join (Store.EndJoin)
 // and at a step's pass (Store.PassStep), and its move to done leaves a task that does not merge
-// passed (DoneState); a run that takes none writes no head and leaves every such task done. So
-// recordtest.PutPlan writes, in a run that takes them, b passed at its last step with its pass's
-// head as both its passed head and its joined head, and refuses, naming the field: a passed head
-// or a joined head in a run that takes none, a passed task there, a passed task that merges in a
-// run that takes them, and there a task past the end of its join that names no head the join left.
+// passed (DoneState); a run that takes none writes no head and leaves every such task done. In a
+// plan whose c needs a and b, c is the one task that merges. So recordtest.PutPlan writes, in a run
+// that takes them, b passed at its last step with its pass's head as both its passed head and its
+// joined head, and refuses, naming the field: a passed head or a joined head in a run that takes
+// none, a passed task there, c passed in a run that takes them, and there a task past the end of
+// its join that names no head the join left.
 func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -372,6 +373,7 @@ func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
 		attested(tx)
 		v, tasks, steps := startPlan(1)
+		tasks[2].Needs = []string{"a", "b"}
 		tasks[1].State, tasks[1].Place, tasks[1].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-b"
 		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
 		if got := taskOf(t, tx, planIssue, 1, "b"); got.State != TaskPassed || got.PassedHead != "head-b" || got.JoinedHead != "head-b" {
@@ -394,7 +396,8 @@ func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 			tasks[1].State, tasks[1].Place = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}
 		}, "(State)"},
 		{"a passed task that merges", true, func(tasks []PlanTask) {
-			tasks[0].State, tasks[0].Place, tasks[0].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-a"
+			tasks[2].Needs = []string{"a", "b"}
+			tasks[2].State, tasks[2].Place, tasks[2].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-c"
 		}, "(State)"},
 		{"a task past its join's end with no head the join left", true, func(tasks []PlanTask) {
 			tasks[1].State, tasks[1].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
