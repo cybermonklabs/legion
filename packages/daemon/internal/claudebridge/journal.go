@@ -21,7 +21,8 @@ package claudebridge
 // one of two errors:
 //
 //   - ErrJournalNotWritten: the records are in neither the file nor the store. Appending them
-//     again is the retry.
+//     again is the retry. Every Append returns it while the journal's directory is not synced
+//     since a rewrite renamed its file, as below.
 //   - ErrJournalUnconfirmed: the records are in the file, and the store answered an error, so it
 //     may hold them or not. The journal sends that same batch again, before any later record, at
 //     the next Append or Flush; once one of them returns nil, the records are durable. Until
@@ -49,18 +50,23 @@ package claudebridge
 // A withdrawn record stays, and so does an outnumbered one; a restored_rows record stays, with each
 // take that rests on a row it holds, until it is older than Envoy's stream keeps a frame and
 // restoredSkew. A held record goes with its settled delivery, and once a withdrawn record that is
-// not provisional names its message. Of the sync_failed records of each transcript file, the one
-// that bars the most stays; of the transcript_read records, the newest.
-// A delivery handed over with receipt_required that an owed or undecided record marks stays
-// even once settled: while no take or refused record has answered the mark, and while a settled
-// or refused line it owes (Receipts) has no later ack. The mark may come before or after its
-// take. A delivery that no record marks retires on the transcript's evidence alone. A rewrite
-// asks the predicate about every delivery, drops nothing where it fails, and does not run while
-// the store has not confirmed a batch. A rewrite syncs the kept lines to a temporary file,
-// replaces the store's lines with exactly those lines, then renames the file. A store replace
-// that fails drops nothing from the local file. A crash after the store's replace but before the
-// rename leaves the file whole, and the next open joins both copies by seq before it rewrites
-// either.
+// not provisional names its message, unless its delivery still waits on a receipt line as below.
+// Of the sync_failed records of each transcript file, the one that bars the most stays; of the
+// transcript_read records, the newest.
+// A delivery handed over, or held behind undecided input, with receipt_required that an owed or
+// undecided record marks stays even once settled: while no take or refused record has answered the
+// mark, and while a settled or refused line it owes (Receipts) has no later ack. The mark may come
+// before or after its take. A delivery that no record marks retires on the transcript's evidence
+// alone. A rewrite asks the predicate about every delivery, drops nothing where it fails, and does
+// not run while the store has not confirmed a batch. A rewrite syncs the kept lines to a temporary
+// file, replaces the store's lines with exactly those lines, renames the file, then syncs its
+// directory. A store replace that fails drops nothing from the local file. A crash after the
+// store's replace but before the rename leaves the file whole, and the next open joins both copies
+// by seq before it rewrites either. Until a sync of the directory succeeds after the rename, a
+// power loss may undo the rename, and with it any record appended to the renamed file. Where that
+// sync fails, OpenJournal and Rewrite return its error, and the journal logs it
+// (JournalOptions.Log) for a rewrite of its own, which no caller waits on; each later Append syncs
+// the directory first and returns ErrJournalNotWritten, writing nothing, while that sync fails.
 
 import (
 	"bytes"
@@ -71,6 +77,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -190,7 +197,7 @@ const (
 	// no undecided handling of its own, is saved before it is refused. The next bridge hands Line
 	// over once, in record order, where no handover of its attempt and no withdrawn record of its
 	// message follows. A rewrite drops it with its settled attempt, and once a withdrawn record
-	// names its message.
+	// names its message, unless its attempt still waits on a receipt line (receiptsOwed).
 	JournalHeld JournalKind = "held"
 	// JournalSyncFailed is a failed fsync of a file of Claude Code's transcript or of a directory
 	// above it (transcriptRows): Dev and Ino, the file's; Size, the file's size once its fsync
@@ -444,8 +451,13 @@ type JournalOptions struct {
 	// up to such a record (JournalTranscriptRead), so a rewrite that drops records naming rows
 	// first records a read that covers those rows.
 	Mark func() (*JournalRecord, bool)
+	// Log is where the journal says that a rewrite left its file's new name unsynced; nil logs
+	// nothing.
+	Log *log.Logger
 
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
+	// syncDir, where set, replaces syncJournalDir, so a test can fail a directory's sync.
+	syncDir func(dir string) error
 	// rewriteEvery, where above zero, replaces journalRewriteEvery, so a test can make the
 	// journal compact itself after a few appends.
 	rewriteEvery int
@@ -502,6 +514,8 @@ type Journal struct {
 	read     func()
 	mark     func() (*JournalRecord, bool)
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
+	syncDir  func(dir string) error
+	log      *log.Logger
 	// rewriteEvery is how many appends the writer makes between its own rewrites.
 	rewriteEvery int
 	ctx          context.Context
@@ -522,17 +536,27 @@ type Journal struct {
 	appended    int
 	unconfirmed *journalBatch
 	dirty       bool
+	// dirUnsynced is whether the sync of the journal's directory after a rewrite's rename failed
+	// and none has succeeded since: until one does, a power loss may undo the rename, and with it
+	// any record appended to the renamed file.
+	dirUnsynced bool
 }
 
 // OpenJournal opens the journal at opts.Path, restores from opts.Sink what the file lacks, and
 // rewrites it with opts.Holds.
 func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
-	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, read: opts.Read, mark: opts.Mark, openFile: opts.openFile, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
+	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, read: opts.Read, mark: opts.Mark, openFile: opts.openFile, syncDir: opts.syncDir, log: opts.Log, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
 	if j.rewriteEvery <= 0 {
 		j.rewriteEvery = journalRewriteEvery
 	}
 	if j.openFile == nil {
 		j.openFile = openJournalFile
+	}
+	if j.syncDir == nil {
+		j.syncDir = syncJournalDir
+	}
+	if j.log == nil {
+		j.log = log.New(io.Discard, "", 0)
 	}
 	j.wake = sync.NewCond(&j.mu)
 	dir := filepath.Dir(j.path)
@@ -542,7 +566,7 @@ func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := syncJournalDir(filepath.Dir(dir)); err != nil {
+	if err := j.syncDir(filepath.Dir(dir)); err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(j.path)
@@ -812,7 +836,9 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				kept = append(kept, entry)
 			}
 		case JournalHeld:
-			if !withdrawn[r.DispatchMessageID] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
+			// A marked held record may be the only one of its attempt that carries
+			// receipt_required, without which receiptsOwed owes nothing of that attempt.
+			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); waiting[a] || !withdrawn[r.DispatchMessageID] && !settled[a] {
 				kept = append(kept, entry)
 			}
 		case JournalWithdrawn, JournalReleased, JournalOutnumbered:
@@ -966,7 +992,11 @@ func (j *Journal) write() {
 			w.done <- j.rewrite(w.holds)
 		}
 		if j.appended >= j.rewriteEvery && j.unconfirmed == nil && j.readTranscript() {
-			_ = j.rewrite(j.holds)
+			// No caller waits on the journal's own rewrite, and appends answer this failure as
+			// any other ErrJournalNotWritten, so the journal says it here, once.
+			if err := j.rewrite(j.holds); err != nil && j.dirUnsynced {
+				j.log.Printf("the journal appends nothing until a sync of its directory succeeds, since a power loss may undo its rewrite's rename: %v", err)
+			}
 		}
 	}
 }
@@ -1029,6 +1059,12 @@ func (j *Journal) resend() error {
 }
 
 func (j *Journal) append(records []JournalRecord) error {
+	if j.dirUnsynced {
+		if err := j.syncDir(filepath.Dir(j.path)); err != nil {
+			return fmt.Errorf("%w: the journal's directory is not synced since a rewrite: %w", ErrJournalNotWritten, err)
+		}
+		j.dirUnsynced = false
+	}
 	if j.dirty {
 		if err := j.truncate(); err != nil {
 			return fmt.Errorf("%w: %w", ErrJournalNotWritten, err)
@@ -1132,9 +1168,10 @@ func (j *Journal) withCheckpoint(entries, kept []journalEntry) ([]journalEntry, 
 	return append(kept, checkpoint...), nil
 }
 
-// replace syncs entries to a new file, replaces the store's lines, then renames the file over
-// the journal. Once the rename is done it writes to the new file even if syncing its directory
-// fails, since writing to the old file then would lose any later append.
+// replace syncs entries to a new file, replaces the store's lines, renames the file over the
+// journal, then syncs its directory. Once the rename is done it writes to the new file even if
+// that sync fails, since writing to the old file then would lose any later append; append then
+// writes nothing until a sync of the directory succeeds (dirUnsynced).
 func (j *Journal) replace(ctx context.Context, entries []journalEntry) error {
 	temp := j.path + ".rewrite"
 	if err := os.Remove(temp); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -1173,7 +1210,12 @@ func (j *Journal) replace(ctx context.Context, entries []journalEntry) error {
 	j.entries = entries
 	j.durable = len(entries)
 	j.mu.Unlock()
-	return syncJournalDir(filepath.Dir(j.path))
+	if err := j.syncDir(filepath.Dir(j.path)); err != nil {
+		j.dirUnsynced = true
+		return fmt.Errorf("sync the journal's directory after a rewrite: %w", err)
+	}
+	j.dirUnsynced = false
+	return nil
 }
 
 func syncJournalDir(dir string) error {
