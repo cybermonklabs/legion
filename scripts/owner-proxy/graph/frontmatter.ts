@@ -12,10 +12,15 @@ export interface RecordFacts {
   front: Record<string, unknown>;
   /** Each cited source that is a ctx pointer (`gmail:…`, `slack:…`, `github:…`), not a URL. */
   pointers: string[];
-  /** Each GitHub issue or pull request the record cites, as `owner/repo#n`. */
+  /**
+   * Each GitHub issue or pull request the record names, as `owner/repo#n`: those its claims and
+   * `tracked_by` cite first, then those its text names.
+   */
   github: string[];
   /** Each Dispatch key the text names, in a link or alone; a key of no project is the reader's to drop. */
   dispatch: string[];
+  /** Each Dispatch ask the text names by reference or link, by its id. */
+  asks: string[];
 }
 
 const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
@@ -23,6 +28,10 @@ const GITHUB_POINTER = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)/;
 const GITHUB_URL =
   /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/(\d+)/;
 const DISPATCH_KEY = /\b[A-Z][A-Z0-9]{1,9}-\d+\b/g;
+const GITHUB_URL_IN_TEXT =
+  /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/(\d+)/g;
+const GITHUB_REF_IN_TEXT = /(?<![\w/.-])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\b/g;
+const ASK_ID_IN_TEXT = /\/asks?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/g;
 
 function unique(values: string[]): string[] {
   return [...new Set(values)];
@@ -66,10 +75,13 @@ export function recordFacts(text: string): RecordFacts {
       typeof source === "string" ? (GITHUB_POINTER.exec(source) ?? GITHUB_URL.exec(source)) : null;
     if (m !== null) github.push(`${m[1]}#${m[2]}`);
   }
+  for (const m of text.matchAll(GITHUB_URL_IN_TEXT)) github.push(`${m[1]}#${m[2]}`);
+  for (const m of text.matchAll(GITHUB_REF_IN_TEXT)) github.push(`${m[1]}#${m[2]}`);
   return {
     front,
     pointers: unique(claims.filter((s) => !/^https?:\/\//.test(s))),
     github: unique(github),
     dispatch: unique(text.match(DISPATCH_KEY) ?? []),
+    asks: unique([...text.matchAll(ASK_ID_IN_TEXT)].map((m) => m[1] as string)),
   };
 }

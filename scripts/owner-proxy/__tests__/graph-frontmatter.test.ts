@@ -50,6 +50,15 @@ test("recordFacts reads the frontmatter, its pointers, its GitHub items and its 
   expect(facts.dispatch).toEqual(["ACME-7", "ACME-12", "ACME-9", "ACME-15", "UTF-8", "SHA-256"]);
 });
 
+test("a GitHub item and a Dispatch ask named only in the record's text are read too", () => {
+  const facts = recordFacts(
+    '---\ntype: question\nstatus: open\nquotes:\n  - quote: "x"\n    source: gmail:abc\n    tier: 1\n---\n\nSee https://github.com/acme/web/pull/9 and acme/app#12, and https://dispatch.example/issues/ACME-5/asks/01930000-0000-7000-8000-0000000000a1.\n'
+  );
+  expect(facts.github).toEqual(["acme/web#9", "acme/app#12"]);
+  expect(facts.asks).toEqual(["01930000-0000-7000-8000-0000000000a1"]);
+  expect(facts.pointers).toEqual(["gmail:abc"]);
+});
+
 test("a single source claim with no quotes is a pointer too", () => {
   const facts = recordFacts(
     '---\ntype: commitment\nstatus: open\nsource: slack:C1/2\nquote: "x"\ntier: 2\n---\nbody\n'

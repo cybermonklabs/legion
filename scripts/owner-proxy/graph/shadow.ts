@@ -19,8 +19,8 @@ import {
   parseGraphEntry,
   renderGraphEntry,
 } from "./entry.ts";
-import { asObject, field, isStrings, stringField, stringsField } from "./json.ts";
-import { answerOf, type JudgeRun } from "./judge.ts";
+import { asObject, field, isStrings, stringField } from "./json.ts";
+import { answerOf, isolationFault, type JudgeRun } from "./judge.ts";
 import { type GraphWorkItem, listGraphWork } from "./listing.ts";
 import {
   buildPacket,
@@ -30,6 +30,7 @@ import {
   type Packet,
   type PacketDeps,
   PacketUnreadable,
+  packetText,
 } from "./packet.ts";
 import {
   type DispatchGet,
@@ -41,25 +42,31 @@ import {
 } from "./source.ts";
 
 /**
- * The graph_items kind in shadow, as a program of its own: each
- * wake reads the graph, lists the items to judge, judges each with a judge that can only read its
- * evidence, and appends what it would do to its own log. It makes no ask, comment, issue or graph
- * write: its dependencies hold no writer, and a judge answer that came from any tool but `read`
- * is not used.
+ * The graph_items kind in shadow, as a program of its own: each wake reads the graph, lists the
+ * items to judge, judges each with a judge that has no tools and reads only the packet in its
+ * message, and appends what it would do to its own log. It makes no ask, comment, issue or graph
+ * write: its dependencies hold no writer, and an answer whose stream shows a tool, an offered tool
+ * or an advisor is not used.
  */
 export interface ShadowDeps {
   readConfig: (path: string) => Promise<Record<string, unknown>>;
   ctx: (server: string) => RunCtx;
   dispatchGet: DispatchGet;
   dispatchRead: DispatchRead;
-  dispatchSearch: (query: string) => Promise<{ ok: boolean; text: string }>;
+  /** `dispatch search`, in one project when `project` is set. */
+  dispatchSearch: (query: string, project: string | null) => Promise<{ ok: boolean; text: string }>;
   gh: GhGet;
-  judge: (request: { dir: string; prompt: string }) => Promise<JudgeRun>;
+  judge: (request: { dir: string; prompt: string; model: string }) => Promise<JudgeRun>;
+  /** Why the judge's effective settings are not isolated, or null when they are. */
+  checkJudge: () => Promise<string | null>;
   reference: () => Promise<string>;
   now: () => Date;
   newId: () => string;
   out: (line: string) => void;
 }
+
+/** The judge's model when neither the config's `model` nor `--model` names one. */
+export const DEFAULT_JUDGE_MODEL = "anthropic/claude-opus-5-5";
 
 /** What one wake read and listed, one JSON line of `wakes.jsonl`. */
 export type WakeRecord =
@@ -85,8 +92,9 @@ const MAX_NEEDED_ISSUES = 5;
 const SEARCH_BYTES = 8_000;
 
 const USAGE = `usage:
-  graph-shadow wake --config <owner-proxy.yaml> --state <dir> [--repeat <n>]
-  graph-shadow report --state <dir>`;
+  graph-shadow wake --config <owner-proxy.yaml> --state <dir> [--repeat <n>] [--omp <binary>] [--model <id>]
+  graph-shadow report --state <dir>
+  graph-shadow check-judge [--omp <path>] [--state <dir>]`;
 
 export function flag(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(name);
@@ -178,7 +186,7 @@ function withMarker(question: string, item: string): string {
   return question.split(/\r?\n/).includes(line) ? question : `${question.trimEnd()}\n\n${line}`;
 }
 
-function promptOf(reference: string, files: string[], round: 1 | 2, now: Date): string {
+function promptOf(reference: string, packet: string, round: 1 | 2, now: Date): string {
   const roundLine =
     round === 1
       ? "Round 1 of 2."
@@ -190,11 +198,33 @@ function promptOf(reference: string, files: string[], round: 1 | 2, now: Date): 
     "",
     "Mode: shadow. Your answer is recorded; nothing is written.",
     `Now: ${now.toISOString()}.`,
-    "The packet is your working directory. Its files:",
-    ...files.map((file) => `- ${file}`),
-    "",
     roundLine,
+    "",
+    "The packet:",
+    "",
+    packet,
   ].join("\n");
+}
+
+interface Search {
+  query: string;
+  project: string | null;
+}
+
+/** The judge's searches: each a query, or a query with the one project it is scoped to. */
+function searchesOf(value: unknown): Search[] | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return null;
+  const searches: Search[] = [];
+  for (const item of value) {
+    const query = typeof item === "string" ? item : field(item, "query");
+    const project = typeof item === "string" ? null : (field(item, "project") ?? null);
+    if (typeof query !== "string" || query.trim() === "") return null;
+    if (project !== null && (typeof project !== "string" || !/^[A-Z][A-Z0-9]*$/.test(project)))
+      return null;
+    searches.push({ query, project });
+  }
+  return searches;
 }
 
 class Wake {
@@ -202,7 +232,8 @@ class Wake {
     private readonly deps: ShadowDeps,
     private readonly state: string,
     private readonly config: GraphConfig,
-    private readonly packetDeps: PacketDeps
+    private readonly packetDeps: PacketDeps,
+    private readonly model: string
   ) {}
 
   private async append(entry: GraphEntry): Promise<void> {
@@ -235,19 +266,23 @@ class Wake {
     };
   }
 
-  private async serveNeeds(needs: unknown, dir: string): Promise<void> {
+  private async serveNeeds(searches: Search[], issues: string[], dir: string): Promise<void> {
     const discovered: string[] = [];
-    for (const [i, query] of stringsField(needs, "search").slice(0, MAX_SEARCHES).entries()) {
-      const r = await this.deps.dispatchSearch(query);
+    for (const [i, search] of searches.entries()) {
+      const project =
+        search.project !== null && this.packetDeps.projects.has(search.project)
+          ? search.project
+          : null;
+      const r = await this.deps.dispatchSearch(search.query, project);
       const text = r.ok ? r.text : `error: ${r.text}`;
       await writeFile(
         join(dir, `search-${i + 1}.md`),
-        `# dispatch search ${query}\n\n${text.slice(0, SEARCH_BYTES)}\n`
+        `# dispatch search ${search.query}${project === null ? "" : ` (project ${project})`}\n\n${text.slice(0, SEARCH_BYTES)}\n`
       );
       if (r.ok) discovered.push(...(r.text.match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? []));
     }
     const keys = knownIssueKeys(
-      [...new Set([...stringsField(needs, "issues"), ...discovered])],
+      [...new Set([...issues, ...discovered])],
       this.packetDeps.projects,
       MAX_NEEDED_ISSUES
     );
@@ -294,10 +329,10 @@ class Wake {
     await mkdir(join(this.state, "judgements"), { recursive: true });
 
     for (const round of [1, 2] as const) {
-      const files = (await readdir(packet.dir)).sort();
       const run = await this.deps.judge({
         dir: packet.dir,
-        prompt: promptOf(reference, files, round, this.deps.now()),
+        prompt: promptOf(reference, await packetText(packet.dir), round, this.deps.now()),
+        model: this.model,
       });
       await writeFile(
         join(this.state, "judgements", `${basename(packet.dir)}-round-${round}.json`),
@@ -305,26 +340,20 @@ class Wake {
       );
       const session = run.session ?? RUNNER_SESSION;
       if (run.failure !== null) return retry(run.failure, session);
-      const others = [...new Set(run.tools.filter((tool) => tool !== "read"))];
-      if (others.length > 0) {
-        return retry(
-          `the judge called ${others.join(", ")}, a tool other than read; its answer is not used`,
-          session
-        );
-      }
+      const fault = isolationFault(run);
+      if (fault !== null) return retry(fault, session);
       const answer = answerOf(run.text);
       if (answer === null) return retry("the judge gave no JSON answer", session);
       const verdict = answer.verdict ?? null;
       const needs = answer.needs;
-      const searches = field(needs, "search") ?? [];
+      const searches = searchesOf(field(needs, "search"));
       const issues = field(needs, "issues") ?? [];
       if (
         (needs !== undefined && needs !== null && asObject(needs) === null) ||
-        !isStrings(searches) ||
+        searches === null ||
         !isStrings(issues) ||
         searches.length > MAX_SEARCHES ||
-        issues.length > MAX_NEEDED_ISSUES ||
-        searches.some((query) => query.trim() === "")
+        issues.length > MAX_NEEDED_ISSUES
       ) {
         return retry(
           "the judge's needs are refused: expected up to 3 searches and 5 issue keys",
@@ -339,12 +368,21 @@ class Wake {
         );
       }
       if (hasNeeds) {
-        await this.serveNeeds(needs, packet.dir);
+        await this.serveNeeds(searches, issues, packet.dir);
         continue;
+      }
+      if (answer.reversed === true && verdict === null) {
+        return this.append(
+          this.entry(work, {
+            state: "reversed",
+            session,
+            revision: packet.revision,
+            reason: stringField(answer, "reason") || "the owner reversed the last act",
+          })
+        );
       }
       if (verdict === null)
         return retry(stringField(answer, "reason") || "the judge chose no act", session);
-
       let act = answer.act;
       if (verdict === "ask") {
         const question = field(act, "question");
@@ -380,7 +418,13 @@ class Wake {
 }
 
 async function wake(configPath: string, state: string, deps: ShadowDeps): Promise<number> {
-  const raw = await deps.readConfig(configPath);
+  let raw: Record<string, unknown>;
+  try {
+    raw = await deps.readConfig(configPath);
+  } catch (error) {
+    deps.out(`graph_items: ${error instanceof Error ? error.message : String(error)}`);
+    return 2;
+  }
   let config: GraphConfig;
   try {
     config = graphConfigOf(raw, parseDuration);
@@ -401,8 +445,12 @@ async function wake(configPath: string, state: string, deps: ShadowDeps): Promis
   }
   const orgs = field(raw.github, "orgs") ?? [];
   const teams = field(raw.github, "teams") ?? [];
-  if (!isStrings(orgs) || !isStrings(teams)) {
-    deps.out("graph_items: the config is refused: github.orgs and github.teams must be lists");
+  const alwaysAsk = raw.always_ask ?? [];
+  const model = raw.model ?? DEFAULT_JUDGE_MODEL;
+  if (!isStrings(orgs) || !isStrings(teams) || !isStrings(alwaysAsk) || typeof model !== "string") {
+    deps.out(
+      "graph_items: the config is refused: github.orgs, github.teams and always_ask must be lists of text, and model text"
+    );
     return 2;
   }
 
@@ -417,7 +465,7 @@ async function wake(configPath: string, state: string, deps: ShadowDeps): Promis
       deps.out("graph_items: a wake is already running for this state directory");
       return 1;
     }
-    return await judgeWake(raw, config, orgs, teams, state, deps);
+    return await judgeWake(raw, config, { orgs, teams, alwaysAsk, model }, state, deps);
   } finally {
     lock.close();
   }
@@ -426,11 +474,11 @@ async function wake(configPath: string, state: string, deps: ShadowDeps): Promis
 async function judgeWake(
   raw: Record<string, unknown>,
   config: GraphConfig,
-  orgs: string[],
-  teams: string[],
+  settings: { orgs: string[]; teams: string[]; alwaysAsk: string[]; model: string },
   state: string,
   deps: ShadowDeps
 ): Promise<number> {
+  const { orgs, teams } = settings;
   const entries = await readEntries(state);
   const at = deps.now().toISOString();
   const unreadable = async (reason: string): Promise<number> => {
@@ -440,6 +488,8 @@ async function judgeWake(
     return 1;
   };
 
+  const isolation = await deps.checkJudge();
+  if (isolation !== null) return unreadable(`the judge is not isolated: ${isolation}`);
   const run = deps.ctx(config.server);
   const read = await readGraphItems(config, run, previousOf(await readWakes(state)));
   if (!read.ok) return unreadable(read.reason);
@@ -499,6 +549,7 @@ async function judgeWake(
     repoProjects,
     recordsProject: config.recordsProject,
     ownerEmail: config.ownerEmail,
+    alwaysAsk: settings.alwaysAsk,
   };
 
   const listing = listGraphWork({
@@ -524,7 +575,7 @@ async function judgeWake(
   deps.out(
     `graph_items shadow wake ${at}: owner ${read.owner.length}, waiting_on ${read.waiting_on.length}, ${read.items.length} items; listed ${listing.work.length}, running ${listing.running}, waiting ${listing.waiting}`
   );
-  const runner = new Wake(deps, state, config, packetDeps);
+  const runner = new Wake(deps, state, config, packetDeps, settings.model);
   const judged = await Promise.allSettled(listing.work.map((work) => runner.judge(work)));
   for (const result of judged) {
     if (result.status === "rejected") throw result.reason;
@@ -551,6 +602,10 @@ async function report(state: string, deps: ShadowDeps): Promise<number> {
   const wakes = await readWakes(state);
   const latest = latestEntries(entries);
   const tools: string[] = [];
+  const offered: string[] = [];
+  const models = new Set<string>();
+  let advisor = 0;
+  let unpriced = 0;
   let cost = 0;
   let runs = 0;
   const dir = join(state, "judgements");
@@ -563,12 +618,28 @@ async function report(state: string, deps: ShadowDeps): Promise<number> {
   for (const name of names) {
     const judgement: unknown = JSON.parse(await readFile(join(dir, name), "utf8"));
     const called = field(judgement, "tools");
+    const declared = field(judgement, "declared");
     const spent = field(judgement, "cost");
-    // The tool count is the report's evidence that no judge wrote: an uncountable run stops it.
-    if (!isStrings(called) || typeof spent !== "number") {
-      throw new Error(`${join(dir, name)} holds no list of tools and cost`);
+    const advised = field(judgement, "advisor");
+    const unpricedCalls = field(judgement, "unpriced");
+    const answered = field(judgement, "models");
+    // These counts are the report's evidence that no judge could write: an uncountable run stops it.
+    if (
+      !isStrings(called) ||
+      (declared !== null && !isStrings(declared)) ||
+      typeof spent !== "number" ||
+      typeof advised !== "number" ||
+      typeof unpricedCalls !== "number" ||
+      !isStrings(answered)
+    ) {
+      throw new Error(`${join(dir, name)} holds no tools, offered tools, advisor, cost and models`);
     }
     tools.push(...called);
+    if (declared === null) offered.push("(unknown)");
+    else offered.push(...declared);
+    advisor += advised;
+    unpriced += unpricedCalls;
+    for (const model of answered) models.add(model);
     cost += spent;
     runs += 1;
   }
@@ -585,15 +656,17 @@ async function report(state: string, deps: ShadowDeps): Promise<number> {
       `Latest readable wake ${lastOk.at}: owner ${lastOk.owner.length}, waiting_on ${lastOk.waiting_on.length}, ${lastOk.items} items; listed ${lastOk.listed.length}, running ${lastOk.running}, waiting ${lastOk.waiting}`
     );
   }
+  const isolated = tools.length === 0 && offered.length === 0 && advisor === 0;
   lines.push(
     `Wakes: ${wakes.length}, unreadable ${wakes.filter((w) => !w.ok).length}`,
     `${finals.length} items judged: close ${count("close")}, link ${count("link")}, hand_on ${count("hand_on")}, ask ${count("ask")}; retry ${retries.length}`,
     `Judgements in progress ${inProgress.length}`,
-    `Judge tools called: read ${tools.filter((t) => t === "read").length}; any other tool ${tools.filter((t) => t !== "read").length}`,
-    `Judge cost: $${cost.toFixed(2)} over ${runs} judge runs`,
-    tools.some((tool) => tool !== "read")
-      ? "Writes: UNKNOWN. A judge called a tool other than read."
-      : "Writes: none. In shadow the kind makes no ask, comment, issue or graph write.",
+    `Judge runs ${runs}: tool calls ${tools.length}, tools offered ${offered.length}, advisor events ${advisor}`,
+    `Judge cost: $${cost.toFixed(2)} over ${runs} judge runs${unpriced === 0 ? "" : `; ${unpriced} model calls carried no price, so the cost is a floor`}`,
+    `Judge models: ${[...models].sort().join(", ") || "none"}`,
+    isolated
+      ? "Writes: none. In shadow the kind makes no ask, comment, issue or graph write, and no judge had a tool."
+      : "Writes: UNKNOWN. A judge called or was offered a tool, or an advisor ran beside it.",
     ""
   );
   const asks = finals.filter((e) => e.act?.type === "ask");

@@ -1,7 +1,7 @@
-import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { captureCommand, dispatchApiAnswer, ghAnswer } from "../graph/commands.ts";
 
 test("gh api --include gives its status and JSON body, after any line a wrapper printed first", () => {
@@ -29,8 +29,7 @@ test("dispatch api output that is not JSON is a failure, never a crash", () => {
   expect(dispatchApiAnswer(0, "<html>", "").status).toBe(500);
 });
 
-const dir = mkdtempSync(join(tmpdir(), "graph-commands-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const dir = temporaryDirectory("graph-commands");
 
 test("a failed gh command cannot turn its partial HTTP 200 output into a successful read", () => {
   expect(ghAnswer('HTTP/2.0 200 OK\n\n{"state":"open"}', 137).status).toBe(500);

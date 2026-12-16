@@ -1,19 +1,20 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
+# The scripts' sources and @legion/test-fixtures, which the tests take temporary directories from.
+_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + ["//packages/test-fixtures:srcs"]
+
 # Job test-arm64: the owner proxy's graph_items scripts' tests (`bun test scripts/owner-proxy`
-# from the root). They import node: builtins and bun alone, and run stand-ins for ctx, Dispatch,
-# GitHub and the judge, so the job installs nothing and this target runs with no install: a change
-# to bun.lock or a manifest does not reach it.
+# from the root). They run stand-ins for ctx, Dispatch, GitHub and the judge, and take temporary
+# directories from @legion/test-fixtures, a workspace package, so the target installs.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy"],
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ),
+    data = _DATA,
     directory = "",
-    install = False,
     script = None,
 )
 
@@ -47,7 +48,7 @@ bun_script_test(
         "-p",
         "scripts/owner-proxy",
     ],
-    data = glob(["**"]),
+    data = glob(["**"]) + ["//packages/test-fixtures:srcs"],
     directory = "",
 )
 

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { graphAskLine } from "./ask-marker.ts";
 import { askRef, type Coverage, type GhGet, type PullRequest } from "./coverage.ts";
@@ -7,6 +7,7 @@ import { type RecordFacts, RecordTextError, recordFacts } from "./frontmatter.ts
 import { asObject, field, listField, stringField } from "./json.ts";
 import type { GraphWorkItem } from "./listing.ts";
 import {
+  ctxErrorText,
   type DispatchGet,
   envelopeData,
   listOk,
@@ -30,6 +31,8 @@ export interface PacketDeps {
   repoProjects: ReadonlyMap<string, string>;
   recordsProject: string;
   ownerEmail: string;
+  /** The config's `always_ask`: kinds of change the owner always decides. */
+  alwaysAsk: readonly string[];
 }
 
 export interface Packet {
@@ -38,19 +41,25 @@ export interface Packet {
   revision: string;
   /** Each part that could not be read, with why; the judge sees the rest. */
   skipped: string[];
+  /** Each part the packet holds only in part, with what it left out. */
+  cut: string[];
 }
 
 export class PacketUnreadable extends Error {}
 
-/** At most this many cited threads and named issues go in one packet. */
+/** At most this many cited threads, named issues, GitHub items and cited asks go in one packet. */
 const MAX_THREADS = 12;
 const MAX_ISSUES = 10;
+const MAX_GITHUB = 10;
+const MAX_ASKS = 10;
+/** The repositories whose `ARCHITECTURE.md` a packet holds, for the owner's recorded principles. */
+const MAX_ARCHITECTURES = 3;
 /** Newest messages of one thread a packet holds. */
 const THREAD_MESSAGES = 40;
 const THREAD_BYTES = 60_000;
 const ISSUE_BYTES = 12_000;
 const GITHUB_BODY = 2_000;
-const ASK_QUESTION = 1_500;
+const ARCHITECTURE_BYTES = 30_000;
 
 const ISSUE_KEY = /^([A-Z][A-Z0-9]*)-\d+$/;
 
@@ -76,7 +85,10 @@ export function issueText(text: string): string {
     skipping = false;
     kept.push(line);
   }
-  return kept.join("\n").slice(0, ISSUE_BYTES);
+  const joined = kept.join("\n");
+  return joined.length > ISSUE_BYTES
+    ? `${joined.slice(0, ISSUE_BYTES)}\n\n[cut: the read ran to ${joined.length} characters; the first ${ISSUE_BYTES} are here]\n`
+    : joined;
 }
 
 async function threadText(pointer: string, run: RunCtx): Promise<string> {
@@ -88,7 +100,7 @@ async function threadText(pointer: string, run: RunCtx): Promise<string> {
   );
   const data = !r.timedOut && r.code === 0 ? envelopeData(r.stdout, "resolve") : null;
   if (data === null) {
-    return `# ${pointer}\n\nerror: ctx resolve ${r.timedOut ? "ran past its limit" : `exited ${r.code}`}\n`;
+    return `# ${pointer}\n\nerror: ctx resolve ${r.timedOut ? "ran past its limit" : `exited ${r.code}${ctxErrorText(r.stdout, r.stderr)}`}\n`;
   }
   if (!Array.isArray(data.results) || data.results.length === 0)
     return `# ${pointer}\n\nerror: ctx resolve printed no results\n`;
@@ -100,7 +112,10 @@ async function threadText(pointer: string, run: RunCtx): Promise<string> {
     }
     return typeof text === "string" ? text : "error: ctx resolve gave a result with no text";
   });
-  return `# ${pointer}\n\n${parts.join("\n\n")}`.slice(-THREAD_BYTES);
+  const whole = `# ${pointer}\n\n${parts.join("\n\n")}`;
+  return whole.length > THREAD_BYTES
+    ? `[cut: the thread ran to ${whole.length} characters; the newest ${THREAD_BYTES} are here]\n\n${whole.slice(-THREAD_BYTES)}`
+    : whole;
 }
 
 /** What a packet holds of one GitHub issue or pull request. */
@@ -170,7 +185,15 @@ export async function buildPacket(
   }
   await writeFile(join(dir, "record.md"), shown.text);
 
-  const pointers = facts.pointers.slice(0, MAX_THREADS);
+  const cut: string[] = [];
+  const cap = (what: string, list: readonly string[], max: number): string[] => {
+    if (list.length > max) cut.push(`${what}: ${list.length} named, the first ${max} read`);
+    return list.slice(0, max);
+  };
+  const pointers = cap("cited threads", facts.pointers, MAX_THREADS);
+  const githubRefs = cap("GitHub items", facts.github, MAX_GITHUB);
+  const firstRepo = /^([^/]+\/[^#]+)#/.exec(githubRefs[0] ?? "")?.[1]?.toLowerCase();
+  const itemProject = (firstRepo && deps.repoProjects.get(firstRepo)) || deps.recordsProject;
   await writeFile(
     join(dir, "record.json"),
     `${JSON.stringify({ path: work.item, sha256: shown.sha256, frontmatter: shown.frontmatter, pointers }, null, 2)}\n`
@@ -188,6 +211,8 @@ export async function buildPacket(
         revision_listed: work.revision,
         revision_read: shown.sha256,
         records_project: deps.recordsProject,
+        item_project: itemProject,
+        always_ask: deps.alwaysAsk,
         ask_line: graphAskLine(work.item),
         previous: work.previous,
         answer: work.answer,
@@ -198,21 +223,59 @@ export async function buildPacket(
   );
 
   for (const [i, pointer] of pointers.entries()) {
-    await writeFile(join(dir, `thread-${i + 1}.md`), await threadText(pointer, deps.run));
+    const text = await threadText(pointer, deps.run);
+    if (text.startsWith("[cut:"))
+      cut.push(`thread-${i + 1}.md: only its newest ${THREAD_BYTES} characters`);
+    await writeFile(join(dir, `thread-${i + 1}.md`), text);
   }
 
-  const keys = knownIssueKeys(facts.dispatch, deps.projects, MAX_ISSUES);
+  const keys = cap(
+    "Dispatch issues",
+    knownIssueKeys(facts.dispatch, deps.projects, Number.MAX_SAFE_INTEGER),
+    MAX_ISSUES
+  );
   for (const key of keys) {
     const read = await deps.dispatchRead(key);
-    if (read.ok) await writeFile(join(dir, `dispatch-${key}.md`), issueText(read.text));
-    else skipped.push(`dispatch ${key}: ${read.text.trim().split("\n")[0]}`);
+    if (!read.ok) {
+      skipped.push(`dispatch ${key}: ${read.text.trim().split("\n")[0]}`);
+      continue;
+    }
+    const text = issueText(read.text);
+    if (text.includes("\n[cut: "))
+      cut.push(`dispatch-${key}.md: only its first ${ISSUE_BYTES} characters`);
+    await writeFile(join(dir, `dispatch-${key}.md`), text);
+  }
+
+  for (const id of cap("cited asks", facts.asks, MAX_ASKS)) {
+    const read = await deps.dispatchGet(`/api/v1/asks/${id}`);
+    const ask = field(read.body, "ask");
+    if (read.status !== 200 || stringField(ask, "id") !== id) {
+      skipped.push(`ask ${id}: answered ${read.status}`);
+      continue;
+    }
+    const answer = field(ask, "answer") ?? null;
+    await writeFile(
+      join(dir, `ask-${id}.json`),
+      `${JSON.stringify(
+        {
+          id,
+          state: field(ask, "state") ?? null,
+          question: stringField(ask, "question"),
+          created_at: field(ask, "created_at") ?? null,
+          answer,
+        },
+        null,
+        2
+      )}\n`
+    );
   }
 
   const projects = new Set([
     deps.recordsProject,
     ...keys.map((key) => key.split("-")[0] as string),
   ]);
-  for (const ref of facts.github) {
+  const repos = new Set<string>();
+  for (const ref of githubRefs) {
     const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(ref);
     if (match === null) continue;
     const pr: PullRequest = {
@@ -222,6 +285,7 @@ export async function buildPacket(
     };
     const project = deps.repoProjects.get(`${pr.owner}/${pr.repo}`.toLowerCase());
     if (project !== undefined) projects.add(project);
+    repos.add(`${pr.owner}/${pr.repo}`);
     const read = await deps.gh(`repos/${pr.owner}/${pr.repo}/issues/${pr.number}`);
     if (read.status !== 200) {
       skipped.push(`github ${ref}: answered ${read.status}`);
@@ -255,6 +319,23 @@ export async function buildPacket(
     );
   }
 
+  for (const repo of [...repos].slice(0, MAX_ARCHITECTURES)) {
+    const read = await deps.gh(`repos/${repo}/contents/ARCHITECTURE.md`);
+    if (read.status === 404) continue;
+    const content = field(read.body, "content");
+    if (read.status !== 200 || typeof content !== "string") {
+      skipped.push(`ARCHITECTURE.md of ${repo}: answered ${read.status}`);
+      continue;
+    }
+    const text = Buffer.from(content, "base64").toString("utf8");
+    if (text.length > ARCHITECTURE_BYTES)
+      cut.push(`architecture of ${repo}: only its first ${ARCHITECTURE_BYTES} characters`);
+    await writeFile(
+      join(dir, `architecture-${repo.replace("/", "-")}.md`),
+      text.slice(0, ARCHITECTURE_BYTES)
+    );
+  }
+
   const asks = new Map<string, unknown>();
   try {
     for (const project of projects) {
@@ -282,11 +363,37 @@ export async function buildPacket(
   }
   const openAsks = [...asks.values()].map((row) => ({
     ref: askRef(row, stringField(row, "id")),
-    question: stringField(row, "question").slice(0, ASK_QUESTION),
+    question: stringField(row, "question"),
     created_at: stringField(row, "created_at"),
   }));
   await writeFile(join(dir, "asks-open.json"), `${JSON.stringify(openAsks, null, 2)}\n`);
-  await writeFile(join(dir, "packet-status.json"), `${JSON.stringify({ skipped }, null, 2)}\n`);
+  await writeFile(
+    join(dir, "packet-status.json"),
+    `${JSON.stringify({ skipped, cut }, null, 2)}\n`
+  );
 
-  return { dir, revision: shown.sha256, skipped };
+  return { dir, revision: shown.sha256, skipped, cut };
+}
+
+/** The order a judge reads a packet in: what it is about first, then the rest by name. */
+const FIRST_FILES = ["work-item.json", "packet-status.json", "record.md", "record.json"];
+
+/**
+ * The packet as one text: each file under a heading with its name, in a fence longer than any run
+ * of backticks the file holds. The judge has no tools, so this text is all it reads.
+ */
+export async function packetText(dir: string): Promise<string> {
+  const names = (await readdir(dir)).sort((a, b) => {
+    const [ia, ib] = [FIRST_FILES.indexOf(a), FIRST_FILES.indexOf(b)];
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  const parts: string[] = [];
+  for (const name of names) {
+    const text = await readFile(join(dir, name), "utf8");
+    const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+    const fence = "`".repeat(longest + 1);
+    parts.push(`### ${name}\n\n${fence}\n${text.trimEnd()}\n${fence}`);
+  }
+  return parts.join("\n\n");
 }

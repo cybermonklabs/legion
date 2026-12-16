@@ -1,18 +1,18 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeEach, expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import { type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import type { JudgeRun } from "../graph/judge.ts";
 import { main, type ShadowDeps } from "../graph/shadow.ts";
 
+const scratch = temporaryDirectories("graph-shadow");
 let state: string;
 beforeEach(() => {
-  state = mkdtempSync(join(tmpdir(), "graph-shadow-"));
+  state = scratch();
 });
-afterEach(() => rmSync(state, { recursive: true, force: true }));
 
 const CONFIG = {
   owner: { email: "ada@example.org", github: "ada" },
@@ -61,6 +61,8 @@ function harness(
     /** The answers each item's judge gives, one per round, in order. */
     answers?: Record<string, ((dir: string, prompt: string) => Partial<JudgeRun>)[]>;
     config?: Record<string, unknown>;
+    /** What the judge's effective-settings check answers; null is isolated. */
+    isolation?: string | null;
   } = {}
 ): Harness {
   const calls: string[] = [];
@@ -133,8 +135,8 @@ function harness(
         text: `Key: ${key}\nLink: https://dispatch.example/issues/${key}\nStatus: todo`,
       };
     },
-    dispatchSearch: async (query) => {
-      calls.push(`dispatch search ${query}`);
+    dispatchSearch: async (query, project) => {
+      calls.push(`dispatch search ${query}${project === null ? "" : ` in ${project}`}`);
       return {
         ok: true,
         text: `1 result for "${query}"\nACME-3 [todo] Renew the contract -> https://dispatch.example/issues/ACME-3`,
@@ -150,16 +152,20 @@ function harness(
       const answer = answers[work.item]?.shift();
       const base: JudgeRun = {
         session: `judge-${++n}`,
-        tools: ["read"],
-        reads: ["record.md"],
+        tools: [],
+        declared: [],
+        advisor: 0,
+        models: ["test-model"],
         text: "",
         cost: 0.1,
+        unpriced: 0,
         failure: null,
       };
       return answer === undefined
         ? { ...base, text: "no answer" }
         : { ...base, ...answer(dir, prompt) };
     },
+    checkJudge: async () => over.isolation ?? null,
     reference: async () => "# Judging a graph item\n",
     now: () => new Date("2026-12-10T12:00:00.000Z"),
     newId: (() => {
@@ -356,17 +362,112 @@ test("a first-round need is served from Dispatch and the judge chooses in its se
   expect(entries().find((e) => e.item === A && e.state === "final")?.verdict).toBe("link");
 });
 
-test("a judge that called a tool other than read is not believed", async () => {
+test.each([
+  [
+    "a judge that asked for a local file outside its packet",
+    { tools: ["read"] },
+    "the judge called read; a judge has no tools, so its answer is not used",
+  ],
+  [
+    "a judge that fetched a URL",
+    { tools: ["fetch"] },
+    "the judge called fetch; a judge has no tools, so its answer is not used",
+  ],
+  [
+    "a judge that was offered a tool",
+    { declared: ["read", "write"] },
+    "the judge was offered read, write; a judge has no tools, so its answer is not used",
+  ],
+  [
+    "a judge whose stream shows no tool list",
+    { declared: null },
+    "the judge's stream shows no tool list, so its tools are unknown",
+  ],
+  [
+    "a judge with an advisor beside it",
+    { advisor: 1 },
+    "an advisor ran beside the judge, so its answer is not used",
+  ],
+] as [string, Partial<JudgeRun>, string][])("%s is not believed", async (_name, run, reason) => {
   const h = harness({
     answers: {
-      [A]: [() => ({ text: fenced(CLOSE), tools: ["read", "write"] })],
+      [A]: [() => ({ text: fenced(CLOSE), ...run })],
       [B]: [() => ({ text: fenced(CLOSE) })],
     },
   });
   await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
   expect(entries().find((e) => e.item === A && e.state !== "in_progress")).toMatchObject({
     state: "retry",
-    reason: "the judge called write, a tool other than read; its answer is not used",
+    reason,
+  });
+  // Control: the same answer from a judge with no tool, no offered tool and no advisor is final.
+  expect(entries().find((e) => e.item === B && e.state !== "in_progress")).toMatchObject({
+    state: "final",
+    verdict: "close",
+  });
+});
+
+test("a judge whose effective settings are not isolated stops the wake before any judge runs", async () => {
+  const h = harness({ isolation: "the judge's advisor.enabled is true, not false" });
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(1);
+  expect(h.judged).toEqual([]);
+  expect(wakes()).toEqual([
+    expect.objectContaining({
+      ok: false,
+      reason: "the judge is not isolated: the judge's advisor.enabled is true, not false",
+    }),
+  ]);
+});
+
+test("the judge's message holds the whole packet, each file under its name", async () => {
+  const prompts: string[] = [];
+  const h = harness({
+    answers: {
+      [A]: [
+        (_dir, prompt) => {
+          prompts.push(prompt);
+          return { text: fenced(CLOSE) };
+        },
+      ],
+      [B]: [() => ({ text: fenced(CLOSE) })],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(prompts[0]).toContain("### work-item.json");
+  expect(prompts[0]).toContain("### record.md");
+  expect(prompts[0]).toContain("Body of questions/a.md.");
+  expect(prompts[0]).toContain("Please decide.");
+});
+
+test("the config's model goes to the judge, and a judgement the owner reversed is logged as reversed", async () => {
+  const models: string[] = [];
+  const h = harness({
+    config: { ...CONFIG, model: "acme/judge-model" },
+    answers: {
+      [A]: [
+        () => ({
+          text: fenced({
+            verdict: null,
+            act: null,
+            evidence: [],
+            reason: "Reversed by the owner.",
+            reversed: true,
+          }),
+        }),
+      ],
+      [B]: [() => ({ text: fenced(CLOSE) })],
+    },
+  });
+  const judge = h.deps.judge;
+  h.deps.judge = async (request) => {
+    models.push(request.model);
+    return judge(request);
+  };
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(models).toEqual(["acme/judge-model", "acme/judge-model"]);
+  expect(entries().find((e) => e.item === A && e.state !== "in_progress")).toMatchObject({
+    state: "reversed",
+    verdict: null,
   });
 });
 
@@ -413,7 +514,9 @@ test("the report lists the latest wake, the verdicts and what the kind would ask
   const report = h.output.join("\n");
   expect(report).toContain("owner 1, waiting_on 3, 3 items; listed 2, running 0, waiting 1");
   expect(report).toContain("2 items judged: close 1, link 0, hand_on 0, ask 1; retry 0");
-  expect(report).toContain("Judge tools called: read 2; any other tool 0");
+  expect(report).toContain("Judge runs 2: tool calls 0, tools offered 0, advisor events 0");
+  expect(report).toContain("Judge cost: $0.20 over 2 judge runs");
+  expect(report).toContain("Judge models: test-model");
   expect(report).toContain("## Would ask the owner (1)");
   expect(report).toContain(B);
   expect(report).toContain("Do you renew the contract?");
@@ -449,7 +552,7 @@ test("the report stops on a judge run it cannot count, never counts it as no too
   const dir = join(state, "judgements");
   writeFileSync(join(dir, readdirSync(dir)[0] as string), JSON.stringify({ item: A, round: 1 }));
   await expect(main(["report", "--state", state], h.deps)).rejects.toThrow(
-    "holds no list of tools and cost"
+    "holds no tools, offered tools, advisor, cost and models"
   );
 });
 
@@ -457,7 +560,7 @@ test("github orgs that are not a list refuse the config, never read as no organi
   const h = harness({ config: { ...CONFIG, github: { orgs: "acme", teams: [] } } });
   expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(2);
   expect(h.output).toEqual([
-    "graph_items: the config is refused: github.orgs and github.teams must be lists",
+    "graph_items: the config is refused: github.orgs, github.teams and always_ask must be lists of text, and model text",
   ]);
 });
 
@@ -624,6 +727,18 @@ test("a report with a forbidden judge tool does not claim that no judge wrote", 
   await main(["report", "--state", state], h.deps);
   expect(h.output.join("\n")).toContain("Writes: UNKNOWN");
   expect(h.output.join("\n")).not.toContain("Writes: none.");
+});
+
+test("the report says the cost is a floor when a model call carried no price", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: fenced(CLOSE), unpriced: 1 })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  h.output.length = 0;
+  await main(["report", "--state", state], h.deps);
+  expect(h.output.join("\n")).toContain("1 model calls carried no price, so the cost is a floor");
 });
 
 test.each([

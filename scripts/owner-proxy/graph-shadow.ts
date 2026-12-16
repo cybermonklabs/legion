@@ -1,19 +1,25 @@
 #!/usr/bin/env bun
 // The graph_items kind in shadow: `bun graph-shadow.ts wake` reads the owner's graph, judges at
-// most two items with a judge that can only read their evidence, and appends what it would do to
-// its log; `bun graph-shadow.ts report` prints the log. It reads Dispatch, GitHub and the graph
-// with the caller's own commands and writes only under --state.
+// most two items with a judge that has no tools and reads only its packet, and appends what it
+// would do to its log; `report` prints the log; `check-judge` prints the judge's effective
+// settings, offered tools and advisor, through the omp it is given. It reads Dispatch, GitHub and
+// the graph with the caller's own commands and writes only under --state.
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { captureCommand, dispatchApiAnswer, ghAnswer } from "./graph/commands.ts";
 import { CTX_READ_TIMEOUT_MS, spawnCtx } from "./graph/ctx.ts";
 import { asObject } from "./graph/json.ts";
-import { prepareJudgeHome, runJudge } from "./graph/judge.ts";
+import {
+  checkJudge,
+  JudgeBinaryError,
+  judgeIsolation,
+  prepareJudgeHome,
+  resolveJudgeOmp,
+  runJudge,
+} from "./graph/judge.ts";
 import { GRAPH_JUDGE_LIMIT_MS } from "./graph/listing.ts";
-import { flag, main } from "./graph/shadow.ts";
-
-const DEFAULT_MODEL = "anthropic/claude-opus-5-5";
+import { DEFAULT_JUDGE_MODEL, flag, main } from "./graph/shadow.ts";
 
 /** A command's output as a reader's text: its stdout when it exited 0, else its error, trimmed. */
 async function captureText(cmd: string[]): Promise<{ ok: boolean; text: string }> {
@@ -36,14 +42,68 @@ if (flag(argv, "--state") === undefined) argv.push("--state", state);
 if (argv[0] === "wake" && flag(argv, "--config") === undefined) {
   argv.push("--config", join(xdgConfig, "legion", "owner-proxy.yaml"));
 }
-const omp = flag(argv, "--omp") ?? "omp";
-const model = flag(argv, "--model") ?? DEFAULT_MODEL;
+const modelFlag = flag(argv, "--model");
 const home = join(state, "judge-home");
-let homeReady: Promise<void> | null = null;
+
+/** The judge's home and settings, made once from the models file of the operator's profile. */
+async function judgeHome(omp: string): Promise<string> {
+  const printed = await captureCommand([omp, "config", "path"], { timeoutMs: CTX_READ_TIMEOUT_MS });
+  const models = join(printed.stdout.trim(), "models.yml");
+  return prepareJudgeHome(
+    home,
+    printed.code === 0 && (await Bun.file(models).exists()) ? models : null
+  );
+}
+
+if (argv[0] === "check-judge") {
+  // A diagnostic: it reads whatever omp it is given, a launcher script included, so the wrapped
+  // form can be shown beside the binary itself.
+  const given = flag(argv, "--omp");
+  const omp =
+    given === undefined
+      ? resolveJudgeOmp(undefined, process.env.PATH ?? "")
+      : isAbsolute(given)
+        ? given
+        : join(process.cwd(), given);
+  const settings = await judgeHome(omp);
+  const dir = join(state, "check-judge");
+  await Bun.write(join(dir, ".keep"), "");
+  const found = await judgeIsolation(
+    { omp, dir, home, settings, model: modelFlag ?? DEFAULT_JUDGE_MODEL },
+    GRAPH_JUDGE_LIMIT_MS
+  );
+  console.log(`omp: ${omp}`);
+  console.log(`settings: ${found.settings ?? "advisor.enabled false, memory.backend off"}`);
+  console.log(
+    `offered tools: ${found.offered === null ? "unknown" : JSON.stringify(found.offered)}`
+  );
+  console.log(`advisor events: ${found.advisor}`);
+  console.log(`probe: ${found.run ?? "no tool, no offered tool, no advisor"}`);
+  process.exit(found.settings === null && found.run === null ? 0 : 1);
+}
+
+let omp: string;
+try {
+  omp = resolveJudgeOmp(flag(argv, "--omp"), process.env.PATH ?? "");
+} catch (error) {
+  if (!(error instanceof JudgeBinaryError)) throw error;
+  console.log(`graph_items: ${error.message}`);
+  process.exit(2);
+}
+let settingsReady: Promise<string> | null = null;
+const settings = () => (settingsReady ??= judgeHome(omp));
 
 const code = await main(argv, {
   readConfig: async (path) => {
-    const parsed = asObject(Bun.YAML.parse(await readFile(path, "utf8")));
+    let text: string;
+    try {
+      text = await readFile(path, "utf8");
+    } catch (error) {
+      throw new Error(
+        `the config ${path} cannot be read: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    const parsed = asObject(Bun.YAML.parse(text));
     if (parsed === null) throw new Error(`${path} is not a YAML mapping`);
     return parsed;
   },
@@ -55,27 +115,27 @@ const code = await main(argv, {
     return dispatchApiAnswer(r.code, r.stdout, r.stderr);
   },
   dispatchRead: (key) => captureText(["dispatch", "read", "--issue", key, "--events", "10"]),
-  dispatchSearch: (query) => captureText(["dispatch", "search", "--query", query]),
+  dispatchSearch: (query, project) =>
+    captureText([
+      "dispatch",
+      "search",
+      "--query",
+      query,
+      ...(project === null ? [] : ["--project", project]),
+    ]),
   gh: async (path) => {
     const r = await captureCommand(["gh", "api", "--include", path], {
       timeoutMs: CTX_READ_TIMEOUT_MS,
     });
     return ghAnswer(r.stdout, r.code);
   },
-  judge: async ({ dir, prompt }) => {
-    homeReady ??= (async () => {
-      const printed = await captureCommand([omp, "config", "path"], {
-        timeoutMs: CTX_READ_TIMEOUT_MS,
-      });
-      const models = join(printed.stdout.trim(), "models.yml");
-      await prepareJudgeHome(
-        home,
-        printed.code === 0 && (await Bun.file(models).exists()) ? models : null
-      );
-    })();
-    await homeReady;
-    return runJudge({ omp, dir, home, model }, prompt, GRAPH_JUDGE_LIMIT_MS);
-  },
+  judge: async ({ dir, prompt, model }) =>
+    runJudge(
+      { omp, dir, home, settings: await settings(), model: modelFlag ?? model },
+      prompt,
+      GRAPH_JUDGE_LIMIT_MS
+    ),
+  checkJudge: async () => checkJudge({ omp, home, settings: await settings() }),
   reference: () => readFile(join(import.meta.dir, "graph-items.md"), "utf8"),
   now: () => new Date(),
   newId: () => Bun.randomUUIDv7(),

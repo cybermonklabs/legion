@@ -209,3 +209,23 @@ test("resume comes before answered, changed and new; an undated item comes last"
 
 test("off lists nothing", () =>
   expect(list({ mode: "off", items: [item("q/a.md", H1)] }).work).toEqual([]));
+
+test("a judgement that retried three times is listed after the new items, so it cannot hold both slots", () => {
+  const stuck = [1, 2, 3].map((n) =>
+    entryOf("q/stuck.md", H1, "retry", { id: "stuck", at: hoursAgo(4 - n) })
+  );
+  const r = list({
+    items: [item("q/stuck.md", H1, "2026-10-01"), item("q/new.md", H1, "2026-11-01")],
+    entries: stuck,
+  });
+  expect(r.work.map((w) => [w.item, w.reason])).toEqual([
+    ["q/new.md", "new"],
+    ["q/stuck.md", "resume"],
+  ]);
+  // Control: two retries still come first.
+  const twice = list({
+    items: [item("q/stuck.md", H1, "2026-10-01"), item("q/new.md", H1, "2026-11-01")],
+    entries: stuck.slice(0, 2),
+  });
+  expect(twice.work[0]).toMatchObject({ item: "q/stuck.md", reason: "resume" });
+});

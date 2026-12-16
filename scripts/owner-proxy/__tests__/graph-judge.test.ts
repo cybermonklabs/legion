@@ -1,21 +1,33 @@
-import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   answerOf,
+  checkJudge,
+  isolationFault,
   JUDGE_PROFILE,
+  JUDGE_SETTINGS,
+  JudgeBinaryError,
   judgeCommand,
+  judgeIsolation,
   prepareJudgeHome,
   readJudgeStream,
+  resolveJudgeOmp,
   runJudge,
 } from "../graph/judge.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "graph-judge-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
-const STREAM = readFileSync(join(import.meta.dir, "fixtures", "omp-json-read.jsonl"), "utf8");
+const dir = temporaryDirectory("graph-judge");
+const NO_TOOLS = readFileSync(join(import.meta.dir, "fixtures", "omp-json-no-tools.jsonl"), "utf8");
+const READ_CALL = readFileSync(join(import.meta.dir, "fixtures", "omp-json-read.jsonl"), "utf8");
 
-test("the judge runs in its own home and profile, with the read tool alone and no other service's credential", () => {
+function executable(path: string, text: string | Buffer): string {
+  writeFileSync(path, text);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+test("the judge runs with no tools, in its own home, profile and settings, and no other service's credential", () => {
   const saved = { DISPATCH_TOKEN: process.env.DISPATCH_TOKEN, GH_TOKEN: process.env.GH_TOKEN };
   process.env.DISPATCH_TOKEN = "dispatch-secret";
   process.env.GH_TOKEN = "gh-secret";
@@ -24,13 +36,14 @@ test("the judge runs in its own home and profile, with the read tool alone and n
       omp: "/bin/omp",
       dir: "/packet",
       home: "/judge-home",
-      model: "anthropic/claude-x",
+      settings: "/judge-home/judge-settings.yml",
+      model: "acme/model",
     });
     const flags = c.cmd.join(" ");
     expect(c.cmd[0]).toBe("/bin/omp");
-    expect(flags).toContain(`--profile ${JUDGE_PROFILE}`);
-    expect(flags).toContain("--tools read");
-    expect(flags).toContain("--model anthropic/claude-x");
+    expect(flags).toContain(`--profile ${JUDGE_PROFILE} --config /judge-home/judge-settings.yml`);
+    expect(flags).toContain("--no-tools");
+    expect(flags).not.toContain("--tools ");
     for (const flag of [
       "--no-extensions",
       "--no-skills",
@@ -42,7 +55,6 @@ test("the judge runs in its own home and profile, with the read tool alone and n
     ]) {
       expect(flags).toContain(flag);
     }
-    expect(c.cwd).toBe("/packet");
     expect(c.env.HOME).toBe("/judge-home");
     expect(
       Object.keys(c.env).every((k) =>
@@ -59,48 +71,124 @@ test("the judge runs in its own home and profile, with the read tool alone and n
   }
 });
 
-test("the judge's home carries the operator's models file and nothing else of the profile", async () => {
+test("the judge's home holds the models file, the no-shared-setup marker and settings with the advisor and memory off", async () => {
   const models = join(dir, "models.yml");
   writeFileSync(models, "providers: {}\n");
   const home = join(dir, "home");
-  await prepareJudgeHome(home, models);
-  expect(
-    readFileSync(join(home, ".omp", "profiles", JUDGE_PROFILE, "agent", "models.yml"), "utf8")
-  ).toBe("providers: {}\n");
-});
-
-test("the stream gives the session, the tools called, the reads, the final text and the cost", () => {
-  const s = readJudgeStream(STREAM);
-  expect(s).toMatchObject({
-    session: "01930000-0000-7000-8000-0000000000aa",
-    tools: ["read"],
-    reads: ["record.md"],
-    cost: 0.75,
+  const settings = await prepareJudgeHome(home, models);
+  const profile = join(home, ".omp", "profiles", JUDGE_PROFILE);
+  expect(readFileSync(join(profile, "agent", "models.yml"), "utf8")).toBe("providers: {}\n");
+  expect(readFileSync(join(profile, ".no-shared-setup"), "utf8")).toBe("");
+  expect(readFileSync(settings, "utf8")).toBe(JUDGE_SETTINGS);
+  expect(Bun.YAML.parse(JUDGE_SETTINGS)).toEqual({
+    advisor: { enabled: false },
+    memory: { backend: "off" },
   });
-  expect(s.text).toContain("```json");
 });
 
-test("a call of any tool but read is named", () => {
-  const written = STREAM.replace('"name":"read"', '"name":"write"');
-  expect(readJudgeStream(written).tools).toEqual(["write"]);
+test("the stream of a judge with no tools gives its session, empty tool list, model, answer and cost", () => {
+  const s = readJudgeStream(NO_TOOLS);
+  expect(s).toMatchObject({
+    session: "01930000-0000-7000-8000-0000000000bb",
+    tools: [],
+    declared: [],
+    advisor: 0,
+    models: ["acme-model-1"],
+    cost: 0.5,
+    unpriced: 0,
+  });
+  expect(isolationFault(s)).toBeNull();
+  expect(answerOf(s.text)).toMatchObject({ verdict: "close" });
 });
 
-test("the answer is the last fenced JSON object of the final text", () => {
-  expect(
-    answerOf('x\n```json\n{"verdict": null}\n```\nthen\n```json\n{"verdict": "ask"}\n```')
-  ).toEqual({ verdict: "ask" });
-  expect(answerOf('{"verdict": "link"}')).toEqual({ verdict: "link" });
-  expect(answerOf("no JSON here")).toBeNull();
+test("a judge that asked to read a file is refused; the same answer with no call is the control", () => {
+  const s = readJudgeStream(READ_CALL);
+  expect(s.tools).toEqual(["read"]);
+  expect(isolationFault(s)).toBe(
+    "the judge called read; a judge has no tools, so its answer is not used"
+  );
+  expect(isolationFault(readJudgeStream(NO_TOOLS))).toBeNull();
+});
+
+test("an offered tool, an unknown tool list, an advisor event and an unpriced call are each refused", () => {
+  const offered = NO_TOOLS.replace('"declared":[]', '"declared":["read","fetch"]');
+  expect(isolationFault(readJudgeStream(offered))).toBe(
+    "the judge was offered read, fetch; a judge has no tools, so its answer is not used"
+  );
+  const unknown = NO_TOOLS.replace(/,"requestControls":\{[^}]*\{[^}]*\}\}/, "");
+  expect(readJudgeStream(unknown).declared).toBeNull();
+  expect(isolationFault(readJudgeStream(unknown))).toBe(
+    "the judge's stream shows no tool list, so its tools are unknown"
+  );
+  const advised = `${NO_TOOLS}{"type":"advisor_yielded"}\n`;
+  expect(isolationFault(readJudgeStream(advised))).toBe(
+    "an advisor ran beside the judge, so its answer is not used"
+  );
+  const unpriced = NO_TOOLS.replace('"usage":{"cost":{"total":0.5}},', "");
+  expect(isolationFault(readJudgeStream(unpriced))).toBe(
+    "1 of the judge's model calls carried no price"
+  );
+});
+
+test("the judge's omp is the first omp on PATH that is not a launcher script, and a given script is refused", () => {
+  const wrapperDir = join(dir, "wrapper");
+  const binaryDir = join(dir, "binary");
+  mkdirSync(wrapperDir, { recursive: true });
+  mkdirSync(binaryDir, { recursive: true });
+  const wrapper = executable(join(wrapperDir, "omp"), '#!/bin/sh\nexec omp "$@"\n');
+  const binary = executable(join(binaryDir, "omp"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0]));
+  expect(resolveJudgeOmp(undefined, `${wrapperDir}:${binaryDir}`)).toBe(binary);
+  expect(resolveJudgeOmp(binary, "")).toBe(binary);
+  expect(() => resolveJudgeOmp(wrapper, "")).toThrow(JudgeBinaryError);
+  expect(() => resolveJudgeOmp(undefined, wrapperDir)).toThrow(
+    "no omp on PATH is the binary itself"
+  );
+});
+
+function fakeOmp(name: string, advisor: string, declared: string): string {
+  const stream = NO_TOOLS.replace('"declared":[]', `"declared":${declared}`)
+    .trim()
+    .replaceAll("'", "'\\''");
+  return executable(
+    join(dir, name),
+    `#!/bin/sh
+for a in "$@"; do case "$a" in config) mode=config;; esac; done
+if [ "$mode" = config ]; then
+  for a in "$@"; do case "$a" in advisor.enabled) printf '{"key":"advisor.enabled","value":${advisor}}';; memory.backend) printf '{"key":"memory.backend","value":"off"}';; esac; done
+  exit 0
+fi
+cat >/dev/null
+printf '%s\\n' '${stream}'
+`
+  );
+}
+
+test("the isolation probe reads the judge's effective settings and offered tools; a wrapped form with the advisor fails it", async () => {
+  const home = join(dir, "probe-home");
+  const settings = await prepareJudgeHome(home, null);
+  const request = { dir, home, settings, model: "acme/model" };
+  const clean = await judgeIsolation(
+    { ...request, omp: fakeOmp("clean-omp", "false", "[]") },
+    5_000
+  );
+  expect(clean).toMatchObject({ settings: null, run: null, offered: [], advisor: 0 });
+  const wrapped = await judgeIsolation(
+    { ...request, omp: fakeOmp("wrapped-omp", "true", '["read","write"]') },
+    5_000
+  );
+  expect(wrapped.settings).toBe("the judge's advisor.enabled is true, not false");
+  expect(wrapped.run).toBe(
+    "the judge was offered read, write; a judge has no tools, so its answer is not used"
+  );
+  expect(await checkJudge({ ...request, omp: fakeOmp("clean-omp-2", "false", "[]") })).toBeNull();
 });
 
 test("a timed-out judge fails promptly even when a descendant keeps its output pipes open", async () => {
   // A real descendant must hold the OS pipe open; a fake clock cannot exercise that condition.
-  const bin = join(dir, "hanging-judge");
-  writeFileSync(bin, "#!/bin/sh\nsleep 2 &\nwait\n");
-  chmodSync(bin, 0o755);
+  const bin = executable(join(dir, "hanging-judge"), "#!/bin/sh\nsleep 2 &\nwait\n");
   const started = Date.now();
   const result = await runJudge(
-    { omp: bin, dir, home: join(dir, "home"), model: "unused" },
+    { omp: bin, dir, home: join(dir, "home"), settings: join(dir, "s.yml"), model: "unused" },
     "Judge the record.",
     50
   );
@@ -109,22 +197,25 @@ test("a timed-out judge fails promptly even when a descendant keeps its output p
 });
 
 test("a killed judge is a failure even if it printed a verdict before its process died", async () => {
-  const bin = join(dir, "killed-judge");
-  writeFileSync(
-    bin,
+  const bin = executable(
+    join(dir, "killed-judge"),
     `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({
       type: "message_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: '{"verdict":"close"}' }],
-      },
+      message: { role: "assistant", content: [{ type: "text", text: '{"verdict":"close"}' }] },
     })}'\nkill -KILL $$\n`
   );
-  chmodSync(bin, 0o755);
   const result = await runJudge(
-    { omp: bin, dir, home: join(dir, "home"), model: "unused" },
+    { omp: bin, dir, home: join(dir, "home"), settings: join(dir, "s.yml"), model: "unused" },
     "Judge the record.",
     1_000
   );
   expect(result.failure).not.toBeNull();
+});
+
+test("the answer is the last fenced JSON object of the final text", () => {
+  expect(
+    answerOf('x\n```json\n{"verdict": null}\n```\nthen\n```json\n{"verdict": "ask"}\n```')
+  ).toEqual({ verdict: "ask" });
+  expect(answerOf('{"verdict": "link"}')).toEqual({ verdict: "link" });
+  expect(answerOf("no JSON here")).toBeNull();
 });

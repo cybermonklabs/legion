@@ -96,6 +96,18 @@ function openItemOf(raw: unknown, role: Role): GraphOpenItem {
   };
 }
 
+/** ctx's own words for a failure: the message of its JSON error, else its first line of output. */
+export function ctxErrorText(stdout: string, stderr: string): string {
+  let text = stderr.trim().split("\n")[0] ?? "";
+  try {
+    const message = stringField(field(JSON.parse(stdout), "error"), "message");
+    if (message !== "") text = message;
+  } catch {
+    if (text === "") text = stdout.trim().split("\n")[0] ?? "";
+  }
+  return text.trim() === "" ? "" : `: ${text.trim().slice(0, 300)}`;
+}
+
 /** The `data` of one ctx JSON read, or an Unreadable that names `name` and how it failed. */
 async function ctxData(
   run: RunCtx,
@@ -112,7 +124,8 @@ async function ctxData(
     );
   }
   if (r.timedOut) throw new Unreadable(`${name} ran past ${CTX_READ_TIMEOUT_MS / 1000} s`);
-  if (r.code !== 0) throw new Unreadable(`${name} exited ${r.code}`);
+  if (r.code !== 0)
+    throw new Unreadable(`${name} exited ${r.code}${ctxErrorText(r.stdout, r.stderr)}`);
   const data = envelopeData(r.stdout, command);
   if (data === null) throw new Unreadable(`${name} printed no JSON envelope`);
   return data;

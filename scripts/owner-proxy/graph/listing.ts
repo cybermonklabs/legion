@@ -21,6 +21,11 @@ export interface GraphWorkItem {
 export const GRAPH_MAX_RUNNING = 2;
 /** How long one judge may run before its judgement is taken up again. */
 export const GRAPH_JUDGE_LIMIT_MS = 20 * 60 * 1000;
+/**
+ * A judgement with this many retries is still listed on every wake, after the new items, so two
+ * items no judge can settle do not hold both slots on every wake.
+ */
+export const GRAPH_RETRY_STREAK = 3;
 
 const ORDER: Record<GraphWorkItem["reason"], number> = {
   resume: 0,
@@ -62,6 +67,16 @@ export function listGraphWork(input: {
   for (const entry of latest.values()) {
     if (entry.state === "in_progress" && !pastLimit(entry)) running += 1;
   }
+  const retries = new Map<string, number>();
+  for (const entry of input.entries) {
+    if (entry.state === "retry") retries.set(entry.id, (retries.get(entry.id) ?? 0) + 1);
+  }
+  const rank = (c: { reason: GraphWorkItem["reason"]; entry: GraphEntry | null }) =>
+    c.reason === "resume" &&
+    c.entry !== null &&
+    (retries.get(c.entry.id) ?? 0) >= GRAPH_RETRY_STREAK
+      ? ORDER.new + 1
+      : ORDER[c.reason];
 
   const candidates: {
     item: GraphOpenItem;
@@ -102,7 +117,7 @@ export function listGraphWork(input: {
 
   candidates.sort(
     (a, b) =>
-      ORDER[a.reason] - ORDER[b.reason] ||
+      rank(a) - rank(b) ||
       byOpened(a.item.opened, b.item.opened) ||
       (a.item.path < b.item.path ? -1 : a.item.path > b.item.path ? 1 : 0)
   );

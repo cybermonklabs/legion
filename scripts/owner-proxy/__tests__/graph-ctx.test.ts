@@ -1,20 +1,21 @@
-import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { beforeAll, expect, test } from "bun:test";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { spawnCtx } from "../graph/ctx.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "graph-ctx-"));
+const dir = temporaryDirectory("graph-ctx");
 const bin = join(dir, "ctx");
-writeFileSync(
-  bin,
-  `#!/bin/sh
+beforeAll(() => {
+  writeFileSync(
+    bin,
+    `#!/bin/sh
 if [ "$1" = sleep ]; then sleep 5; fi
 printf '{"server":"%s","session":"%s","stdin":"%s"}' "$CTX_SERVER" "\${CTX_SESSION:-}" "$(cat)"
 `
-);
-chmodSync(bin, 0o755);
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  );
+  chmodSync(bin, 0o755);
+});
 
 test("spawnCtx passes CTX_SERVER and CTX_SESSION and its standard input", async () => {
   const run = spawnCtx("http://ctx.example-tailnet.ts.net", bin);

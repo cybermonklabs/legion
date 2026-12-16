@@ -175,7 +175,22 @@ test("zero after nonzero is unreadable when a previous record cannot be read", a
   ).toEqual({
     ok: false,
     reason:
-      "ctx open --owner read 0 items where it read 1 before, and ctx record show commitments/a.md exited 1",
+      "ctx open --owner read 0 items where it read 1 before, and ctx record show commitments/a.md exited 1: no such record",
+  });
+});
+
+test("a ctx failure keeps ctx's own error message in the reason", async () => {
+  const owner = {
+    code: 2,
+    stdout: JSON.stringify({
+      version: 1,
+      command: "open",
+      error: { message: "Connection refused (os error 111)" },
+    }),
+  };
+  expect(await readGraphItems(cfg, run({ owner }), null)).toEqual({
+    ok: false,
+    reason: "ctx open --owner exited 2: Connection refused (os error 111)",
   });
 });
 

@@ -1,21 +1,29 @@
-import { copyFile, mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { accessSync, closeSync, constants, openSync, readSync, statSync } from "node:fs";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { delimiter, isAbsolute, join } from "node:path";
 import { captureCommand } from "./commands.ts";
-import { asObject, field, listField, numberField, stringField } from "./json.ts";
+import { asObject, field, isStrings, listField, stringField } from "./json.ts";
 
 /**
- * The profile every judge runs under, in a home of its own: it holds the operator's models file
- * and nothing else, so the judge loads no extension, MCP server or skill of the operator's profile.
- * In the operator's own profile `--tools read` still gives `write` (MCP servers are reached
- * through it) and `--no-tools` gives every MCP tool, so the profile is what holds a judge to reads.
+ * Every judge runs under this profile, in a home of its own that holds the operator's models file,
+ * the judge's own settings overlay and the marker that keeps an operator's launcher from mirroring
+ * its shared setup into the profile. The judge has no tools: its packet is in its message. An
+ * operator's launcher that adds a settings overlay of its own can turn on an advisor (a second model
+ * with tools of its own) and MCP servers, so the judge runs the omp binary itself, never a launcher
+ * script, and each run's stream must show an empty tool list and no advisor.
  */
 export const JUDGE_PROFILE = "owner-proxy-judge";
+
+/** The judge's settings overlay: it wins over the profile's own settings. */
+export const JUDGE_SETTINGS = "advisor:\n  enabled: false\nmemory:\n  backend: off\n";
 
 export interface JudgeRequest {
   omp: string;
   /** The packet directory, the judge's working directory. */
   dir: string;
   home: string;
+  /** The judge's settings overlay, which `prepareJudgeHome` writes. */
+  settings: string;
   model: string;
 }
 
@@ -25,26 +33,29 @@ export interface JudgeCommand {
   cwd: string;
 }
 
-export function judgeCommand(request: JudgeRequest): JudgeCommand {
-  const env: Record<string, string> = {
-    HOME: request.home,
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-  };
+function judgeEnv(home: string): Record<string, string> {
+  const env: Record<string, string> = { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin" };
   for (const name of ["TMPDIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"]) {
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }
+  return env;
+}
+
+function profileFlags(request: Pick<JudgeRequest, "settings">): string[] {
+  return ["--profile", JUDGE_PROFILE, "--config", request.settings];
+}
+
+export function judgeCommand(request: JudgeRequest): JudgeCommand {
   return {
     cmd: [
       request.omp,
-      "--profile",
-      JUDGE_PROFILE,
+      ...profileFlags(request),
       "--cwd",
       request.dir,
       "--model",
       request.model,
-      "--tools",
-      "read",
+      "--no-tools",
       "--no-extensions",
       "--no-skills",
       "--no-rules",
@@ -56,32 +67,131 @@ export function judgeCommand(request: JudgeRequest): JudgeCommand {
       "json",
       "-p",
     ],
-    env,
+    env: judgeEnv(request.home),
     cwd: request.dir,
   };
 }
 
-/** Writes the judge's home: the profile directory, holding only the operator's models file. */
-export async function prepareJudgeHome(home: string, modelsFile: string | null): Promise<void> {
-  const agent = join(home, ".omp", "profiles", JUDGE_PROFILE, "agent");
-  await mkdir(agent, { recursive: true });
-  if (modelsFile !== null) await copyFile(modelsFile, join(agent, "models.yml"));
+/**
+ * Writes the judge's home: the profile's directory with the operator's models file and the marker
+ * a launcher reads as "no shared setup here", and the settings overlay. Returns the overlay's path.
+ */
+export async function prepareJudgeHome(home: string, modelsFile: string | null): Promise<string> {
+  const profile = join(home, ".omp", "profiles", JUDGE_PROFILE);
+  await mkdir(join(profile, "agent"), { recursive: true });
+  await writeFile(join(profile, ".no-shared-setup"), "");
+  if (modelsFile !== null) await copyFile(modelsFile, join(profile, "agent", "models.yml"));
+  const settings = join(home, "judge-settings.yml");
+  await writeFile(settings, JUDGE_SETTINGS);
+  return settings;
+}
+
+export class JudgeBinaryError extends Error {}
+
+/** A launcher script starts `#!`; the omp release is a compiled binary. */
+function isScript(path: string): boolean {
+  const fd = openSync(path, "r");
+  try {
+    const head = Buffer.alloc(2);
+    return readSync(fd, head, 0, 2, 0) === 2 && head.toString("latin1") === "#!";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The omp the judge runs: `explicit` when given, else the first `omp` on `pathEnv` that is not a
+ * launcher script. A script is refused: a launcher adds settings and setup the judge must not have.
+ */
+export function resolveJudgeOmp(explicit: string | undefined, pathEnv: string): string {
+  if (explicit !== undefined) {
+    const path = isAbsolute(explicit) ? explicit : join(process.cwd(), explicit);
+    if (!isExecutableFile(path))
+      throw new JudgeBinaryError(`${explicit} is not an executable file`);
+    if (isScript(path)) {
+      throw new JudgeBinaryError(`${explicit} is a launcher script; give the omp binary itself`);
+    }
+    return path;
+  }
+  for (const dir of pathEnv.split(delimiter)) {
+    if (dir === "") continue;
+    const path = join(dir, "omp");
+    if (isExecutableFile(path) && !isScript(path)) return path;
+  }
+  throw new JudgeBinaryError("no omp on PATH is the binary itself; give it with --omp");
+}
+
+/**
+ * The judge's effective settings, read through the judge's own binary, home, profile and overlay.
+ * Returns why the judge is not isolated, or null when the advisor is off and memory is off.
+ */
+export async function checkJudge(
+  request: Omit<JudgeRequest, "dir" | "model">
+): Promise<string | null> {
+  const values: Record<string, unknown> = {};
+  for (const key of ["advisor.enabled", "memory.backend"]) {
+    const r = await captureCommand(
+      [request.omp, ...profileFlags(request), "config", "get", key, "--json"],
+      { env: judgeEnv(request.home), timeoutMs: 60_000 }
+    );
+    if (r.timedOut || r.code !== 0) return `omp config get ${key} exited ${r.code}`;
+    try {
+      values[key] = field(JSON.parse(r.stdout), "value");
+    } catch {
+      return `omp config get ${key} printed no JSON`;
+    }
+  }
+  if (values["advisor.enabled"] !== false) {
+    return `the judge's advisor.enabled is ${JSON.stringify(values["advisor.enabled"])}, not false`;
+  }
+  if (values["memory.backend"] !== "off") {
+    return `the judge's memory.backend is ${JSON.stringify(values["memory.backend"])}, not off`;
+  }
+  return null;
 }
 
 export interface JudgeStream {
   session: string | null;
   /** Each tool the judge called, in order. */
   tools: string[];
-  /** The path or URL of each read. */
-  reads: string[];
+  /**
+   * Every tool any of the judge's model calls was offered, from the stream's request controls;
+   * null when no model call showed its tool list, so the list cannot be read.
+   */
+  declared: string[] | null;
+  /** Events of an advisor: a second model the judge should not have. */
+  advisor: number;
+  /** Each model that answered. */
+  models: string[];
   /** The text of the judge's last message. */
   text: string;
+  /** The priced cost of the judge's model calls. */
   cost: number;
+  /** Model calls that carried no price, so `cost` leaves them out. */
+  unpriced: number;
 }
 
 /** What one `omp --mode json` run printed, read event by event. */
 export function readJudgeStream(stdout: string): JudgeStream {
-  const stream: JudgeStream = { session: null, tools: [], reads: [], text: "", cost: 0 };
+  const stream: JudgeStream = {
+    session: null,
+    tools: [],
+    declared: null,
+    advisor: 0,
+    models: [],
+    text: "",
+    cost: 0,
+    unpriced: 0,
+  };
   for (const line of stdout.split("\n")) {
     if (line.trim() === "") continue;
     let event: unknown;
@@ -90,23 +200,45 @@ export function readJudgeStream(stdout: string): JudgeStream {
     } catch {
       continue;
     }
-    if (field(event, "type") === "session") stream.session = stringField(event, "id") || null;
-    if (field(event, "type") !== "message_end") continue;
+    const type = stringField(event, "type");
+    if (type === "session") stream.session = stringField(event, "id") || null;
+    if (type.includes("advisor")) stream.advisor += 1;
+    if (type !== "message_end") continue;
     const message = field(event, "message");
+    if (stringField(message, "customType") === "advisor") stream.advisor += 1;
     if (field(message, "role") !== "assistant") continue;
-    stream.cost += numberField(field(field(message, "usage"), "cost"), "total");
+    const cost = field(field(field(message, "usage"), "cost"), "total");
+    if (typeof cost === "number") stream.cost += cost;
+    else stream.unpriced += 1;
+    const model = stringField(message, "model");
+    if (model !== "" && !stream.models.includes(model)) stream.models.push(model);
+    const declared = field(field(field(message, "requestControls"), "tools"), "declared");
+    if (isStrings(declared)) {
+      stream.declared = [...new Set([...(stream.declared ?? []), ...declared])];
+    }
     const texts: string[] = [];
     for (const part of listField(message, "content")) {
-      if (field(part, "type") === "toolCall") {
-        const name = stringField(part, "name");
-        stream.tools.push(name);
-        if (name === "read") stream.reads.push(stringField(field(part, "arguments"), "path"));
-      }
+      if (field(part, "type") === "toolCall") stream.tools.push(stringField(part, "name"));
       if (field(part, "type") === "text") texts.push(stringField(part, "text"));
     }
     if (texts.length > 0) stream.text = texts.join("\n");
   }
   return stream;
+}
+
+/** Why the run's answer cannot be used as a read-only judgement, or null when it can. */
+export function isolationFault(stream: JudgeStream): string | null {
+  if (stream.tools.length > 0) {
+    return `the judge called ${[...new Set(stream.tools)].join(", ")}; a judge has no tools, so its answer is not used`;
+  }
+  if (stream.declared === null)
+    return "the judge's stream shows no tool list, so its tools are unknown";
+  if (stream.declared.length > 0) {
+    return `the judge was offered ${stream.declared.join(", ")}; a judge has no tools, so its answer is not used`;
+  }
+  if (stream.advisor > 0) return "an advisor ran beside the judge, so its answer is not used";
+  if (stream.unpriced > 0) return `${stream.unpriced} of the judge's model calls carried no price`;
+  return null;
 }
 
 /** The judge's answer: the last fenced JSON object of its text, or the whole text as JSON. */
@@ -125,7 +257,7 @@ export interface JudgeRun extends JudgeStream {
   failure: string | null;
 }
 
-/** The judge's message goes on standard input: a packet's prompt can be longer than an argument may be. */
+/** The judge's message goes on standard input: a packet can be longer than an argument may be. */
 export async function runJudge(
   request: JudgeRequest,
   prompt: string,
@@ -144,4 +276,32 @@ export async function runJudge(
       ? null
       : `the judge exited ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" ")}`;
   return { ...readJudgeStream(result.stdout), failure };
+}
+
+export interface JudgeIsolation {
+  /** Why the effective settings are not isolated, or null. */
+  settings: string | null;
+  /** Why a probe run's stream is not isolated, or null. */
+  run: string | null;
+  /** The tools the probe's model calls were offered; null when the stream shows no list. */
+  offered: string[] | null;
+  advisor: number;
+}
+
+/**
+ * Reads the judge's effective settings and runs one probe through the same command a judgement
+ * uses, so the tool list and advisor a judge gets are read, not assumed.
+ */
+export async function judgeIsolation(
+  request: JudgeRequest,
+  timeoutMs: number
+): Promise<JudgeIsolation> {
+  const settings = await checkJudge(request);
+  const probe = await runJudge(request, "Reply with the single word ready.", timeoutMs);
+  return {
+    settings,
+    run: probe.failure ?? isolationFault(probe),
+    offered: probe.declared,
+    advisor: probe.advisor,
+  };
 }

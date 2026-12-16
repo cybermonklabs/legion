@@ -1,15 +1,14 @@
-import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Coverage, PullRequest } from "../graph/coverage.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import type { GraphWorkItem } from "../graph/listing.ts";
-import { buildPacket, type PacketDeps, PacketUnreadable } from "../graph/packet.ts";
+import { buildPacket, type PacketDeps, PacketUnreadable, packetText } from "../graph/packet.ts";
 
-const root = mkdtempSync(join(tmpdir(), "graph-packet-"));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+const root = temporaryDirectory("graph-packet");
 
 const RECORD = `---
 type: question
@@ -164,6 +163,7 @@ function deps(over: Partial<PacketDeps> = {}): PacketDeps & { calls: string[] } 
     repoProjects: new Map([["acme/app", "ACME"]]),
     recordsProject: "REC",
     ownerEmail: "ada@example.org",
+    alwaysAsk: ["a change of a permission boundary"],
     ...over,
   };
 }
@@ -266,7 +266,10 @@ test("a GitHub answer that is not a JSON object is skipped, and a thread with no
       ? ok(JSON.stringify({ version: 1, command: "resolve", data: {} }))
       : d.run(args, options);
   const packet = await buildPacket(work(), { ...d, run }, root);
-  expect(packet.skipped).toEqual(["github acme/app#4: answered no JSON object"]);
+  expect(packet.skipped).toEqual([
+    "github acme/app#4: answered no JSON object",
+    "ARCHITECTURE.md of acme/app: answered 200",
+  ]);
   expect(readFileSync(join(packet.dir, "thread-1.md"), "utf8")).toContain(
     "error: ctx resolve printed no results"
   );
@@ -357,4 +360,123 @@ test("an owner ask without a usable reference makes the packet unreadable", asyn
       root
     )
   ).rejects.toThrow(PacketUnreadable);
+});
+
+const NAMED_RECORD = `---
+type: question
+title: "Is the web change wanted?"
+status: open
+owner: unassigned
+waiting_on:
+  - Ada Lovelace
+quotes:
+  - quote: "Is this still wanted?"
+    source: gmail:abc123
+    tier: 1
+---
+
+The pull request is https://github.com/acme/app/pull/9, and the earlier question was
+dispatch://REC/artifact/daily-md/ask/01930000-0000-7000-8000-0000000000a1.
+`;
+
+test("a GitHub item and a Dispatch ask the record names only in its text are read, with the repository's ARCHITECTURE.md", async () => {
+  const base = deps();
+  const run: RunCtx = async (args, options) =>
+    args[1] === "record" && args[2] === "show"
+      ? ok(
+          JSON.stringify({
+            version: 1,
+            command: "record show",
+            data: {
+              path: args[3],
+              sha256: sha256Hex(NAMED_RECORD),
+              text: NAMED_RECORD,
+              frontmatter: { status: "open" },
+            },
+          })
+        )
+      : base.run(args, options);
+  const architecture = Buffer.from("# Architecture\n\nPrefer the standard tool.\n").toString(
+    "base64"
+  );
+  const packet = await buildPacket(
+    work({ entry_id: "named-1", revision: sha256Hex(NAMED_RECORD) }),
+    deps({
+      run,
+      gh: async (path) => {
+        if (path === "repos/acme/app/issues/9") {
+          return {
+            status: 200,
+            body: {
+              html_url: "https://github.com/acme/app/pull/9",
+              title: "Web",
+              state: "open",
+              pull_request: { merged_at: null },
+            },
+          };
+        }
+        if (path === "repos/acme/app/contents/ARCHITECTURE.md")
+          return { status: 200, body: { content: architecture } };
+        return { status: 404, body: {} };
+      },
+      dispatchGet: async (path) => {
+        if (path === "/api/v1/asks/01930000-0000-7000-8000-0000000000a1") {
+          return {
+            status: 200,
+            body: {
+              ask: {
+                id: "01930000-0000-7000-8000-0000000000a1",
+                state: "answered",
+                question: "Keep the web change?",
+                answer: { selected: ["Drop"], text: null },
+              },
+            },
+          };
+        }
+        return base.dispatchGet(path);
+      },
+    }),
+    root
+  );
+  const files = readdirSync(packet.dir);
+  expect(files).toContain("github-acme-app-9.json");
+  expect(files).toContain("ask-01930000-0000-7000-8000-0000000000a1.json");
+  expect(readFileSync(join(packet.dir, "architecture-acme-app.md"), "utf8")).toContain(
+    "Prefer the standard tool."
+  );
+  expect(
+    JSON.parse(
+      readFileSync(join(packet.dir, "ask-01930000-0000-7000-8000-0000000000a1.json"), "utf8")
+    )
+  ).toMatchObject({
+    state: "answered",
+    answer: { selected: ["Drop"] },
+  });
+  const item = JSON.parse(readFileSync(join(packet.dir, "work-item.json"), "utf8"));
+  expect(item).toMatchObject({
+    item_project: "ACME",
+    always_ask: ["a change of a permission boundary"],
+  });
+});
+
+test("a thread cut to its newest part is named in the packet's status, and the packet text holds every file", async () => {
+  const base = deps();
+  const long = "x".repeat(70_000);
+  const run: RunCtx = async (args, options) =>
+    args[1] === "resolve"
+      ? ok(
+          JSON.stringify({
+            version: 1,
+            command: "resolve",
+            data: { results: [{ text: long, error: null }] },
+          })
+        )
+      : base.run(args, options);
+  const packet = await buildPacket(work({ entry_id: "cut-1" }), deps({ run }), root);
+  expect(packet.cut).toContain("thread-1.md: only its newest 60000 characters");
+  const status = JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"));
+  expect(status.cut).toEqual(packet.cut);
+  const text = await packetText(packet.dir);
+  for (const name of readdirSync(packet.dir)) expect(text).toContain(`### ${name}`);
+  expect(text.indexOf("### work-item.json")).toBeLessThan(text.indexOf("### record.md"));
 });
