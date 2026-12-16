@@ -30,10 +30,16 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
 	// Exact reference work is not a production latency check, as the oracle's reference settings
-	// say (TestSearchAnswersMainsRowsOrderTotalAndReachable): with index and bitmap scans off, one
-	// exact read takes seconds alone, and ran past the search bound under the whole package's
-	// parallel load. The walks keep the production bound; the test binary's -timeout bounds these.
+	// say (TestSearchAnswersMainsRowsOrderTotalAndReachable): main's control drops the approximate
+	// indexes in its own transaction (searchWithoutApproximateIndexes), so it finds candidates
+	// exactly, and lifts its timeout. The walks keep the production bound; the test binary's
+	// -timeout bounds these. The subtests run one after another on this test's own clone, so the
+	// drop's lock blocks no walk.
 	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
+		searchWithoutApproximateIndexes, "set local jit = off")
+	// exactPlanSettings turn every index and bitmap scan off instead: "short exact scope reads
+	// distance once" holds the plan of this build's statement read that way, not only its rows.
+	exactPlanSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
@@ -194,14 +200,14 @@ select count(*) from ` + source
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactSettings,
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactPlanSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		computingReads := countMeaningDistanceReads(t, nodes)
 		if computingReads != 1 {
 			t.Errorf("naturally small exact scope executes %d vector-computing reads, want one", computingReads)
 		}
-		answer := readStatementAnswer(t, ctx, fixture.database, statement, arguments, exactSettings)
+		answer := readStatementAnswer(t, ctx, fixture.database, statement, arguments, exactPlanSettings)
 		if answer.reachable != 100 {
 			t.Errorf("short exact scope reaches %d items, want 100", answer.reachable)
 		}

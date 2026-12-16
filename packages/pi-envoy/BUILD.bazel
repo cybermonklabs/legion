@@ -30,19 +30,19 @@ _TEST_DATA = _PACK_DATA + [
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
 
-# The package's `test` script is four `bun run`s, and each is a lane of this file, so Bazel's JUnit
-# flags reach each: `test:main` (bun_test), `test:askgate-omp` (bun_test_askgate_omp),
-# `test:answers-omp` (bun_test_answers_omp) and `test:delivery-omp` (bun_test_delivery_omp). Each
-# lane's `before` holds the script to those four, so a command the script gains fails here rather
-# than running in no target. One `bun test` of every file ran its rows one after another for about
-# 600 s on four CPUs of its own, and past its 900 s timeout beside other targets; the nine files
-# that run the pinned Oh My Pi take nearly all of that, so each lane runs a part of them in a
-# process of its own. @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins
-# import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so each lane's copy assembles it first (GEN_API).
+# The package's `test` script is three `bun run`s, and each is a lane of this file, so Bazel's JUnit
+# flags reach each: `test:main` (bun_test), `test:answers-omp` (bun_test_answers_omp) and
+# `test:delivery-omp` (bun_test_delivery_omp). Each lane's `before` holds the script to those
+# three, so a command the script gains fails here rather than running in no target. One `bun test`
+# of every file ran its rows one after another for about 600 s on four CPUs of its own, and past
+# its 900 s timeout beside other targets; the files that run the pinned Oh My Pi take nearly all
+# of that, so each lane runs a part of them in a process of its own.
+# @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import, reads
+# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
+# the committed entries, so each lane's copy assembles it first (GEN_API).
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/pi-envoy",
-    "bun run test:main && bun run test:askgate-omp && bun run test:answers-omp && bun run test:delivery-omp",
+    "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
 )
 
 # What each lane reads beside its test files. The retention regression's real role takeover
@@ -52,7 +52,7 @@ _SUITE_DATA = _TEST_DATA + [
     "//packages/claude-envoy:bin/envoy-channel.ts",
 ]
 
-# The host Oh My Pi installer reads these pins before the three real-binary lanes run.
+# The host Oh My Pi installer reads these pins before the two real-binary lanes run.
 _OMP_INPUTS = [
     "//:.omp-pin",
     "//packages/daemon:docker/worker.Dockerfile",
@@ -62,8 +62,6 @@ _OMP_INPUTS = [
 # the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci passes) against stand-ins and refuses on
 # GitHub Actions without it. They stay in bun_test's copy, since src/fixture-secrets.test.ts reads
 # every test file of the package.
-_ASKGATE_OMP = ["extensions/askgate/askgate-omp.test.ts"]
-
 _ANSWERS_OMP = [
     "extensions/session-answers-omp.test.ts",
     "extensions/stale-asks-omp.test.ts",
@@ -87,27 +85,12 @@ bun_test(
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _ASKGATE_OMP + _ANSWERS_OMP + _DELIVERY_OMP,
+        exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
     before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA + _ASKGATE_OMP + _ANSWERS_OMP + _DELIVERY_OMP,
+    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
-
-# Job test-x86_64: the ask gate's real-binary rows run the pinned host Oh My Pi.
-bun_test(
-    name = "bun_test_askgate_omp",
-    timeout = "long",
-    srcs = _ASKGATE_OMP,
-    before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA + _OMP_INPUTS,
-    script = "test:askgate-omp",
     tags = [
         "no-sandbox",
         "requires-network",
@@ -182,7 +165,7 @@ bun_script_test(
 _STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
 # Job test-arm64: the stall test of pi-envoy, the test:main script on extensions/envoy.test.ts (one
-# test, by name): the `test` script is the four lanes', so a target of one file runs the one
+# test, by name): the `test` script is the three lanes', so a target of one file runs the one
 # `bun test` of test:main, which runs no Oh My Pi file. The `--timeout` after the script's own is
 # the suite's guard: bun takes the last `--timeout` of its command line. envoy.test.ts imports
 # route-answers, so the copy assembles the API document first, as for bun_test (GEN_API).
