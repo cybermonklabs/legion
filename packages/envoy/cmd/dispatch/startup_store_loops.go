@@ -135,6 +135,11 @@ func (startup *startupState) startStoreLoops() {
 	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
 	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
 	go api.RunPriorityMembersOrderFill(ctx, database)
+	// The projects each row of priority_members inherits its priority through (migrations
+	// 20261216054449 to 20261216054451) are filled the same way, each batch recomputing its issues'
+	// rows; a held read takes them in place of a walk once
+	// `priority_members_inherited_via_fill.done` reads true (api.RunPriorityMembersInheritedViaFill).
+	go api.RunPriorityMembersInheritedViaFill(ctx, database)
 	// session_projects holds the projects each session acted in once its fill has written
 	// session_projects_filled's row (access.FillSessionProjects); the trigger on events records the
 	// pair of each act inserted since its migration, by any build. The fill runs once, in one

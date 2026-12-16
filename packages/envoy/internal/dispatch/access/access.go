@@ -169,6 +169,13 @@ func ProjectClause(projectExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
 }
 
+// ProjectsClause passes a row whose projects, the text array projectsExpr names, the viewer sees
+// every one of: an empty array passes every viewer, and a null one no viewer but the server's.
+func ProjectsClause(projectsExpr, viewerParam string) string {
+	return clause("ProjectsClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ?& (%s))`,
+		ViewerFlag(viewerParam, "all"), viewerParam, projectsExpr))
+}
+
 // EveryProjectClause passes when the viewer sees every present project. The uncorrelated
 // subquery can be evaluated once per statement; public.projects bypasses an as-of shadow.
 func EveryProjectClause(viewerParam string) string {

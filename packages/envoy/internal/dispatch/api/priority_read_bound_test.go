@@ -89,6 +89,7 @@ func TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 	// clock, the cores and Postgres's shared buffers are the whole process's and server's, which
 	// the package's parallel tests use at the same time; it runs before them, alone.
 	corpus := seedPrioritiesReadCorpus(t)
+	requirePgStatStatements(t, corpus.database)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
 	buffers := map[string]map[string]float64{}

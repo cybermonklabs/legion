@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -144,41 +147,68 @@ func hiddenChildEvent(event, viewerParam string) string {
 		offset 0))`
 }
 
-// hiddenNodesStatement is which of the asks ($1), the documents ($2), the sessions ($4), the roles
-// ($5), the people ($6), the projects ($7) and the messages ($8), each named by its id, its name,
-// its login or its key as text, the viewer bound at $3 does not see: an ask by the issue or the
-// document that owns it (access.OwnedRowClause over the owner it joins, ItemOwnerClause's rule), a
-// document by its project or its conversation (access.DocumentClause), a session by
-// access.SessionClause, a role by access.RoleClause, a person by access.PersonClause, a project by
+// hiddenNameStatements answer which of the names $1 of one kind the viewer bound at $2 does not
+// see: an ask by the issue or the document that owns it (access.OwnedRowClause over the owner it
+// joins, ItemOwnerClause's rule), a document by its project or its conversation
+// (access.DocumentClause), a session by access.SessionClause (access.HiddenSessions, the statement
+// for the viewer's kind), a role by access.RoleClause, a person by access.PersonClause, a project by
 // access.ProjectClause and a message by access.MessageClause. An ask, a document, a project or a
 // message no row holds is none of them; a session that neither a pair nor a listener record places
 // is one while a project is private, since SessionClause then passes it to no viewer but its own.
-// Each ask, document and message id is matched as text, through asks_id_text, artifacts_id_text and
-// messages_id_text, so an id in a payload that is no uuid fails nothing. hiddenRowNames runs it
-// with no cut, so a read at a cut reads each row as it stands now, as hiddenIssueKeys does.
-var hiddenNodesStatement = `select 'ask', a.id::text from public.asks a
+// An ask, a document or a message is named by its id as text, and an id's text is the lower-case
+// hyphenated uuid alone, so hiddenRowNames sends only the names of that spelling (canonicalIDs) and
+// each statement probes its table's primary key, reading the list as uuids: an id in a payload of
+// any other spelling names no row, and reaches no statement. Each kind is its own statement, sent
+// only for a kind the answer names, so a page that names sessions alone plans no clause of the other
+// kinds.
+//
+// An ask, a document and a message are read by their project where one owns them, and otherwise by
+// their conversation's parties (access.PartyClause). A statement that binds PartyClause took 0.35
+// to 0.5 ms to plan on the measurement database, a prepared one a custom plan at each execution,
+// where the project's rule alone plans in hundredths of that. So sql reads the project's rule alone,
+// answering each name it hides with false and each of a conversation no project owns with true, and
+// only those of a conversation are judged by the whole clause, conversation, in a second batch.
+var hiddenNameStatements = []struct {
+	kind namedRow
+	// byID is set for a kind named by a uuid's text, whose names canonicalIDs narrows first.
+	byID              bool
+	sql, conversation string
+}{
+	{namedAskID, true, `select a.id::text, coalesce(ask_issue.project_key, ask_document.project_key) is null from public.asks a
 		left join public.issues ask_issue on ask_issue.key = a.issue_key
 		left join public.artifacts ask_document on ask_document.id = a.artifact_id
-		where a.id::text = any($1::text[]) and not ` +
-	access.OwnedRowClause("coalesce(ask_issue.project_key, ask_document.project_key)", "ask_document.session_id", "$3") + `
-	union all
-	select 'document', d.id::text from public.artifacts d
-		where d.id::text = any($2::text[]) and not ` + access.DocumentClause("d", "$3") + `
-	union all
-	select 'session', named_session.id from unnest($4::text[]) as named_session (id)
-		where not ` + access.SessionClause("named_session.id", "$3") + `
-	union all
-	select 'role', named_role.name from unnest($5::text[]) as named_role (name)
-		where not ` + access.RoleClause("named_role.name", "$3") + `
-	union all
-	select 'person', named_person.login from unnest($6::text[]) as named_person (login)
-		where not ` + access.PersonClause("named_person.login", "$3") + `
-	union all
-	select 'project', named_project.key from public.projects named_project
-		where named_project.key = any($7::text[]) and not ` + access.ProjectClause("named_project.key", "$3") + `
-	union all
-	select 'message', m.id::text from public.messages m
-		where m.id::text = any($8::text[]) and not ` + access.MessageClause("m", "$3")
+		where a.id = any($1::text[]::uuid[]) and (coalesce(ask_issue.project_key, ask_document.project_key) is null
+			or not ` + access.ProjectClause("coalesce(ask_issue.project_key, ask_document.project_key)", "$2") + `)`,
+		`select a.id::text from public.asks a
+		left join public.issues ask_issue on ask_issue.key = a.issue_key
+		left join public.artifacts ask_document on ask_document.id = a.artifact_id
+		where a.id = any($1::text[]::uuid[]) and not ` +
+			access.OwnedRowClause("coalesce(ask_issue.project_key, ask_document.project_key)", "ask_document.session_id", "$2")},
+	{namedDocumentID, true, `select d.id::text, d.project_key is null from public.artifacts d
+		where d.id = any($1::text[]::uuid[]) and (d.project_key is null or not ` + access.ProjectClause("d.project_key", "$2") + `)`,
+		`select d.id::text from public.artifacts d
+		where d.id = any($1::text[]::uuid[]) and not ` + access.DocumentClause("d", "$2")},
+	{namedSession, false, "", ""},
+	{namedRole, false, `select named_role.name from unnest($1::text[]) as named_role (name)
+		where not ` + access.RoleClause("named_role.name", "$2"), ""},
+	{namedPerson, false, `select named_person.login from unnest($1::text[]) as named_person (login)
+		where not ` + access.PersonClause("named_person.login", "$2"), ""},
+	{namedProject, false, `select named_project.key from public.projects named_project
+		where named_project.key = any($1::text[]) and not ` + access.ProjectClause("named_project.key", "$2"), ""},
+	{namedMessage, true, `select m.id::text, m.issue_key is null from public.messages m
+		where m.id = any($1::text[]::uuid[]) and (m.issue_key is null or not ` + access.IssueProjectClause("m.issue_key", "$2") + `)`,
+		`select m.id::text from public.messages m
+		where m.id = any($1::text[]::uuid[]) and not ` + access.MessageClause("m", "$2")},
+}
+
+// canonicalIDs is each of names that is a uuid spelled as an id's text reads, lower case with
+// hyphens; a name of any other spelling names no row.
+func canonicalIDs(names []string) []string {
+	return slices.DeleteFunc(names, func(name string) bool {
+		parsed, err := uuid.Parse(name)
+		return err != nil || parsed.String() != name
+	})
+}
 
 // leaveOutHiddenNames leaves out of each of events every name of a row viewer does not see, for a
 // handler that holds its rows to viewer (heldViewer) and writes them through WriteJSON. An event
@@ -197,15 +227,16 @@ var hiddenNodesStatement = `select 'ask', a.id::text from public.asks a
 // project the event's own actor's token names is left to the answer hold (holdAnswers), which
 // holds the JSON of every held answer as it is written, payloads included.
 func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event) error {
-	_, err := s.leftOutHiddenNames(ctx, viewer, events, false)
+	_, err := leftOutHiddenNames(ctx, s.deps.Store.Pool, viewer, events, false, s.advancesHoldOf(ctx))
 	return err
 }
 
-// leftOutHiddenNames is leaveOutHiddenNames, answering every name it left out by its kind: what a
-// held caller's validator of an issue's feed covers beside the page (heldFeedETag). Where
+// leftOutHiddenNames is leaveOutHiddenNames over q, answering every name it left out by its kind:
+// what a held caller's validator of an issue's feed covers beside the page (heldFeedETag). Where
 // asBytes is set it leaves out the project each event's own actor's token names too
-// (leaveOutActorProject), for an answer written as bytes, as the answer hold does too.
-func (s *server) leftOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event, asBytes bool) (rowNames, error) {
+// (leaveOutActorProject), for an answer written as bytes, as the answer hold does too. hold is how
+// the issues' inherited advances are held (holdEventAdvances).
+func leftOutHiddenNames(ctx context.Context, q queryer, viewer model.Viewer, events []model.Event, asBytes bool, hold advancesHold) (rowNames, error) {
 	payloads := make([]map[string]any, len(events))
 	// The priorities the page's issue events say each issue inherits, by the issue's key.
 	inherits := map[string]map[string]bool{}
@@ -215,7 +246,7 @@ func (s *server) leftOutHiddenNames(ctx context.Context, viewer model.Viewer, ev
 	// nearly every payload names it; reading it as a name would ask the database every time.
 	var own string
 	collectNamed := func(kind namedRow, name string) bool {
-		return !(kind == namedProject && name == own) && collect(kind, name)
+		return (kind != namedProject || name != own) && collect(kind, name)
 	}
 	for index := range events {
 		own = events[index].Project
@@ -250,11 +281,11 @@ func (s *server) leftOutHiddenNames(ctx context.Context, viewer model.Viewer, ev
 			}
 		}
 	}
-	hidden, err := s.hiddenRowNames(ctx, viewer, named)
+	hidden, err := hiddenRowNames(ctx, q, viewer, named)
 	if err != nil {
 		return hidden, err
 	}
-	if err := s.holdEventAdvances(ctx, viewer, inherits, hidden); err != nil {
+	if err := holdEventAdvances(ctx, q, viewer, inherits, hidden, hold); err != nil {
 		return rowNames{}, err
 	}
 	if hidden.empty() {
@@ -285,7 +316,7 @@ func (s *server) leftOutHiddenNames(ctx context.Context, viewer model.Viewer, ev
 // page's issue events say each issue inherits by the issue's key, that the issue reaches through
 // no issue on the stretch of its parent chain viewer sees (holdInheritedAdvances), in one statement
 // for the whole page however many of its events name an issue.
-func (s *server) holdEventAdvances(ctx context.Context, viewer model.Viewer, inherits map[string]map[string]bool, hidden rowNames) error {
+func holdEventAdvances(ctx context.Context, q queryer, viewer model.Viewer, inherits map[string]map[string]bool, hidden rowNames, hold advancesHold) error {
 	if len(inherits) == 0 {
 		return nil
 	}
@@ -298,7 +329,7 @@ func (s *server) holdEventAdvances(ctx context.Context, viewer model.Viewer, inh
 		}
 		lists[index] = &entries
 	}
-	if err := holdInheritedAdvances(ctx, s.deps.Store.Pool, viewer, keys, lists); err != nil {
+	if err := holdInheritedAdvances(ctx, q, viewer, keys, lists, hold); err != nil {
 		return err
 	}
 	for index, key := range keys {
@@ -359,7 +390,7 @@ func (s *server) leaveOutHiddenActors(ctx context.Context, viewer model.Viewer, 
 	for _, actor := range actors {
 		leaveOutActor(actor, collect)
 	}
-	hidden, err := s.hiddenRowNames(ctx, viewer, named)
+	hidden, err := hiddenRowNames(ctx, s.deps.Store.Pool, viewer, named)
 	if err != nil {
 		return err
 	}
@@ -369,52 +400,101 @@ func (s *server) leaveOutHiddenActors(ctx context.Context, viewer model.Viewer, 
 	return nil
 }
 
-// hiddenRowNames is each of named that names a row viewer does not see: an issue by its project
-// (hiddenIssueKeys), and an ask, a document, a session, a role, a person, a project and a message
-// in one statement (hiddenNodesStatement), which runs only for names that hold one of those.
-func (s *server) hiddenRowNames(ctx context.Context, viewer model.Viewer, named rowNames) (rowNames, error) {
-	issues, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(named[namedIssueKey])))
-	if err != nil {
+// hiddenRowNames is each of named that names a row viewer does not see, read over q: an issue by
+// its project (hiddenIssueKeysStatement), and every other kind by its statement of
+// hiddenNameStatements, the kinds named holds sent in one batch, and the names of a conversation
+// those answer in one more. More issues than hiddenIssueKeysKeptPlan are read apart, by
+// hiddenIssueKeys, under a plan made for their keys, which a statement of a batch cannot ask for.
+// Each runs with no cut, so a read at a cut reads each row as it stands now, as hiddenIssueKeys
+// does.
+func hiddenRowNames(ctx context.Context, q queryer, viewer model.Viewer, named rowNames) (rowNames, error) {
+	hidden := newRowNames()
+	seen := access.VisibilityArgument(viewer)
+	batch := &pgx.Batch{}
+	if keys := slices.Collect(maps.Keys(named[namedIssueKey])); len(keys) > hiddenIssueKeysKeptPlan {
+		issues, err := hiddenIssueKeys(ctx, q, viewer, keys)
+		if err != nil {
+			return rowNames{}, err
+		}
+		hidden[namedIssueKey] = issues
+	} else if len(keys) > 0 {
+		queueHiddenNames(batch, hiddenIssueKeysStatement, keys, seen, hidden[namedIssueKey])
+	}
+	conversations := map[namedRow][]string{}
+	for _, statement := range hiddenNameStatements {
+		names := slices.Collect(maps.Keys(named[statement.kind]))
+		if statement.byID {
+			names = canonicalIDs(names)
+		}
+		if len(names) == 0 {
+			continue
+		}
+		sql, kind := statement.sql, statement.kind
+		if kind == namedSession {
+			var reads bool
+			if sql, reads = access.HiddenSessions(viewer); !reads {
+				continue
+			}
+		}
+		if statement.conversation == "" {
+			queueHiddenNames(batch, sql, names, seen, hidden[kind])
+			continue
+		}
+		batch.Queue(sql, names, seen).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var name string
+				var conversation bool
+				if err := rows.Scan(&name, &conversation); err != nil {
+					return err
+				}
+				if conversation {
+					conversations[kind] = append(conversations[kind], name)
+				} else {
+					hidden[kind][name] = true
+				}
+			}
+			return rows.Err()
+		})
+	}
+	if err := sendHiddenNames(ctx, q, batch); err != nil {
 		return rowNames{}, err
 	}
-	hidden := newRowNames()
-	hidden[namedIssueKey] = issues
-	nodes := named
-	nodes[namedIssueKey] = nil
-	if nodes.empty() {
-		return hidden, nil
-	}
-	list := func(kind namedRow) []string { return slices.Collect(maps.Keys(named[kind])) }
-	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), hiddenNodesStatement, list(namedAskID), list(namedDocumentID),
-		access.VisibilityArgument(viewer), list(namedSession), list(namedRole), list(namedPerson), list(namedProject),
-		list(namedMessage))
-	if err != nil {
-		return rowNames{}, fmt.Errorf("read which named rows the caller does not see: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind, name string
-		if err := rows.Scan(&kind, &name); err != nil {
-			return rowNames{}, fmt.Errorf("read which named rows the caller does not see: %w", err)
-		}
-		switch kind {
-		case "ask":
-			hidden[namedAskID][name] = true
-		case "document":
-			hidden[namedDocumentID][name] = true
-		case "session":
-			hidden[namedSession][name] = true
-		case "role":
-			hidden[namedRole][name] = true
-		case "person":
-			hidden[namedPerson][name] = true
-		case "project":
-			hidden[namedProject][name] = true
-		default:
-			hidden[namedMessage][name] = true
+	batch = &pgx.Batch{}
+	for _, statement := range hiddenNameStatements {
+		if names := conversations[statement.kind]; len(names) > 0 {
+			queueHiddenNames(batch, statement.conversation, names, seen, hidden[statement.kind])
 		}
 	}
-	return hidden, rows.Err()
+	if err := sendHiddenNames(ctx, q, batch); err != nil {
+		return rowNames{}, err
+	}
+	return hidden, nil
+}
+
+// queueHiddenNames queues sql over names for the viewer bound as seen, adding each name it answers
+// to found.
+func queueHiddenNames(batch *pgx.Batch, sql string, names []string, seen []byte, found map[string]bool) {
+	batch.Queue(sql, names, seen).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return err
+			}
+			found[name] = true
+		}
+		return rows.Err()
+	})
+}
+
+// sendHiddenNames sends batch over q, with no cut, unless it holds no statement.
+func sendHiddenNames(ctx context.Context, q queryer, batch *pgx.Batch) error {
+	if batch.Len() == 0 {
+		return nil
+	}
+	if err := q.SendBatch(asof.WithoutCut(ctx), batch).Close(); err != nil {
+		return fmt.Errorf("read which named rows the caller does not see: %w", err)
+	}
+	return nil
 }
 
 // leaveOutNames passes hides each name payload holds of a row besides its event's own owner, every

@@ -172,7 +172,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if holds {
-		if _, err := s.leftOutHiddenNames(r.Context(), viewer, events, true); err != nil {
+		if _, err := leftOutHiddenNames(r.Context(), s.deps.Store.Pool, viewer, events, true, s.advancesHoldOf(r.Context())); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -276,7 +276,7 @@ func (s *server) writeHeldFeedAnswer(w http.ResponseWriter, r *http.Request, vie
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	hidden, err := s.leftOutHiddenNames(r.Context(), viewer, events, true)
+	hidden, err := leftOutHiddenNames(r.Context(), s.deps.Store.Pool, viewer, events, true, s.advancesHoldOf(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -669,7 +669,7 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 }
 
 func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	events, _, err := s.scanEventRows(ctx, query, false, arguments...)
+	events, _, err := scanEventRows(ctx, s.deps.Store.Pool, query, false, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -679,10 +679,10 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	return events, nil
 }
 
-// scanEventRows reads the rows of query, eventSelect's columns and, where judged is set, a boolean
-// after them, which it answers in row order.
-func (s *server) scanEventRows(ctx context.Context, query string, judged bool, arguments ...any) ([]model.Event, []bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
+// scanEventRows reads the rows of query over q, eventSelect's columns and, where judged is set, a
+// boolean after them, which it answers in row order.
+func scanEventRows(ctx context.Context, q queryer, query string, judged bool, arguments ...any) ([]model.Event, []bool, error) {
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, nil, err
 	}

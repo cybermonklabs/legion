@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  A caller who does not see every project reads a priority's members without a walk of the issues
+  on each request: `priority_members` stores on each row that inherits its priority the projects it
+  inherits through, `inherited_via` (migrations `20261216054449` to `20261216054451`), and a page of
+  one priority's issues, the listing's `advances` filter and the hold of inherited advances in an
+  issue read, a write's answer and the event log test those projects against the caller's. They
+  answer what the walk answered. The boot fill `api.RunPriorityMembersInheritedViaFill` writes the
+  column into the rows stored before, in batches of 500 issues, and logs `dispatch: the
+  priority_members inherited_via fill began` and `… finished`; until it is done the held reads walk
+  as before. A trigger on `issues` recomputes the rows below an issue moved to another project. A
+  rollback leaves the column, its triggers and the fill's progress row, which the triggers keep.
+  The index `priority_members_page_order` (migration `20261216074806`) has the key of
+  `priority_members_order` and carries every column a held page tests, so such a page reads the
+  index alone and stops one entry past the page. A held answer that names more than 1,000 issues
+  reads which of them the caller cannot see with a plan made for those keys.
+time: 2026-12-16T06:39:51Z
+custom:
+  Issue: INFRA-7414

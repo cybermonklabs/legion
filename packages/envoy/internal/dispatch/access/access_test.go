@@ -235,6 +235,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"PersonSeesProjectSQL":       store.PersonSeesProjectSQL("$1", "$2", "p"),
 		"VisibleProjectsSQL":         VisibleProjectsSQL(),
 		"ProjectClause":              ProjectClause("p.key", "$1"),
+		"ProjectsClause":             ProjectsClause("m.inherited_via", "$1"),
 		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),
 		"ListsClause":                ListsClause("p.key", "$1"),
@@ -253,6 +254,33 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
+		}
+	}
+}
+
+// TestProjectsClausePassesARowWhoseEveryProjectTheViewerSees: a list passes a viewer that sees
+// each project of it, the empty list every viewer, and any list the server's viewer.
+func TestProjectsClausePassesARowWhoseEveryProjectTheViewerSees(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	const seesTwo = `{"sees": ["PUB", "PRIV"], "open": true, "all": false, "private": true}`
+	for _, test := range []struct {
+		viewer, projects string
+		want             bool
+	}{
+		{seesTwo, `array[]::text[]`, true},
+		{seesTwo, `array['PUB']`, true},
+		{seesTwo, `array['PRIV', 'PUB']`, true},
+		{seesTwo, `array['OTHER', 'PUB']`, false},
+		{`{"sees": [], "open": true, "all": false, "private": true}`, `array['PUB']`, false},
+		{`{"sees": [], "open": true, "all": true, "private": true}`, `array['OTHER', 'PUB']`, true},
+	} {
+		var got bool
+		if err := database.Pool.QueryRow(ctx, `select `+ProjectsClause(test.projects, "$1"), test.viewer).Scan(&got); err != nil {
+			t.Fatalf("ProjectsClause(%s) for %s: %v", test.projects, test.viewer, err)
+		}
+		if got != test.want {
+			t.Errorf("ProjectsClause(%s) for %s = %t, want %t", test.projects, test.viewer, got, test.want)
 		}
 	}
 }

@@ -180,7 +180,7 @@ func TestAPriorityInheritedThroughAHiddenIssueIsNone(t *testing.T) {
 		beside := file("Beside the run, stating only another priority", top, other)
 		file("Below the issue beside the run", beside)
 	})
-	if _, served := rig.served.priorityPageSource(context.Background()); !served {
+	if _, served := rig.served.priorityPageSource(context.Background(), true); !served {
 		t.Fatal("the server sends the general listing for a listing of one priority's issues, so the pages below would not be read")
 	}
 	inherited := model.IssueAdvance{ID: priority, Inherited: true}

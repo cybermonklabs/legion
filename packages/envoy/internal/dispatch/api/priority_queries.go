@@ -760,6 +760,19 @@ func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
 		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
 }
 
+// priorityMembersInheritedViaFilled answers whether a held read may take, from priority_members,
+// the projects each row inherits its priority through (inherited_via, priorityMemberInheritedSeen)
+// in place of climbing or walking the issues: whether the fill of the membership and the fill of
+// that column have each recorded itself done (store.PriorityMembersInheritedViaFillDone). A row
+// the column's fill has not reached holds it null, which would hide a priority the row inherits
+// through issues the caller sees. It reads and keeps the fill's record as priorityMembersFilled
+// reads and keeps its own (fillRecordRead.done), so a filled deployment pays no read of it per
+// request, and it answers false at a cut, where the walk answers.
+func (s *server) priorityMembersInheritedViaFilled(ctx context.Context) bool {
+	return s.priorityMembersFilled(ctx) && s.priorityMembersInheritedVia.done(ctx, s.clock(), s.deps.Store.PriorityMembersInheritedViaFillDone,
+		"dispatch: read whether the priority_members inherited_via fill is finished; a held read walks the issues until a read answers")
+}
+
 // readPriorities answers the whole body of GET /api/v1/priorities: the priorities in rank order,
 // the work under each, and the two faults, narrowed to `projects` where it is narrowed at all; and
 // how many live priorities there are, which a summary's empty list does not say and GET

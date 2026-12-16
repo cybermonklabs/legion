@@ -22,6 +22,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 	clauses := map[string]string{
 		"ProjectClause over a missing key":                        ProjectClause("null::text", "$1"),
 		"ProjectClause over a hidden key":                         ProjectClause("'OTHER'", "$1"),
+		"ProjectsClause over a missing list":                      ProjectsClause("null::text[]", "$1"),
+		"ProjectsClause over a hidden key":                        ProjectsClause("array['PUB', 'OTHER']", "$1"),
 		"PersonClause over a missing login":                       PersonClause("null::text", "$1"),
 		"PersonClause over a stranger":                            PersonClause("'stranger@example.com'", "$1"),
 		"SessionClause over a missing session":                    SessionClause("null::text", "$1"),

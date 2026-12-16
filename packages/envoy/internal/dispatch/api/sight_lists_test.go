@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -874,5 +875,40 @@ func TestTheInboxCountsCountOnlyTheAsksTheirViewerSees(t *testing.T) {
 	if waiting, bySession := counts(t); waiting == 0 || bySession != 1 {
 		t.Errorf("once HIDDEN is public %s's Inbox counts %d asks waiting and %d of %s, want HIDDEN's asks in both",
 			sightOutsider, waiting, bySession, asking)
+	}
+}
+
+// TestTheHiddenKeysReadAnswersAlikeOnEitherSideOfItsKeptPlan holds hiddenIssueKeys to one answer
+// on each side of hiddenIssueKeysKeptPlan: the key of the issue of a project the viewer does not
+// see, and neither the key of an issue of a project it sees nor a key no issue holds, read once
+// with as many keys as the kept plan reads and once with one more, which arrive under
+// QueryExecModeDescribeExec.
+func TestTheHiddenKeysReadAnswersAlikeOnEitherSideOfItsKeptPlan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('HKSEEN', 'Seen', 'alice@d.example'), ('HKHIDDEN', 'Hidden', 'alice@d.example')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+		 values ('HKSEEN-1', 'HKSEEN', 1, 'Seen', '{"kind":"user","id":"alice"}', '00000001'),
+		        ('HKHIDDEN-1', 'HKHIDDEN', 1, 'Hidden', '{"kind":"user","id":"alice"}', '00000002')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	viewer := model.Viewer{Sees: []string{"HKSEEN"}}
+	for _, count := range []int{hiddenIssueKeysKeptPlan, hiddenIssueKeysKeptPlan + 1} {
+		keys := []string{"HKSEEN-1", "HKHIDDEN-1"}
+		for len(keys) < count {
+			keys = append(keys, fmt.Sprintf("HKNONE-%d", len(keys)))
+		}
+		hidden, err := hiddenIssueKeys(ctx, database.Pool, viewer, keys)
+		if err != nil {
+			t.Fatalf("hiddenIssueKeys over %d keys: %v", count, err)
+		}
+		if want := map[string]bool{"HKHIDDEN-1": true}; !maps.Equal(hidden, want) {
+			t.Errorf("hiddenIssueKeys over %d keys = %v, want %v", count, hidden, want)
+		}
 	}
 }

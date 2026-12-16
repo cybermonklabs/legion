@@ -18,11 +18,13 @@ import (
 )
 
 // The page of one priority's issues that the priorities page sends for its first rows, and the
-// limit of it: `advances=<id>&open=true&limit=200&offset=0`.
-const (
-	priorityPageRows  = 200
-	priorityPageIndex = "priority_members_order"
-)
+// limit of it: `advances=<id>&open=true&limit=200&offset=0`. priorityPageIndexes are the indexes
+// of each priority's members in the listing's order: priority_members_order (migration
+// 20261206095645) and priority_members_page_order (20261216074806), which has its key and carries
+// every column a page tests.
+const priorityPageRows = 200
+
+var priorityPageIndexes = []string{"priority_members_order", "priority_members_page_order"}
 
 // TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex holds a page of one priority's issues to
 // two requirements, each held apart from the other: it reads only its own rows, and it counts its
@@ -34,10 +36,10 @@ const (
 // (priorityPageQuery), and its plan, read under EXPLAIN (ANALYZE, BUFFERS) on that connection, is
 // held in its two parts:
 //
-//   - the rows (`CTE priority_page`): an Index Scan of priority_members_order read forward, at most
-//     the page's 200 rows and the one past it that says more follow read of the index in all, the
-//     rows a filter threw away counted, and no Sort node;
-//   - the count (`CTE priority_page_count`): an Index Only Scan of priority_members_order, which
+//   - the rows (`CTE priority_page`): an Index Scan or Index Only Scan of one of
+//     priorityPageIndexes read forward, at most the page's 200 rows and the one past it that says
+//     more follow read of the index in all, the rows a filter threw away counted, and no Sort node;
+//   - the count (`CTE priority_page_count`): an Index Only Scan of one of priorityPageIndexes, which
 //     fetched no row of the table's heap, and no other read of priority_members.
 //
 // It prints one line for each, `page rows: …` and `page count: …`, with the reads, the plan's nodes
@@ -92,8 +94,9 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 }
 
 // requirePriorityPageRowsFromTheIndex holds the rows of a page of one priority's issues, the plan's
-// `CTE priority_page`, to an Index Scan of priority_members_order in the index's order, at most
-// priorityPageRows + 1 rows of priority_members read in all, and no sort, and prints their line.
+// `CTE priority_page`, to an Index Scan or Index Only Scan of one of priorityPageIndexes in the
+// index's order, at most priorityPageRows + 1 rows of priority_members read in all, and no sort,
+// and prints their line.
 func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading, where string) {
 	t.Helper()
 	rows := readingSubplan(t, reading, "CTE priority_page")
@@ -111,13 +114,13 @@ func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading
 			read += taken
 			reads = append(reads, fmt.Sprintf("%s: %.0f rows over %.0f loops, %.0f thrown away by its filter", node.name(), node.Rows*node.Loops, node.Loops, node.RemovedByFilter*node.Loops))
 			scans = append(scans, node.name())
-			if node.NodeType == "Index Scan" && node.IndexName == priorityPageIndex && node.ScanDirection == "Forward" {
+			if (node.NodeType == "Index Scan" || node.NodeType == "Index Only Scan") && slices.Contains(priorityPageIndexes, node.IndexName) && node.ScanDirection == "Forward" {
 				ordered = &node
 			}
 		}
 	}
 	if ordered == nil {
-		t.Errorf("the page's rows (%s) read no Index Scan using %s forward; they read %v:\n%s", where, priorityPageIndex, reads, reading.plan)
+		t.Errorf("the page's rows (%s) read no Index Scan or Index Only Scan using %s forward; they read %v:\n%s", where, strings.Join(priorityPageIndexes, " or "), reads, reading.plan)
 	}
 	if read > priorityPageRows+1 {
 		t.Errorf("the page's rows (%s) read %.0f rows of priority_members, want at most %d, the page's and the one past it: %v:\n%s",
@@ -131,8 +134,8 @@ func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading
 }
 
 // requirePriorityPageCountFromTheIndex holds the count of a page of one priority's issues, the
-// plan's `CTE priority_page_count`, to an Index Only Scan of priority_members_order that fetched no
-// row of the heap, and no other read of priority_members, and prints its line.
+// plan's `CTE priority_page_count`, to an Index Only Scan of one of priorityPageIndexes that fetched
+// no row of the heap, and no other read of priority_members, and prints its line.
 func requirePriorityPageCountFromTheIndex(t *testing.T, reading forcedPlanReading, where string) {
 	t.Helper()
 	count := readingSubplan(t, reading, "CTE priority_page_count")
@@ -145,22 +148,22 @@ func requirePriorityPageCountFromTheIndex(t *testing.T, reading forcedPlanReadin
 			continue
 		}
 		reads = append(reads, fmt.Sprintf("%s: %.0f entries, %.0f heap fetches", node.name(), node.Rows*node.Loops, node.HeapFetches))
-		if node.NodeType == "Index Only Scan" && node.IndexName == priorityPageIndex {
+		if node.NodeType == "Index Only Scan" && slices.Contains(priorityPageIndexes, node.IndexName) {
 			onlyIndex = &node
 			continue
 		}
 		t.Errorf("the page's count (%s) reads priority_members through %s, which reads the table, where an Index Only Scan using %s answers it:\n%s",
-			where, node.name(), priorityPageIndex, reading.plan)
+			where, node.name(), strings.Join(priorityPageIndexes, " or "), reading.plan)
 	}
 	if onlyIndex == nil {
-		t.Fatalf("the page's count (%s) reads no Index Only Scan using %s; it reads %v:\n%s", where, priorityPageIndex, reads, reading.plan)
+		t.Fatalf("the page's count (%s) reads no Index Only Scan using %s; it reads %v:\n%s", where, strings.Join(priorityPageIndexes, " or "), reads, reading.plan)
 	}
 	if onlyIndex.HeapFetches != 0 {
 		t.Errorf("the page's count (%s) fetched %.0f rows of priority_members' heap through its Index Only Scan, want none after the vacuum:\n%s",
 			where, onlyIndex.HeapFetches, reading.plan)
 	}
 	t.Logf("page count: Index Only Scan using %s, %.0f entries, %.0f heap fetches, %.3f ms [%s] (%s)",
-		priorityPageIndex, onlyIndex.Rows*onlyIndex.Loops, onlyIndex.HeapFetches, count.TotalTime*count.Loops, planChain(count), where)
+		onlyIndex.IndexName, onlyIndex.Rows*onlyIndex.Loops, onlyIndex.HeapFetches, count.TotalTime*count.Loops, planChain(count), where)
 }
 
 // readingSubplan is the node of reading's plan that begins the subplan named name, a term of the

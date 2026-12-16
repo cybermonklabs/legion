@@ -33,7 +33,7 @@ import (
 // other null, which sorts last, or, where placeOutside, issueStatusOutsidePlace, which sorts last
 // too. The listing writes it over the issue aliased `i` with no place outside (issueStatusCase),
 // and a page of one priority's issues over the status priority_members stores with one
-// (priorityPageStatusOrder), the expression priority_members_order (migration 20261206095645)
+// (priorityPageStatusOrder), the expression priority_members_page_order (migration 20261216074806)
 // indexes: there a status outside the lifecycle has a place a cursor can name and a row comparison
 // can order, where a null place compares as unknown.
 func issueStatusOrderSQL(column string, placeOutside bool) string {
@@ -178,10 +178,13 @@ func (texts listingTexts) selectText(pinned, paged bool, source issueListingSour
 // for the rows it lists, work that filters no row, and can make the generic plan read more. Of a
 // listing that takes the stored members, the resolved texts once the fill of issue_resolved is
 // done too (issueResolvedFilled), and the stored texts, which climb each row's chain for its
-// other values, until then.
-func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueListingSource {
+// other values, until then. held, a listing for a caller that does not see every row, takes the
+// stored members only once the fill of the projects they inherit through is done too
+// (priorityMembersInheritedViaFilled), which its held texts read (issueAdvancesFilterTermsHeld),
+// and walks until then.
+func (s *server) listingSource(ctx context.Context, namesAdvances, held bool) issueListingSource {
 	switch {
-	case !namesAdvances || !s.priorityMembersFilled(ctx):
+	case !namesAdvances || !s.priorityMembersFilled(ctx) || held && !s.priorityMembersInheritedViaFilled(ctx):
 		return listingWalk
 	case !s.issueResolvedFilled(ctx):
 		return listingStored
@@ -750,11 +753,12 @@ var issueAdvancesWalk = issueAdvancesWalkSeenBy("")
 
 // issueAdvancesWalkSeenBy is issueAdvancesWalk, and where viewerParam is not "" the same climb
 // through the issues the viewer bound there sees alone: it steps to no parent of a project that
-// viewer does not see (access.IssueProjectClause), so the chain ends below that issue as at a root,
-// and nothing above it is inherited through it, as the held `advances` filter descends through no
-// child of such a project (issueAdvancesFilterTermsJoining). The held climb carries each issue's
-// parent_key, so a step reads the parent's row once, by its key, and tests that row's project,
-// rather than reading the issue's row again and then the parent's project through a subquery.
+// viewer does not see (access.ProjectClause over the parent's project), so the chain ends below
+// that issue as at a root, and nothing above it is inherited through it, as the held `advances`
+// filter descends through no child of such a project (issueAdvancesFilterTermsJoining). The held
+// climb carries each issue's parent_key, so a step reads the parent's row once, by its key, and
+// tests that row's project, rather than reading the issue's row again and then the parent's
+// project through a subquery.
 func issueAdvancesWalkSeenBy(viewerParam string) string {
 	if viewerParam != "" {
 		return `advances_chain as (
@@ -792,8 +796,22 @@ func issueAdvancesTermsOn(chain, live string) string {
 // seq among the subject's own tuples of the relation, whatever their priority and whether they
 // assert it, which the table does not keep, so it is read from the subject's own tuples alone
 // (priority_tuples_current), not from every tuple on its chain.
-var issueAdvancesTermsStored = `advances_held as materialized (
-		select m.issue_key, m.priority_id, m.own, m.inherited
+var issueAdvancesTermsStored = issueAdvancesTermsStoredOver(`m.inherited`)
+
+// issueAdvancesTermsStoredSeen are issueAdvancesTermsStored held to the viewer bound at viewer, as
+// holdInheritedAdvances holds a listing row's entries: a subject's inherited ids are those it
+// inherits through issues that viewer sees alone (priorityMemberInheritedSeen), and its own ids
+// stay.
+func issueAdvancesTermsStoredSeen(viewer string) string {
+	return issueAdvancesTermsStoredOver(priorityMemberInheritedSeen("m", viewer) + ` as inherited`)
+}
+
+// issueAdvancesTermsStoredOver writes issueAdvancesTermsStored with inherited, the column
+// `inherited` of each row of priority_members m: whether the row's priority is among the
+// subject's inherited ids.
+func issueAdvancesTermsStoredOver(inherited string) string {
+	return `advances_held as materialized (
+		select m.issue_key, m.priority_id, m.own, ` + inherited + `
 		from priority_members m
 		` + priorityMembersLive + `
 		where m.issue_key in (select key from subjects)
@@ -814,12 +832,31 @@ var issueAdvancesTermsStored = `advances_held as materialized (
 		left join advances_revision r on r.issue_key = s.key
 		group by s.key collate "C"
 	)`
+}
 
 // priorityMembersLive joins each row of priority_members m to its priority where that priority
 // is live: a priority that has gone is no priority, so its stored rows drop out as the walk drops
 // its relations (prioritystore.AdvancesLiveJoin, issueAdvancesFilterTerms).
 const priorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
 			and live.state = '` + prioritystore.StateLive + `'`
+
+// priorityMemberSeen is the test that a row of priority_members aliased m is a membership the
+// viewer bound at viewer reaches through issues it sees alone, as the held `advances` filter's
+// descent reaches one (issueAdvancesFilterTermsJoining): its issue is of a project that viewer
+// sees, and the issue states the row's priority itself or inherits it through issues the viewer
+// sees (priorityMemberInheritedSeen).
+func priorityMemberSeen(viewer string) string {
+	return access.ProjectClause("m.project_key", viewer) + ` and (m.own or ` + priorityMemberInheritedSeen("m", viewer) + `)`
+}
+
+// priorityMemberInheritedSeen is the test that the row of priority_members aliased alias inherits
+// its priority through issues the viewer bound at viewer sees alone, as the held climb inherits one
+// (issueAdvancesWalkSeenBy): the row inherits, and the viewer sees every project the row stores of
+// the stretch from the issue above its own up to the nearest issue that states the priority
+// (inherited_via, migration 20261216054449, which says why that stretch decides it).
+func priorityMemberInheritedSeen(alias, viewer string) string {
+	return alias + `.inherited and ` + access.ProjectsClause(alias+`.inherited_via`, viewer)
+}
 
 // prioritiesLiveAtCutTerm is the term priorities_live_at_cut: each priority that was live at the
 // cut, for a read at a cut. priority_nodes keeps only the state that a priority has now, so a
@@ -892,12 +929,14 @@ const (
 )
 
 // issueAdvancesFilterTermsHeld are the `advances` filter's terms of a listing text held to the
-// viewer bound at viewer (issueListingQuery's held), whatever its source: walked, since
-// priority_members holds each issue's membership through every issue above it, those the viewer
-// does not see among them, and no column of it says through which.
+// viewer bound at viewer (issueListingQuery's held): read from priority_members where the source
+// reads it (issueAdvancesFilterTermsStoredSeen), and walked otherwise.
 func issueAdvancesFilterTermsHeld(source issueListingSource, viewer string) string {
-	if source == listingAtCut {
+	switch source {
+	case listingAtCut:
 		return prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsJoining(issueAdvancesFilterLiveAtCut, viewer)
+	case listingStored, listingResolved:
+		return issueAdvancesFilterTermsStoredSeen(viewer)
 	}
 	return issueAdvancesFilterTermsJoining(issueAdvancesFilterLive, viewer)
 }
@@ -957,24 +996,42 @@ func issueAdvancesFilterTermsJoining(live, viewer string) string {
 // live priority no issue 1 to parentDepthCap links above them states too: the stored row's `own`
 // and not its `inherited`, which the table reads over the same climb as advancesOriginTerms. It
 // is read only under `?own=true`.
-var issueAdvancesFilterTermsStored = `advances_originating as (
+var issueAdvancesFilterTermsStored = issueAdvancesFilterTermsStoredOver(`m.inherited`, ``)
+
+// issueAdvancesFilterTermsStoredSeen are issueAdvancesFilterTermsStored held to the viewer bound at
+// viewer, as the held walk answers them (issueAdvancesFilterTermsJoining): a row counts in
+// `advancing` where its issue states the priority itself or inherits it through issues the viewer
+// sees alone (priorityMemberInheritedSeen), and in `advances_originating` where it states the
+// priority and inherits it through no such issue. Neither tests the row's own project: `matched`
+// tests only issues of projects the viewer sees (issueListHeldTerms).
+func issueAdvancesFilterTermsStoredSeen(viewer string) string {
+	inherited := `(` + priorityMemberInheritedSeen("m", viewer) + `)`
+	return issueAdvancesFilterTermsStoredOver(inherited, ` and (m.own or `+inherited+`)`)
+}
+
+// issueAdvancesFilterTermsStoredOver writes issueAdvancesFilterTermsStored with inherited, the
+// test that a row of priority_members m inherits its priority, and member, what each arm of
+// `advancing` adds to its test of a row.
+func issueAdvancesFilterTermsStoredOver(inherited, member string) string {
+	return `advances_originating as (
 		select m.issue_key as key, bool_or(m.priority_id = any($11::text[])) as named
 		from priority_members m
 		` + priorityMembersLive + `
-		where $15::boolean and (cardinality($11::text[]) > 0 or $13::boolean) and m.own and not m.inherited
+		where $15::boolean and (cardinality($11::text[]) > 0 or $13::boolean) and m.own and not ` + inherited + `
 			and (m.priority_id = any($11::text[]) or $13::boolean)
 		group by m.issue_key
 	), advancing as (
 		select m.issue_key as key, true as named
 		from priority_members m
 		` + priorityMembersLive + `
-		where not $15::boolean and cardinality($11::text[]) > 0 and m.priority_id = any($11::text[])
+		where not $15::boolean and cardinality($11::text[]) > 0 and m.priority_id = any($11::text[])` + member + `
 		union all
 		select m.issue_key, false
 		from priority_members m
 		` + priorityMembersLive + `
-		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
+		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])` + member + `
 	)`
+}
 
 // advancesOriginTerms are the terms that read which priorities an issue originates: the ones
 // its own row names that no issue above it carries. relations names a term of (key, priority)
@@ -1552,7 +1609,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// listing's order once its fills are done (priorityPageQuery), with no limit unless a page
 	// was requested. A cursor (`after`) pages that statement alone.
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); !atCut && onePriority {
-		if source, served := s.priorityPageSource(r.Context()); served {
+		if source, served := s.priorityPageSource(r.Context(), sees != nil); served {
 			s.listPriorityPage(w, r, source, priority, open, page, sees)
 			return
 		}
@@ -1575,7 +1632,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	case atCut:
 		listQuery = unpagedAtCut
 	default:
-		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances, sees != nil)
 		listQuery = texts.selectText(pinned, inSQL, source)
 	}
 	if inSQL {
@@ -1618,7 +1675,7 @@ func (s *server) readIssueListing(
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
-	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, sees)
+	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, sees, s.advancesHoldOf(r.Context()))
 	return issues, total, ok
 }
 
@@ -1628,13 +1685,13 @@ func (s *server) readIssueListing(
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
 // here, after the read. Where sees is not nil, the viewer of a caller that does not see every row,
 // whose statement listed the rows of the projects it sees alone, each row leaves out the keys it
-// names of issues sees does not see (holdIssueSummaries). It writes a refusal itself and answers
-// false.
+// names of issues sees does not see, and each priority it inherits through one, as advances says
+// (holdIssueSummaries). It writes a refusal itself and answers false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string, sees *model.Viewer,
+	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string, sees *model.Viewer, advances advancesHold,
 ) ([]model.IssueSummary, bool) {
 	if sees != nil {
-		if err := holdIssueSummaries(r.Context(), s.deps.Store.Pool, *sees, issues); err != nil {
+		if err := holdIssueSummaries(r.Context(), s.deps.Store.Pool, *sees, issues, advances); err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
@@ -1691,14 +1748,14 @@ func (s *server) finishIssueListing(
 // holdIssueSummaries leaves out of each listing row of issues the keys it names of issues viewer
 // does not see, read in one statement (hiddenIssueKeys): its blocked_by and needs, its parent, and
 // the issue its resolved priority comes from, which the walk up its chain finds in any project,
-// with that priority (keptPriority); and each priority it inherits through such an issue
-// (holdInheritedAdvances). The row keeps every value of its own.
-func holdIssueSummaries(ctx context.Context, q queryer, viewer model.Viewer, issues []model.IssueSummary) error {
+// with that priority (keptPriority); and each priority it inherits through such an issue, as
+// advances says (holdInheritedAdvances). The row keeps every value of its own.
+func holdIssueSummaries(ctx context.Context, q queryer, viewer model.Viewer, issues []model.IssueSummary, advances advancesHold) error {
 	var keys, listed []string
-	advances := make([]*[]model.IssueAdvance, len(issues))
+	inherits := make([]*[]model.IssueAdvance, len(issues))
 	for index := range issues {
 		keys = withNamedKeys(append(keys, issues[index].BlockedBy...), issues[index].Parent, issues[index].PriorityFrom)
-		listed, advances[index] = append(listed, issues[index].Key), &issues[index].Advances
+		listed, inherits[index] = append(listed, issues[index].Key), &issues[index].Advances
 	}
 	hidden, err := hiddenIssueKeys(ctx, q, viewer, keys)
 	if err != nil {
@@ -1711,7 +1768,7 @@ func holdIssueSummaries(ctx context.Context, q queryer, viewer model.Viewer, iss
 		issue.Parent = keptKey(issue.Parent, hidden)
 		issue.ResolvedPriority, issue.PriorityFrom = keptPriority(issue.ResolvedPriority, issue.PriorityFrom, hidden)
 	}
-	return holdInheritedAdvances(ctx, q, viewer, listed, advances)
+	return holdInheritedAdvances(ctx, q, viewer, listed, inherits, advances)
 }
 
 // withNamedKeys is keys and each key of named that is not nil.
@@ -1753,11 +1810,36 @@ func holdIssueNames(issue *model.Issue, hidden map[string]bool) {
 	issue.ResolvedPriority, issue.PriorityFrom = keptPriority(issue.ResolvedPriority, issue.PriorityFrom, hidden)
 }
 
-// advancesSeenStatement reads, for each issue of $1, the priorities the issues above it state that
-// its climb reaches through issues the viewer bound at $2 sees alone (issueAdvancesWalkSeenBy),
+// advancesHold is where holdInheritedAdvances reads which inherited priorities a viewer reaches
+// through issues it sees: advancesHoldClimb climbs each issue's chain (advancesSeenClimbStatement),
+// as a read at a cut must, since priority_members holds the present alone, and as a read must
+// before the table's fill is done; advancesHoldStored reads each issue's rows of priority_members
+// (advancesSeenStoredStatement); and advancesHoldDone reads nothing, where the statement that read
+// the entries already held them to the viewer (a page of one priority's issues, priorityPageQuery).
+type advancesHold int
+
+const (
+	advancesHoldClimb advancesHold = iota
+	advancesHoldStored
+	advancesHoldDone
+)
+
+// advancesHoldOf is where a held answer read under ctx holds its inherited advances
+// (advancesHold): from priority_members once the fills of its membership and of the projects its
+// rows inherit through are done and ctx carries no cut (priorityMembersInheritedViaFilled), which a
+// filled deployment answers with no read, and by the climb otherwise.
+func (s *server) advancesHoldOf(ctx context.Context) advancesHold {
+	if s.priorityMembersInheritedViaFilled(ctx) {
+		return advancesHoldStored
+	}
+	return advancesHoldClimb
+}
+
+// advancesSeenClimbStatement reads, for each issue of $1, the priorities the issues above it state
+// that its climb reaches through issues the viewer bound at $2 sees alone (issueAdvancesWalkSeenBy),
 // live or not: the read the entries came from already kept the live ones, at its cut where it has
 // one, which ctx carries to this statement too.
-var advancesSeenStatement = `with recursive subjects as (
+var advancesSeenClimbStatement = `with recursive subjects as (
 		select unnest($1::text[]) as key
 	), ` + issueAdvancesWalkSeenBy("$2") + `
 	select c.start, array_agg(distinct cu.to_id)
@@ -1768,14 +1850,26 @@ var advancesSeenStatement = `with recursive subjects as (
 	where c.depth > 0
 	group by c.start`
 
+// advancesSeenStoredStatement reads what advancesSeenClimbStatement reads from priority_members:
+// for each issue of $1, the priorities of its rows that it inherits through issues the viewer bound
+// at $2 sees alone (priorityMemberInheritedSeen), live or gone, as the table keeps both and the
+// climb reads both. An issue's rows are one range of priority_members_issue.
+var advancesSeenStoredStatement = `select m.issue_key, array_agg(m.priority_id)
+	from priority_members m
+	where m.issue_key = any($1::text[]) and ` + priorityMemberInheritedSeen("m", "$2") + `
+	group by m.issue_key`
+
 // holdInheritedAdvances leaves out of each list in advances, the `advances` entries of the issue at
 // the same index of keys, every inherited entry that no issue on the stretch of its parent chain
-// viewer sees states (advancesSeenStatement): an issue of a project viewer does not see ends that
-// stretch, as its key is none to viewer (keptKey), so what the issue would inherit from it and from
-// above it is none too. Own entries stay. It reads only the issues that inherit an entry, in one
-// statement, and replaces each list it cuts rather than writing into it, since an event's payload
-// can share the answer's list.
-func holdInheritedAdvances(ctx context.Context, q queryer, viewer model.Viewer, keys []string, advances []*[]model.IssueAdvance) error {
+// viewer sees states, read where hold says (advancesHold): an issue of a project viewer does not
+// see ends that stretch, as its key is none to viewer (keptKey), so what the issue would inherit
+// from it and from above it is none too. Own entries stay. It reads only the issues that inherit an
+// entry, in one statement, and replaces each list it cuts rather than writing into it, since an
+// event's payload can share the answer's list.
+func holdInheritedAdvances(ctx context.Context, q queryer, viewer model.Viewer, keys []string, advances []*[]model.IssueAdvance, hold advancesHold) error {
+	if hold == advancesHoldDone {
+		return nil
+	}
 	var inheriting []string
 	for index, entries := range advances {
 		if inheritsAdvance(*entries) {
@@ -1785,7 +1879,11 @@ func holdInheritedAdvances(ctx context.Context, q queryer, viewer model.Viewer, 
 	if len(inheriting) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, advancesSeenStatement, inheriting, access.VisibilityArgument(viewer))
+	statement := advancesSeenClimbStatement
+	if hold == advancesHoldStored {
+		statement = advancesSeenStoredStatement
+	}
+	rows, err := q.Query(ctx, statement, inheriting, access.VisibilityArgument(viewer))
 	if err != nil {
 		return fmt.Errorf("read which inherited priorities the caller reaches through issues it sees: %w", err)
 	}
@@ -1854,7 +1952,7 @@ func (s *server) holdAnsweredIssues(r *http.Request, issues ...*model.Issue) err
 			holdIssueNames(issue, hidden)
 		}
 	}
-	return holdInheritedAdvances(ctx, pool, *sees, keys, advances)
+	return holdInheritedAdvances(ctx, pool, *sees, keys, advances, s.advancesHoldOf(ctx))
 }
 
 // namesAnotherIssue reports whether issue carries anything of an issue other than itself, which
@@ -2395,7 +2493,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sees != nil {
-		if err := holdIssueRead(r.Context(), s.deps.Store.Pool, *sees, &read.Issue, &read.Progress, &read.Blocks, &read.Children); err != nil {
+		if err := holdIssueRead(r.Context(), s.deps.Store.Pool, *sees, s.advancesHoldOf(r.Context()), &read.Issue, &read.Progress, &read.Blocks, &read.Children); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -2589,13 +2687,13 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 
 // holdIssueRead leaves out of an issue's read the keys it names of issues viewer does not see, read
 // in one statement (hiddenIssueKeys): the issue's own as a listing row leaves them out
-// (holdIssueNames), with each priority it inherits through such an issue (holdInheritedAdvances),
-// the issues it blocks, and each child of a project viewer does not see, with the keys each child
-// it keeps waits on. Where the read read the children (children not nil), the count of them its
-// progress carries counts those it keeps, as the list beside it does. Each kept child's counts of
-// its own subtree are the read's, which counted them as viewer sees them
+// (holdIssueNames), with each priority it inherits through such an issue, read where hold says
+// (holdInheritedAdvances), the issues it blocks, and each child of a project viewer does not see,
+// with the keys each child it keeps waits on. Where the read read the children (children not nil),
+// the count of them its progress carries counts those it keeps, as the list beside it does. Each
+// kept child's counts of its own subtree are the read's, which counted them as viewer sees them
 // (issueChildrenStatementHeld).
-func holdIssueRead(ctx context.Context, q queryer, viewer model.Viewer, issue *model.Issue, progress *model.IssueProgress, blocks *[]string, children *[]model.IssueChild) error {
+func holdIssueRead(ctx context.Context, q queryer, viewer model.Viewer, hold advancesHold, issue *model.Issue, progress *model.IssueProgress, blocks *[]string, children *[]model.IssueChild) error {
 	keys := withNamedKeys(slices.Concat(issue.BlockedBy, *blocks), issue.Parent, issue.PriorityFrom)
 	for _, child := range *children {
 		keys = append(append(keys, child.Key), child.Needs...)
@@ -2605,7 +2703,7 @@ func holdIssueRead(ctx context.Context, q queryer, viewer model.Viewer, issue *m
 		return err
 	}
 	holdIssueNames(issue, hidden)
-	if err := holdInheritedAdvances(ctx, q, viewer, []string{issue.Key}, []*[]model.IssueAdvance{&issue.Advances}); err != nil {
+	if err := holdInheritedAdvances(ctx, q, viewer, []string{issue.Key}, []*[]model.IssueAdvance{&issue.Advances}, hold); err != nil {
 		return err
 	}
 	*blocks = withoutHidden(*blocks, hidden)

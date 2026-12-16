@@ -185,7 +185,7 @@ func (s *server) readSeenEventLog(ctx context.Context, who model.Actor, viewer m
 		if err != nil {
 			return nil, err
 		}
-		sees, err := s.judgeUndecided(ctx, read, seen)
+		sees, err := judgeUndecided(ctx, s.deps.Store.Pool, read, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -210,7 +210,7 @@ func (s *server) readSeenEventLog(ctx context.Context, who model.Actor, viewer m
 	for len(events) < page.limit {
 		ask := min(page.limit-len(events), eventLogPassRows)
 		statement, arguments := page.pass(heldEventColumns, after, before, seen, ask)
-		read, judged, err := s.scanEventRows(ctx, statement, true, arguments...)
+		read, judged, err := scanEventRows(ctx, s.deps.Store.Pool, statement, true, arguments...)
 		if err != nil {
 			return nil, err
 		}
@@ -218,7 +218,7 @@ func (s *server) readSeenEventLog(ctx context.Context, who model.Actor, viewer m
 		for index, event := range read {
 			passed[index] = passedEvent{ID: event.ID, Judged: judged[index]}
 		}
-		sees, err := s.judgeUndecided(ctx, passed, seen)
+		sees, err := judgeUndecided(ctx, s.deps.Store.Pool, passed, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -244,9 +244,9 @@ type passedEvent struct {
 	Judged bool
 }
 
-// judgeUndecided judges, by eventLogJudgment for the viewer bound as viewer, the events of read the
-// cheap pass left undecided, and answers whether viewer sees an event of read.
-func (s *server) judgeUndecided(ctx context.Context, read []passedEvent, viewer []byte) (func(passedEvent) bool, error) {
+// judgeUndecided judges over q, by eventLogJudgment for the viewer bound as viewer, the events of
+// read the cheap pass left undecided, and answers whether viewer sees an event of read.
+func judgeUndecided(ctx context.Context, q queryer, read []passedEvent, viewer []byte) (func(passedEvent) bool, error) {
 	var undecided []int64
 	for _, event := range read {
 		if !event.Judged {
@@ -255,7 +255,7 @@ func (s *server) judgeUndecided(ctx context.Context, read []passedEvent, viewer 
 	}
 	visible := map[int64]bool{}
 	if len(undecided) > 0 {
-		rows, err := s.deps.Store.Pool.Query(ctx, eventLogJudgment, undecided, viewer)
+		rows, err := q.Query(ctx, eventLogJudgment, undecided, viewer)
 		if err != nil {
 			return nil, err
 		}

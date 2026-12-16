@@ -12,6 +12,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -46,14 +49,22 @@ func (s *server) heldSight(r *http.Request) (*model.Viewer, error) {
 
 // hiddenIssueKeys is each of keys that names an issue of a project viewer does not see
 // (access.ProjectClause over the issue's project, as it stands now, whatever cut ctx reads at). A
-// key no issue holds is not among them.
+// key no issue holds is not among them. It sends each key once: a listing names the same parent and
+// the same issue its priority comes from for many rows, and the 7,421 rows of one priority's page
+// named 18,814 keys. More than hiddenIssueKeysKeptPlan keys arrive under QueryExecModeDescribeExec,
+// so Postgres plans the statement with them in hand, as refs.blockNodesAddressed sends a long list
+// of blocks.
 func hiddenIssueKeys(ctx context.Context, q queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
 	hidden := map[string]bool{}
 	if len(keys) == 0 {
 		return hidden, nil
 	}
-	rows, err := q.Query(asof.WithoutCut(ctx), `select i.key from public.issues i where i.key = any($1::text[]) and not `+
-		access.ProjectClause("i.project_key", "$2"), keys, access.VisibilityArgument(viewer))
+	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
+	arguments := []any{keys, access.VisibilityArgument(viewer)}
+	if len(keys) > hiddenIssueKeysKeptPlan {
+		arguments = append([]any{pgx.QueryExecModeDescribeExec}, arguments...)
+	}
+	rows, err := q.Query(asof.WithoutCut(ctx), hiddenIssueKeysStatement, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read which named issues the caller does not see: %w", err)
 	}
@@ -67,6 +78,22 @@ func hiddenIssueKeys(ctx context.Context, q queryer, viewer model.Viewer, keys [
 	}
 	return hidden, rows.Err()
 }
+
+// hiddenIssueKeysStatement is hiddenIssueKeys' read: the keys of $1 whose issue is of a project the
+// viewer bound at $2 does not see.
+var hiddenIssueKeysStatement = `select i.key from public.issues i where i.key = any($1::text[]) and not ` +
+	access.ProjectClause("i.project_key", "$2")
+
+// hiddenIssueKeysKeptPlan is the most keys hiddenIssueKeys reads under the plan Postgres keeps for
+// its statement rather than one it makes for the keys in hand. An array tells a generic plan
+// nothing of its length, so that plan probes issues_pkey once for each key, as it would for a
+// handful, and once Postgres keeps it, it serves every call on the connection, whatever the length.
+// Measured on cmd/dispatch-seed's database at --scale 1 (20,000 issues), lagging statistics, at the
+// seventh execution: the generic plan read the 18,814 keys that the 7,421 rows of one priority's
+// page name in 23 ms, where the plan made for them took 4.5 ms; 8,000 keys took 15.7 ms against
+// 6.1, and 20,000 took 34.6 against 7.5. From 1,000 to 5,000 keys the plan made for the keys cost
+// at most 0.25 ms more than the kept one, its planning (3.10 ms against 3.03 at 1,000).
+const hiddenIssueKeysKeptPlan = 1000
 
 // withoutHidden is keys in their order with each one hidden names left out: nil for nil, so a list
 // the answer leaves out stays out, and empty, not nil, for a list every key of which is hidden.

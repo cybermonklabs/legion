@@ -495,23 +495,33 @@ type prioritiesStatementTime struct {
 	executing, planned float64
 }
 
-// prioritiesReadQueryIDs is each statement's query id, the key pg_stat_statements counts it
-// under, read as EXPLAIN (GENERIC_PLAN, VERBOSE) names it for the statement's own text. It stops
-// the test where the server does not preload pg_stat_statements or EXPLAIN names no id, since the
-// database's time of a read could then not be read.
-func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []prioritiesReadStatement) []int64 {
+// requirePgStatStatements stops the test, naming it UNKNOWN, where the server does not preload
+// pg_stat_statements, from which the test reads the database's time of each read: such a run
+// measured nothing, and a reading it went on to print would be no reading. Otherwise it creates the
+// extension in database's database.
+func requirePgStatStatements(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	var libraries string
 	if err := database.Pool.QueryRow(ctx, "select current_setting('shared_preload_libraries')").Scan(&libraries); err != nil {
-		t.Fatalf("read shared_preload_libraries: %v", err)
+		t.Fatalf("UNKNOWN: read shared_preload_libraries: %v", err)
 	}
 	if !strings.Contains(libraries, "pg_stat_statements") {
-		t.Fatalf("cannot read the database's time of the read: the server does not preload pg_stat_statements (shared_preload_libraries = %q)", libraries)
+		t.Fatalf("UNKNOWN: the server does not preload pg_stat_statements (shared_preload_libraries = %q), so the database's time of a read cannot be read and nothing was measured; run it on a Postgres that preloads it (//bazel/postgres:server_pg_stat)", libraries)
 	}
 	if _, err := database.Pool.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
-		t.Fatalf("cannot read the database's time of the read: create pg_stat_statements, which the server preloads: %v", err)
+		t.Fatalf("UNKNOWN: create pg_stat_statements, which the server preloads: %v", err)
 	}
+}
+
+// prioritiesReadQueryIDs is each statement's query id, the key pg_stat_statements counts it
+// under, read as EXPLAIN (GENERIC_PLAN, VERBOSE) names it for the statement's own text. It stops
+// the test where the server does not preload pg_stat_statements (requirePgStatStatements) or
+// EXPLAIN names no id, since the database's time of a read could then not be read.
+func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []prioritiesReadStatement) []int64 {
+	t.Helper()
+	ctx := context.Background()
+	requirePgStatStatements(t, database)
 	// The EXPLAIN is sent by the simple protocol, which carries the statement's text and its
 	// placeholders as they are, where a prepared EXPLAIN would take them for its own parameters.
 	connection, err := database.Pool.Acquire(ctx)

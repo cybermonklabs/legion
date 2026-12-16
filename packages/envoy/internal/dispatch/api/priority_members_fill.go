@@ -29,3 +29,12 @@ func RunPriorityMembersFieldsFill(ctx context.Context, database *store.Store) {
 func RunPriorityMembersOrderFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(ctx, clock.Real(), database, &store.PriorityMembersOrderFill)
 }
+
+// RunPriorityMembersInheritedViaFill runs store.FillPriorityMembersInheritedVia at boot in the
+// background, as RunPriorityMembersFill runs the fill of the membership and for its reasons, until
+// the fill of the projects priority_members' rows inherit through records itself done in
+// `priority_members_inherited_via_fill` (migration 20261216054451), its progress row is gone, or
+// ctx ends.
+func RunPriorityMembersInheritedViaFill(ctx context.Context, database *store.Store) {
+	runUnleasedFill(ctx, clock.Real(), database, &store.PriorityMembersInheritedViaFill)
+}

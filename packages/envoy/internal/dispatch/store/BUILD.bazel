@@ -233,6 +233,7 @@ go_test(
         "pool_sizes_test.go",
         "pool_test.go",
         "priority_members_fields_migrations_test.go",
+        "priority_members_inherited_via_test.go",
         "priority_members_lock_twins_test.go",
         "priority_members_migrations_test.go",
         "project_owners_test.go",

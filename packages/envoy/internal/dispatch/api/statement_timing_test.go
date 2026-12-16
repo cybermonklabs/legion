@@ -355,12 +355,13 @@ const heldReadPerson = "seed@dispatch.invalid"
 //   - the issue list: the first page of 20 of the largest project and no other filter, as GET
 //     /api/v2/issues sends it (listingTextsV2.walk.paged, listingTextsV2Held.walk.paged);
 //   - the event log: the statement listEventLogV2 writes for a caller who sees every row, against
-//     the statements readSeenEventLog sends, at GET /api/v2/events's default limit
-//     (maxEventReplay): its cheap pass (eventLogPage.pass) and the judgment of the events that pass
-//     left undecided (eventLogJudgment). On the first page the pass decides every event; on a page
-//     that ends in message events of no owner (heldReadMessageEvents) the judgment decides those,
-//     and on one that ends in published references of no owner (heldReadPublications) the pass
-//     decides those, documents of a project;
+//     the series readSeenEventLog and the name pass send, at GET /api/v2/events's default limit
+//     (maxEventReplay): its cheap pass (eventLogPage.pass), the judgment of the events that pass
+//     left undecided (eventLogJudgment), and the reads of which rows the kept events name the
+//     caller does not see (leftOutHiddenNames), as heldEventLogSeries records them. On the first
+//     page the pass decides every event; on a page that ends in message events of no owner
+//     (heldReadMessageEvents) the judgment decides those, and on one that ends in published
+//     references of no owner (heldReadPublications) the pass decides those, documents of a project;
 //   - the message thread: the replies of a root as readableThreadAs reads them (messageReplyChains,
 //     after threadRootSeen's statements for the held caller), and as a caller's conversations and a
 //     broadcast read them (messageReplyChainsHeld), for the root of the most replies on an issue
@@ -376,9 +377,8 @@ const heldReadPerson = "seed@dispatch.invalid"
 // and the first statement of each side makes that project private in the measuring transaction,
 // which every run rolls back, so both sides read what a deployment with one private project holds.
 // Each pair is PairWithin's: a held text keys its reads to the viewer rather than reading less, so
-// a slower one is a regression and a faster one is not required. The reads a held answer sends
-// after these, of which rows its own answer names the caller does not see (hiddenIssueKeys,
-// hiddenNodesStatement), bind the names that answer holds, and are not measured here.
+// a slower one is a regression and a faster one is not required. Of these pairs only the event
+// log's holds what an answer sends after its read about the rows the answer names.
 func measureHeldReads(t *testing.T, runner *benchtime.Runner, subjects benchtime.Subjects) {
 	t.Helper()
 	ctx := context.Background()
@@ -418,27 +418,19 @@ func measureHeldReads(t *testing.T, runner *benchtime.Runner, subjects benchtime
 		t.Fatalf("read the newest event: %v", err)
 	}
 	written := int64(maxEventReplay / 2)
-	messageEvents := make([]int64, written)
-	for index := range messageEvents {
-		messageEvents[index] = newest + int64(index) + 1
-	}
 	for _, read := range []struct {
 		name           string
 		after, through int64
 		seed           []string
-		undecided      []int64
 	}{
-		{"the first page", 0, newest, nil, nil},
+		{"the first page", 0, newest, nil},
 		{"a page that ends in message events of no owner", newest - written, newest + written,
-			slices.Concat(conversations, heldReadMessageEvents(newest, written)), messageEvents},
+			slices.Concat(conversations, heldReadMessageEvents(newest, written))},
 		{"a page that ends in published references of no owner", newest - written, newest + written,
-			heldReadPublications(newest, written), nil},
+			heldReadPublications(newest, written)},
 	} {
 		pass, passArguments := eventLogPage{after: read.after, through: read.through, limit: maxEventReplay}.pass(heldEventColumns, read.after, nil, seen, maxEventReplay)
-		held := []benchtime.Statement{{SQL: pass, Args: passArguments}}
-		if read.undecided != nil {
-			held = append(held, benchtime.Statement{SQL: eventLogJudgment, Args: []any{read.undecided, seen}})
-		}
+		held := heldEventLogSeries(t, runner, viewer, privately(read.seed, benchtime.Statement{})[0].Setup, pass, passArguments)
 		runner.PairWithin(t, heldReadTiming+", the event log, "+read.name,
 			privately(read.seed, benchtime.Statement{SQL: eventSelect + ` where e.id > $1 and e.id <= $2 order by e.id asc limit $3 offset $4`,
 				Args: []any{read.after, read.through, maxEventReplay, 0}}),
@@ -496,6 +488,109 @@ func measureHeldReads(t *testing.T, runner *benchtime.Runner, subjects benchtime
 	runner.PairWithin(t, heldReadTiming+", the replies of one session's conversations, held",
 		privately(conversations, benchtime.Statement{SQL: messageReplyChains, Args: []any{roots}}),
 		privately(conversations, benchtime.Statement{SQL: messageReplyChainsHeld, Args: []any{roots, seen}, Setup: []string{heldReplyWalkPlan}}))
+}
+
+// heldEventLogSeries is what a held read of one event log page sends for viewer, recorded as sent
+// (recordedQueryer) in a transaction that runs setup first and is rolled back: the page's cheap pass
+// (pass, passArguments), the judgment of the events it left undecided (judgeUndecided), and the
+// name pass over the events kept (leftOutHiddenNames), which the event log's handler
+// (leaveOutHiddenNames) runs with no answer written as bytes, holding inherited advances by the
+// stored members (advancesHoldStored), as a deployment whose members are filled does. The page is
+// one pass, as a page of at most eventLogPassRows events at offset 0 is.
+func heldEventLogSeries(t *testing.T, runner *benchtime.Runner, viewer model.Viewer, setup []string, pass string, passArguments []any) []benchtime.Statement {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := runner.Conn().Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the held event log's series: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range setup {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("set up the held event log's series: %v", err)
+		}
+	}
+	recorded := &recordedQueryer{q: tx}
+	read, judged, err := scanEventRows(ctx, recorded, pass, true, passArguments...)
+	if err != nil {
+		t.Fatalf("read the held event log's pass: %v", err)
+	}
+	passed := make([]passedEvent, len(read))
+	for index, event := range read {
+		passed[index] = passedEvent{ID: event.ID, Judged: judged[index]}
+	}
+	sees, err := judgeUndecided(ctx, recorded, passed, access.VisibilityArgument(viewer))
+	if err != nil {
+		t.Fatalf("judge the held event log's undecided events: %v", err)
+	}
+	var kept []model.Event
+	for index, event := range read {
+		if sees(passed[index]) {
+			kept = append(kept, event)
+		}
+	}
+	hidden, err := leftOutHiddenNames(ctx, recorded, viewer, kept, false, advancesHoldStored)
+	if err != nil {
+		t.Fatalf("leave out the held event log's hidden names: %v", err)
+	}
+	left := 0
+	for _, names := range hidden {
+		left += len(names)
+	}
+	t.Logf("%s: the pass reads %d events and keeps %d, the name pass leaves out %d names, and the series sends %d statements:",
+		heldReadTiming, len(read), len(kept), left, len(recorded.sent))
+	for index, statement := range recorded.sent {
+		t.Logf("  statement %d: %s", index+1, describeSent(statement))
+	}
+	return recorded.sent
+}
+
+// recordedQueryer sends each statement through q and records it, each statement of a batch apart.
+type recordedQueryer struct {
+	q    queryer
+	sent []benchtime.Statement
+}
+
+func (r *recordedQueryer) record(sql string, arguments []any) {
+	r.sent = append(r.sent, benchtime.Statement{SQL: sql, Args: slices.Clone(arguments)})
+}
+
+func (r *recordedQueryer) QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
+	r.record(sql, arguments)
+	return r.q.QueryRow(ctx, sql, arguments...)
+}
+
+func (r *recordedQueryer) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
+	r.record(sql, arguments)
+	return r.q.Query(ctx, sql, arguments...)
+}
+
+func (r *recordedQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.record(queued.SQL, queued.Arguments)
+	}
+	return r.q.SendBatch(ctx, batch)
+}
+
+// describeSent is statement's text up to its first 100 characters, with the length of each list it
+// binds, so a log names what each statement of a series read.
+func describeSent(statement benchtime.Statement) string {
+	text := strings.Join(strings.Fields(statement.SQL), " ")
+	if len(text) > 100 {
+		text = text[:100] + "…"
+	}
+	sizes := make([]string, len(statement.Args))
+	for index, argument := range statement.Args {
+		switch value := argument.(type) {
+		case []string:
+			sizes[index] = fmt.Sprintf("$%d: %d names", index+1, len(value))
+		case []int64:
+			sizes[index] = fmt.Sprintf("$%d: %d ids", index+1, len(value))
+		default:
+			sizes[index] = fmt.Sprintf("$%d: %T", index+1, argument)
+		}
+	}
+	return text + " [" + strings.Join(sizes, "; ") + "]"
 }
 
 // heldReadConversationRoots is the seed's roots that heldReadConversations makes direct

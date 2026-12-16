@@ -21,13 +21,20 @@ var ErrPriorityMembersFieldsProgressGone = errors.New("the priority_members fiel
 // (FillPriorityMembersOrder), which api.RunPriorityMembersOrderFill stops on for good.
 var ErrPriorityMembersOrderProgressGone = errors.New("the priority_members order fill has no progress row to read")
 
+// ErrPriorityMembersInheritedViaProgressGone is ErrPriorityMembersProgressGone for the progress
+// row 20261216054451 creates for the fill of the projects priority_members stores
+// (FillPriorityMembersInheritedVia), which api.RunPriorityMembersInheritedViaFill stops on for
+// good.
+var ErrPriorityMembersInheritedViaProgressGone = errors.New("the priority_members inherited_via fill has no progress row to read")
+
 // PriorityMembersBatch is how many issues one transaction of FillPriorityMembers recomputes.
 // Each batch takes the advisory transaction lock every writer of priority_members takes, exclusive,
 // reads the cursor row for update, recomputes priority_members for at most this many issues in key
 // order, and advances the cursor.
 // At 500 issues per batch, production's ~17,646 issues finish in ~36 short transactions, each
 // holding the advisory lock for milliseconds so concurrent writers wait at most one batch.
-// FillPriorityMembersFields and FillPriorityMembersOrder take batches of the same size.
+// FillPriorityMembersFields, FillPriorityMembersOrder and FillPriorityMembersInheritedVia take
+// batches of the same size.
 const PriorityMembersBatch = 500
 
 const (
@@ -48,6 +55,12 @@ const (
 	priorityMembersOrderFillFillingLine  = "dispatch: the priority_members order fill is filling"
 	priorityMembersOrderFillFinishedLine = "dispatch: the priority_members order fill finished"
 	priorityMembersOrderFillNothingLine  = "dispatch: the priority_members order fill has nothing to do: every row stored before this release has its issue's rank and creation time"
+
+	priorityMembersInheritedViaFillBeganLine    = "dispatch: the priority_members inherited_via fill began"
+	priorityMembersInheritedViaFillWaitingLine  = "dispatch: the priority_members inherited_via fill is waiting for transactions older than the migration"
+	priorityMembersInheritedViaFillFillingLine  = "dispatch: the priority_members inherited_via fill is filling"
+	priorityMembersInheritedViaFillFinishedLine = "dispatch: the priority_members inherited_via fill finished"
+	priorityMembersInheritedViaFillNothingLine  = "dispatch: the priority_members inherited_via fill has nothing to do: every row stored before this release has the projects it inherits through"
 )
 
 // PriorityMembersFill is the fill of the membership: it writes the rows of every issue and
@@ -127,6 +140,27 @@ var PriorityMembersOrderFill = CursorFill{
 	progressEvery: cursorFillProgressEvery,
 }
 
+// PriorityMembersInheritedViaFill is the fill of the projects each row inherits its priority
+// through: it recomputes the rows of every issue stored before 20261216054449's recompute wrote
+// inherited_via and 20261216054450's trigger kept it, through priority_members_recompute, the
+// table's one writer of rows, each batch its issues' own rows alone (no descendants), as the fill of
+// the membership recomputes them, recording its progress in the row 20261216054451 creates. A
+// batch rewrites its issues' rows as a trigger would, which leaves each with what it held but the
+// projects. A held read takes the column only once this fill is done (api/issue_queries.go,
+// priorityMembersInheritedViaFilled).
+var PriorityMembersInheritedViaFill = CursorFill{
+	name: "priority_members inherited_via", table: "priority_members_inherited_via_fill", article: "a",
+	gone:          ErrPriorityMembersInheritedViaProgressGone,
+	recompute:     `select public.priority_members_recompute($1::text[], null, false)`,
+	beganLine:     priorityMembersInheritedViaFillBeganLine,
+	waitingLine:   priorityMembersInheritedViaFillWaitingLine,
+	fillingLine:   priorityMembersInheritedViaFillFillingLine,
+	finishedLine:  priorityMembersInheritedViaFillFinishedLine,
+	nothingLine:   priorityMembersInheritedViaFillNothingLine,
+	batchSize:     PriorityMembersBatch,
+	progressEvery: cursorFillProgressEvery,
+}
+
 // PriorityMembersFillDone answers whether the priority_members boot fill has recorded itself
 // finished. It reads the table's one row and takes no lock.
 func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
@@ -145,6 +179,13 @@ func (s *Store) PriorityMembersFieldsFillDone(ctx context.Context) (bool, error)
 // table's one row and takes no lock.
 func (s *Store) PriorityMembersOrderFillDone(ctx context.Context) (bool, error) {
 	return PriorityMembersOrderFill.Done(ctx, s)
+}
+
+// PriorityMembersInheritedViaFillDone answers whether the boot fill of the projects
+// priority_members stores (FillPriorityMembersInheritedVia) has recorded itself finished. It reads
+// the table's one row and takes no lock.
+func (s *Store) PriorityMembersInheritedViaFillDone(ctx context.Context) (bool, error) {
+	return PriorityMembersInheritedViaFill.Done(ctx, s)
 }
 
 // FillPriorityMembers populates priority_members for every issue stored before its triggers, and
@@ -177,4 +218,14 @@ func (s *Store) FillPriorityMembersFields(ctx context.Context) (int64, error) {
 // batch, as the other fills wait past theirs (CursorFill.Run).
 func (s *Store) FillPriorityMembersOrder(ctx context.Context) (int64, error) {
 	return PriorityMembersOrderFill.Run(ctx, s)
+}
+
+// FillPriorityMembersInheritedVia writes into priority_members the projects each row inherits its
+// priority through (inherited_via, 20261216054449) for every row stored before that migration's
+// recompute wrote them, by recomputing every issue's own rows, and answers how many issues its own
+// batches processed. It takes no lease, for FillPriorityMembers' reason, and records its place in
+// priority_members_inherited_via_fill (20261216054451), whose migration_xid it waits past before
+// its first batch, as the other fills wait past theirs (CursorFill.Run).
+func (s *Store) FillPriorityMembersInheritedVia(ctx context.Context) (int64, error) {
+	return PriorityMembersInheritedViaFill.Run(ctx, s)
 }

@@ -14,6 +14,10 @@ type serverPrioritiesState struct {
 	// priority_members stores, which a page of one priority's issue list reads its order from once
 	// that fill and the two above are done (priorityMembersOrderFilled, priorityPageSource).
 	priorityMembersOrder fillRecordRead
+	// priorityMembersInheritedVia is the same of the fill of the projects priority_members' rows
+	// inherit through, which a held read takes in place of a walk once that fill and the
+	// membership's are done (priorityMembersInheritedViaFilled).
+	priorityMembersInheritedVia fillRecordRead
 	// priorityPageOff, which only a test sets, keeps every listing on its listing text, the page of
 	// one priority's issues included, as a server reads it before priorityMembersOrderFilled: the
 	// answer that page's own statement must equal (priorityPageSource).

@@ -73,8 +73,9 @@ func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Stor
 }
 
 // cursorFillCases are the fills of priority_members (PriorityMembersFill), of the fields it
-// stores (PriorityMembersFieldsFill), of its order (PriorityMembersOrderFill) and of
-// issue_resolved (IssueResolvedFill).
+// stores (PriorityMembersFieldsFill), of its order (PriorityMembersOrderFill), of the projects its
+// rows inherit through (PriorityMembersInheritedViaFill) and of issue_resolved
+// (IssueResolvedFill).
 var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members", fill: PriorityMembersFill,
@@ -107,6 +108,41 @@ var cursorFillCases = []cursorFillCase{
 		fillingLine: priorityMembersOrderFillFillingLine, finishedLine: priorityMembersOrderFillFinishedLine,
 		nothingLine: priorityMembersOrderFillNothingLine,
 		seedLogged:  seedPriorityMembersLogged,
+	},
+	{
+		name: "priority_members_inherited_via", fill: PriorityMembersInheritedViaFill,
+		run: (*Store).FillPriorityMembersInheritedVia, done: (*Store).PriorityMembersInheritedViaFillDone, batch: PriorityMembersBatch,
+		beganLine: priorityMembersInheritedViaFillBeganLine, waitingLine: priorityMembersInheritedViaFillWaitingLine,
+		fillingLine: priorityMembersInheritedViaFillFillingLine, finishedLine: priorityMembersInheritedViaFillFinishedLine,
+		nothingLine: priorityMembersInheritedViaFillNothingLine,
+		// A root that states a priority and the issues under it, whose rows hold no projects, as
+		// the rows stored before 20261216054449 hold none.
+		seedLogged: func(t *testing.T, ctx context.Context, database *Store, count int) {
+			execFixture(t, ctx, database, "seed project", `insert into projects (key, name, default_assignee) values ('PMIV', 'Inherited Via', 'alice@d.example')`)
+			execFixture(t, ctx, database, "seed issues", `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		select 'PMIV-' || lpad(n::text, 2, '0'), 'PMIV', n, 'Issue ' || n, case when n > 1 then 'PMIV-01' end,
+		       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series(1, $1::int) n
+		order by n
+	`, count)
+			execFixture(t, ctx, database, "seed priority tuple", `
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('issue', 'PMIV-01', 'advances', 'priority', 'prio-via', now(), '{"kind":"user","id":"alice"}', 0, true)
+	`)
+			execFixture(t, ctx, database, "clear the projects", `update priority_members set inherited_via = null`)
+		},
+		filled: func(t *testing.T, ctx context.Context, database *Store, count int) {
+			var through int
+			if err := database.Pool.QueryRow(ctx, `
+		select count(*) from priority_members
+		where priority_id = 'prio-via' and issue_key like 'PMIV-%' and inherited and inherited_via = array['PMIV']`).Scan(&through); err != nil {
+				t.Fatalf("count the filled rows: %v", err)
+			}
+			if through != count-1 {
+				t.Errorf("the fill wrote %d rows that inherit through PMIV, want %d", through, count-1)
+			}
+		},
 	},
 	{
 		name: "issue_resolved", fill: IssueResolvedFill,

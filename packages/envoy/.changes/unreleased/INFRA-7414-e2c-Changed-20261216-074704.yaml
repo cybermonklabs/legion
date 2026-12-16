@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  A read that leaves out of its answer the names of rows its caller does not see - the event log,
+  an issue's and a document's feed, a document's items and the agents of an issue's event pages -
+  judges the sessions those names hold in one statement over the whole page, written for the
+  caller's kind (`access.HiddenSessions`): none for the server's viewer or an open viewer of a
+  deployment that holds no private project; for an open viewer of one that does, a statement that
+  reads only the named sessions' `session_projects` rows, by their ids, into two hashes the list is
+  tested against; and for any other viewer `access.HiddenSessionsStatement`, which folds each
+  session's rows by session and reads the fill marker and the listener record once. The session
+  rule function ran those reads again for every session. Their answers are the rule's:
+  `access.TestHiddenSessionsAreWhatSessionClauseFails` compares both statements with
+  `access.SessionClause` for every session of the seed and every shape of viewer. Each other kind a
+  page names - an issue, an ask, a document, a role, a person, a project, a message - is its own
+  statement, sent in one batch and only for a kind the page names, where one statement held every
+  kind and was planned whole on every read. An ask, a document and a message are read by their
+  primary key and first by their project's rule alone; only those of a conversation no project owns
+  are judged by the whole rule, in a second batch, since that rule takes far longer to plan.
+time: 2026-12-16T07:47:04Z
+custom:
+  Issue: INFRA-7414

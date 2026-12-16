@@ -697,7 +697,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		// The decoder records only the keys the request gave, including false and empty values.
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
-			if source, served := s.priorityPageSource(r.Context()); served {
+			if source, served := s.priorityPageSource(r.Context(), sees != nil); served {
 				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset}, sees)
 				if !ok {
 					return
@@ -707,7 +707,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			}
 		}
 	}
-	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances, sees != nil)
 	listQuery := texts.selectText(filters.Pinned, inSQL, source)
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
@@ -769,7 +769,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sees != nil {
-		if err := holdIssueRead(r.Context(), s.deps.Store.Pool, *sees, &parts.issue, &parts.progress, &parts.blocks, &parts.children); err != nil {
+		if err := holdIssueRead(r.Context(), s.deps.Store.Pool, *sees, s.advancesHoldOf(r.Context()), &parts.issue, &parts.progress, &parts.blocks, &parts.children); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
