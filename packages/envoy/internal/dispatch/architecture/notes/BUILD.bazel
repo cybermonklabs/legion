@@ -29,7 +29,6 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/envoy/internal/runnerlog",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
     ],
 )
