@@ -3,6 +3,7 @@ import {
   type CodexInboxItem,
   inboxItemName,
   putInbox,
+  returnUndecided,
   takeInbox,
   takenBy,
   withdrawWaiting,
@@ -35,9 +36,11 @@ const queuedPrompt = (item: CodexInboxItem): string =>
  * never settled would hold back every later one: a write's waiter is in place before its line can
  * be seen, so whatever takes the line, a sweep or the hook, finds the write to settle; a line the
  * hook did not take is queued at the turn's end, and, while no turn runs, by a sweep every
- * `pollMs`; a sweep looks at the inbox of every session a line still waits in, so a `/new` that
- * moves the session to another id while a line waits for the old one queues it for the new one;
- * and a sweep that fails is logged and tried again rather than ending the ones after it.
+ * `pollMs`; a line a hook moved into its admission check and never decided, as when Codex killed
+ * the hook, a sweep returns to the waiting lines, during a turn too (`returnUndecided`); a sweep
+ * looks at the inbox of every session a line still waits in, so a `/new` that moves the session to
+ * another id while a line waits for the old one queues it for the new one; and a sweep that fails
+ * is logged and tried again rather than ending the ones after it.
  */
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
@@ -52,6 +55,10 @@ export interface CodexDeliveryOptions {
   /** Told when the hook reserved a line, for the live view only. The rename is not proof of
    *  a take: the hook itself records that only after flushing its output. */
   readonly taken?: (item: CodexInboxItem) => void
+  /** Whether the transcript of the session `sessionId` holds a native row of the Dispatch message
+   *  `messageId` (`nativeMessageRows`): a line whose hook never decided it goes back to the waiting
+   *  lines only where none does. */
+  readonly nativeRow: (sessionId: string, messageId: string) => Promise<boolean>
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
@@ -74,6 +81,7 @@ export interface CodexDelivery {
 const WAITING_POLL_MS = 250
 
 interface Waiter {
+  readonly sessionId: string
   readonly directory: string
   readonly item: CodexInboxItem
   /** Whether the line's file is in place: false when writing it failed, and the write then rejects
@@ -117,6 +125,11 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     if (stopped) return sweeping
     sweeping = sweeping
       .then(async () => {
+        await returnLeft().catch((error: unknown) =>
+          options.warn(
+            `a line a hook left undecided could not be returned, and will be again: ${messageFor(error)}`,
+          ),
+        )
         await check().catch((error: unknown) => options.warn(messageFor(error)))
         // A replayed end may be followed by a newer start before this sweep gets its turn.
         if (stopped || running || ended) return
@@ -126,6 +139,16 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         options.warn(`the Codex inbox could not be swept, and will be again: ${messageFor(error)}`)
       })
     return sweeping
+  }
+
+  /** Returns each waiting write's line that a hook left undecided (`returnUndecided`), for the
+   *  next hook or this sweep to take. */
+  const returnLeft = async (): Promise<void> => {
+    for (const [name, waiter] of [...waiting]) {
+      await returnUndecided(waiter.directory, name, (messageId) =>
+        options.nativeRow(waiter.sessionId, messageId),
+      )
+    }
   }
 
   const check = async (): Promise<void> => {
@@ -174,7 +197,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         await options.queue({ ...item, content: queuedPrompt(item) })
         return
       }
-      const directory = options.inboxDirectory(options.sessionId())
+      const sessionId = options.sessionId()
+      const directory = options.inboxDirectory(sessionId)
       // The waiter is in place before the write of its line starts. A waiter registered only once
       // the write returned missed a sweep or a stop() that came between: the sweep queued the line
       // with no write to settle, or stop() did not see it, and the write never settled.
@@ -184,6 +208,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       written.promise.catch(() => undefined)
       const landed = Promise.withResolvers<boolean>()
       waiting.set(name, {
+        sessionId,
         directory,
         item,
         landed: landed.promise,

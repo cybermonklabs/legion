@@ -78,16 +78,24 @@ function withAdmission<T>(options: CodexAdmission, run: (db: Database) => T): T 
   }
 }
 
-/** Reads actual rollout writes, including a user response_item persisted before item_completed. */
+/** Reads actual rollout writes, including a user response_item persisted before item_completed.
+ *  A malformed complete line is skipped, as Codex's own loader skips it (`load_rollout_items`,
+ *  0.154.0): it holds no item Codex reads back, as the torn line a killed host leaves, which the
+ *  host that resumes the rollout ends with a newline before it appends. */
 export function nativeMessageRows(transcriptPath: string): ReadonlyMap<string, string> {
   const rows = new Map<string, string>()
   const raw = readFileSync(transcriptPath, "utf8")
   const lines = raw.split("\n")
-  // A live writer may still be appending its last line. A malformed complete line is not absence.
+  // A live writer may still be appending its last line.
   lines.pop()
   for (const line of lines) {
     if (!line.trim()) continue
-    const value: unknown = JSON.parse(line)
+    let value: unknown
+    try {
+      value = JSON.parse(line)
+    } catch {
+      continue
+    }
     for (const event of transcriptEventsFromValue(value)) {
       if (!("id" in event)) continue
       for (const id of messageIdsOf(event)) rows.set(id, event.id)
