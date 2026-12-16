@@ -444,7 +444,7 @@ func (c *Client) connForRequest(ctx context.Context) error {
 // alone. Such a request makes no wait for its connection (connForRequest), and each read of
 // nats.go's state on its way to its send is given ConnLockWait at most (readHeldWithin).
 func (c *Client) lockHeld(ctx context.Context) bool {
-	return (c != nil && c.lossAtOnce) || LockHeld(ctx)
+	return LockHeld(ctx)
 }
 
 // readHeldWithin is readWithin under ctx for a request whose caller holds a lock across it when
