@@ -1108,8 +1108,11 @@ st_index_ratio() {
 # read, and nothing here changes it. It then writes postgres-LABEL.json, PostgreSQL's own
 # container's memory at that moment (postgres-record, in that container through st_pg), on the
 # data directory st_postgres_setup_record read before any caller runs.
+# It records too whether pg_prewarm's automatic prewarm is in force (its library preloaded, its
+# setting, any worker of it) and the Dispatch role's oid, by which pg_stat_statements names a
+# statement's role, so the analysis tells a pg_prewarm call of the recipe's own from the server's.
 st_cache_state() {
-  PGAPPNAME=short-transactions-cache-state st_psql "$1" -tA -v label="$2" \
+  PGAPPNAME=short-transactions-cache-state st_psql "$1" -tA -v label="$2" -v role="$st_app_role" \
     >"$st_out/cache-state-$2.json" <<'SQL' || st_die "could not read shared_buffers' state ($2)"
 select pg_backend_pid() as pid, (extract(epoch from backend_start) * 1000000)::bigint as backend_start_us
   from pg_stat_activity where pid = pg_backend_pid() \gset
@@ -1143,6 +1146,10 @@ select json_build_object(
                      left join counted n on n.oid = c.oid
                     where i.indrelid = 'embeddings'::regclass and a.amname = 'hnsw'),
   'database_stats_reset', (select stats_reset::text from pg_stat_database where datname = current_database()),
+  'prewarm', json_build_object('shared_preload_libraries', current_setting('shared_preload_libraries'),
+     'autoprewarm', current_setting('pg_prewarm.autoprewarm', true),
+     'autoprewarm_workers', (select count(*) from pg_stat_activity where backend_type like 'autoprewarm%')),
+  'dispatch_role_oid', (select oid::text from pg_roles where rolname = :'role'),
   'index_statio', (select json_agg(json_build_object('indexrelid', s.indexrelid::text, 'index', s.indexrelname,
                                                      'bytes', pg_relation_size(s.indexrelid),
                                                      'idx_blks_read', s.idx_blks_read, 'idx_blks_hit', s.idx_blks_hit)
@@ -2338,6 +2345,12 @@ st_drive() {
   [[ "$(st_psql "$st_conninfo" -tAc 'select count(*) from parent_status_fix')" == 1 ]] ||
     st_refuse "the fixture $fixture holds no parent_status_fix record: it was sealed before st_fixture ran R25's fix over the seed; build it again"
   st_index_ratio "$admin_conninfo"
+  # pg_prewarm, which the head's cache replay calls (migration 20261216173438): on Cloud SQL the
+  # Dispatch login, a member of cloudsqlsuperuser, creates it itself; on this server only a
+  # superuser can, so the administrative role creates it before the first boot (run.json's
+  # pg_prewarm_extension). Creating it loads no block.
+  st_psql "$admin_conninfo" -c 'create extension if not exists pg_prewarm' ||
+    st_die "could not create pg_prewarm in $database"
   # pg_stat_statements is read from a database of its own, so the run's copy holds nothing the
   # fixture does not.
   st_admin_psql -c "create database \"$stats_database\"" || st_die "could not create $stats_database"
@@ -2386,9 +2399,10 @@ st_drive() {
   # boot owes none of them: a fill this boot's stop cut short would leave its period unserved and
   # run whole inside the window, an unfinished build would start again there, eleven CREATE INDEX
   # CONCURRENTLY over search_items, and an attach would run there under ACCESS EXCLUSIVE on the
-  # default partition. The base has no meaning vectors and reads none.
+  # default partition. The base has no meaning vectors and reads none; a cold case's control runs
+  # the base's server.
   local fills_arm=head
-  [[ "$expect" != baseline ]] || fills_arm=base
+  [[ "$expect" != baseline && "$expect" != control ]] || fills_arm=base
   st_log "the first boot runs its fills, any background search index build and, at the head, every project's meaning vector partition attach to their end, within ${fill_limit} s (fills.json)"
   ST_FILLS_DATABASE="$admin_conninfo" bun "$st_ts" fills --log "$baseline_log" --pid "$baseline_pid" \
     --limit-s "$fill_limit" --arm "$fills_arm" --database-env ST_FILLS_DATABASE \
@@ -2505,8 +2519,10 @@ SQL
   local load_span_end_us="" load_span_read_us="" lock_start_us="" lock_end_us="" lock_status=0
   local stop_us="" stopped_us="" postmaster_start_us="" ready_us="" statements_start_us="" reconnected_us=""
   local embedder_paused_us="" embedder_resumed_us="" primed_calls=0
-  local client_release_us="" setup_load_start_us="" setup_load_end_us=""
+  local client_release_us="" load_until_us="" server_pid_at_stop="" server_pid_at_end=""
   local post_window_start_us="" post_window_end_us=""
+  local control_boot_cut="" control_boot_exited_us="" control_boot_measured_us="" control_boot_listened_us=""
+  local control_boot_cold_from_us=""
   if [[ -n "$st_case" ]]; then
     st_cold_window
   else
@@ -2538,6 +2554,7 @@ SQL
     "r3_reader:s=$r3"
     "r3_reader_sha256:s=$([[ -z "$r3" ]] || st_sha256 "$r3")"
     "inputs:json=$st_out/inputs.json"
+    "pg_prewarm_extension:s=created in the run's copy by the administrative role before the first boot, as a Cloud SQL deployment's Dispatch login (a cloudsqlsuperuser member) creates it itself"
   )
   if [[ -n "$st_case" ]]; then
     local stop_mode=fast
@@ -2557,21 +2574,33 @@ SQL
       "cold_case.primed_calls:n=$primed_calls"
       "cold_case.residency:s=residency.json"
       "cold_case.recovery:s=recovery.txt"
+      "cold_case.client_release_us:n=$client_release_us"
+      "cold_case.load_until_us:n=$load_until_us"
+      "cold_case.acknowledged_writes:s=acknowledged-writes.json"
       "logs.postgresql_before:s=logs/postgresql-before.log"
     )
+    # A process the recipe did not see alive at the stop or at the window's end is recorded as none.
+    [[ -z "$server_pid_at_stop" ]] || manifest+=("cold_case.server_pid_at_stop:n=$server_pid_at_stop")
+    [[ -z "$server_pid_at_end" ]] || manifest+=("cold_case.server_pid_at_end:n=$server_pid_at_end")
     if [[ "$st_case" == failover ]]; then
       manifest+=(
         "cold_case.recovery_snapshot:s=recovery-snapshot.json"
-        "cold_case.client_release_us:n=$client_release_us"
-        "cold_case.setup_load_start_us:n=$setup_load_start_us"
-        "cold_case.setup_load_end_us:n=$setup_load_end_us"
-        "cold_case.validation_load_start_us:n=$load_start_us"
-        "cold_case.validation_load_end_us:n=$load_end_us"
+        "cold_case.await_read:s=await-read.json"
       )
     else
+      manifest+=("cold_case.restart_admission:s=restart-admission.json")
+    fi
+    if [[ -n "$control_boot_exited_us" ]]; then
       manifest+=(
-        "cold_case.restart_admission:s=restart-admission.json"
-        "cold_case.client_release_us:n=$client_release_us"
+        "cold_case.control_boot.log:s=logs/boot-cut.log"
+        "cold_case.control_boot.cut:b=$control_boot_cut"
+        "cold_case.control_boot.started_us:n=$window_start"
+        "cold_case.control_boot.exited_us:n=$control_boot_exited_us"
+        "cold_case.control_boot.cold_from_us:n=$control_boot_cold_from_us"
+      )
+      [[ "$control_boot_cut" != true ]] || manifest+=(
+        "cold_case.control_boot.measured_boot_us:n=$control_boot_measured_us"
+        "cold_case.control_boot.listened_us:n=$control_boot_listened_us"
       )
     fi
   else
@@ -2606,6 +2635,14 @@ SQL
   [[ -z "$meaning_catalog_command" ]] || manifest+=("meaning_catalog:s=meaning-catalog.json")
   [[ -z "$match_manifest" ]] || manifest+=("match_manifest:s=match-manifest.json")
   [[ ! -f "$st_out/evidence-waiver.json" ]] || manifest+=("evidence_waiver:json=$st_out/evidence-waiver.json")
+  # A cold case's control whose server source holds no R3 observer (a base before this change) is
+  # judged by the database's timer alone (short-transactions.ts r3Waiver), which r3-waiver.json says.
+  if [[ -n "$st_case" && "$expect" == control && -n "$server_repo" ]]; then
+    bun "$st_ts" r3-waiver --arm base --server-repo "$server_repo" --server-commit "$commit" \
+      --out "$st_out/r3-waiver.json" >>"$st_out/logs/r3-waiver.log" 2>&1 ||
+      st_die "could not read the control's source for R3's observer: $(tail -n 1 "$st_out/logs/r3-waiver.log")"
+  fi
+  [[ ! -f "$st_out/r3-waiver.json" ]] || manifest+=("r3_waiver:json=$st_out/r3-waiver.json")
   [[ -z "$stub_loadgen" ]] || manifest+=(
     "stub_loadgen.binary_sha256:s=$(st_sha256 "$stub_loadgen")"
     "stub_loadgen.commit:s=$stub_loadgen_commit"
@@ -3223,20 +3260,25 @@ st_r3_drive_readings() {
 
 # st_cold_window: a cold case's window, inside st_drive, whose locals it reads and sets. The measured
 # boot and the cold phase's load run as a drive's. The measured load then runs in the background,
-# and --event-at-s seconds into it PostgreSQL stops: cleanly, with a shutdown checkpoint, for
-# restart (pg_ctl stop -m fast); with none for failover (-m immediate), as a crashed primary leaves
-# its disk to the node that takes over. With the cluster stopped, page-cache drops every file of its
-# data directory from the page cache and reads the residency left (residency.json); PostgreSQL then
-# starts on the same data directory, and the start's log lines of the shutdown it found and the
-# recovery it ran are kept (recovery.txt). A barrier keeps every client out of the new start until
-# it releases them: the failover's after its isolated snapshot (recovery-snapshot.json), the
-# restart's after one session of its own has connected (restart-admission.json). Dispatch keeps
-# running: its connections fail and it reconnects, which /healthz's db shows. pg_stat_statements
-# and shared_buffers' state are read at the start and at the measured load's end, so the window
-# after the start has a pair of reads of its own; R3 reads the window from the start to the tail.
-# As in a drive, pg_stat_statements is also read before the measured boot
-# (statements-cold-start.json) and nothing resets it, so the cold phase's statements are the
-# difference from that read to the one at the start.
+# from before the stop through the start and on for the inputs' load span after the client release
+# (its --until file), so requests are in flight across the event (Verification v34). --event-at-s
+# seconds into it PostgreSQL stops: cleanly, with a shutdown checkpoint, for restart (pg_ctl stop
+# -m fast); with none for failover (-m immediate), as a crashed primary leaves its disk to the node
+# that takes over, once a backend of the Dispatch role runs a read (await-read.json), so the crash
+# cuts one in flight. With the cluster stopped, page-cache drops every file of its data directory
+# from the page cache and reads the residency left (residency.json); PostgreSQL then starts on the
+# same data directory, and the start's log lines of the shutdown it found and the recovery it ran
+# are kept (recovery.txt). A barrier keeps every client out of the new start until it releases
+# them: the failover's after its isolated snapshot (recovery-snapshot.json), the restart's after one
+# session of its own has connected (restart-admission.json). Dispatch keeps running, with no restart
+# and no step of the recipe's: its connections fail and it reconnects, which /healthz's db shows.
+# pg_stat_statements and shared_buffers' state are read at the start and at the measured load's
+# end, so the window after the start has a pair of reads of its own; R3 reads the window from the
+# start to the tail. Once the server has stopped, every write the load got a success answer for is
+# read back (acknowledged-writes.json). As in a drive, pg_stat_statements is also read before the
+# measured boot (statements-cold-start.json) and nothing resets it, so the cold phase's statements
+# are the difference from that read to the one at the start. A control boots through
+# st_control_boot, whose first boot under the role's limit is a window of its own.
 st_cold_window() {
   local case_data="$st_case_dir/data" mode=fast
   [[ "$st_case" == restart ]] || mode=immediate
@@ -3249,39 +3291,27 @@ st_cold_window() {
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again (log measured.log)"
   st_log_names["measured"]=measured.log
-  st_timer_mark cold start
-  st_reboot measured
+  if [[ "$expect" == control ]]; then
+    st_control_boot
+  else
+    st_timer_mark cold start
+    st_reboot measured
+  fi
   st_evidence_boot
   st_log "the cold phase: the load runs for ${cold_s} s once the server listens"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase cold --out "$st_out/load/cold" ||
     st_die "the cold phase's load failed"
-  local setup_dir=measured setup_args=()
-  if [[ "$st_case" == failover ]]; then
-    setup_dir=setup
-    setup_args=(--setup-stop "$st_work/setup.done")
-    # The load opens its request stream in the directory it is given and makes none, and the drive
-    # made only load/cold and load/measured.
-    mkdir -p "$st_out/load/setup" || st_die "could not make $st_out/load/setup"
-  fi
-  st_log "the pre-event load runs; PostgreSQL stops after ${st_event_at} s (logs/load-$setup_dir.log)"
+  local load_until="$st_work/load.until"
+  st_log "the measured load runs; PostgreSQL stops after ${st_event_at} s (logs/load-measured.log)"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase measured \
-    --revisions "$st_out/load/cold/summary.json" --out "$st_out/load/$setup_dir" \
-    "${setup_args[@]}" >"$st_out/logs/load-$setup_dir.log" 2>&1 &
+    --revisions "$st_out/load/cold/summary.json" --out "$st_out/load/measured" \
+    --until "$load_until" >"$st_out/logs/load-measured.log" 2>&1 &
   st_load_pid=$!
   sleep "$st_event_at"
   kill -0 "$st_load_pid" 2>/dev/null ||
-    st_die "the pre-event load ended before the stop (logs/load-$setup_dir.log): $(tail -n 5 "$st_out/logs/load-$setup_dir.log")"
-  if [[ "$st_case" == failover ]]; then
-    : >"$st_work/setup.done"
-    wait "$st_load_pid" || st_die "the pre-crash setup load failed"
-    st_load_pid=""
-    local setup_keys
-    setup_keys="$(bun "$st_ts" get --file "$st_out/load/setup/summary.json" --keys load_start_us,load_end_us)" ||
-      st_die "could not read the setup load's boundaries"
-    { read -r setup_load_start_us; read -r setup_load_end_us; } <<<"$setup_keys"
-  fi
+    st_die "the measured load ended before the stop (logs/load-measured.log): $(tail -n 5 "$st_out/logs/load-measured.log")"
   # The barrier that keeps the window's pair of statement reads whole: the stub embedder stops
   # answering (SIGSTOP) before the stop and answers again only after the baseline read below. An
   # embedding commit needs its vectors, and Dispatch waits for them outside any transaction, so no
@@ -3339,6 +3369,13 @@ SQL
   fi
   st_log "PostgreSQL stops (pg_ctl stop -m $mode) under the load"
   st_timer_mark cold end
+  if [[ "$st_case" == failover ]]; then
+    ST_AWAIT_DATABASE="$admin_conninfo" bun "$st_ts" await-read --database-env ST_AWAIT_DATABASE \
+      --database "$database" --role "$st_app_role" --limit-s 120 --out "$st_out/await-read.json" \
+      >"$st_out/logs/await-read.log" 2>&1 ||
+      st_log "no read of the Dispatch role ran within 120 s (await-read.json): the stop comes with none awaited, and the analysis judges what the crash cut"
+  fi
+  ! kill -0 "$baseline_pid" 2>/dev/null || server_pid_at_stop=$baseline_pid
   stop_us="$(st_now_us)"
   st_pg ctl "$st_case_pgbin" -D "$case_data" -m "$mode" -w -t 600 stop >"$st_out/logs/pg-stop.log" 2>&1 ||
     st_die "PostgreSQL did not stop: $(tail -n 5 "$st_out/logs/pg-stop.log")"
@@ -3363,6 +3400,7 @@ SQL
       --keys postmaster_start_us,recovery_ready_us,statements_started_us,client_release_us)" ||
       st_die "could not read the recovery snapshot's boundaries"
     { read -r postmaster_start_us; read -r ready_us; read -r statements_start_us; read -r client_release_us; } <<<"$recovery_keys"
+    st_timer_mark failover start
   else
     # The admission session connects as the private role, records what restart-admission.json
     # holds, and releases every client; the reads below all run after that release.
@@ -3443,15 +3481,13 @@ SQL
     waited=$((waited + 1))
   done
   reconnected_us="$(st_now_us)"
-  if [[ "$st_case" == failover ]]; then
-    # This fresh full-length load is the validation load. The margin and I/O window still begin
-    # at postmaster_start_us and include every background/reconnect transaction before it.
-    ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
-      --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase measured \
-      --revisions "$st_out/load/setup/summary.json" --out "$st_out/load/measured" \
-      >"$st_out/logs/load-measured.log" 2>&1 &
-    st_load_pid=$!
-  fi
+  # The load goes on for the inputs' load span after the client release, then stops at its --until
+  # file; client_release_us is the runner's clock, as st_now_us is.
+  local until_us=$((client_release_us + duration_s * 1000000)) now_us
+  now_us="$(st_now_us)"
+  ((until_us <= now_us)) || sleep "$(((until_us - now_us + 999999) / 1000000))"
+  : >"$load_until" || st_die "could not end the measured load ($load_until)"
+  load_until_us="$(st_now_us)"
   local load_status=0
   wait "$st_load_pid" || load_status=$?
   st_load_pid=""
@@ -3471,8 +3507,14 @@ SQL
   st_timer_mark "$st_case" end
   sleep "$st_settle_s"
   st_stop_samplers
+  ! kill -0 "$baseline_pid" 2>/dev/null || server_pid_at_end=$baseline_pid
   baseline_stop_server
   st_copy_server_logs
+  ST_ACK_DATABASE="$admin_conninfo" bun "$st_ts" acknowledged-writes --database-env ST_ACK_DATABASE \
+    --requests "$st_out/load/measured/requests.ndjson.gz" --fixture "$fixture_json" \
+    --stop-us "$stop_us" --out "$st_out/acknowledged-writes.json" \
+    >"$st_out/logs/acknowledged-writes.log" 2>&1 ||
+    st_log "the acknowledged writes were not read back (logs/acknowledged-writes.log): the analysis keeps the case incomplete"
   st_rollback_rows "$admin_conninfo"
   st_stop_pid "$st_stub_pid"
   st_stub_pid=""
@@ -3491,6 +3533,64 @@ SQL
   measured_from="$(st_rfc3339_us "$postmaster_start_us")"
   to="$(st_rfc3339_us "$((load_end_us + st_tail_s * 1000000))")"
   st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to"
+}
+
+# st_role_timer ACTION WINDOW: makes the Dispatch role's defaults again (set), resets them (reset)
+# or ends every backend of the role and waits until none is listed (replace), into role-timer.json
+# (short-transactions.ts role-timer), inside st_drive, whose locals it reads.
+st_role_timer() {
+  local timeout=()
+  [[ "$1" != set ]] || timeout=(--timeout-ms 5000)
+  ST_TIMER_DATABASE="$admin_conninfo" bun "$st_ts" role-timer --action "$1" --database-env ST_TIMER_DATABASE \
+    --role "$st_app_role" --window "$2" "${timeout[@]}" --record "$st_out/role-timer.json" \
+    >>"$st_out/logs/role-timer.log" 2>&1 ||
+    st_die "role-timer --action $1 failed for the Dispatch role: $(tail -n 1 "$st_out/logs/role-timer.log")"
+}
+
+# st_control_boot: a cold control's measured boot, inside st_cold_window, whose locals it reads and
+# sets. Its first boot runs under the role's 5 s limit, as st_timer_setup made it (logs/boot-cut.log,
+# the window "boot"). Main 31c43bc4's boot runs the decisions step's backfill in one transaction past
+# 5 s on the fixture, which the limit cuts (25P04) before the server listens: that cut is the base's
+# evidence, and the run goes on. The role's defaults are reset, the measured boot ends its backfill
+# uncut, and once it listens the defaults are made again and every backend of the role is ended, so
+# each one serving the cold window logs in after that making (role-timer.json, run.json's
+# cold_case.control_boot). A boot that listens under the limit is stopped, and the measured boot
+# runs under the same defaults. The first boot runs in a subshell, since lib-baseline.sh exits on
+# a server that exits before it listens.
+st_control_boot() {
+  local status=0 attempt="$st_work/boot-cut.pid" waited=0 health=""
+  st_timer_mark boot start
+  (st_reboot boot-cut && printf '%s\n' "$baseline_pid" >"$attempt") || status=$?
+  control_boot_cut=false
+  if [[ "$status" -eq 0 ]]; then
+    st_stop_pid "$(<"$attempt")"
+  elif grep -q 'SQLSTATE 25P04' "$baseline_work/logs/boot-cut.log"; then
+    control_boot_cut=true
+  else
+    st_die "the control's boot exited before it listened, and no limit of the role's cut it (logs/boot-cut.log): $(tail -n 5 "$baseline_work/logs/boot-cut.log")"
+  fi
+  control_boot_exited_us="$(st_now_us)"
+  st_timer_mark boot end
+  if [[ "$control_boot_cut" == true ]]; then
+    st_log "the role's limit cut the control's boot (logs/boot-cut.log): the defaults are reset, and the measured boot ends its backfill uncut"
+    st_role_timer reset boot
+    control_boot_measured_us="$(st_now_us)"
+    st_reboot measured
+    control_boot_listened_us="$(st_now_us)"
+    st_role_timer set cold
+    st_role_timer replace cold
+    until health="$(curl -fsS --max-time 5 "$baseline_url/healthz" 2>/dev/null)" && [[ "$health" == *'"db":true'* ]]; do
+      kill -0 "$baseline_pid" 2>/dev/null || st_die "the control's server exited once the role's backends were ended"
+      ((waited++ < 300)) || st_die "the control's server did not reach its database within 60 s of the role's backends' end"
+      sleep 0.2
+    done
+    control_boot_cold_from_us="$(st_now_us)"
+    st_timer_mark cold start
+  else
+    control_boot_cold_from_us="$(st_now_us)"
+    st_timer_mark cold start
+    st_reboot measured
+  fi
 }
 
 # st_restart_settings prints the -c options the start after a cold case's stop passes: the sizes,

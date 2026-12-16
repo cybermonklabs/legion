@@ -32,6 +32,7 @@ import {
   ACTIVITY_INTERVAL_MS,
   ACTIVITY_LOCKS,
   ACTIVITY_OPEN,
+  type AcknowledgedWrites,
   type ActivityRecord,
   type ActivitySighting,
   ATTACH_AWAITED_STATE,
@@ -44,6 +45,7 @@ import {
   type AttachOwnerState,
   type AttachSample,
   AUX_APPLICATION,
+  acknowledgedWrite,
   activityGap,
   admitMeasuredServer,
   admitsLaterPass,
@@ -58,6 +60,7 @@ import {
   awaitQuietComments,
   BACKLOG_COHORT_CHUNK,
   BACKLOG_COHORT_LIMIT,
+  BACKLOG_FIGURES,
   type BacklogCohort,
   type BootCohort,
   BUDGET_DEBT,
@@ -73,6 +76,7 @@ import {
   COLD_KEPT_FRACTION,
   COLD_RESET_LIMITS,
   COLD_TARGETS,
+  COMPLETION_HELD,
   CONCURRENT_INDEX_BUILD,
   COPY_RULE_APPLICATIONS,
   type ColdReset,
@@ -127,8 +131,11 @@ import {
   fillBatchOf,
   fillsSettled,
   firstAdmitted,
+  followReads,
   furtherProblems,
   goDurationMs,
+  HA_LINES,
+  HEAD_WRITE_HELD,
   HOLDS,
   historyReplacedClosed,
   holdOutboxPublisher,
@@ -179,6 +186,7 @@ import {
   ownerlessRefusals,
   type ParkedRead,
   PLANNING_CATALOGS,
+  type PrewarmReading,
   PUBLISHER_HOLD_SHARE_STATEMENT,
   pageCacheArgv,
   parkedState,
@@ -188,9 +196,11 @@ import {
   postWindowBounds,
   postWindowLoadStopped,
   postWindowStorage,
+  practiceFacts,
   prepareQuietOwners,
   probeSend,
   productionPathTableProblems,
+  R3_OBSERVER_PATHS,
   RECONCILE_HEAD_REFUSAL,
   RECONCILE_HEADS,
   RECORD_WATCH_REFUSAL,
@@ -205,6 +215,7 @@ import {
   ROW_CLAIMED,
   ROW_TEXT_DIGEST,
   type RoleTimerRecord,
+  r3Waiver,
   readGitSource,
   readRollbackRows,
   readWitnessMissing,
@@ -228,6 +239,8 @@ import {
   rowHoldStatements,
   runSiteCleanups,
   SampleOutput,
+  SEARCH_503_AFTER_START_S,
+  SEARCH_503_SHARE,
   SERVER_WRITER_PREFIXES,
   type SearchExclusionRecord,
   type ServerTransaction,
@@ -235,6 +248,7 @@ import {
   type SmallCase,
   SOURCE_COPIED,
   SPANS_AFTER_MS,
+  STORED_ATTRIBUTION_HELD,
   type StagedProof,
   SWEEP_ELIGIBILITY_MARGIN_S,
   sampledStarts,
@@ -242,6 +256,7 @@ import {
   searchExclusionCase,
   searchIndexBuildState,
   searchTransactions,
+  searchUnavailableShare,
   serverTransactions,
   serverWriterPrefixProblems,
   setEvidenceWaiver,
@@ -281,6 +296,9 @@ import {
   tryDriveOrder,
   tryRefusals,
   txFigures,
+  type UnavailableAfterStartReport,
+  type UnavailableShareReport,
+  unavailableAfterStart,
   uncoveredMs,
   WATERMARK_MADE_HOLD,
   type WaitRecord,
@@ -291,6 +309,7 @@ import {
   type WriterDrive,
   waitProblems,
   watchProtectedRead,
+  windowErrors,
   windowInvocations,
   windowOwnerId,
   windowRowAttempts,
@@ -755,6 +774,22 @@ interface ColdCase {
    * restart without it is a run of a recipe whose restart had no admission barrier.
    */
   restartAdmission?: (admission: RestartAdmission) => void;
+  /**
+   * The measured server's lines of the case (logs/measured.log); by default, at a failover, one
+   * read of /api/v1/search the crash cut, which the server ran again and answered after the start,
+   * and in either case a cache replay begun after the start.
+   */
+  serverLines?: readonly string[];
+  /** acknowledged-writes.json; by default one acknowledged edit, present, and null leaves none. */
+  acknowledged?: AcknowledgedWrites | null;
+  /** The measured server's process at the stop and at the window's end (null: none); 9100 both. */
+  serverPids?: { stop?: number | null; end?: number | null };
+  /** Each cache-state read's autoprewarm reading; none in force by default. */
+  prewarm?: PrewarmReading;
+  /** PostgreSQL's log lines after the start; by default one login of a Dispatch connection. */
+  pgLines?: readonly string[];
+  /** false leaves out the default success of every rated kind after the start. */
+  answered?: false;
 }
 
 const COLD_STOP = LOAD_START + 0.3 * S;
@@ -762,9 +797,10 @@ const COLD_STOPPED = COLD_STOP + 0.1 * S;
 const COLD_START = COLD_STOP + 0.4 * S;
 const COLD_STATEMENTS = COLD_START + 0.05 * S;
 const COLD_RECONNECT = COLD_START + 0.2 * S;
+/** The Dispatch role's oid as the cache-state reads name it, as pg_stat_statements names a role. */
+const DISPATCH_ROLE_OID = "16384";
 const CLIENT_RELEASE = COLD_START + 0.03 * S;
-const VALIDATION_START = COLD_RECONNECT + 0.05 * S;
-const VALIDATION_END = VALIDATION_START + S;
+const FAILOVER_LOAD_END = COLD_RECONNECT + 1.05 * S;
 
 /** The emulation's independent raw barrier, relation-roster and block-level evidence. */
 function recoverySnapshot(): RecoverySnapshot {
@@ -1072,6 +1108,8 @@ const ROW_TABLES: Record<string, string> = {
   "github-snippet-row": "github_repository_generations",
   "head-row": "pull_request_heads",
   "link-read-row": "pull_request_link_reads",
+  "delivery-row": "delivery_pull_requests",
+  "document-removal-row": "refs_grammar_owed",
 };
 
 /**
@@ -1358,6 +1396,10 @@ function wait(
   return record;
 }
 
+/** The removal's delete of the rows refs keeps owed for a document (refs.ForgetDocument). */
+const REMOVAL_FORGET_STATEMENT =
+  "with grammar as (delete from refs_grammar_owed where id = $1::uuid), freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid), owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid) delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid";
+
 /** Each lock's statement at the head (store.HoldKeys), the try a waiter's session sends. */
 const HEAD_STATEMENTS: Record<string, string> = {
   owner: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
@@ -1419,6 +1461,12 @@ const HEAD_STATEMENTS: Record<string, string> = {
   // again waits for the row in tries outside any transaction (store.Pool.WaitForRefusedTry).
   "link-read-row":
     "insert into pull_request_link_reads (repo, number, generation, due_at) select repo, number, nextval('pull_request_link_read_generations'), clock_timestamp() from owed order by repo, number on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at returning repo",
+  // The head write's wait for a delivery row its try found held, outside its transaction
+  // (store.Pool.WaitForRefusedTry).
+  "delivery-row": "select 1 from delivery_pull_requests where repo = $1 and number = $2 for update",
+  // The removal's wait for a row of what the document leaves its try found held, the same delete
+  // sent outside its transaction (store.Pool.WaitForRefusedTry).
+  "document-removal-row": REMOVAL_FORGET_STATEMENT,
   "meaning-owner":
     "select pg_advisory_lock_shared(hashtextextended('meaning_vectors:' || $1::text || '/' || split_part($2::text, '#', 1), 0))",
 };
@@ -1591,6 +1639,16 @@ function headWaits(): Record<string, unknown>[] {
         },
       };
     }
+    // A moved wait that logs where its try found the lock held shows its own line at the head, in
+    // its contention drive too, whose try the holder refuses before it lets go.
+    const heldLine = SITES.find((candidate) => candidate.id === planned.id)?.held;
+    if (heldLine !== undefined && waiter !== null) {
+      const held = { at_us: waiter.from, site: heldLine.site, owner: "owner", line: "held" };
+      const record = wait(planned, [waiter]);
+      if (record.contention_drive !== null)
+        record.contention_drive = { ...(record.contention_drive as object), held_line: held };
+      return { ...record, held_line: held };
+    }
     return planned.lock === "cursor"
       ? noWaitWait()
       : waiter === null
@@ -1739,8 +1797,7 @@ const SPAN_BOOT = [
 
 /**
  * roleTimerOf is role-timer.json for windows: the role setting made a second before the first,
- * read at each window's start, with an empty census, and at its end; the failover window's start
- * is the barrier's own making.
+ * read at each window's start, with an empty census, and at its end.
  */
 function roleTimerOf(windows: TimerWindow[]): RoleTimerRecord {
   return {
@@ -1755,17 +1812,13 @@ function roleTimerOf(windows: TimerWindow[]): RoleTimerRecord {
       },
     ],
     marks: windows.flatMap((window) => [
-      ...(window.name === "failover"
-        ? []
-        : [
-            {
-              window: window.name,
-              at: "start" as const,
-              at_us: window.from_us,
-              settings: roleSettings(window.limit_ms),
-              census: [],
-            },
-          ]),
+      {
+        window: window.name,
+        at: "start" as const,
+        at_us: window.from_us,
+        settings: roleSettings(window.limit_ms),
+        census: [],
+      },
       {
         window: window.name,
         at: "end" as const,
@@ -1778,6 +1831,91 @@ function roleTimerOf(windows: TimerWindow[]): RoleTimerRecord {
   };
 }
 
+/** A line of the measured server's text log at us, with its fields as slog writes them. */
+function serverLine(
+  us: number,
+  message: string,
+  fields: Record<string, string | number | boolean>,
+  level = "INFO"
+): string {
+  const rest = Object.entries(fields).map(
+    ([key, value]) =>
+      `${key}=${typeof value === "string" && /[\s"=]/.test(value) ? JSON.stringify(value) : value}`
+  );
+  return [
+    `time=${new Date(Math.floor(us / 1000)).toISOString()}`,
+    `level=${level}`,
+    `msg=${JSON.stringify(message)}`,
+    ...rest,
+  ].join(" ");
+}
+
+/**
+ * rerunLines are the server's lines for one piece of work a failover cut (HA_LINES): a retry line
+ * for each attempt after the first, then its end line, its first failure at first and its end at
+ * ended; by default a read of /api/v1/search cut at the stop and answered after the start.
+ */
+function rerunLines(
+  o: {
+    first?: number;
+    ended?: number;
+    outcome?: string;
+    route?: string;
+    attempts?: number;
+    boundMs?: number;
+    code?: string;
+    read?: boolean;
+    retries?: number;
+  } = {}
+): string[] {
+  const first = o.first ?? COLD_STOP + 0.01 * S;
+  const ended = o.ended ?? COLD_START + 0.05 * S;
+  const attempts = o.attempts ?? 2;
+  const common = {
+    path: "api.(*server).searchItems",
+    route: o.route ?? "/api/v1/search",
+    work: "query",
+    read: o.read ?? true,
+  };
+  const retries = Array.from({ length: o.retries ?? attempts - 1 }, (_, index) =>
+    serverLine(first + index * 1000, HA_LINES.retry.message, {
+      ...common,
+      code: index === 0 ? (o.code ?? "57P01") : "connect",
+      attempt: index + 2,
+      wait_ms: 100,
+      error: "terminating connection due to administrator command (SQLSTATE 57P01)",
+    })
+  );
+  return [
+    ...retries,
+    serverLine(ended, HA_LINES.ended.message, {
+      ...common,
+      code: o.code ?? "57P01",
+      outcome: o.outcome ?? HA_LINES.ended.answered,
+      attempts,
+      elapsed_ms: Math.floor((ended - first) / 1000),
+      bound_ms: o.boundMs ?? 5000,
+    }),
+  ];
+}
+
+/** The cache replay's lines (HA_LINES.replay) of one replay begun at us. */
+function replayLines(us: number = COLD_START + 0.06 * S): string[] {
+  return [
+    serverLine(us, HA_LINES.replay.began, { relations: 1, blocks: 10 }),
+    serverLine(us + 1000, HA_LINES.replay.loaded, {
+      relation: "embeddings_cosine",
+      list: "hnsw",
+      mode: "read",
+      bytes: 81920,
+      blocks: 10,
+      ranges: 1,
+      elapsed_ms: 1,
+    }),
+    serverLine(us + 2000, HA_LINES.replay.ended, { relations: 1, given_up: 0, blocks: 10 }),
+  ];
+}
+
 /** writeRun writes a run directory for c and answers its path. */
 function writeRun(c: Case): string {
   const dir = join(work, `run-${runs++}`);
@@ -1785,9 +1923,9 @@ function writeRun(c: Case): string {
   const transactions = c.transactions ?? (c.coldCase === undefined ? headTries() : []);
   const extra = c.extraTimeUs ?? 0;
   const failover = c.coldCase?.case === "failover";
-  const loadStart = failover ? VALIDATION_START : LOAD_START;
+  const loadStart = LOAD_START;
   const loadEnd = failover
-    ? VALIDATION_END + extra
+    ? FAILOVER_LOAD_END + extra
     : LOAD_END + (c.coldCase === undefined ? 0 : extra);
   // A drive's inputs, which say whether it ran its lock-wait phase, and its measured load's end in
   // run.json: the load runs on through the phase, or ends with the load span where there is none.
@@ -1941,14 +2079,19 @@ function writeRun(c: Case): string {
               primed_calls: c.coldCase.primedCalls ?? 0,
               residency: "residency.json",
               recovery: "recovery.txt",
+              load_until_us: loadEnd - 0.01 * S,
+              acknowledged_writes: "acknowledged-writes.json",
+              ...(c.coldCase.serverPids?.stop === null
+                ? {}
+                : { server_pid_at_stop: c.coldCase.serverPids?.stop ?? 9100 }),
+              ...(c.coldCase.serverPids?.end === null
+                ? {}
+                : { server_pid_at_end: c.coldCase.serverPids?.end ?? 9100 }),
               ...(failover
                 ? {
                     recovery_snapshot: "recovery-snapshot.json",
                     client_release_us: CLIENT_RELEASE,
-                    setup_load_start_us: LOAD_START,
-                    setup_load_end_us: COLD_STOP - 0.01 * S,
-                    validation_load_start_us: VALIDATION_START,
-                    validation_load_end_us: loadEnd,
+                    await_read: "await-read.json",
                   }
                 : c.coldCase.restartAdmission === undefined
                   ? {}
@@ -2056,13 +2199,6 @@ function writeRun(c: Case): string {
     if (failover) {
       if (c.coldCase.recoverySnapshot !== null) {
         const snapshot = recoverySnapshot();
-        // The failover window's role setting, made by the barrier before its release.
-        snapshot.role_timer = {
-          window: "failover",
-          at_us: CLIENT_RELEASE - 1000,
-          transaction_timeout_ms: ROLE_TIMER.failover_transaction_timeout_ms,
-          settings: roleSettings(ROLE_TIMER.failover_transaction_timeout_ms),
-        };
         c.coldCase.recoverySnapshot?.(snapshot);
         writeFileSync(join(dir, "recovery-snapshot.json"), JSON.stringify(snapshot));
       }
@@ -2074,33 +2210,63 @@ function writeRun(c: Case): string {
           reason: "no failover priming or planning warm-up",
         })
       );
-      mkdirSync(join(dir, "load/setup"), { recursive: true });
       writeFileSync(
-        join(dir, "load/setup/summary.json"),
-        JSON.stringify({
-          setup_only: true,
-          load_start_us: LOAD_START,
-          load_end_us: COLD_STOP - 0.01 * S,
-        })
+        join(dir, "await-read.json"),
+        JSON.stringify({ seen: null, polls: 1, waited_ms: 20, limit_s: 120 })
       );
-      writeFileSync(join(dir, "load/setup/requests.ndjson.gz"), gzipSync(""));
     }
-    const requests =
-      c.coldCase.requests ??
-      (failover
-        ? []
-        : [
-            {
-              kind: "edit",
-              sent_us: COLD_STOP + 0.1 * S,
-              end_us: COLD_STOP + 0.2 * S,
-              status: 503,
-            },
-          ]);
+    // The load across the event: by default, at a failover, a search in flight at the stop that
+    // the server ran again and answered after the start, at a restart an edit the outage refused,
+    // and after the start a success of every kind the inputs rate.
+    const rated = Object.entries(runInputs.rates as Record<string, number>)
+      .filter(([, rate]) => rate > 0)
+      .map(([kind], index) => ({
+        kind,
+        index,
+        sent_us: COLD_START + 0.2 * S + index * 1000,
+        end_us: COLD_START + 0.25 * S + index * 1000,
+        status: 200,
+      }));
+    const requests = [
+      ...(c.coldCase.requests ??
+        (failover
+          ? [
+              {
+                kind: "search",
+                index: 900,
+                sent_us: COLD_STOP - 0.1 * S,
+                end_us: COLD_START + 0.06 * S,
+                status: 200,
+              },
+            ]
+          : [
+              {
+                kind: "edit",
+                sent_us: COLD_STOP + 0.1 * S,
+                end_us: COLD_STOP + 0.2 * S,
+                status: 503,
+              },
+            ])),
+      ...(c.coldCase.answered === false ? [] : rated),
+    ];
     writeFileSync(
       join(dir, "load", "measured", "requests.ndjson.gz"),
       gzipSync(requests.map((request) => `${JSON.stringify(request)}\n`).join(""))
     );
+    if (c.coldCase.acknowledged !== null)
+      writeFileSync(
+        join(dir, "acknowledged-writes.json"),
+        JSON.stringify(
+          c.coldCase.acknowledged ?? {
+            stop_us: COLD_STOP,
+            read_us: loadEnd + 2 * S,
+            before_stop: { edit: 1 },
+            after_stop: {},
+            present: 1,
+            missing: [],
+          }
+        )
+      );
   }
   const indexBytes = c.indexBytes ?? 8192 * 3000;
   const accesses = c.indexAccesses ?? { read: 600, hit: 400 };
@@ -2145,6 +2311,12 @@ function writeRun(c: Case): string {
           },
         ],
         database_stats_reset: null,
+        prewarm: c.coldCase?.prewarm ?? {
+          shared_preload_libraries: "pg_stat_statements,pg_textsearch",
+          autoprewarm: null,
+          autoprewarm_workers: 0,
+        },
+        dispatch_role_oid: DISPATCH_ROLE_OID,
         index_statio: [
           {
             indexrelid: "16400",
@@ -2336,9 +2508,14 @@ function writeRun(c: Case): string {
         not_driven_whole: [],
         stopped: null,
       });
+      // The drive records its arm on each record it makes, a contention drive's among them.
+      const contention = "contention_drive" in wait ? wait.contention_drive : undefined;
       endSite(file, lane, {
         ...wait,
         arm: c.arm ?? "head",
+        ...(contention === null || contention === undefined
+          ? {}
+          : { contention_drive: { ...(contention as object), arm: c.arm ?? "head" } }),
         lane: laneOf.get(String(wait.id)),
       } as never);
     }
@@ -2436,15 +2613,36 @@ function writeRun(c: Case): string {
       JSON.stringify(timer.inventory ?? CLEAN_INVENTORY)
     );
   mkdirSync(join(dir, "logs"), { recursive: true });
+  const caseLines =
+    c.coldCase === undefined
+      ? []
+      : (c.coldCase.serverLines ?? [...(failover ? rerunLines() : []), ...replayLines()]);
   writeFileSync(
     join(dir, "logs", "measured.log"),
-    `${[...SPAN_BOOT, ...(timer.serverLog ?? [])].join("\n")}\n`,
+    `${[...SPAN_BOOT, ...caseLines, ...(timer.serverLog ?? [])].join("\n")}\n`,
     {
       flag: "a",
     }
   );
-  if (timer.pgLog !== undefined)
-    writeFileSync(join(dir, "logs", "postgresql.log"), `${timer.pgLog.join("\n")}\n`);
+  // A cold case's Dispatch connections log in again after the start, as PostgreSQL logs it.
+  const pgLines = [
+    ...(timer.pgLog ?? []),
+    ...(c.coldCase === undefined
+      ? []
+      : (c.coldCase.pgLines ?? [
+          pgLine(
+            COLD_START + 0.1 * S,
+            9301,
+            "dispatch",
+            "dispatch-api",
+            "LOG",
+            "connection authorized: user=dispatch database=st_run application_name=dispatch-api",
+            Math.floor((COLD_START + 0.1 * S) / S)
+          ),
+        ])),
+  ];
+  if (pgLines.length > 0)
+    writeFileSync(join(dir, "logs", "postgresql.log"), `${pgLines.join("\n")}\n`);
   return dir;
 }
 
@@ -2518,6 +2716,8 @@ interface Analysis {
   concurrent_index_builds: Record<string, unknown>[];
   paths: { id: string; phases: { measured: { over_5s: number } } }[];
   notes: string[];
+  /** R3's waiver of a cold case's control whose server has no R3 observer, or null. */
+  r3_waiver: { commit: string; why: string } | null;
   cold_phase: {
     transactions: Record<string, unknown>[];
     unknown: Record<string, unknown> & { r3_coverage: unknown[]; r3_gaps: unknown[] };
@@ -3368,6 +3568,10 @@ const BASE_SITE_STATEMENTS: Record<string, string> = {
   // 605c67fb's reconciliation batch writes the issue row W9 holds (docs/task_progress.go:288-295).
   "meaning-task-progress-try":
     "update issues set tasks_done = $2, tasks_total = $3, tasks_version = $4 where key = $1",
+  // Main 506b47a5's walk of the stored pull requests, taking every lock of the pull requests it
+  // writes in one statement of its transaction (delivery/stored_attribution.go).
+  "attribute-pull-requests":
+    "select pg_advisory_xact_lock(key) from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys",
 };
 
 /** Each lock's statement in the baseline build, 605c67fb, inside the transaction that waits on it. */
@@ -3427,6 +3631,10 @@ const BASE_STATEMENTS: Record<string, string> = {
   cursor: "select event_id from suggestion_outcome_cursor for update",
   "github-snippet-row":
     "update github_repository_generations set generation = generation + 1 where $3 or repository_id = any($1::bigint[]) or repository = any($2::text[])",
+  "delivery-row":
+    "update delivery_pull_requests pr set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null, updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond') from ( select stored.repo, stored.number, h.repo as head_repo from delivery_pull_requests stored left join lateral ( select h.repo from pull_request_heads h where lower(h.repo) = lower(stored.repo) and h.number = stored.number order by h.repo = stored.repo desc, h.repo collate \"C\" limit 1 ) h on true where lower(stored.repo) = lower($1) and stored.number = $2 ) followed where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1 and pr.issue_key is distinct from $3::text",
+  // Main's removal deletes what the document leaves inside its transaction (refs.ForgetDocument).
+  "document-removal-row": REMOVAL_FORGET_STATEMENT,
 };
 
 /** The baseline's long transactions: each R1 group and each site's waiter past 5 s. */
@@ -4048,6 +4256,7 @@ interface ChangedWait {
   };
   contention_drive: unknown;
   read_witness?: ReadWitness | null;
+  held_line?: { at_us: number; site: string; owner: string; line: string } | null;
 }
 
 /** withRecord is headWaits with the record of site id replaced by change of a fresh copy of it. */
@@ -8201,18 +8410,20 @@ const POSTMASTER_START_US = 1_797_069_376_735_851;
 
 /**
  * COLD_WINDOW_SHELL runs st_cold_window for the case $6 as st_drive calls it, with stand-ins for
- * PostgreSQL, the server, the stub embedder and short-transactions.ts's load, commit drain and
- * priming; get and manifest are short-transactions.ts's own ($3, run by $7). PostgreSQL's new
- * start is $5, read from pg_postmaster_start_time() for restart and from the recovery snapshot for
- * failover; the restart's admission writes its client release to restart-admission.json. R3's
- * reader is $4. The
- * stub embedder is no process, so its pause and resumption (kill -STOP and -CONT)
- * do nothing: in a gVisor pod, stopping a process of the test's own process group hangs the whole
- * group up (SIGHUP), the test runner with it.
+ * PostgreSQL, the server, the stub embedder and short-transactions.ts's load, commit drain,
+ * priming, await-read and acknowledged-writes; get and manifest are short-transactions.ts's own
+ * ($3, run by $7). PostgreSQL's new start is $5, read from pg_postmaster_start_time() for restart
+ * and from the recovery snapshot for failover; the restart's admission writes its client release
+ * to restart-admission.json. R3's reader is $4. The stub embedder is no process, so its pause and
+ * resumption (kill -STOP and -CONT) do nothing: in a gVisor pod, stopping a process of the test's
+ * own process group hangs the whole group up (SIGHUP), the test runner with it.
  * The load opens its request stream in the directory --out names, as runLoad does, making none,
- * and writes each directory it opened to opened; it runs until its setup stop (a failover's
- * pre-crash load) or PostgreSQL's stop (a restart's measured load), and a pre-crash load refuses at
- * once where ST_TEST_SETUP_FAILS is set. ST_TEST_EVENT_AT is --event-at-s, 0 by default.
+ * and writes each directory it opened to opened; the measured load runs until its --until file
+ * exists, and refuses at once where ST_TEST_LOAD_FAILS is set. Each step the window takes is
+ * written to steps, in order. ST_TEST_EVENT_AT is --event-at-s, 0 by default. ST_TEST_EXPECT is
+ * the drive's --expect, head by default; a control's first boot (boot-cut) exits on the role's
+ * cut where ST_TEST_BOOT is cut (the default), listens where it is listen, and exits with no cut
+ * otherwise.
  */
 const COLD_WINDOW_SHELL = `
 set -euo pipefail
@@ -8220,9 +8431,10 @@ root=$1 st_out=$2 st_ts=$3 r3=$4 postmaster_us=$5 st_case=$6 st_bun=$7
 st_work="$root/work" st_case_dir="$root/case" st_case_pgbin="$root/pgbin"
 st_postgres_data="$root/case/data"
 st_event_at=\${ST_TEST_EVENT_AT:-0} st_drain_quiet_ms=1 st_drain_limit_s=1 st_tail_s=0 st_settle_s=0 st_reconnect_limit=1
-st_load_pid="" st_stub_pid="" st_stub_paused="" st_barrier_state=""
+st_load_pid="" st_stub_pid="" st_stub_paused="" st_barrier_state="" st_app_role=dispatch duration_s=0
 admin_conninfo=admin stats_conninfo=stats st_conninfo=app database=st_run cold_s=1
 baseline_url=http://127.0.0.1:9 baseline_pid=$$ baseline_token=token fixture_json="$root/fixture.json"
+baseline_work="$root/work" expect=\${ST_TEST_EXPECT:-head}
 declare -A st_log_names=()
 trap 'kill -KILL $st_load_pid 2>/dev/null || true' EXIT
 kill() {
@@ -8231,13 +8443,36 @@ kill() {
     *) builtin kill "$@" ;;
   esac
 }
+step() { printf '%s\\n' "$*" >>"$root/steps"; }
 st_log() { :; }
 st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
 st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
-for stub in st_cache_state st_reboot st_psql st_stop_samplers baseline_stop_server \\
-  st_copy_server_logs st_rollback_rows st_evidence_boot st_timer_mark st_spans_wait; do
+for stub in st_cache_state st_psql st_stop_samplers \\
+  st_copy_server_logs st_rollback_rows st_evidence_boot st_spans_wait; do
   eval "$stub() { :; }"
 done
+st_reboot() {
+  step "reboot $1"
+  [[ "$1" == boot-cut ]] || return 0
+  case "\${ST_TEST_BOOT:-cut}" in
+    cut)
+      printf '%s\\n' 'level=ERROR msg="dispatch: the backfill" error="FATAL: terminating connection due to transaction timeout (SQLSTATE 25P04)"' \\
+        >"$baseline_work/logs/boot-cut.log"
+      exit 1
+      ;;
+    listen)
+      sleep 30 >/dev/null 2>&1 &
+      baseline_pid=$!
+      ;;
+    *)
+      printf '%s\\n' 'level=ERROR msg="dispatch: no such table"' >"$baseline_work/logs/boot-cut.log"
+      exit 1
+      ;;
+  esac
+}
+st_role_timer() { step "role-timer $1 $2"; }
+baseline_stop_server() { step server-stop; }
+st_timer_mark() { step "timer $1 $2"; }
 st_statements() { st_statements_read_us="$(date +%s%6N)"; }
 st_now_us() { date +%s%6N; }
 curl() { printf '%s\\n' '{"db":true}'; }
@@ -8250,7 +8485,7 @@ st_admin_psql() {
 }
 st_pg() {
   case "$1" in
-    ctl) [[ " $* " != *" stop "* ]] || : >"$root/stopped" ;;
+    ctl) [[ " $* " != *" stop "* ]] || { : >"$root/stopped"; step stop; } ;;
     barrier)
       if [[ " $* " == *" --kind restart "* ]]; then
         [[ " $* " != *" --action admit "* ]] ||
@@ -8264,26 +8499,26 @@ st_pg() {
   esac
 }
 stand_in_load() {
-  local out="" until="$root/stopped" waited=0 start_us
+  local out="" until="" waited=0 start_us
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --out) out=$2; shift 2 ;;
-      --setup-stop) until=$2; shift 2 ;;
+      --until) until=$2; shift 2 ;;
       *) shift ;;
     esac
   done
   start_us="$(date +%s%6N)"
   : >"$out/requests.ndjson.gz" || return 1
   printf '%s\\n' "$out" >>"$root/opened"
-  if [[ "$out" == */load/setup && -n "\${ST_TEST_SETUP_FAILS:-}" ]]; then
+  if [[ "$out" == */load/measured && -n "\${ST_TEST_LOAD_FAILS:-}" ]]; then
     printf 'stub load: %s refused\\n' "$out" >&2
     return 1
   fi
-  [[ "$out" != */load/cold ]] || until=""
   while [[ -n "$until" && ! -e "$until" ]]; do
     ((waited++ < 200)) || return 1
     sleep 0.05
   done
+  [[ "$out" != */load/measured ]] || step "load ends$([[ ! -e "$root/stopped" ]] || printf ' after the stop')"
   printf '{"load_start_us":%s,"load_end_us":%s}\\n' "$start_us" "$(date +%s%6N)" >"$out/summary.json"
 }
 bun() {
@@ -8291,6 +8526,7 @@ bun() {
     get | manifest) "$st_bun" "$@" ;;
     load) shift 2; stand_in_load "$@" ;;
     prime | commit-drain) ;;
+    await-read | acknowledged-writes) step "$2" ;;
     *) return 1 ;;
   esac
 }
@@ -8309,7 +8545,7 @@ function coldWindow(kind: "restart" | "failover", env: Record<string, string> = 
   for (const dir of ["logs", "load/cold", "load/measured"]) {
     mkdirSync(join(out, dir), { recursive: true });
   }
-  mkdirSync(join(root, "work"), { recursive: true });
+  mkdirSync(join(root, "work", "logs"), { recursive: true });
   mkdirSync(join(root, "case", "data"), { recursive: true });
   writeFileSync(join(root, "work", "stub-embed.log"), "");
   writeFileSync(
@@ -8325,6 +8561,7 @@ function coldWindow(kind: "restart" | "failover", env: Record<string, string> = 
   const ran = recipeShell(
     [
       "st_cold_window",
+      "st_control_boot",
       "st_restart_settings",
       "st_rfc3339_us",
       "st_r3_drive_readings",
@@ -8335,39 +8572,92 @@ function coldWindow(kind: "restart" | "failover", env: Record<string, string> = 
     [root, out, SCRIPT, reader, String(POSTMASTER_START_US), kind, process.execPath],
     env
   );
-  const [opened = [], r3Calls = []] = ["opened", "r3-calls.txt"].map((name) =>
+  const [opened = [], r3Calls = [], steps = []] = ["opened", "r3-calls.txt", "steps"].map((name) =>
     existsSync(join(root, name))
       ? readFileSync(join(root, name), "utf8")
           .split("\n")
           .filter((line) => line !== "")
       : []
   );
-  return { ran, out, opened, r3Calls };
+  return { ran, out, opened, r3Calls, steps };
 }
 
-test("cold-case failover makes load/setup before its pre-crash load opens its request stream there, and names that load's own log when it ends early", () => {
-  const failover = coldWindow("failover");
-  expect(failover.ran.stderr.toString()).toBe("");
-  expect(failover.ran.exitCode).toBe(0);
-  expect(failover.opened).toEqual(
-    ["cold", "setup", "measured"].map((phase) => join(failover.out, "load", phase))
-  );
-  for (const file of ["requests.ndjson.gz", "summary.json"])
-    expect(existsSync(join(failover.out, "load", "setup", file))).toBe(true);
-  // A restart's pre-event load is its measured load, and it makes no load/setup.
-  const restart = coldWindow("restart");
-  expect(restart.ran.stderr.toString()).toBe("");
-  expect(restart.ran.exitCode).toBe(0);
-  expect(restart.opened).toEqual(
-    ["cold", "measured"].map((phase) => join(restart.out, "load", phase))
-  );
-  expect(existsSync(join(restart.out, "load", "setup"))).toBe(false);
-  // A pre-crash load that ends before the stop is reported with the lines of its own log.
-  const refused = coldWindow("failover", { ST_TEST_SETUP_FAILS: "1", ST_TEST_EVENT_AT: "1" });
+test("F34 2: a cold case's measured load runs from before the stop through the start until its until file, a failover's stop waits for a read in flight, and the writes are read back once the server has stopped", () => {
+  for (const kind of ["failover", "restart"] as const) {
+    const run = coldWindow(kind);
+    expect(run.ran.stderr.toString()).toBe("");
+    expect(run.ran.exitCode).toBe(0);
+    expect(run.opened).toEqual(["cold", "measured"].map((phase) => join(run.out, "load", phase)));
+    expect(existsSync(join(run.out, "load", "setup"))).toBe(false);
+    expect(run.steps).toEqual([
+      "timer cold start",
+      "reboot measured",
+      "timer cold end",
+      ...(kind === "failover" ? ["await-read"] : []),
+      "stop",
+      `timer ${kind} start`,
+      "load ends after the stop",
+      `timer ${kind} end`,
+      "server-stop",
+      "acknowledged-writes",
+    ]);
+  }
+  // A measured load that ends before the stop is reported with the lines of its own log.
+  const refused = coldWindow("failover", { ST_TEST_LOAD_FAILS: "1", ST_TEST_EVENT_AT: "1" });
   expect(refused.ran.stderr.toString()).toBe(
-    `short-transactions.sh: the pre-event load ended before the stop (logs/load-setup.log): stub load: ${join(refused.out, "load", "setup")} refused\n`
+    `short-transactions.sh: the measured load ended before the stop (logs/load-measured.log): stub load: ${join(refused.out, "load", "measured")} refused\n`
   );
   expect(refused.ran.exitCode).toBe(1);
+});
+
+test("F34 17: a cold control's first boot runs under the role's limit; where the limit cuts it, the defaults are reset, the measured boot runs, the defaults are made again and the role's backends replaced before the cold window starts, and a boot that listens is booted again under the same defaults", () => {
+  const after = (kind: "restart" | "failover") => [
+    "timer cold end",
+    ...(kind === "failover" ? ["await-read"] : []),
+    "stop",
+    `timer ${kind} start`,
+    "load ends after the stop",
+    `timer ${kind} end`,
+    "server-stop",
+    "acknowledged-writes",
+  ];
+  for (const kind of ["failover", "restart"] as const) {
+    const cut = coldWindow(kind, { ST_TEST_EXPECT: "control" });
+    expect(cut.ran.stderr.toString()).toBe("");
+    expect(cut.ran.exitCode).toBe(0);
+    expect(cut.steps).toEqual([
+      "timer boot start",
+      "reboot boot-cut",
+      "timer boot end",
+      "role-timer reset boot",
+      "reboot measured",
+      "role-timer set cold",
+      "role-timer replace cold",
+      "timer cold start",
+      ...after(kind),
+    ]);
+  }
+  const listened = coldWindow("restart", { ST_TEST_EXPECT: "control", ST_TEST_BOOT: "listen" });
+  expect(listened.ran.stderr.toString()).toBe("");
+  expect(listened.ran.exitCode).toBe(0);
+  expect(listened.steps).toEqual([
+    "timer boot start",
+    "reboot boot-cut",
+    "timer boot end",
+    "timer cold start",
+    "reboot measured",
+    ...after("restart"),
+  ]);
+  // A first boot that exits with no cut of the role's limit stops the run, as any failed boot does.
+  const failed = coldWindow("restart", { ST_TEST_EXPECT: "control", ST_TEST_BOOT: "exits" });
+  expect(failed.ran.stderr.toString()).toBe(
+    `short-transactions.sh: the control's boot exited before it listened, and no limit of the role's cut it (logs/boot-cut.log): level=ERROR msg="dispatch: no such table"\n`
+  );
+  expect(failed.ran.exitCode).toBe(1);
+  const script = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  expect(script).toContain(
+    '        "cold_case.control_boot.cut:b=$control_boot_cut"\n        "cold_case.control_boot.started_us:n=$window_start"'
+  );
 });
 
 test("R3's reading after a cold case's event starts at the new postmaster's start to the microsecond, not at its whole second", () => {
@@ -11051,7 +11341,6 @@ test("v18: emulation records distinct HNSW and document_search GIN evidence with
   expect(result.failures).toEqual([]);
   expect(result.cold_case).toMatchObject({
     interpretation: "owner's accepted emulation stand-in; not an observed Cloud SQL failover",
-    failover_margin_ms: 2500,
     judged_window: { from: new Date(COLD_START / 1000).toISOString() },
     relation_cases: {
       hnsw_insert_limits: expect.arrayContaining([expect.objectContaining({ method: "hnsw" })]),
@@ -11071,7 +11360,7 @@ const MARGIN_TX: Tx = {
   query: "select 1 from issues where key = $1",
 };
 
-test("v18: a lifetime upper bound the samples infer past 2.5 s fails the failover margin no longer: the database's timer proves lengths there (Timer 3 holds its 2.5 s)", () => {
+test("v18: a lifetime upper bound the samples infer past 2.5 s after a failover fails nothing: the database's timer proves lengths there, at the window's 5 s", () => {
   const result = analyzeCold(
     writeRun({
       coldCase: { case: "failover" },
@@ -11088,17 +11377,313 @@ test("v18: a lifetime upper bound the samples infer past 2.5 s fails the failove
   expect(result.exit).toBe(0);
 });
 
-test("v18: an untied observed 2.7 s server transaction fails without a fabricated R3 long record", () => {
-  const result = analyzeCold(
+test("F34 1: the failover window holds the run's 5 s, as the restart's does: an observed 2.7 s transaction passes there, and one open past 5 s fails", () => {
+  const passes = analyzeCold(
     writeRun({
       coldCase: { case: "failover" },
       transactions: [{ ...MARGIN_TX, to: MARGIN_TX.from + 2.7 * S }],
     }),
     "head"
   );
-  expect(result.failures.join("\n")).toContain("emulated failover margin:");
-  expect(result.failures.join("\n")).toContain("observed age 2700 ms");
-  expect(result.failures.join("\n")).not.toContain("R3 confirmed");
+  expect(passes.failures).toEqual([]);
+  expect(passes.cold_case).not.toHaveProperty("failover_margin_ms");
+  const fails = analyzeCold(
+    writeRun({
+      coldCase: { case: "failover" },
+      extraTimeUs: 4 * S,
+      transactions: [{ ...MARGIN_TX, to: MARGIN_TX.from + 5.3 * S }],
+    }),
+    "head"
+  );
+  expect(fails.failures.join("\n")).toContain(`pid ${MARGIN_TX.pid}, vxid ${MARGIN_TX.vxid}`);
+  expect(fails.failures.join("\n")).toContain("was open at least");
+  expect(fails.failures.join("\n")).not.toContain("emulated failover margin");
+});
+
+/** A failover head whose server's lines of the case are lines and whose load is requests. */
+function failoverHead(lines: readonly string[], requests?: Record<string, unknown>[]) {
+  return analyzeCold(
+    writeRun({
+      coldCase: {
+        case: "failover",
+        serverLines: [...lines, ...replayLines()],
+        ...(requests === undefined ? {} : { requests }),
+      },
+    }),
+    "head"
+  );
+}
+
+/** The default failover's search in flight at the stop, answered status. */
+function inFlightSearch(status: number) {
+  return {
+    kind: "search",
+    index: 900,
+    sent_us: COLD_STOP - 0.1 * S,
+    end_us: COLD_START + 0.06 * S,
+    status,
+  };
+}
+
+test("F34 3: each read the crash cut is followed through the server's lines: answered on its retry after the start, or an error within its own bound, passes; no retry line, a give-up past its bound, an answer before the start or no rerun at all fails", () => {
+  const clean = failoverHead(rerunLines());
+  expect(clean.failures).toEqual([]);
+  expect(clean.cold_case).toMatchObject({
+    interrupted_reads: {
+      in_flight_at_stop: 1,
+      crash_interrupted: 1,
+      problems: [],
+      reruns: [
+        expect.objectContaining({
+          route: "/api/v1/search",
+          read: true,
+          outcome: "answered",
+          attempts: 2,
+          bound_ms: 5000,
+          at_crash: true,
+          retries: [expect.objectContaining({ attempt: 2, code: "57P01", wait_ms: 100 })],
+        }),
+      ],
+    },
+  });
+  expect(
+    failoverHead(rerunLines({ outcome: HA_LINES.ended.gave_up }), [inFlightSearch(503)]).failures
+  ).toEqual([]);
+  const lines = (result: Analysis) => result.failures.join("\n");
+  expect(lines(failoverHead(rerunLines({ retries: 0 })))).toContain(
+    "its end line names 2 attempts, and 0 retry lines of it precede it"
+  );
+  expect(
+    lines(
+      failoverHead(rerunLines({ outcome: HA_LINES.ended.gave_up, boundMs: 300 }), [
+        inFlightSearch(503),
+      ])
+    )
+  ).toContain("it gave up after 440 ms, past its own bound of 300 ms");
+  expect(lines(failoverHead(rerunLines({ ended: COLD_STOP + 0.2 * S })))).toContain(
+    "it answered before the new postmaster's start, so on no new connection"
+  );
+  expect(lines(failoverHead([], [inFlightSearch(500)]))).toContain(
+    "a read the failover cut that the server did not retry"
+  );
+});
+
+test("F34 2: a failover whose crash interrupts no read in flight is no failover evidence; a restart needs none", () => {
+  const drained = failoverHead([], []);
+  expect(drained.verdict).toBe("incomplete");
+  expect(drained.cold_case?.incomplete).toContainEqual(
+    "no failover evidence: the crash interrupted no read in flight, by the server's lines and the load's answers"
+  );
+  expect(drained.cold_case).toMatchObject({
+    interrupted_reads: { in_flight_at_stop: 0, crash_interrupted: 0 },
+  });
+  const restart = analyzeCold(writeRun({ coldCase: { case: "restart" } }), "head");
+  expect(restart.failures).toEqual([]);
+  expect(restart.cold_case?.incomplete).toEqual([]);
+});
+
+test("F34 4: the result gives each kind's first success after the new start and Dispatch's one process; a kind not answered again or a restart of Dispatch fails", () => {
+  const clean = analyzeCold(writeRun({ coldCase: { case: "restart" } }), "head");
+  expect(clean.cold_case).toMatchObject({
+    answering_again: {
+      first_answers: { edit: { sent_after_start: 1, after_start_ms: 250 } },
+      dispatch_process: { at_stop: 9100, at_end: 9100, boots: 1 },
+      reconnection: { logins: 1, application: "dispatch-api" },
+    },
+  });
+  const silent = analyzeCold(writeRun({ coldCase: { case: "restart", answered: false } }), "head");
+  expect(silent.failures).toContainEqual(
+    "Dispatch answered no edit request sent after the new postmaster's start (0 sent)"
+  );
+  const restarted = analyzeCold(
+    writeRun({ coldCase: { case: "restart", serverPids: { end: 9200 } } }),
+    "control"
+  );
+  expect(restarted.failures).toContainEqual(
+    "Dispatch restarted across the case: its process was 9100 at the stop and 9200 at the window's end, and logs/measured.log holds 1 boots"
+  );
+  const unseen = analyzeCold(
+    writeRun({ coldCase: { case: "restart", serverPids: { stop: null } } }),
+    "head"
+  );
+  expect(unseen.cold_case?.incomplete).toContainEqual(
+    "run.json records no measured server process at the stop and at the window's end, so no restart of Dispatch is ruled out"
+  );
+});
+
+test("F34 5: every acknowledged write is read back by its own answer's identity; one missing fails head and control, and no read back leaves the case incomplete", () => {
+  const version = {
+    number: 7,
+    summary: "short-transactions edit r7",
+    created_at: "2026-12-16T20:00:00.123456Z",
+  };
+  expect(
+    acknowledgedWrite("edit", "/api/v1/artifacts/a1/edits", {}, JSON.stringify({ version }))
+  ).toEqual({
+    version: { artifact_id: "a1", ...version },
+  });
+  expect(
+    acknowledgedWrite("edit", "/api/v1/artifacts/a1/edits", {}, '{"version":null}')
+  ).toBeUndefined();
+  expect(
+    acknowledgedWrite(
+      "upload",
+      "/api/v1/issues/K-1/artifacts",
+      {},
+      JSON.stringify({ artifact: { id: "a2" }, version })
+    )
+  ).toEqual({ version: { artifact_id: "a2", ...version } });
+  const mark = { read_through: "2026-12-16T20:00:00.000Z", project: ["P"] };
+  expect(
+    acknowledgedWrite("inbox-read", "/api/v1/me/inbox/read", mark, '{"marked":0}')
+  ).toBeUndefined();
+  expect(acknowledgedWrite("inbox-read", "/api/v1/me/inbox/read", mark, '{"marked":2}')).toEqual({
+    mark: { project: "P", through: mark.read_through, changed: 2 },
+  });
+  expect(acknowledgedWrite("upload", "/api/v1/issues/K-1/artifacts", {}, "{}")).toEqual({
+    unreadable: "the upload's answer names no artifact, version number and time",
+  });
+  expect(acknowledgedWrite("search", "/api/v1/search", {}, "{}")).toBeUndefined();
+  const missing: AcknowledgedWrites = {
+    stop_us: COLD_STOP,
+    read_us: COLD_START + 5 * S,
+    before_stop: { edit: 1 },
+    after_stop: {},
+    present: 0,
+    missing: [
+      {
+        kind: "edit",
+        index: 3,
+        end_us: COLD_STOP - 0.5 * S,
+        write: { version: { artifact_id: "a1", ...version } },
+        why: "artifact a1 holds no version 7",
+      },
+    ],
+  };
+  for (const arm of ["head", "control"] as const)
+    expect(
+      analyzeCold(writeRun({ coldCase: { case: "failover", acknowledged: missing } }), arm).failures
+    ).toContainEqual(
+      `an acknowledged edit answered at ${isoOf(COLD_STOP - 0.5 * S)} is missing after the case: artifact a1 holds no version 7`
+    );
+  expect(
+    analyzeCold(writeRun({ coldCase: { case: "restart", acknowledged: null } }), "head").cold_case
+      ?.incomplete
+  ).toContainEqual(
+    "acknowledged-writes.json is missing: no write the load got a success answer for is read back after the case"
+  );
+});
+
+test("F34 6: the result lists each request that answered an error from the stop to the window's end, by kind and count", () => {
+  const restart = analyzeCold(writeRun({ coldCase: { case: "restart" } }), "head");
+  expect(restart.cold_case).toMatchObject({
+    errors: { count: 1, by_kind: { edit: { "503": 1 } } },
+  });
+  expect(
+    windowErrors(
+      [
+        { kind: "search", index: 1, sent_us: 10, end_us: 20, status: 0, error: "refused" },
+        { kind: "search", index: 2, sent_us: 11, end_us: 21, status: 503, code: "SEARCH_TIMEOUT" },
+        { kind: "edit", index: 3, sent_us: 12, end_us: 22, status: 200 },
+        { kind: "edit", index: 4, sent_us: 1, end_us: 5, status: 500 },
+      ],
+      10,
+      30
+    ).by_kind
+  ).toEqual({ search: { "no answer": 1, "503 SEARCH_TIMEOUT": 1 } });
+});
+
+test("F34 7: the caches warm only by production's practice: an autoprewarm or a pg_prewarm of the recipe's own is no evidence, the head's replay lines are recorded and needed, and the base runs none", () => {
+  const clean = analyzeCold(writeRun({ coldCase: { case: "failover" } }), "head");
+  expect(clean.cold_case).toMatchObject({
+    practice: {
+      replays_began_after_start: 1,
+      recipe_prewarms: [],
+      autoprewarm: [
+        expect.objectContaining({ ran: false }),
+        expect.objectContaining({ ran: false }),
+      ],
+    },
+  });
+  const auto = analyzeCold(
+    writeRun({
+      coldCase: {
+        case: "failover",
+        prewarm: {
+          shared_preload_libraries: "pg_prewarm",
+          autoprewarm: "on",
+          autoprewarm_workers: 1,
+        },
+      },
+    }),
+    "head"
+  );
+  expect(auto.verdict).toBe("incomplete");
+  expect(auto.cold_case?.incomplete).toContainEqual(
+    expect.stringContaining("no evidence: an autoprewarm ran at measured-start")
+  );
+  const prewarm = (userid: string): StatementRow => ({
+    queryid: "77",
+    userid,
+    dbid: "5",
+    toplevel: true,
+    calls: 3,
+    rows: 3,
+    total_exec_time: 1,
+    max_exec_time: 1,
+    query: "select pg_prewarm($1, $2, $3, $4, $5)",
+  });
+  const own = analyzeCold(
+    writeRun({ coldCase: { case: "restart" }, statements: [COMMIT_START, prewarm("10")] }),
+    "head"
+  );
+  expect(own.cold_case?.incomplete).toContainEqual(
+    expect.stringContaining(
+      "pg_prewarm calls by role 10, not Dispatch's: a prewarm of the recipe's own"
+    )
+  );
+  const replay = analyzeCold(
+    writeRun({
+      coldCase: { case: "restart" },
+      statements: [COMMIT_START, prewarm(DISPATCH_ROLE_OID)],
+    }),
+    "head"
+  );
+  expect(replay.cold_case?.incomplete).toEqual([]);
+  const none = analyzeCold(writeRun({ coldCase: { case: "restart", serverLines: [] } }), "head");
+  expect(none.cold_case?.incomplete).toContainEqual(
+    "the head's cache replay logged no replay begun after the new start, so the practice it runs is not shown"
+  );
+  const base = analyzeCold(writeRun({ coldCase: { case: "restart", serverLines: [] } }), "control");
+  expect(base.cold_case?.incomplete).toEqual([]);
+  expect(base.cold_case).toMatchObject({
+    practice: {
+      arm: expect.stringContaining("the base: its code runs no cache replay and no read retry"),
+    },
+  });
+});
+
+test("F34 8: Dispatch reconnects through its own connections, by its logins after the new start in PostgreSQL's log", () => {
+  const silent = analyzeCold(writeRun({ coldCase: { case: "failover", pgLines: [] } }), "head");
+  expect(silent.cold_case?.incomplete).toContainEqual(
+    "PostgreSQL's log shows no login of Dispatch's own connections after the new start, so its reconnection through them is not shown"
+  );
+});
+
+test("F34 10: the base's failover counts the reads its crash cut from the load's answers, with no retry to follow, and is no evidence without one", () => {
+  const cut = analyzeCold(
+    writeRun({ coldCase: { case: "failover", serverLines: [], requests: [inFlightSearch(500)] } }),
+    "control"
+  );
+  expect(cut.cold_case).toMatchObject({ interrupted_reads: { crash_interrupted: 1, reruns: [] } });
+  expect(cut.failures.join("\n")).not.toContain("did not retry");
+  const drained = analyzeCold(
+    writeRun({ coldCase: { case: "failover", serverLines: [], requests: [] } }),
+    "control"
+  );
+  expect(drained.cold_case?.incomplete).toContainEqual(
+    "no failover evidence: the crash interrupted no read in flight, by the server's lines and the load's answers"
+  );
 });
 
 test("v18: restart still permits the same 2.7 s transaction below its unchanged 5 s bound", () => {
@@ -11112,7 +11697,7 @@ test("v18: restart still permits the same 2.7 s transaction below its unchanged 
   expect(result.failures).toEqual([]);
 });
 
-test("v18: a hidden upper bound of 2.5 s fails without an observed 2.5 s age", () => {
+test("v18: a hidden upper bound of 2.5 s after a failover is listed with its node pause and fails nothing under the window's 5 s", () => {
   const from = COLD_START + 2.4 * S;
   const gap = { from, to: from + 0.3 * S };
   const result = analyzeCold(
@@ -11125,8 +11710,7 @@ test("v18: a hidden upper bound of 2.5 s fails without an observed 2.5 s age", (
     }),
     "head"
   );
-  expect(result.failures.join("\n")).toContain("emulated failover margin:");
-  expect(result.failures.join("\n")).toContain("observed age 2150 ms");
+  expect(result.failures).toEqual([]);
   expect(result.v12?.node_pauses).toContainEqual(
     expect.objectContaining({
       hidden: expect.arrayContaining([
@@ -11140,7 +11724,7 @@ test("v18: a hidden upper bound of 2.5 s fails without an observed 2.5 s age", (
   expect(result.failures.join("\n")).not.toContain("counts as open more than 5 s");
 });
 
-test("v18: a transaction before client release is not hidden by moving the margin to release", () => {
+test("v18: a transaction before client release is not hidden by judging the window from the release", () => {
   const result = analyzeCold(
     writeRun({
       coldCase: {
@@ -11153,11 +11737,12 @@ test("v18: a transaction before client release is not hidden by moving the margi
           snapshot.other_sessions_before = [{ pid: MARGIN_TX.pid }];
         },
       },
-      transactions: [{ ...MARGIN_TX, from: COLD_START + 0.05 * S, to: COLD_START + 2.75 * S }],
+      extraTimeUs: 4 * S,
+      transactions: [{ ...MARGIN_TX, from: COLD_START + 0.05 * S, to: COLD_START + 5.4 * S }],
     }),
     "head"
   );
-  expect(result.failures.join("\n")).toContain("emulated failover margin:");
+  expect(result.failures.join("\n")).toContain(`pid ${MARGIN_TX.pid}, vxid ${MARGIN_TX.vxid}`);
   expect(result.exit).toBe(1);
 });
 
@@ -11421,8 +12006,9 @@ function meaningR3(
   caller = "runMeaningSearch",
   build: keyof typeof MEANING_STACKS = "base"
 ) {
+  // R3 records the transaction at its own age, so one under 5 s is no long record.
   return {
-    ...r3Of(tx, 5100),
+    ...r3Of(tx, Math.round((tx.to - tx.from) / 1000)),
     Path: MEANING_STACKS[build](caller),
     End: "rollback",
     LengthMs: Math.round((tx.to - tx.from) / 1000),
@@ -11436,7 +12022,7 @@ function meaningCase(tx: Tx, kind: "restart" | "failover" = "failover"): Case {
 
 for (const build of ["base", "head"] as const) {
   for (const caller of ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"]) {
-    test(`v25: the ${build}'s R3 beginMeaningScan path from ${caller} ties by its initiating search alone`, () => {
+    test(`F34 9: the ${build}'s R3 beginMeaningScan path from ${caller} ties the transaction to a search by meaning, and its 7 s fail the failover window as any other's`, () => {
       const tx: Tx = {
         ...MARGIN_TX,
         query: MEANING.query,
@@ -11446,13 +12032,14 @@ for (const build of ["base", "head"] as const) {
       const c = meaningCase(tx);
       c.r3 = { Transactions: [meaningR3(tx, caller, build)] };
       const result = analyzeCold(writeRun(c), "head");
-      expect(result.exit).toBe(0);
+      expect(result.exit).toBe(1);
+      expect(result.failures.join("\n")).toContain(`pid ${tx.pid}, vxid ${tx.vxid}`);
       expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
         expect.objectContaining({
           tie: "R3 opening path",
           caller,
           ended: "rollback",
-          excluded: true,
+          tied: true,
         })
       );
     });
@@ -11507,8 +12094,8 @@ test.each([
     false,
   ],
 ] as const)(
-  "v25: an R3 path that names the initiating search ties a meaning transaction and a fallback, and keyword-only or a bare opener stays in: %s",
-  (_, path, excluded) => {
+  "v25: an R3 path that names the initiating search ties a meaning transaction and a fallback, and keyword-only or a bare opener stays untied: %s",
+  (_, path, tied) => {
     const tx: Tx = {
       ...MARGIN_TX,
       query: MEANING.query,
@@ -11519,17 +12106,17 @@ test.each([
       v25Entries(null, "other", true, "savepoint s"),
     ]);
     const result = analyzeCold(dir, "head");
-    expect(result.meaning_search.verification).toBe("Verification v25");
+    expect(result.meaning_search.verification).toBe("Verification v34");
     const all = Object.values(result.meaning_search.phases.measured).flatMap(
       (part) => part.transactions
     );
     expect(all).toContainEqual(
-      expect.objectContaining({ excluded, ...(excluded ? { tie: "R3 opening path" } : {}) })
+      expect.objectContaining({ tied, ...(tied ? { tie: "R3 opening path" } : {}) })
     );
   }
 );
 
-test("v25: an evidence line's initiating path ties by pid, backend start and vxid; with the setting off it ties nothing, and only that transaction fails", () => {
+test("v25: an evidence line's initiating path ties by pid, backend start and vxid; with the setting off it ties nothing", () => {
   const tx: Tx = {
     ...MARGIN_TX,
     query: MEANING.query,
@@ -11549,17 +12136,16 @@ test("v25: an evidence line's initiating path ties by pid, backend start and vxi
         result.meaning_search.phases.measured.all_other_transactions.transactions
       ).toContainEqual(
         expect.objectContaining({
-          excluded: false,
+          tied: false,
           reason:
             "the transaction evidence setting was not on and accepted, so no evidence line can tie it",
         })
       );
-      expect(result.exit).toBe(1);
     }
   }
 });
 
-test("R6: with the evidence setting off, a cold case whose R3 path names the initiating search still excludes it and fails nothing for the setting", () => {
+test("R6: with the evidence setting off, a cold case whose R3 path names the initiating search still ties it and fails nothing for the setting", () => {
   const tx: Tx = {
     ...MARGIN_TX,
     query: MEANING.query,
@@ -11574,7 +12160,8 @@ test("R6: with the evidence setting off, a cold case whose R3 path names the ini
   );
   const result = analyzeCold(dir, "head");
   expect(result.meaning_search.phases.measured.meaning_search.count).toBe(1);
-  expect(result.failures).toEqual([]);
+  // R3's record of it is judged as every other's (Verification v34); nothing fails for the setting.
+  expect(result.failures.join("\n")).not.toContain("setting");
 });
 
 test.each([
@@ -11591,8 +12178,8 @@ test.each([
     false,
   ],
 ] as const)(
-  "v25: a catalog query_id ties only where the tested commit proves no path outside the exclusion sends it: %s",
-  (_, entries, excluded) => {
+  "v25: a catalog query_id ties only where the tested commit proves only a search sends it: %s",
+  (_, entries, tied) => {
     const tx: Tx = {
       ...MARGIN_TX,
       query: MEANING.query,
@@ -11600,16 +12187,16 @@ test.each([
       to: MARGIN_TX.from + 2.7 * S,
     };
     const result = analyzeCold(v25Run(tx, {}, [...entries()]), "head");
-    expect(result.meaning_search.phases.measured.meaning_search.count).toBe(excluded ? 1 : 0);
+    expect(result.meaning_search.phases.measured.meaning_search.count).toBe(tied ? 1 : 0);
   }
 );
 
-test("v25: an untied transaction overlapping an excluded meaning transaction still fails the failover margin", () => {
+test("F34 9: a transaction tied to a search by meaning and an untied one beside it both fail the failover window past 5 s", () => {
   const tx: Tx = {
     ...MARGIN_TX,
     query: MEANING.query,
     queryId: "42",
-    to: MARGIN_TX.from + 2.7 * S,
+    to: MARGIN_TX.from + 5.3 * S,
   };
   const c = meaningCase(tx);
   c.transactions?.push({
@@ -11626,6 +12213,7 @@ test("v25: an untied transaction overlapping an excluded meaning transaction sti
   expect(result.meaning_search.phases.measured.meaning_search.count).toBe(1);
   expect(result.meaning_search.phases.measured.all_other_transactions.count).toBe(1);
   expect(result.failures.join("\n")).toContain(`pid ${tx.pid + 1}`);
+  expect(result.failures.join("\n")).toContain(`pid ${tx.pid}, vxid ${tx.vxid}`);
 });
 
 for (const [problem, change] of [
@@ -11690,7 +12278,7 @@ for (const [problem, change] of [
     },
   ],
 ] as const) {
-  test(`v25: ${problem} cannot authorize a meaning exclusion`, () => {
+  test(`v25: ${problem} cannot tie a transaction to a search by meaning`, () => {
     const tx: Tx = {
       ...MARGIN_TX,
       query: MEANING.query,
@@ -11700,21 +12288,19 @@ for (const [problem, change] of [
     const dir = writeRun(meaningCase(tx));
     syntheticMeaningCatalog(dir, tx, change);
     const result = analyzeCold(dir, "head");
-    expect(result.exit).toBe(1);
     expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
     expect(
       result.meaning_search.phases.measured.all_other_transactions.transactions
-    ).toContainEqual(expect.objectContaining({ excluded: false, reason: expect.any(String) }));
+    ).toContainEqual(expect.objectContaining({ tied: false, reason: expect.any(String) }));
   });
 }
 
 for (const queryId of [undefined, null, "0", "123"]) {
-  test(`v25: a missing or uncatalogued sampled query_id (${String(queryId)}) stays in`, () => {
+  test(`v25: a missing or uncatalogued sampled query_id (${String(queryId)}) ties nothing`, () => {
     const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId, to: MARGIN_TX.from + 2.7 * S };
     const dir = writeRun(meaningCase(tx));
     syntheticMeaningCatalog(dir, { ...tx, queryId: "42" });
     const result = analyzeCold(dir, "head");
-    expect(result.exit).toBe(1);
     expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
   });
 }
@@ -11740,7 +12326,7 @@ for (const build of ["base", "head"] as const) {
     expect(result.exit).toBe(1);
     expect(
       result.meaning_search.phases.measured.all_other_transactions.transactions
-    ).toContainEqual(expect.objectContaining({ excluded: false, opening_proved: false }));
+    ).toContainEqual(expect.objectContaining({ tied: false, opening_proved: false }));
   });
 }
 
@@ -11782,7 +12368,7 @@ for (const [problem, change] of [
     },
   ],
 ] as const) {
-  test(`v25: ${problem} keeps catalogued transactions in the check`, () => {
+  test(`v25: ${problem} keeps catalogued transactions untied`, () => {
     const tx: Tx = {
       ...MARGIN_TX,
       query: MEANING.query,
@@ -11795,11 +12381,10 @@ for (const [problem, change] of [
     expect(result.meaning_search.catalog.usable).toBe(false);
     expect(result.meaning_search.catalog.reason).toEqual(expect.any(String));
     expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
-    expect(result.exit).toBe(1);
   });
 }
 
-test("review finding 5 (v18 review): a catalog file put in place of the generated one authorizes no exclusion", () => {
+test("review finding 5 (v18 review): a catalog file put in place of the generated one ties nothing", () => {
   const tx: Tx = {
     ...MARGIN_TX,
     query: MEANING.query,
@@ -11819,7 +12404,6 @@ test("review finding 5 (v18 review): a catalog file put in place of the generate
     "is not the one this run's generation recorded"
   );
   expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
-  expect(result.exit).toBe(1);
 });
 
 test("review finding 5 (v18 review): analyze refuses a --meaning-catalog override", () => {
@@ -11984,7 +12568,7 @@ test("v25: a failing generator leaves no catalog and its status, and ties nothin
   expect(readFileSync(join(out, "logs", "meaning-catalog.log"), "utf8")).toContain("--- FAIL");
   // That generation, in a run whose 2.7 s failover transaction only the catalog could tie (R3 wrote
   // no line of it) and whose run.json names the catalog a drive with a generator names: nothing is
-  // excluded.
+  // tied.
   const tx: Tx = {
     ...MARGIN_TX,
     query: MEANING.query,
@@ -12001,9 +12585,8 @@ test("v25: a failing generator leaves no catalog and its status, and ties nothin
   expect(result.meaning_search.catalog.usable).toBe(false);
   expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
   expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
-    expect.objectContaining({ excluded: false })
+    expect.objectContaining({ tied: false })
   );
-  expect(result.exit).toBe(1);
 });
 
 test("a test binary of a tree without the generator test runs nothing and records ran false", () => {
@@ -12085,10 +12668,8 @@ test("v25: the generator's real catalog is usable where only its commit, server 
   const result = analyzeCold(dir, "head");
   expect(result.meaning_search.catalog).toMatchObject({ usable: true, reason: null });
   expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
-    expect.objectContaining({ excluded: true, tie: "R3 opening path", caller: "runMeaningSearch" })
+    expect.objectContaining({ tied: true, tie: "R3 opening path", caller: "runMeaningSearch" })
   );
-  expect(result.failures).toEqual([]);
-  expect(result.exit).toBe(0);
   // Its entries prove no sharing, so the same query_id with no initiating path ties nothing.
   const unproved = analyzeCold(generatedCatalogRun(true, false).dir, "head");
   expect(unproved.meaning_search.phases.measured.meaning_search.count).toBe(0);
@@ -12102,7 +12683,6 @@ test("v25: the generator's real catalog as generated, for another run's commit a
     reason: "meaning catalog commit differs from the tested server",
   });
   expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
-  expect(result.exit).toBe(1);
 });
 
 for (const ratio of [3, 5.2]) {
@@ -18591,7 +19171,7 @@ function meaningBatch(
 
 const MEANING_FILL = { size: 200, source: "the server's default" };
 
-test("R13 B1: the fill batch case needs 20 batches with copies inserted in each kind, each under 2.5 s by its elapsed length and by its upper estimate; a refused batch counts apart, a failed one fails, a batch past the sized span or with no buffer count proves nothing", () => {
+test("R13 B1: the fill batch case needs 20 batches with copies inserted in each kind, each under the 5 s rule by its elapsed length and by its upper estimate; a refused batch counts apart, a failed one fails, a batch past the sized span or with no buffer count proves nothing", () => {
   const kinds = ["ask_part", "comment_block", "document_block", "issue", "message_block"];
   const fillKinds = kinds.map((kind) => ({
     kind,
@@ -18633,18 +19213,20 @@ test("R13 B1: the fill batch case needs 20 batches with copies inserted in each 
     ]),
     refused: 1,
   });
-  // Elapsed under the bound, the upper estimate over it: 4,000 pages at 0.687 ms is 2,748 ms.
-  const costly = meaningBatch("issue", 5, 300, { blocks_touched: 4000 });
+  // Elapsed under the 5 s rule, the upper estimate over it: 8,000 pages at 0.687 ms is 5,496 ms.
+  const costly = meaningBatch("issue", 5, 300, { blocks_touched: 8000 });
   expect(judged([...fast, costly])).toMatchObject({
     verdict: "fail",
     reasons: [
-      `${costly.key}'s upper estimate, 4000 pages read or hit at 0.687 ms each, is 2748 ms, not under 2500 ms`,
+      `${costly.key}'s upper estimate, 8000 pages read or hit at 0.687 ms each, is 5496 ms, not under 5000 ms`,
     ],
   });
-  // Its control: the same batch with 3,000 pages (2,061 ms) passes.
-  expect(judged([...fast, { ...costly, blocks_touched: 3000 }]).verdict).toBe("pass");
-  const slow = meaningBatch("comment_block", 7, 3100);
-  expect(judged([...fast, slow]).reasons).toEqual([`${slow.key} took 3100 ms, not under 2500 ms`]);
+  // Its control: the same batch with 7,000 pages (4,809 ms) passes.
+  expect(judged([...fast, { ...costly, blocks_touched: 7000 }]).verdict).toBe("pass");
+  // A batch of 3.1 s passes the 5 s rule; one of 5.1 s does not.
+  expect(judged([...fast, meaningBatch("comment_block", 8, 3100)]).verdict).toBe("pass");
+  const slow = meaningBatch("comment_block", 7, 5100);
+  expect(judged([...fast, slow]).reasons).toEqual([`${slow.key} took 5100 ms, not under 5000 ms`]);
   expect(judged([...fast, meaningBatch("issue", 6, 300, { blocks_touched: null })])).toMatchObject({
     verdict: "unproven",
     reasons: [
@@ -19808,6 +20390,7 @@ test("R14 11: each NOWAIT writer's write again is read from the server's own lin
     "comment-delete",
     "message-delete",
     "issue-link-reads",
+    "artifact-removal",
   ]);
   expect(NOWAIT_REWRITE_LINE).toBe("dispatch: a write found its rows held; writing it again");
   const line = (writer: string, owner: string, at: number) =>
@@ -21419,13 +22002,14 @@ test("R17 7: under continuous writes a new project must get its partition and al
   ).toEqual([
     `${B7_PROJECT}'s owner repair backlog grew after its partition was attached at ${b7At(76)}: from 1 to 3 at ${b7At(80)}`,
   ]);
-  // An attach or repair transaction R3 proved open 2.5 s or more fails it; another path's does not.
-  const evidence = (s: number, path: string) =>
+  // An attach or repair transaction an evidence line shows open past the 5 s rule fails it; one at
+  // 2.6 s, under the rule, and another path's do not.
+  const evidence = (s: number, path: string, ageMs = 5100) =>
     b7Line(
       s,
       "INFO",
       "dispatch: transaction open past the evidence threshold",
-      `tx=41@1797000000#5/9 age_ms=2600 threshold_ms=2500 initiating_path="${path}"`
+      `tx=41@1797000000#5/9 age_ms=${ageMs} threshold_ms=2500 initiating_path="${path}"`
     );
   const store = "github.com/sjawhar/envoy/internal/dispatch/store";
   expect(
@@ -21436,12 +22020,13 @@ test("R17 7: under continuous writes a new project must get its partition and al
         evidence(72, `${store}.(*Store).attachMeaningVectorPartition`),
         evidence(88, `${store}.RepairMeaningVectorOwners`),
         evidence(89, `${store}.(*Store).CommitEmbeddings`),
+        evidence(90, `${store}.RepairMeaningVectorOwners`, 2600),
       ].join("\n"),
       MEANING_INVOCATION
     ).reasons
   ).toEqual([
-    `an attach transaction (41@1797000000#5/9) was open 2600 ms at ${b7At(72)}, 2.5 s or more (R3's evidence line)`,
-    `an owner repair transaction (41@1797000000#5/9) was open 2600 ms at ${b7At(88)}, 2.5 s or more (R3's evidence line)`,
+    `an attach transaction (41@1797000000#5/9) was open 5100 ms at ${b7At(72)}, past 5 s (its evidence line)`,
+    `an owner repair transaction (41@1797000000#5/9) was open 5100 ms at ${b7At(88)}, past 5 s (its evidence line)`,
   ]);
   const writes = b7Run().writes;
   expect(
@@ -21602,7 +22187,7 @@ test("R18 4: B7's attach and owner repair transactions, failed attempts included
   // The undo control: round 17 took the absence of an R3 line as proof of the bound.
   const rolledLong = meaningFigures("41@1797000000#5/7", {
     error: "canceling statement due to statement timeout",
-    length_ms: 2600,
+    length_ms: 5100,
   });
   expect(
     attachLivenessCase(
@@ -21612,15 +22197,23 @@ test("R18 4: B7's attach and owner repair transactions, failed attempts included
     )
   ).toMatchObject({
     verdict: "fail",
-    reasons: ["41@1797000000#5/7 took 2600 ms, not under 2500 ms"],
+    reasons: ["41@1797000000#5/7 took 5100 ms, not under 5000 ms"],
   });
+  expect(
+    attachLivenessCase(
+      b7Run({ repairs: [meaningFigures("42@1797000000#6/2", { length_ms: 5300 })] }),
+      b7Log,
+      MEANING_INVOCATION
+    ).verdict
+  ).toBe("fail");
+  // A repair batch of 3 s, under the 5 s rule, fails nothing (the server's own bound is 4.5 s).
   expect(
     attachLivenessCase(
       b7Run({ repairs: [meaningFigures("42@1797000000#6/2", { length_ms: 3000 })] }),
       b7Log,
       MEANING_INVOCATION
     ).verdict
-  ).toBe("fail");
+  ).toBe("pass");
   expect(
     attachLivenessCase(
       b7Run({ repairs: [meaningFigures("42@1797000000#6/3", { start_by: null })] }),
@@ -22207,27 +22800,17 @@ const MEASURED_WINDOW: TimerWindow = {
   from_us: TT,
   to_us: TT + 600 * S,
   limit_ms: 5000,
-  at_limit: false,
   set: "r1-moved",
+  setting: "fails",
 };
 const COLD_WINDOW: TimerWindow = { ...MEASURED_WINDOW, name: "cold", set: "every" };
+/** A cold case's window after the new start: c-cold-index's set, where a wrong setting voids it. */
 const FAILOVER_WINDOW: TimerWindow = {
   ...MEASURED_WINDOW,
   name: "failover",
-  limit_ms: 2500,
-  at_limit: true,
   set: "every",
+  setting: "no-evidence",
 };
-
-/** The failover window's making inside the barrier, at transactionMs. */
-function barrierMade(transactionMs: number = ROLE_TIMER.failover_transaction_timeout_ms) {
-  return {
-    window: "failover",
-    at_us: TT + 1000,
-    transaction_timeout_ms: transactionMs,
-    settings: roleSettings(transactionMs),
-  };
-}
 
 /** judgeTimer judges the given records over windows, each clean unless given. */
 function judgeTimer(given: {
@@ -22237,7 +22820,6 @@ function judgeTimer(given: {
   serverLog?: string[];
   pg?: string[];
   role?: RoleTimerRecord | null;
-  barrier?: ReturnType<typeof barrierMade> | null;
   inventory?: TimerInventory | null;
 }) {
   const windows = given.windows ?? [MEASURED_WINDOW];
@@ -22252,7 +22834,6 @@ function judgeTimer(given: {
     ],
     pgLog: (given.pg ?? []).join("\n"),
     role: given.role === undefined ? roleTimerOf(windows) : given.role,
-    barrierMade: given.barrier ?? null,
     inventory: given.inventory === undefined ? CLEAN_INVENTORY : given.inventory,
   });
 }
@@ -22410,7 +22991,7 @@ test("Timer 2: PostgreSQL's log gives each backend's login and disconnection, ea
   ]);
 });
 
-test("Timer 3: a span ended by the server's reply bounds its transaction; one ended closed or by a transport error counts from its start to its backend's disconnection, or is unproven; an open span is unproven; the search by meaning and exempt spans stand apart", () => {
+test("Timer 3: a span ended by the server's reply bounds its transaction; one ended closed or by a transport error counts from its start to its backend's disconnection, or is unproven; an open span is unproven; an exempt span stands apart, and a search by meaning is judged as every other span", () => {
   const verdict = judgeTimer({
     spans: [
       ...spanLines({ pid: 101, start: TT + 10 * S, end: TT + 14.9 * S, path: PATH_OF.commit }),
@@ -22460,29 +23041,30 @@ test("Timer 3: a span ended by the server's reply bounds its transaction; one en
     "p1/105/1 (embedding-commit): its span ended transport_error and PostgreSQL's log shows no end of backend 105",
     "p1/106/1 (embedding-commit): its process's stop record names it open",
   ]);
+  // The search by meaning is no R1 group's or moved wait's: c-short-transactions lists it for the
+  // census as every other record of the measured window (Verification v34).
   expect(window?.census.map((entry) => [entry.key, entry.path, entry.bound_ms])).toEqual([
     ["p1/103/1", "keyword-search", 6000],
+    ["p1/108/1", "meaning-search", 7000],
   ]);
-  expect(window?.apart.map((entry) => entry.key)).toEqual(["p1/107/1", "p1/108/1"]);
+  expect(window?.apart.map((entry) => entry.key)).toEqual(["p1/107/1"]);
   expect(window?.evidence).toBe(true);
-  // The same census span decides c-cold-index's set, and the failover window counts 2.5 s itself.
-  expect(
-    judgeTimer({
-      windows: [COLD_WINDOW],
-      spans: spanLines({ pid: 103, start: TT + 30 * S, end: TT + 36 * S, path: PATH_OF.keyword }),
-    }).windows[0]?.failures
-  ).toEqual([
-    "p1/103/1 (keyword-search) was open 6000 ms by its span, ended by the server's reply (commit), past the window's 5000 ms",
-  ]);
-  expect(
-    judgeTimer({
-      windows: [FAILOVER_WINDOW],
-      barrier: barrierMade(),
-      spans: spanLines({ pid: 109, start: TT + 30 * S, end: TT + 32.5 * S, path: PATH_OF.keyword }),
-    }).windows[0]?.failures
-  ).toEqual([
-    "p1/109/1 (keyword-search) was open 2500 ms by its span, ended by the server's reply (commit), at or past the window's 2500 ms",
-  ]);
+  // c-cold-index's set takes every span, the keyword-only search and the search by meaning among
+  // them, at 5 s in the cold phase and in the failover window alike (Verification v34).
+  for (const cold of [COLD_WINDOW, FAILOVER_WINDOW])
+    expect(
+      judgeTimer({
+        windows: [cold],
+        spans: [
+          ...spanLines({ pid: 103, start: TT + 30 * S, end: TT + 36 * S, path: PATH_OF.keyword }),
+          ...spanLines({ pid: 108, start: TT + 80 * S, end: TT + 87 * S, path: PATH_OF.meaning }),
+          ...spanLines({ pid: 109, start: TT + 90 * S, end: TT + 94.9 * S, path: PATH_OF.meaning }),
+        ],
+      }).windows[0]?.failures
+    ).toEqual([
+      "p1/103/1 (keyword-search) was open 6000 ms by its span, ended by the server's reply (commit), past the window's 5000 ms",
+      "p1/108/1 (meaning-search) was open 7000 ms by its span, ended by the server's reply (commit), past the window's 5000 ms",
+    ]);
 });
 
 /** The lines of an attach cut by its own 2.5 s timer: its span, the cut, its backend's end, the site's refusal and its retry. */
@@ -22808,7 +23390,7 @@ test("Timer 7: PostgreSQL's own NOTIFY transactions are bounded by trace_notify'
   expect(measured?.census.map((entry) => entry.path)).toEqual(["postgres-notify"]);
 });
 
-test("Timer 8: every boot at the head takes the span setting, and a failover window whose role setting is not 2.5 s is no failover evidence", () => {
+test("Timer 8: every boot at the head takes the span setting, and a cold case's window after the start whose role setting is not 5 s is no evidence", () => {
   expect(
     spansBoots([
       { name: "logs/measured.log", text: SPAN_BOOT.join("\n") },
@@ -22829,7 +23411,6 @@ test("Timer 8: every boot at the head takes the span setting, and a failover win
     serverLogs: [{ name: "logs/measured.log", text: SPAN_BOOT[1] ?? "" }],
     pgLog: "",
     role: roleTimerOf([MEASURED_WINDOW]),
-    barrierMade: null,
     inventory: CLEAN_INVENTORY,
   });
   expect(noSpans.problems).toEqual([
@@ -22842,31 +23423,47 @@ test("Timer 8: every boot at the head takes the span setting, and a failover win
       serverLogs: [{ name: "logs/measured.log", text: SPAN_BOOT[1] ?? "" }],
       pgLog: "",
       role: roleTimerOf([MEASURED_WINDOW]),
-      barrierMade: null,
       inventory: CLEAN_INVENTORY,
     }).problems
   ).toEqual([]);
-  const failover = judgeTimer({ windows: [FAILOVER_WINDOW], barrier: barrierMade(5000) })
+  // The failover window keeps the run's 5 s (Verification v34): a backend of the Dispatch role
+  // serving under 2.5 s there makes the window no evidence, where the warm window fails the run.
+  const halved = (windows: TimerWindow[]): RoleTimerRecord => {
+    const record = roleTimerOf(windows);
+    record.made.push({
+      window: "failover",
+      at_us: TT - 1000,
+      transaction_timeout_ms: 2500,
+      settings: roleSettings(2500),
+    });
+    for (const mark of record.marks) mark.settings = roleSettings(2500);
+    return record;
+  };
+  const failover = judgeTimer({ windows: [FAILOVER_WINDOW], role: halved([FAILOVER_WINDOW]) })
     .windows[0];
   expect(failover?.evidence).toBe(false);
+  expect(failover?.failures).toEqual([]);
   expect(failover?.no_evidence[0]).toContain(
-    "no failover evidence: failover ran under the role's transaction_timeout=5000ms"
+    "failover ran under the role's transaction_timeout=2500ms"
   );
+  expect(judgeTimer({ windows: [FAILOVER_WINDOW] }).windows[0]?.evidence).toBe(true);
   expect(
-    judgeTimer({ windows: [FAILOVER_WINDOW], barrier: barrierMade() }).windows[0]?.evidence
-  ).toBe(true);
-  expect(
-    timerWindowsOf({
-      window_start_us: TT,
-      load_start_us: TT + 300 * S,
-      load_end_us: TT + 900 * S,
-      tail_s: 10,
-      cold_case: { case: "failover", postmaster_start_us: TT + 400 * S } as never,
-    }).map(({ name, limit_ms, at_limit, set }) => [name, limit_ms, at_limit, set])
-  ).toEqual([
-    ["cold", 5000, false, "every"],
-    ["failover", 2500, true, "every"],
-  ]);
+    judgeTimer({ windows: [MEASURED_WINDOW], role: halved([MEASURED_WINDOW]) }).windows[0]
+      ?.failures[0]
+  ).toContain("ran under the role's transaction_timeout=2500ms");
+  for (const cold of ["failover", "restart"])
+    expect(
+      timerWindowsOf({
+        window_start_us: TT,
+        load_start_us: TT + 300 * S,
+        load_end_us: TT + 900 * S,
+        tail_s: 10,
+        cold_case: { case: cold, postmaster_start_us: TT + 400 * S } as never,
+      }).map(({ name, limit_ms, set, setting }) => [name, limit_ms, set, setting])
+    ).toEqual([
+      ["cold", 5000, "every", "fails"],
+      [cold, 5000, "every", "no-evidence"],
+    ]);
 });
 
 test("Timer 9: the analysis of a head decides on the timer: an untied cut in its measured window makes it no evidence, and a clean run's timer fails nothing", () => {
@@ -23087,6 +23684,626 @@ test("a base whose own source never reads the evidence setting waives its check,
   });
 });
 
+/** A git repo with two commits of internal/dispatch: without R3's observer, then with it. */
+function observerSourceRepo(): { repo: string; without: string; withObserver: string } {
+  const repo = join(work, `observer-source-${runs++}`);
+  const longtx = join(repo, "packages", "envoy", "internal", "dispatch", "longtx");
+  mkdirSync(longtx, { recursive: true });
+  const git = (...args: string[]) => {
+    const run = Bun.spawnSync(
+      ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+    return run.stdout.toString().trim();
+  };
+  git("init", "-q");
+  writeFileSync(join(longtx, "doc.go"), "package longtx\n");
+  // A test file naming the observer's line is no observer of the server's.
+  writeFileSync(
+    join(longtx, "longtx_test.go"),
+    'package longtx\n\nconst named = "dispatch: transaction observer started"\n'
+  );
+  git("add", ".");
+  git("commit", "-qm", "without");
+  const without = git("rev-parse", "HEAD");
+  writeFileSync(
+    join(longtx, "longtx.go"),
+    'package longtx\n\nconst StartedMessage = "dispatch: transaction observer started"\n'
+  );
+  git("add", ".");
+  git("commit", "-qm", "with");
+  return { repo, without, withObserver: git("rev-parse", "HEAD") };
+}
+
+/** A 25P04 of the Dispatch role on the embedding commit's statement after a cold case's start. */
+const EMBEDDING_CUT = [
+  pgLine(
+    COLD_START + 0.5 * S,
+    9302,
+    "dispatch",
+    "dispatch-embed",
+    "FATAL",
+    "terminating connection due to transaction timeout",
+    Math.floor((COLD_START + 0.1 * S) / S)
+  ),
+  pgLine(
+    COLD_START + 0.5 * S,
+    9302,
+    "dispatch",
+    "dispatch-embed",
+    "STATEMENT",
+    "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
+    Math.floor((COLD_START + 0.1 * S) / S)
+  ),
+];
+
+/**
+ * A cold case's run whose server writes no R3 log: no R3 reading, and run.json's R3 waiver for
+ * waiverCommit (the fixture's server commit by default; null records none).
+ */
+function noObserverRun(given: Case, waiverCommit: string | null = "f".repeat(40)): string {
+  const dir = writeRun(given);
+  for (const name of ["r3", "r3-cold"])
+    for (const ext of ["json", "status"]) rmSync(join(dir, `${name}.${ext}`));
+  if (waiverCommit !== null) {
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    run.r3_waiver = { commit: waiverCommit, why: "no R3 observer in the control's source" };
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  }
+  return dir;
+}
+
+test("F34 12: a control whose server has no R3 observer lists R3's problems apart and is judged by the database's timer alone; a waiver of another commit, and a head, keep R3's rule", () => {
+  for (const kind of ["restart", "failover"] as const) {
+    const cut = analyzeCold(
+      noObserverRun({ coldCase: { case: kind }, timer: { pgLog: EMBEDDING_CUT } }),
+      "control"
+    );
+    expect(cut.failures).toEqual([]);
+    expect(cut.verdict).toBe("reproduced");
+    expect(cut.r3_waiver?.commit).toBe("f".repeat(40));
+    expect(cut.cold_case?.cold_long_transactions).toEqual([
+      expect.stringMatching(/^cut at the role's limit: backend 9302 /),
+    ]);
+    expect(cut.notes).toContainEqual(
+      expect.stringMatching(/^R3, listed apart: R3's reading program was not run/)
+    );
+  }
+  // Where the database's timer judges, a transaction the samples saw open past 5 s shows nothing.
+  const sampled = analyzeCold(
+    noObserverRun({ coldCase: { case: "restart" }, transactions: [COLD_LONG_COMMIT] }),
+    "control"
+  );
+  expect(sampled.verdict).toBe("not reproduced");
+  expect(sampled.failures).toContainEqual(
+    expect.stringMatching(
+      /cut at the role's limit, the database's timer this control is judged by$/
+    )
+  );
+  const other = analyzeCold(
+    noObserverRun(
+      { coldCase: { case: "restart" }, timer: { pgLog: EMBEDDING_CUT } },
+      "e".repeat(40)
+    ),
+    "control"
+  );
+  expect(other.r3_waiver).toBeNull();
+  expect(other.verdict).toBe("fail");
+  expect(other.failures).toContainEqual(expect.stringMatching(/^R3's reading program was not run/));
+  const head = analyzeCold(noObserverRun({ coldCase: { case: "restart" } }), "head");
+  expect(head.r3_waiver).toBeNull();
+  expect(head.failures).toContainEqual(expect.stringMatching(/^R3's reading program was not run/));
+});
+
+test("F34 13: R3 is waived for a cold control whose server source holds no R3 observer, read through git; a head arm, or a source with the observer, keeps R3's rule, and the drive records the waiver", () => {
+  const { repo, without, withObserver } = observerSourceRepo();
+  const source = (commit: string) => readGitSource(repo, commit, R3_OBSERVER_PATHS);
+  const waived = r3Waiver("base", without, source(without));
+  expect(waived?.commit).toBe(without);
+  expect(waived?.why).toContain("holds no R3 observer");
+  expect(waived?.why).toContain("judged by the database's timer alone");
+  expect(r3Waiver("head", without, source(without))).toBeNull();
+  expect(r3Waiver("base", withObserver, source(withObserver))).toBeNull();
+  expect(r3Waiver("base", without, new Map())).toBeNull();
+  for (const [commit, written] of [
+    [without, true],
+    [withObserver, false],
+  ] as const) {
+    const out = join(repo, `r3-waiver-${commit}.json`);
+    const ran = Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "r3-waiver",
+      "--arm",
+      "base",
+      "--server-repo",
+      repo,
+      "--server-commit",
+      commit,
+      "--out",
+      out,
+    ]);
+    expect(ran.exitCode).toBe(0);
+    expect(existsSync(out)).toBe(written);
+  }
+  const script = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  expect(script).toContain(
+    'if [[ -n "$st_case" && "$expect" == control && -n "$server_repo" ]]; then\n    bun "$st_ts" r3-waiver --arm base --server-repo "$server_repo" --server-commit "$commit"'
+  );
+  expect(script).toContain(
+    '[[ ! -f "$st_out/r3-waiver.json" ]] || manifest+=("r3_waiver:json=$st_out/r3-waiver.json")'
+  );
+});
+
+/** A cold control's first boot under the role's limit, from WINDOW_START (ControlBoot). */
+const CONTROL_BOOT = {
+  log: "logs/boot-cut.log",
+  cut: true,
+  started_us: WINDOW_START,
+  exited_us: WINDOW_START + 0.03 * S,
+  measured_boot_us: WINDOW_START + 0.04 * S,
+  listened_us: WINDOW_START + 0.05 * S,
+  cold_from_us: WINDOW_START + 0.08 * S,
+};
+const BOOT_RESET = WINDOW_START + 0.035 * S;
+const BOOT_REMADE = WINDOW_START + 0.06 * S;
+
+/** The boot's 25P04 in PostgreSQL's log, on a backend of the Dispatch role, inside the boot. */
+const BOOT_CUT = pgLine(
+  WINDOW_START + 0.02 * S,
+  9201,
+  "dispatch",
+  "dispatch-api",
+  "FATAL",
+  "terminating connection due to transaction timeout",
+  Math.floor((WINDOW_START - 6 * S) / S)
+);
+
+/** The server's line of that cut, whose message names the path, as main 31c43bc4 logs it. */
+const BOOT_CUT_LINE = serverLine(
+  WINDOW_START + 0.021 * S,
+  "dispatch: the decisions step's backfill",
+  { error: "FATAL: terminating connection due to transaction timeout (SQLSTATE 25P04)" },
+  "ERROR"
+);
+
+/**
+ * controlBootRun is a cold control R3 is waived for whose first boot the role's limit cut: the
+ * reset, the second making and the replacement in role-timer.json, and at the cold window's start
+ * one backend of the role logged in at loggedInUs (after the second making by default). Each of
+ * replaced and remade false leaves its record out; pgLog replaces PostgreSQL's cuts.
+ */
+function controlBootRun(
+  kind: "restart" | "failover",
+  given: {
+    loggedInUs?: number;
+    replaced?: false;
+    remade?: false;
+    pgLog?: string[];
+  } = {}
+): string {
+  const dir = noObserverRun({
+    coldCase: { case: kind },
+    timer: { pgLog: given.pgLog ?? [...EMBEDDING_CUT, BOOT_CUT] },
+  });
+  const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  run.cold_case.control_boot = CONTROL_BOOT;
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  const role = roleTimerOf(timerWindowsOf(run));
+  role.resets = [{ window: "boot", at_us: BOOT_RESET, settings: [] }];
+  if (given.remade !== false)
+    role.made.push({
+      window: "cold",
+      at_us: BOOT_REMADE,
+      transaction_timeout_ms: ROLE_TIMER.transaction_timeout_ms,
+      settings: roleSettings(ROLE_TIMER.transaction_timeout_ms),
+    });
+  const backend = (pid: number, at: number) => ({
+    pid,
+    backend_start_us: at,
+    user: "dispatch",
+    application: "dispatch-api",
+    backend_type: "client backend",
+  });
+  if (given.replaced !== false)
+    role.replacements = [
+      {
+        window: "cold",
+        at_us: BOOT_REMADE + 0.005 * S,
+        ended: [backend(9205, WINDOW_START + 0.045 * S)],
+        gone_us: BOOT_REMADE + 0.01 * S,
+      },
+    ];
+  const coldStart = role.marks.find((mark) => mark.window === "cold" && mark.at === "start");
+  if (coldStart !== undefined)
+    coldStart.census = [backend(9210, given.loggedInUs ?? CONTROL_BOOT.cold_from_us - 0.005 * S)];
+  writeFileSync(join(dir, "role-timer.json"), JSON.stringify(role));
+  writeFileSync(join(dir, "logs", "boot-cut.log"), `${BOOT_CUT_LINE}\n`);
+  return dir;
+}
+
+test("F34 18: a cold control's boot cut by the role's limit is base evidence with its path, its reset, second boot, second making and replaced backends are recorded, and every backend serving a later window logged in after that making; a backend from before it, a reset not made again, or a cut not in PostgreSQL's log is not", () => {
+  for (const kind of ["restart", "failover"] as const) {
+    const result = analyzeCold(controlBootRun(kind), "control");
+    expect(result.failures).toEqual([]);
+    expect(result.verdict).toBe("reproduced");
+    expect(result.cold_case?.incomplete).toEqual([]);
+    expect(result.cold_case?.cold_long_transactions).toEqual([
+      expect.stringMatching(/^cut at the role's limit: backend 9302 /),
+    ]);
+    expect(result.cold_case?.control_boot).toMatchObject({
+      cut: true,
+      server_lines: [{ path: "dispatch: the decisions step's backfill", line: BOOT_CUT_LINE }],
+      base_evidence: [{ pid: 9201, code: "25P04" }],
+      resets: [{ window: "boot", at_us: BOOT_RESET }],
+      measured_boot: {
+        started: isoOf(CONTROL_BOOT.measured_boot_us),
+        listened: isoOf(CONTROL_BOOT.listened_us),
+      },
+      made_again: [{ window: "cold", at_us: BOOT_REMADE }],
+      replaced: [{ ended: [{ pid: 9205 }] }],
+      cold_from: isoOf(CONTROL_BOOT.cold_from_us),
+      serving: {
+        cold: { setting: isoOf(BOOT_REMADE), backends: 1, logged_in_after_setting: 1 },
+        [kind]: { setting: isoOf(BOOT_REMADE), backends: 1, logged_in_after_setting: 1 },
+      },
+    });
+  }
+  const kept = analyzeCold(
+    controlBootRun("restart", { replaced: false, loggedInUs: WINDOW_START + 0.045 * S }),
+    "control"
+  );
+  expect(kept.failures).toContainEqual(
+    `cold: backend 9210 of dispatch (dispatch-api) serving at cold's start logged in at ${isoOf(WINDOW_START + 0.045 * S)}, before the role setting at ${isoOf(BOOT_REMADE)}`
+  );
+  expect(kept.cold_case?.control_boot).toMatchObject({
+    serving: { cold: { backends: 1, logged_in_after_setting: 0 } },
+  });
+  expect(kept.cold_case?.incomplete).toContainEqual(
+    "role-timer.json records no reset, second making or replacement of the role's backends between the control's cut boot and its cold window"
+  );
+  const unmade = analyzeCold(controlBootRun("restart", { remade: false }), "control");
+  expect(unmade.failures).toContainEqual(
+    `cold: the role's defaults were reset at ${isoOf(BOOT_RESET)}, after their making at ${isoOf(WINDOW_START - S)} and before cold's end`
+  );
+  const unlogged = analyzeCold(controlBootRun("restart", { pgLog: EMBEDDING_CUT }), "control");
+  expect(unlogged.cold_case?.incomplete).toEqual([
+    "no evidence of the control's boot cut: PostgreSQL's log shows no 25P04 on a backend of the Dispatch role inside the boot window",
+  ]);
+  // The boot's cut is the base's evidence of its own path, never the cold long transaction after
+  // the start, whatever statement it logged.
+  const bootOnly = analyzeCold(
+    controlBootRun("restart", {
+      pgLog: [
+        BOOT_CUT,
+        pgLine(
+          WINDOW_START + 0.02 * S,
+          9201,
+          "dispatch",
+          "dispatch-api",
+          "STATEMENT",
+          "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
+          Math.floor((WINDOW_START - 6 * S) / S)
+        ),
+      ],
+    }),
+    "control"
+  );
+  expect(bootOnly.verdict).toBe("not reproduced");
+  expect(bootOnly.cold_case?.cold_long_transactions).toEqual([]);
+  expect(bootOnly.cold_case?.control_boot).toMatchObject({
+    base_evidence: [{ pid: 9201, path: "embedding-commit" }],
+  });
+});
+
+test("F34 19: at the base a moved wait's control is its transaction over 5 s, a 25P04 under the role's 5 s tied to its waiter among them, so a base call the cut left undone fails nothing and is noted; a wait the base bounds itself, and the head, still need the call's work", () => {
+  const id = "store-completed-pull-request";
+  const transactions = baselineTransactions();
+  const waiters = transactions.slice(R1_STATEMENTS.length);
+  const index = sites().findIndex((planned) => planned.id === id);
+  const waiter = waiters[index];
+  if (waiter === undefined) throw new Error(`the plan holds ${id}`);
+  // The role's 5 s cut the waiter inside its transaction, under 5 s of samples and with nothing in
+  // R3; after the cut the base never stored the pull request again.
+  waiter.to = waiter.from + 4.95 * S;
+  const cut = pgLine(
+    waiter.from + 5 * S,
+    waiter.pid,
+    "dispatch",
+    "short-transactions-intake",
+    "FATAL",
+    "terminating connection due to transaction timeout",
+    Math.floor(BACKEND_START / S)
+  );
+  const detail =
+    "found no the merged pull request's complete delivery row, with its attribution inputs, stored after the release";
+  const undone = <T extends { contention: unknown }>(record: T): T => ({
+    ...record,
+    completion: { ok: false, detail, t_us: LOAD_END + 28 * S },
+    contention: { ...(record.contention as object), writes: [] },
+  });
+  const run = (pgLog: string[]) =>
+    writeRun({
+      arm: "base",
+      transactions,
+      r3: {
+        Transactions: transactions
+          .filter((tx) => tx.pid !== waiter.pid)
+          .map((tx) => r3Of(tx, 7000)),
+      },
+      waits: sites().map((planned, n) => {
+        const record = wait(planned, waiters.slice(n, n + 1), "blocked waiter", "shared");
+        return planned.id === id ? undone(record) : record;
+      }),
+      timer: { pgLog },
+    });
+  const tied = analyze(run([cut]), "baseline");
+  expect(tied.failures).toEqual([]);
+  expect(tied.notes).toContainEqual(
+    `moved wait ${id}: the base's call did not complete after the release (${detail}); its control is its transaction over 5 s, since v34 asks the base's protected write only of a wait the base bounds itself or a read-only site`
+  );
+  // With no cut and nothing over 5 s, the undone call is no control.
+  expect(analyze(run([]), "baseline").failures).toEqual([
+    `moved wait ${id}: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (0 seen past 5 s, 0 confirmed by R3), and none was cut at the role's 5 s`,
+  ]);
+  const plan = inputs.lock_waits as unknown as Parameters<typeof waitProblems>[1];
+  const planned = sites()[index];
+  if (planned === undefined) throw new Error(`the plan holds ${id}`);
+  const record = undone(wait(planned, [waiter], "blocked waiter", "shared"));
+  const base = { ...record, arm: "base" } as unknown as WaitRecord;
+  expect(waitProblems(base, plan)).toEqual([]);
+  const needed = [
+    `its work did not complete: ${detail}`,
+    "no captured write of a waiting backend holds the lock it waited for, so no protected write of the same call is known",
+  ];
+  const head = { ...record, arm: "head" } as unknown as WaitRecord;
+  expect(waitProblems(head, plan)).toEqual(expect.arrayContaining(needed));
+  const bounded = {
+    ...plan,
+    sites: plan.sites.map((site) =>
+      site.id === id
+        ? { ...site, base_bound: { bound_ms: 1000, bound: "a lock_timeout of 1 s" } }
+        : site
+    ),
+  };
+  expect(waitProblems(base, bounded)).toEqual(needed);
+});
+
+test("F34 20: the refusal backlog sampler's reads, named at every read, are the recipe's and none of the server's transactions, though a cold cache keeps them open past 5 s; the same read under a Dispatch name stays the server's", () => {
+  const read = (application: string): Tx => ({
+    pid: 9400,
+    vxid: "40/5",
+    from: COLD_START + 0.1 * S,
+    to: COLD_START + 8.1 * S,
+    query: "select count(*)::float8 as n, null::float8 as age_s from issues i",
+    application,
+  });
+  const sampler = analyzeCold(
+    writeRun({ coldCase: { case: "restart" }, transactions: [read("short-transactions-backlog")] }),
+    "head"
+  );
+  expect(sampler.failures).toEqual([]);
+  expect(sampler.verdict).toBe("pass");
+  const server = analyzeCold(
+    writeRun({ coldCase: { case: "restart" }, transactions: [read("dispatch-api")] }),
+    "head"
+  );
+  expect(server.failures).toContainEqual(
+    expect.stringMatching(/^a other transaction \(pid 9400, vxid 40\/5, .*was open at least/)
+  );
+});
+
+test("F34 14: concurrent reads of one caller and route, whose lines name no read, each take their own retry lines: the read that ends first takes the earliest free line of its span for each attempt", () => {
+  const common = {
+    path: "docs.ScanArtifact",
+    route: "/api/v1/artifacts/{id}/edits",
+    work: "query row",
+    read: true,
+  };
+  const retry = (us: number, attempt: number) =>
+    serverLine(us, HA_LINES.retry.message, {
+      ...common,
+      code: "connect",
+      attempt,
+      wait_ms: 100,
+      error: "dial tcp: connection refused",
+    });
+  const ended = (us: number, attempts: number, elapsedMs: number) =>
+    serverLine(us, HA_LINES.ended.message, {
+      ...common,
+      code: "connect",
+      outcome: HA_LINES.ended.answered,
+      attempts,
+      elapsed_ms: elapsedMs,
+      bound_ms: 5000,
+    });
+  // The first read's second attempt comes before the second read's, which starts later and ends
+  // later: taken latest first, the first read would take the second's line.
+  const followed = followReads({
+    logs: [
+      {
+        name: "measured.log",
+        text: [
+          retry(COLD_START + 0.1 * S, 2),
+          retry(COLD_START + 0.35 * S, 2),
+          retry(COLD_START + 0.4 * S, 3),
+          ended(COLD_START + 0.5 * S, 3, 500),
+          ended(COLD_START + 0.9 * S, 2, 650),
+        ].join("\n"),
+      },
+    ],
+    requests: [],
+    outageStartUs: COLD_START - S,
+    stoppedUs: COLD_START - 0.5 * S,
+    postmasterStartUs: COLD_START - 0.1 * S,
+    windowEndUs: COLD_START + 10 * S,
+  });
+  expect(
+    followed.reruns.map((rerun) => [
+      rerun.attempts,
+      rerun.retries.map((one) => one.at),
+      rerun.problems,
+    ])
+  ).toEqual([
+    [3, [isoOf(COLD_START + 0.1 * S), isoOf(COLD_START + 0.4 * S)], []],
+    [2, [isoOf(COLD_START + 0.35 * S)], []],
+  ]);
+  expect(followed.unended).toEqual([]);
+});
+
+test("F34 15: the extension's own definition of pg_prewarm, which pg_stat_statements keeps under the role that created it, is no prewarm of the recipe's; a call of it by that role is", () => {
+  const readings = [
+    {
+      label: "measured-start",
+      state: {
+        prewarm: {
+          shared_preload_libraries: "pg_stat_statements",
+          autoprewarm: null,
+          autoprewarm_workers: 0,
+        },
+        dispatch_role_oid: DISPATCH_ROLE_OID,
+      },
+    },
+  ] as unknown as Parameters<typeof practiceFacts>[0]["readings"];
+  const facts = (query: string) =>
+    practiceFacts({
+      readings,
+      statements: [{ query, userid: "10", calls: 1 }] as unknown as Parameters<
+        typeof practiceFacts
+      >[0]["statements"],
+      logs: [],
+      windowStartUs: COLD_START,
+      postmasterStartUs: COLD_START,
+    }).problems;
+  expect(
+    facts(
+      "CREATE FUNCTION pg_prewarm(regclass,\n\t\t   mode text default 'buffer')\nRETURNS int8\nAS '$libdir/pg_prewarm', 'pg_prewarm'\nLANGUAGE C PARALLEL SAFE"
+    )
+  ).toEqual([]);
+  expect(facts("select pg_prewarm('embeddings_cosine')")).toEqual([
+    expect.stringMatching(
+      /^the run's database holds 1 pg_prewarm calls by role 10, not Dispatch's/
+    ),
+  ]);
+});
+
+test("F34 16: the acknowledged writes' versions go to PostgreSQL as text read as jsonb, and the backlog sampler names its session and its statement bound at every read, since a cold case's stop ends the session", () => {
+  const source = readFileSync(SCRIPT, "utf8");
+  expect(source).toContain("::text::jsonb) as w(artifact_id uuid, number int)");
+  const backlog = source.slice(source.indexOf("async function runRefusalBacklog"));
+  const read = backlog.slice(backlog.indexOf("const read = async () => {"));
+  const named = read.indexOf("set_config('application_name', 'short-transactions-backlog', false)");
+  expect(named).toBeGreaterThan(0);
+  expect(named).toBeLessThan(read.indexOf("for (const refusal of refusalsOf())"));
+  expect(read.slice(0, read.indexOf("for (const refusal of refusalsOf())"))).toContain(
+    "set_config('statement_timeout', '10s', false)"
+  );
+});
+
+test("F34 21: the backlog sampler goes on through a database it cannot reach, as a failover's crash recovery leaves it for over a minute: each such sample reads nothing and holds the failure for every backlog, and the record is written at the stop", async () => {
+  const dir = join(work, "backlog-unreachable");
+  mkdirSync(join(dir, "logs"), { recursive: true });
+  const ready = join(dir, "ready");
+  const out = join(dir, "refusal-backlog.json");
+  const sampler = Bun.spawn(
+    [
+      process.execPath,
+      SCRIPT,
+      "refusal-backlog",
+      "--database-env",
+      "ST_BACKLOG_DATABASE",
+      "--logs",
+      join(dir, "logs"),
+      "--every-s",
+      "1",
+      "--ready",
+      ready,
+      "--out",
+      out,
+    ],
+    {
+      env: {
+        ...process.env,
+        ST_BACKLOG_DATABASE: "host=127.0.0.1 port=9 user=nobody dbname=nothing",
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    }
+  );
+  const by = Date.now() + 20_000;
+  while (!existsSync(ready) && sampler.exitCode === null && Date.now() < by) await Bun.sleep(50);
+  expect(existsSync(ready)).toBe(true);
+  sampler.kill("SIGTERM");
+  expect(await sampler.exited).toBe(0);
+  const record = JSON.parse(readFileSync(out, "utf8")) as RefusalBacklogRecord;
+  expect(record.samples.length).toBeGreaterThanOrEqual(2);
+  for (const sample of record.samples) {
+    expect(Object.values(sample.figures).every((figure) => figure === null)).toBe(true);
+    expect(Object.keys(sample.errors).sort()).toEqual([...BACKLOG_FIGURES].sort());
+    expect(sample.cohorts_read).toBeNull();
+  }
+  expect(record.owners).toEqual([]);
+});
+
+test("F34 22: at the base a site that sets a positive transaction_timeout without 0 first is listed apart, not failed, and a cut tied to it stays base evidence that says its own timer could not start; the head fails on it", () => {
+  const attachFile = "packages/envoy/internal/dispatch/store/meaning_vectors_partitions.go";
+  const unstarted: TimerInventory = {
+    ...CLEAN_INVENTORY,
+    commit: "main",
+    positive_without_zero: [`${attachFile}:40`],
+    sites: { ...CLEAN_INVENTORY.sites, attach: { zero_first: false, idle: true } },
+  };
+  const base = judgeTimer({ ...attachCut(), arm: "base", inventory: unstarted });
+  expect(base.problems).toEqual([]);
+  expect(base.notes).toEqual([
+    `${attachFile}:40 sets a positive transaction_timeout without first setting 0, so under the role's 5 s default its own timer cannot start: rule (2) judges the head's code, and the base's is listed apart as it is`,
+  ]);
+  expect(base.windows[0]?.base_evidence.map((cut) => [cut.pid, cut.own_timer])).toEqual([
+    [
+      201,
+      `the site attach sets its own transaction_timeout without first setting 0 (${attachFile}), so its own timer could not start under the role's 5 s default`,
+    ],
+  ]);
+  // A cut on no site's path names no timer of its own.
+  const plainCut = pgLine(
+    TT + 35 * S,
+    501,
+    "dispatch",
+    "dispatch",
+    "FATAL",
+    "terminating connection due to transaction timeout"
+  );
+  expect(
+    judgeTimer({ arm: "base", inventory: unstarted, pg: [plainCut] }).windows[0]?.base_evidence.map(
+      (cut) => [cut.pid, cut.own_timer]
+    )
+  ).toEqual([[501, undefined]]);
+  const head = judgeTimer({ ...attachCut(), inventory: unstarted });
+  expect(head.problems).toEqual([
+    `${attachFile}:40 sets a positive transaction_timeout without first setting 0`,
+  ]);
+  expect(head.notes).toEqual([]);
+  const mainTaskProgress: TimerInventory = {
+    ...CLEAN_INVENTORY,
+    commit: "main",
+    positive_without_zero: ["packages/envoy/internal/dispatch/docs/task_progress.go:546"],
+    sites: { ...CLEAN_INVENTORY.sites, "task-progress": { zero_first: false, idle: true } },
+  };
+  const control = analyzeCold(
+    noObserverRun({
+      coldCase: { case: "restart" },
+      timer: { pgLog: EMBEDDING_CUT, inventory: mainTaskProgress },
+    }),
+    "control"
+  );
+  expect(control.failures).toEqual([]);
+  expect(control.verdict).toBe("reproduced");
+  expect(control.notes).toContainEqual(
+    "the database's timer, listed apart: packages/envoy/internal/dispatch/docs/task_progress.go:546 sets a positive transaction_timeout without first setting 0, so under the role's 5 s default its own timer cannot start: rule (2) judges the head's code, and the base's is listed apart as it is"
+  );
+});
+
 test("Timer 12: a 25P04 cut while it waits for a row keeps the statement PostgreSQL logs after the cut's DETAIL and CONTEXT lines, its continuation lines joined", () => {
   const at = TT + 10 * S;
   const cut = timerLog(
@@ -23208,6 +24425,24 @@ test("a drive's own boot of a baseline or control server whose source never read
     const args = readFileSync(join(dir, "args"), "utf8").split("\n");
     return args[args.indexOf("--arm") + 1];
   };
+  expect(["baseline", "control", "head", "none"].map(armOf)).toEqual([
+    "base",
+    "base",
+    "head",
+    "head",
+  ]);
+});
+
+test("F34 11: the first boot's fills judge a cold case's control as the base, whose server has no meaning vectors, as they judge a baseline", () => {
+  const script = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  const decision = /\n {2}local fills_arm=head\n.*\n/.exec(script)?.[0];
+  if (decision === undefined) throw new Error("st_drive decides no fills arm");
+  const armOf = (expectation: string) =>
+    Bun.spawnSync([
+      "bash",
+      "-c",
+      `f() {\nexpect=${expectation}${decision}printf %s "$fills_arm"\n}\nf`,
+    ]).stdout.toString();
   expect(["baseline", "control", "head", "none"].map(armOf)).toEqual([
     "base",
     "base",
@@ -24026,4 +25261,352 @@ test("A-moves no-wait base: a turned try's base drive is met by the pass's backe
       ],
     ]);
   }
+});
+
+test("#9622 lines: a head write's, a completion's and the walk's held lines are read by their site and pull request, the walk's one of each pull request its list names", () => {
+  const lines = [
+    `time=2026-12-17T10:00:01Z level=INFO msg="${HEAD_WRITE_HELD}" site=follow-head-issue repository=short-transactions/intake pr=200001 held="the delivery row of short-transactions/intake#200001"`,
+    `time=2026-12-17T10:00:02Z level=INFO msg="${COMPLETION_HELD}" site=store-completed-pull-request repository=short-transactions/intake pr=200002`,
+    `time=2026-12-17T10:00:03Z level=INFO msg="${STORED_ATTRIBUTION_HELD}" site=attribute-pull-requests pull_requests="[short-transactions/lock-waits#100005: its head link read lock short-transactions/lock-waits#100006: its delivery row short-transactions/lock-waits#100006, held or gone]"`,
+  ];
+  expect(tryRefusals(lines.join("\n")).map((one) => [one.site, one.owner])).toEqual([
+    ["follow-head-issue", "short-transactions/intake#200001"],
+    ["store-completed-pull-request", "short-transactions/intake#200002"],
+    ["attribute-pull-requests", "short-transactions/lock-waits#100005"],
+    ["attribute-pull-requests", "short-transactions/lock-waits#100006"],
+  ]);
+});
+
+test("#9622 held: a moved wait that logs where its try found the lock held is tied at the head by its own site's line after the hold, and with none it is not driven", () => {
+  const none = analyze(writeRun({ waits: withRecord("follow-head-issue", () => {}) }), "head");
+  expect(none.exit).toBe(1);
+  expect(none.failures).toContainEqual(
+    expect.stringMatching(/^moved wait follow-head-issue was not driven: /)
+  );
+  expect(none.failures.join("\n")).toContain(
+    "its server logged no line of site follow-head-issue for its own owner after the hold"
+  );
+  const tied = analyze(
+    writeRun({
+      waits: withRecord("follow-head-issue", (record, waiter) => {
+        record.held_line = {
+          at_us: waiter.from,
+          site: "follow-head-issue",
+          owner: "short-transactions/intake#200001",
+          line: "held",
+        };
+      }),
+    }),
+    "head"
+  );
+  expect(tied.failures).toEqual([]);
+  expect(tied.exit).toBe(0);
+});
+
+test("#9622 sites: each moved site holds its own lock, is told by its own site and pull request, stages its pull request as the move needs and proves its write after the release", () => {
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: {
+      key: "P-1",
+      intakeNumber: "200001",
+      githubRepo: "short-transactions/lock-waits",
+      walkNumber: "100005",
+    },
+  };
+  const of = (id: string) => {
+    const found = SITES.find((candidate) => candidate.id === id);
+    if (found === undefined) throw new Error(`no ${id} site`);
+    return found;
+  };
+  const shape = (id: string) => {
+    const site = of(id);
+    const proof = site.proof(c, null);
+    return [
+      site.lock,
+      site.rowKey?.(c) ?? site.key(c),
+      site.setup,
+      site.held === undefined ? null : [site.held.site, site.held.owner(c)],
+      site.tries === undefined ? null : [site.tries.site, site.tries.owner(c)],
+      "sql" in proof ? proof.params : null,
+    ];
+  };
+  expect(shape("drop-second-head-row")).toEqual([
+    "head-row",
+    ["short-transactions/intake", "200001"],
+    ["issue", "intake-pull-request-two-spellings"],
+    ["drop-second-head-row", "short-transactions/intake#200001"],
+    null,
+    ["Short-Transactions/Intake", "200001", "", "short-transactions/intake"],
+  ]);
+  expect(shape("follow-head-issue")).toEqual([
+    "delivery-row",
+    ["short-transactions/intake", "200001"],
+    ["issue", "intake-pull-request", "intake-delivery-row"],
+    ["follow-head-issue", "short-transactions/intake#200001"],
+    null,
+    ["short-transactions/intake", "200001", "P-1"],
+  ]);
+  expect(shape("store-completed-pull-request")).toEqual([
+    "head-link-read",
+    "pull-request-link-read:short-transactions/intake#200001",
+    ["issue", "intake-pull-request", "intake-head-applied"],
+    ["store-completed-pull-request", "short-transactions/intake#200001"],
+    null,
+    ["short-transactions/intake", "200001"],
+  ]);
+  expect(shape("attribute-pull-requests")).toEqual([
+    "head-link-read",
+    "pull-request-link-read:short-transactions/lock-waits#100005",
+    ["issue", "github-stored-walk"],
+    null,
+    ["attribute-pull-requests", "short-transactions/lock-waits#100005"],
+    ["short-transactions/lock-waits", "100005", "P-1"],
+  ]);
+  // The head write's own head-link-read try now meets the hold head-row-drop takes.
+  expect(shape("head-row-drop")[3]).toEqual(["head-link-read", "short-transactions/intake#200001"]);
+  expect(rowHoldStatements("delivery-row", ["short-transactions/intake", "200001"])).toEqual([
+    {
+      sql: "select 1 from delivery_pull_requests where repo = $1 and number = $2 for update",
+      args: ["short-transactions/intake", "200001"],
+    },
+  ]);
+  // The walk boots the delivery reconcile at its start, under its own application name.
+  const walk = of("attribute-pull-requests");
+  const request = walk.request(c);
+  expect([
+    request.method,
+    request.env?.DISPATCH_TEST_RECONCILE_AT_START,
+    request.env?.PGAPPNAME,
+  ]).toEqual(["BOOT", "1", walk.waitingApplication]);
+  // Main's walk is told by its own statement, not by the CI reconcile's take of the same key.
+  const writer = (walk.writer ?? []).map((pattern) => new RegExp(pattern, "i"));
+  expect(
+    [BASE_SITE_STATEMENTS["attribute-pull-requests"], BASE_STATEMENTS["head-link-read"]].map(
+      (statement) => writer.some((pattern) => pattern.test(statement ?? ""))
+    )
+  ).toEqual([true, false]);
+  expect(walk.further?.state(c).params).toEqual(["short-transactions/lock-waits", "100005"]);
+});
+
+test("#F0 removal: the untouched document's removal is driven at its room hold before BEGIN and at a held row of what it leaves, told by its write-again line and bounded from its request's send; the restore, which takes no lock, has no drive", () => {
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "P-1", document: "d-1" },
+  };
+  const of = (id: string) => SITES.find((candidate) => candidate.id === id);
+  const room = of("document-removal");
+  expect(room?.site).toContain("removalRoomHold's before BEGIN at the head");
+  expect(room?.expectedAnswer?.reason).toContain("removalRoomHold's HoldStep.Within");
+  expect(room?.expectedAnswer?.from).toBeUndefined();
+  expect(of("document-restore")).toBeUndefined();
+  const row = of("document-removal-row");
+  if (row === undefined) throw new Error("no document-removal-row site");
+  expect([row.lock, row.rowKey?.(c), row.setup, row.held?.site, row.held?.owner(c)]).toEqual([
+    "document-removal-row",
+    ["scope", "d-1"],
+    ["issue", "empty-document", "removal-owed-scope"],
+    "artifact-removal",
+    "d-1",
+  ]);
+  expect(row.expectedAnswer).toEqual({
+    status: 500,
+    wait_ms: 5000,
+    from: "send",
+    reason: expect.stringContaining("artifactRemovalLockWait"),
+  });
+  expect(row.contention).toEqual({
+    release_after_ms: 1000,
+    deadline_ms: 5000,
+    reason: expect.stringContaining("owed scope row"),
+  });
+  expect(rowHoldStatements("document-removal-row", ["scope", "d-1"])).toEqual([
+    {
+      sql: "select 1 from refs_grammar_owed where kind = $1 and id = $2 for update",
+      args: ["scope", "d-1"],
+    },
+  ]);
+  const proofs = [row.proof(c, null), row.contentionProof?.(c, null)];
+  expect(
+    proofs.map((proof) => (proof !== undefined && "sql" in proof ? proof.params : null))
+  ).toEqual([["d-1"], ["d-1"]]);
+  expect(
+    tryRefusals(
+      `time=2026-12-17T07:00:05Z level=INFO msg="${NOWAIT_REWRITE_LINE}" writer=artifact-removal owner=d-1 error="busy"`
+    ).map((refusal) => [refusal.site, refusal.owner])
+  ).toEqual([["artifact-removal", "d-1"]]);
+  // Its 5 s runs from the first refused try, before any statement waits: a 500 5.05 s after the
+  // send passes, though only 4.95 s after its first waiting statement; one 4.9 s after the send
+  // answered before the bound.
+  const answered = (sentBeforeMs: number, endAfterMs: number) =>
+    analyze(
+      writeRun({
+        waits: withRecord("document-removal-row", (record, waiter) => {
+          record.answer.sent_us = waiter.from - sentBeforeMs * 1000;
+          record.answer.end_us = waiter.from + endAfterMs * 1000;
+          record.held_line = {
+            at_us: waiter.from,
+            site: "artifact-removal",
+            owner: "d-1",
+            line: "held",
+          };
+        }),
+      }),
+      "head"
+    ).failures.filter((failure) => failure.includes("wait bound"));
+  expect(answered(100, 4950)).toEqual([]);
+  expect(answered(100, 4800)).toEqual([
+    expect.stringContaining(
+      "its bounded refusal answered after 4900 ms, before the 5000 ms wait bound"
+    ),
+  ]);
+});
+
+test("F34 23: after a restart and a failover the report gives, by kind, the searches apart, the first and last 503 after the start and their span, and flags a search kind still answering 503 more than about 2 minutes after the start", () => {
+  const answered = (kind: string, sentS: number, status = 503, code = "SEARCH_TIMEOUT") => ({
+    kind,
+    index: 0,
+    sent_us: COLD_START + sentS * S,
+    end_us: COLD_START + (sentS + 4.5) * S,
+    status,
+    code,
+  });
+  const figures = (report: UnavailableAfterStartReport) =>
+    Object.fromEntries(
+      Object.entries(report.by_kind).map(([kind, one]) => [
+        kind,
+        [one.count, one.first_after_start_ms, one.last_after_start_ms, one.span_ms, one.flagged],
+      ])
+    );
+  expect(SEARCH_503_AFTER_START_S).toBe(120);
+  const early = unavailableAfterStart(
+    [
+      answered("search", -1),
+      answered("search", 1),
+      answered("search", 60),
+      answered("coverage", 3, 503, "SEARCH_COVERAGE_TIMEOUT"),
+      answered("inbox", 2, 200),
+    ],
+    COLD_START
+  );
+  expect(figures(early)).toEqual({
+    coverage: [1, 7500, 7500, 0, false],
+    search: [2, 5500, 64500, 59000, false],
+  });
+  expect(early.by_kind.search?.codes).toEqual({ SEARCH_TIMEOUT: 2 });
+  const late = unavailableAfterStart(
+    [answered("search", 1), answered("search", 116), answered("inbox", 200, 503, "X")],
+    COLD_START
+  );
+  expect(figures(late)).toEqual({
+    coverage: [0, null, null, null, false],
+    inbox: [1, 204500, 204500, 0, false],
+    search: [2, 5500, 120500, 115000, true],
+  });
+  for (const kind of ["restart", "failover"] as const) {
+    const result = analyzeCold(
+      writeRun({
+        coldCase: { case: kind, requests: [answered("search", 1), answered("search", 116)] },
+      }),
+      "head"
+    );
+    expect(
+      (result.cold_case?.search_unavailable as UnavailableAfterStartReport | undefined)?.by_kind
+        .search?.flagged
+    ).toBe(true);
+    expect(result.notes).toContainEqual(
+      expect.stringMatching(
+        /^searches of kind search answered 503 until 120\.5 s after the new start \(2 of them, the first at 5\.5 s\), past about 120 s: the figures go to the architect$/
+      )
+    );
+  }
+});
+
+test("F34 24: the counted wave's report gives the share of each search kind's requests that answered 503 in the load span, leaving out those sent within about 2 minutes of a start, and flags a share past about 1 %", () => {
+  const fromUs = LOAD_START;
+  const toUs = LOAD_START + 3600 * S;
+  const startUs = LOAD_START - 60 * S;
+  const searches = (count: number, unavailable: number, atS: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      kind: "search",
+      index,
+      sent_us: startUs + (atS + index / 10) * S,
+      end_us: startUs + (atS + index / 10 + 1) * S,
+      status: index < unavailable ? 503 : 200,
+      ...(index < unavailable ? { code: "SEARCH_TIMEOUT" } : {}),
+    }));
+  expect(SEARCH_503_SHARE).toBe(0.01);
+  const share = (unavailable: number) =>
+    searchUnavailableShare(
+      // Inside the start's minutes every search answered 503, which the share leaves out; one sent
+      // before the span or past its end does not count either.
+      [...searches(50, 50, 61), ...searches(200, unavailable, 300), ...searches(5, 5, 4000)],
+      fromUs,
+      toUs,
+      [startUs]
+    ).by_kind.search;
+  expect(share(2)).toEqual({
+    sent: 200,
+    unavailable: 2,
+    share: 0.01,
+    codes: { SEARCH_TIMEOUT: 2 },
+    flagged: false,
+  });
+  expect(share(3)?.flagged).toBe(true);
+  const drive = analyze(writeRun({}), "head") as unknown as {
+    search_unavailable_share: UnavailableShareReport | null;
+  };
+  expect(drive.search_unavailable_share?.left_out_after_start_s).toBe(120);
+  expect(Object.keys(drive.search_unavailable_share?.by_kind ?? {}).sort()).toEqual([
+    "coverage",
+    "search",
+  ]);
+});
+
+test("F34 25: a barrier's outage ends where the restored rules first admit a new login, which the postmaster's reload puts past the release's mark, so a sampler the rules still refused just after the mark fails nothing", () => {
+  // The clock sampler refused by pg_hba.conf 10 ms after the release's mark, as the reload lags it.
+  const refusedAt = CLIENT_RELEASE + 10_000;
+  const refused = {
+    t_us: refusedAt + 1_000,
+    paced: [refusedAt, refusedAt, refusedAt + 1, refusedAt + 1_000] as TestPaced,
+    message: 'pg_hba.conf rejects connection for host "127.0.0.1", user "postgres"',
+  };
+  const outside = (effectiveUs: number | null) =>
+    analyzeCold(
+      writeRun({
+        coldCase: {
+          case: "failover",
+          recoverySnapshot: (snapshot) => {
+            if (effectiveUs !== null) snapshot.release_effective_us = effectiveUs;
+          },
+        },
+        clock: { gaps: [], errors: [refused] },
+      }),
+      "head"
+    ).failures.filter((failure) => failure.includes("outside the deliberate PostgreSQL outage"));
+  expect(outside(CLIENT_RELEASE + 15_000)).toEqual([]);
+  expect(outside(null)).toEqual([
+    expect.stringMatching(
+      /^the clock sampler failed 1 times outside the deliberate PostgreSQL outage: /
+    ),
+  ]);
+  expect(outside(CLIENT_RELEASE + 5_000)).toHaveLength(1);
+  // The barrier marks the release, restores the rules, has them reloaded, and only then records
+  // when a new login is first admitted.
+  const source = readFileSync(SCRIPT, "utf8");
+  const barrier = source.slice(source.indexOf("async function runRecoveryBarrier"));
+  const marked = barrier.indexOf("record.client_release_us = nowMicros();");
+  const reloaded = barrier.indexOf("the restored recovery configuration was not reloaded");
+  const admitted = barrier.indexOf(
+    "record.release_effective_us = await firstAdmission(state.admin"
+  );
+  expect(marked).toBeGreaterThan(0);
+  expect(reloaded).toBeGreaterThan(marked);
+  expect(admitted).toBeGreaterThan(reloaded);
+  expect(admitted).toBeLessThan(barrier.indexOf("record.release_verified_us = nowMicros();"));
 });
