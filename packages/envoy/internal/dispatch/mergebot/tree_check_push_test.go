@@ -25,22 +25,45 @@ func TestMergeBotGroupCheckPassesATestedTreeWithoutCI(t *testing.T) {
 	}
 }
 
-// A final merge group whose tree no passed staging tested (main moved under it) gets CI by a push
-// of its head to the bot's branch automation/merge-bot/<check>/1, and merge-bot follows the push
-// run there: its ci-ok at the group's head decides, and the branch is deleted once it has.
+// A final merge group whose tree differs from the tree its tested group's staging tested (main
+// moved under it) gets CI by a push of its head to that group's next staging ref: the staging
+// pushed automation/merge-bot/<staging>/1, so the group's head goes to /2 (spec v46, "The merge-bot
+// check"). merge-bot follows the push run there: its ci-ok at the group's head decides, and the
+// branch is deleted once it has.
 func TestMergeBotGroupCheckPushesAnUntestedTreeAndFollowsItsPushRun(t *testing.T) {
 	t.Parallel()
 	h := newTreeHarness(t)
-	h.staging(treeMembers(), "other", "lands")
+	staging := h.staging(treeMembers(), "other", "lands")
+	h.exec(`insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,sent_at,run) values($1,$2,1,$3,'first',now(),600)`,
+		treeRepo, staging, "automation/merge-bot/"+staging.String()+"/1")
 	h.group(treeQueue())
 	h.step()
 	c := h.row()
-	ref := "automation/merge-bot/" + c.ID.String() + "/1"
+	ref := "automation/merge-bot/" + staging.String() + "/2"
 	if c.Verdict != mergebot.TreeRunsCI || !slices.Equal(h.w.pushes, []string{ref}) || c.CIRun != 700 || c.State != mergebot.TreeDone || c.Conclusion != "success" {
-		t.Fatalf("the untested tree's push run was not followed: row=%+v pushes=%v", c, h.w.pushes)
+		t.Fatalf("the untested tree's push run was not followed on its group's next staging ref %s: row=%+v pushes=%v", ref, c, h.w.pushes)
 	}
 	if len(h.w.completions) != 1 || h.w.completions[0] != "success" || !slices.Equal(h.w.deleted, []string{ref}) {
 		t.Fatalf("completions=%v deleted=%v", h.w.completions, h.w.deleted)
+	}
+}
+
+// A push GitHub started no run for is pushed again on the group's staging ref after it, as an
+// outside cancel's restart pushes a staging's commit to its next n.
+func TestMergeBotGroupCheckPushesAgainOnTheGroupsNextStagingRef(t *testing.T) {
+	t.Parallel()
+	h := newTreeHarness(t)
+	h.w.visible = false
+	staging := h.staging(treeMembers(), "other", "lands")
+	h.exec(`insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,sent_at,run) values($1,$2,1,$3,'first',now(),600)`,
+		treeRepo, staging, "automation/merge-bot/"+staging.String()+"/1")
+	h.group(treeQueue())
+	h.step()
+	h.settle()
+	h.step()
+	want := []string{"automation/merge-bot/" + staging.String() + "/2", "automation/merge-bot/" + staging.String() + "/3"}
+	if !slices.Equal(h.w.pushes, want) {
+		t.Fatalf("pushes=%v, want %v", h.w.pushes, want)
 	}
 }
 
