@@ -853,7 +853,8 @@ When a change makes the graph select another version of `rules_jvm_external` and
 Remove the 6.3 rules once `main`'s graph no longer selects 6.3.
 GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serves does not show that the refusals ended.
 
-`.github/actions/setup-bazel/downloader-config.test.sh`, a harness the `test-arm64` legs run after their `setup-bazel` step, holds the routing and the integrity above with the pinned Bazel.
+`.github/actions/setup-bazel/downloader-config.test.sh`, a harness the `test-arm64` legs run, holds the routing and the integrity above with the pinned Bazel, the release its target declares as a tool.
+It runs in the sandbox with no network and its result is cached: the fixture's own registry holds a stub of each module that Bazel's built-in modules depend on, read from that Bazel when the test runs, so no fetch reaches the Bazel Central Registry.
 
 ### Test-result inputs and execution evidence
 
