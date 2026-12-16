@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -59,13 +60,19 @@ var transactionRuleWrites = []struct {
 
 // R10 of dispatch://INFRA-9179/spec: a delete of a document runs under the bound of one server
 // transaction (serverTransactionBound), counted from before the issue's owner lock, with
-// Postgres's own limits set before that lock.
+// Postgres's own limits set before that lock. The call reaches Postgres through a proxy that
+// refuses every cancel request (postgresProxy), so only those limits can end its transaction on
+// the server.
 //
 // Lock: a second transaction holds the issue's owner lock past the bound. The call answers 503
-// TRANSACTION_TIMEOUT within the bound plus half a second and writes nothing, and Postgres ends
-// the call's wait for the lock itself: the call reaches Postgres through a proxy that refuses every
-// cancel request (postgresProxy), so pg_stat_activity stops showing the call's session waiting for
-// the lock, while the lock is still held, only where Postgres's own lock_timeout bounds that wait.
+// TRANSACTION_TIMEOUT within the bound plus half a second and writes nothing, and by then Postgres
+// holds no session or lock of its backend, while the owner lock is still held.
+//
+// Late lock wait: the owner lock is let go 3 s into the bound (lateLockWaitStart), and a second
+// transaction holds the document's room lock past the bound, so the call's last wait starts late.
+// The same answer, by the same time, and the backend gone by then too, so a later writer of the
+// issue takes its owner lock: a limit counted from each wait, rather than from the transaction's
+// start, would hold the backend there until 3 s past the bound.
 //
 // Commit: the proxy passes the call's COMMIT to Postgres and drops Postgres's answer to it. The
 // call answers 503 TRANSACTION_OUTCOME_UNKNOWN, the removal stands, and the call sent again makes
@@ -110,23 +117,80 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out",
 					write.name, took, serverTransactionBound)
 			}
-			testwait.Eventually(t, fmt.Sprintf("no session of the call (backend %d) still waiting for the issue's owner lock in pg_stat_activity "+
-				"while the lock stays held: the proxy refuses every cancel request, so only Postgres's own lock_timeout, "+
-				"set before the owner's lock, ends that wait", callPID), func() bool {
-				var waiting bool
-				if err := database.Pool.QueryRow(ctx,
-					`select exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'Lock')`, callPID,
-				).Scan(&waiting); err != nil {
-					t.Fatalf("read whether the call's backend %d waits for a lock: %v", callPID, err)
-				}
-				return !waiting
-			})
-			if queued, err := storetest.QueuedBehind(ctx, holder, callPID); err != nil || queued {
-				t.Fatalf("the call's backend %d still queues behind the held owner lock (err %v)", callPID, err)
-			}
+			requireBackendGoneBy(t, database, callPID, started.Add(limit))
 
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("let the issue's owner lock go: %v", err)
+			}
+			if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != before {
+				t.Fatalf("%s that answered 503 TRANSACTION_TIMEOUT changed the document's rows from %+v to %+v",
+					write.name, before, after)
+			}
+		})
+
+		t.Run(write.name+": late lock wait", func(t *testing.T) {
+			ctx := t.Context()
+			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
+			issue := createInteractionIssue(t, handler, "BOUND", "A write whose last lock wait starts late", "# Spec\n")
+			document := emptyDocument(t, handler, issue.Key, "Draft notes")
+			before := readTransactionRuleRows(t, database, issue.Key, document.ID)
+
+			room, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction holding the document's room lock: %v", err)
+			}
+			defer func() { _ = room.Rollback(context.Background()) }()
+			if err := docs.LockDocumentRoom(ctx, room, document.ID); err != nil {
+				t.Fatalf("hold the document's room lock: %v", err)
+			}
+			owner, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction holding the issue's owner lock: %v", err)
+			}
+			defer func() { _ = owner.Rollback(context.Background()) }()
+			if err := store.LockOwner(ctx, owner, store.IssueOwner(issue.Key)); err != nil {
+				t.Fatalf("hold the issue's owner lock: %v", err)
+			}
+
+			proxy := newPostgresProxy(t, deps)
+			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
+			started := time.Now()
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- write.send(t, callHandler, document.ID) }()
+			if response, early := storetest.WaitForQueuedBehind(t, owner, callPID, answered); early {
+				t.Fatalf("%s answered before it queued behind the issue's owner lock: status=%d body=%s",
+					write.name, response.Code, response.Body.String())
+			}
+			late := time.NewTimer(time.Until(started.Add(lateLockWaitStart)))
+			defer late.Stop()
+			select {
+			case <-late.C:
+			case response := <-answered:
+				t.Fatalf("%s answered while the issue's owner lock was held, before %s of its bound: status=%d body=%s",
+					write.name, lateLockWaitStart, response.Code, response.Body.String())
+			}
+			if err := owner.Rollback(ctx); err != nil {
+				t.Fatalf("let the issue's owner lock go: %v", err)
+			}
+			if response, early := storetest.WaitForQueuedBehind(t, room, callPID, answered); early {
+				t.Fatalf("%s answered before it queued behind the document's room lock: status=%d body=%s",
+					write.name, response.Code, response.Body.String())
+			}
+			response := answerWithin(t, write.name+" whose wait for the room lock began late", started, limit, answered)
+			took := time.Since(started)
+			if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+				t.Fatalf("%s behind the held room lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
+					write.name, response.Code, response.Body.String())
+			}
+			if took < serverTransactionBound {
+				t.Fatalf("%s answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out",
+					write.name, took, serverTransactionBound)
+			}
+			requireBackendGoneBy(t, database, callPID, started.Add(limit))
+			requireOwnerLockFree(t, database, issue.Key)
+
+			if err := room.Rollback(ctx); err != nil {
+				t.Fatalf("let the document's room lock go: %v", err)
 			}
 			if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != before {
 				t.Fatalf("%s that answered 503 TRANSACTION_TIMEOUT changed the document's rows from %+v to %+v",
@@ -177,6 +241,51 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 					write.name, after, before, removed)
 			}
 		})
+	}
+}
+
+// lateLockWaitStart is how far into the bound the late-lock-wait case lets the issue's owner lock
+// go, so that the call's wait for the document's room lock starts there.
+const lateLockWaitStart = 3 * time.Second
+
+// requireBackendGoneBy fails t unless, by by, Postgres holds no session of the call's backend
+// pid, read from pg_stat_activity and pg_locks: Postgres ended the call's transaction on the
+// server, which the test's proxy, refusing every cancel request, leaves to Postgres's own limits.
+// A read that began after by and still found the backend fails at once.
+func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by time.Time) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("Postgres to hold no session or lock of the call's backend %d", pid), func() (string, bool) {
+		read := time.Now()
+		var open, locks bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select exists (select from pg_stat_activity where pid = $1),
+				exists (select from pg_locks where pid = $1)`, pid,
+		).Scan(&open, &locks); err != nil {
+			t.Fatalf("read whether the call's backend %d is open: %v", pid, err)
+		}
+		if (open || locks) && read.After(by) {
+			t.Fatalf("the call's session is gone by the bound plus 0.5 s: no, backend %d still had a session (%v) or locks (%v) %s past it, so Postgres did not end its transaction at the bound",
+				pid, open, locks, read.Sub(by).Round(time.Millisecond))
+		}
+		return fmt.Sprintf("session=%v locks=%v", open, locks), !open && !locks
+	})
+}
+
+// requireOwnerLockFree fails t unless a later writer of the issue takes its owner lock within
+// 200 ms, as a comment or an upload of the issue would.
+func requireOwnerLockFree(t *testing.T, database *store.Store, issueKey string) {
+	t.Helper()
+	ctx := context.Background()
+	later, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a later writer of %s: %v", issueKey, err)
+	}
+	defer func() { _ = later.Rollback(ctx) }()
+	if _, err := later.Exec(ctx, `set local lock_timeout = '200ms'`); err != nil {
+		t.Fatalf("bound the later writer's lock wait: %v", err)
+	}
+	if err := store.LockOwner(ctx, later, store.IssueOwner(issueKey)); err != nil {
+		t.Fatalf("a later writer of %s could not take the issue's owner lock within 200 ms: %v", issueKey, err)
 	}
 }
 
@@ -402,10 +511,11 @@ func isCommitQuery(body []byte) bool {
 // A failure is answered 503 only where the request's own transaction bound (boundedTransaction)
 // ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
 // context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
-// lock_not_available for lock_timeout), or a COMMIT the bound ended before it was sent.
-// TRANSACTION_OUTCOME_UNKNOWN is a COMMIT that was sent and whose answer the bound cut off
-// (commitUnderBound). A deadline of another's, a limit of a request with no bound, and an error of
-// the request's own once the bound has passed, keep the 500 every failed statement answers.
+// lock_not_available for lock_timeout, and transaction_timeout's FATAL, 25P04, at a statement or
+// at the COMMIT), or a COMMIT the bound ended before it was sent. TRANSACTION_OUTCOME_UNKNOWN is a
+// COMMIT that was sent and whose answer the bound cut off (commitUnderBound). A deadline of
+// another's, a limit of a request with no bound, and an error of the request's own once the bound
+// has passed, keep the 500 every failed statement answers.
 func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	past := time.Now().Add(-time.Second)
@@ -433,11 +543,15 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"Postgres's lock_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: "55P03"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
+		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: "25P04", Severity: "FATAL"}),
+			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT whose answer the bound cut off", bound, commit(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
 			http.StatusServiceUnavailable, "TRANSACTION_OUTCOME_UNKNOWN"},
 		{"a COMMIT the bound ended before it was sent", bound, commit(bound, unsentStatement{context.DeadlineExceeded}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT Postgres refused at its statement_timeout", underWay, commit(underWay, &pgconn.PgError{Code: "57014"}),
+			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
+		{"a COMMIT Postgres ended at its transaction_timeout", underWay, commit(underWay, &pgconn.PgError{Code: "25P04", Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a deadline of another's", other, fmt.Errorf("lock the issue's owner: %w", context.DeadlineExceeded),
 			http.StatusInternalServerError, "INTERNAL"},
@@ -452,6 +566,19 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 		if refusal := decodeBody[refusedWrite](t, response); response.Code != row.status || refusal.Code != row.code {
 			t.Errorf("%s: status=%d body=%s, want %d %s", row.name, response.Code, response.Body.String(), row.status, row.code)
 		}
+	}
+}
+
+// A context that keeps the bound's mark and has lost its deadline, as context.WithoutCancel of a
+// boundedTransaction context has, sets no limits: there is no bound left to set, and the time left
+// until no deadline would give every statement a limit of 1 ms. It returns before it sends a
+// statement, so the transaction is never read.
+func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
+	t.Parallel()
+	bounded, cancel := boundedTransaction(context.Background())
+	defer cancel()
+	if err := limitToTransactionBound(context.WithoutCancel(bounded), nil); err != nil {
+		t.Fatalf("limits under a context with the bound's mark and no deadline: %v, want none set", err)
 	}
 }
 

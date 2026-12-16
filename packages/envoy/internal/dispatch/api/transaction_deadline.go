@@ -34,13 +34,14 @@ var (
 
 // boundedTransaction is ctx ended at serverTransactionBound from now, for a write that begins its
 // transaction under it before it takes its first lock. The bound holds on both sides. Each
-// transaction begun under it starts with Postgres's own limits (limitToTransactionBound), so
-// Postgres ends a statement or a lock wait that outlasts the bound even where nothing of this
-// process reaches it. At the bound pgx ends the statement in flight on the client, closes the
-// connection and sends Postgres a cancel request, which may not arrive. The route commits through
-// commitUnderBound and answers a failure through writeHandlerError, with a request that carries
-// the context, so that a preamble the route shares is answered the same way. A route under it
-// makes no second change when the same write is sent again, which both its 503s tell the caller.
+// transaction begun under it starts with Postgres's own limits (limitToTransactionBound), whose
+// transaction_timeout ends the transaction on the server at the bound, whichever statement or lock
+// wait it is in then, even where nothing of this process reaches it. At the bound pgx ends the
+// statement in flight on the client, closes the connection and sends Postgres a cancel request,
+// which may not arrive. The route commits through commitUnderBound and answers a failure through
+// writeHandlerError, with a request that carries the context, so that a preamble the route shares
+// is answered the same way. A route under it makes no second change when the same write is sent
+// again, which both its 503s tell the caller.
 func boundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithTimeoutCause(ctx, serverTransactionBound, errTransactionPastBound)
 	return context.WithValue(bounded, transactionBoundKey{}, struct{}{}), cancel
@@ -50,22 +51,26 @@ func underTransactionBound(ctx context.Context) bool {
 	return ctx.Value(transactionBoundKey{}) != nil
 }
 
-// limitToTransactionBound has Postgres end each statement and each lock wait of tx, begun under
-// the boundedTransaction context ctx, that outlasts what is left of the bound, before tx takes its
-// first lock: statement_timeout ends such a statement with query_canceled (57014), and
-// lock_timeout such a wait with lock_not_available (55P03). What is left is read as the statement
-// is sent and rounded up to whole milliseconds, since Postgres reads 0 as no limit, so each limit
-// ends no sooner than the context's deadline: on the server, pgx's cancel request at that deadline
-// ends a statement where it arrives, and the limits end it where it does not. It sets nothing for
-// a context with no bound.
+// limitToTransactionBound sets Postgres's own limits on tx, begun under the boundedTransaction
+// context ctx, before tx takes its first lock, each to what is left of the bound:
+// transaction_timeout, which ends the whole transaction, and the session with it, at the bound
+// with the FATAL transaction_timeout (25P04), whichever statement or lock wait it is in; and
+// statement_timeout and lock_timeout, which end a statement with query_canceled (57014) and a lock
+// wait with lock_not_available (55P03). Those two count from each statement's and each wait's own
+// start, so alone they would let a wait that starts late in the transaction run past the bound.
+// What is left is read as the statement is sent and rounded up to whole milliseconds, since
+// Postgres reads 0 as no limit, so each limit ends no sooner than the context's deadline: on the
+// server, pgx's cancel request at that deadline ends a statement where it arrives, and
+// transaction_timeout ends the transaction where it does not. It sets nothing for a context with no
+// bound or no deadline.
 func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
-	if !underTransactionBound(ctx) {
+	deadline, ok := ctx.Deadline()
+	if !ok || !underTransactionBound(ctx) {
 		return nil
 	}
-	deadline, _ := ctx.Deadline()
 	left := max(time.Until(deadline), time.Millisecond)
 	limit := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10) + "ms"
-	_, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit)
+	_, err := tx.Exec(ctx, `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit)
 	return err
 }
 
@@ -106,12 +111,13 @@ func endedAtBound(ctx context.Context, err error) bool {
 
 // stoppedBeforeCommit says whether err, a failure under the boundedTransaction context ctx, is a
 // statement the bound stopped before the transaction's COMMIT: the context's end at the bound, or
-// one of Postgres's own limits that limitToTransactionBound set, query_canceled (57014) or
-// lock_not_available (55P03). No statement of a bounded route sets a limit of its own.
+// one of Postgres's own limits that limitToTransactionBound set, query_canceled (57014),
+// lock_not_available (55P03) or transaction_timeout (25P04), which Postgres can send before pgx's
+// own deadline ends the read. No statement of a bounded route sets a limit of its own.
 func stoppedBeforeCommit(ctx context.Context, err error) bool {
 	var pgError *pgconn.PgError
 	if errors.As(err, &pgError) {
-		return pgError.Code == "57014" || pgError.Code == "55P03"
+		return pgError.Code == "57014" || pgError.Code == "55P03" || pgError.Code == "25P04"
 	}
 	return endedAtBound(ctx, err)
 }

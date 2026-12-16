@@ -159,9 +159,10 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 // lock first.
 //
 // Its transaction runs under the bound of one server transaction (boundedTransaction), and
-// Postgres's own limits hold from its first statement, before the owner's lock: every lock it
-// waits for and every statement it runs ends at what is left of the bound, on the server too,
-// whether or not pgx's cancel request arrives. A removal that waits past the bound, behind a
+// Postgres's own limits hold from its first statement, before the owner's lock: Postgres's
+// transaction_timeout ends the transaction at the bound on the server, whichever lock wait or
+// statement it is in, a wait for the room that starts late among them, whether or not pgx's
+// cancel request arrives (limitToTransactionBound). A removal that waits past the bound, behind a
 // writer that holds either lock, rolls back and answers 503 TRANSACTION_TIMEOUT, rather than
 // waiting on with every later writer of the issue queued behind it; sent again once the holder
 // lets go, it removes the document. A removal whose bound ends while its COMMIT runs answers 503
