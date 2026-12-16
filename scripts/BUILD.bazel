@@ -109,8 +109,8 @@ harness_test(
     tags = ["requires-network"],
 )
 
-# Job test-arm64: the native URI parser cases, then the real generator and installer replayed in
-# a bounded container over both native captures.
+# Job test-arm64: the native URI parser cases and the version 2 lock rows, then the real generator,
+# which downloads each row by its URL, replayed in a bounded container over both native captures.
 harness_test(
     name = "apt_lock_test",
     src = "apt-lock.test.sh",
@@ -126,8 +126,9 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the actual installer and its source restoration, run only inside disposable
-# pinned containers; Docker's image acquisition is the only network input.
+# Job test-arm64: the actual installer, which installs a debs directory with no network and no
+# index, and refuses an extra, missing or changed .deb or no debs directory, run only inside
+# disposable pinned containers; Docker's image acquisition is the only network input.
 harness_test(
     name = "apt_install_locked_test",
     src = "apt-install-locked.test.sh",
@@ -166,6 +167,24 @@ filegroup(
         "testdata/apt-lock/replay-lib.sh",
         "testdata/apt-lock/replay-test.sh",
     ],
+)
+
+# Job test-arm64: the apt lock gate (apt-lock-check.sh) over its fixture: a request or a base or
+# the PGDG pin that moved without the lock, a lock no RUN installs, a request with no lock, a
+# version 1 lock, a heredoc body, and no lock at all, each held to its failure line.
+harness_test(
+    name = "apt_lock_check_test",
+    src = "apt-lock-check.test.sh",
+    data = [
+        "apt-lock-check.sh",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/apt-lock-check/**"]),
+)
+
+# The apt lock gate, for the worker image's own apt locks test (//packages/daemon).
+exports_files(
+    ["apt-lock-check.sh"],
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # Job test-arm64: the worker image's contexts gate (check-dockerfile-contexts.sh) over its fixtures:

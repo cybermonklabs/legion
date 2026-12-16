@@ -10,13 +10,18 @@
 # `files: <repository path> <absolute image path>` may repeat, once per destination.
 # PGDG archives have no timestamp; snapshot applies only to Debian and security.
 #
-# A lock starts with `# apt-lock-v1`, followed by the request fields prefixed
+# A lock starts with `# apt-lock-v2`, followed by the request fields prefixed
 # with `# `, and architecture, index_digest and platform_digest provenance fields.
 # PGDG locks also hold pgdg_key_sha256, read from the request's Dockerfile.
-# After `# packages`, rows are sorted in the C locale, with five space-separated
-# fields: name version architecture sha256 filename. An empty download closure
-# is valid when the pinned base or earlier transactions already supply the request.
-# Versions retain Debian epochs. No parser evaluates input as shell code.
+# After `# packages`, rows are sorted in the C locale, with six space-separated
+# fields: name version architecture sha256 filename url. url is the https URI the
+# .deb is downloaded from: the URI apt-get --print-uris printed, with
+# http://snapshot.debian.org/ written as https://snapshot.debian.org/, so a
+# repository rule (bazel/oci/inputs.bzl apt_lock_debs) fetches each row by its
+# sha256 and the image build installs those files with no network. An empty
+# download closure is valid when the pinned base or earlier transactions already
+# supply the request. Versions retain Debian epochs. No parser evaluates input as
+# shell code.
 
 apt_die() { printf 'apt lock: %s\n' "$*" >&2; exit 1; }
 
@@ -54,7 +59,7 @@ apt_metadata() {
       text = $0
       if (mode == "lock") {
         if (NR == 1) {
-          if (text != "# apt-lock-v1") bad("expected # apt-lock-v1")
+          if (text != "# apt-lock-v2") bad("expected # apt-lock-v2")
           next
         }
         if (text == "# packages") { boundary++; body = 1; next }
@@ -141,12 +146,13 @@ apt_lock_rows() {
     /^# packages$/ { body=1; next }
     !body { next }
     {
-      if (NF != 5 || $0 != $1 " " $2 " " $3 " " $4 " " $5) { bad("expected five single-space-separated package fields"); next }
+      if (NF != 6 || $0 != $1 " " $2 " " $3 " " $4 " " $5 " " $6) { bad("expected six single-space-separated package fields"); next }
       if ($1 !~ /^[a-z0-9][a-z0-9+.-]*$/) bad("invalid package name")
       if ($2 !~ /^([0-9]+:)?[0-9][A-Za-z0-9.+:~-]*$/) bad("invalid Debian version")
       if ($3 != ENVIRON["APT_ROWS_ARCH"] && $3 != "all") bad("package architecture disagrees with lock")
       if ($4 !~ /^[0-9a-f]+$/ || length($4) != 64) bad("invalid package SHA256")
       if ($5 !~ /^[A-Za-z0-9][A-Za-z0-9+.%:~_-]*\.deb$/) bad("invalid package filename")
+      if ($6 !~ /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._~%+:\/-]+\.deb$/) bad("package URL is not an https URL of a .deb")
       if (names[$1 ":" $3]++) bad("duplicate package " $1 ":" $3)
       if (files[$5]++) bad("duplicate filename " $5)
       if (previous != "" && $0 <= previous) bad("package rows are not sorted uniquely in the C locale")
@@ -160,6 +166,7 @@ apt_lock_rows() {
 # APT prints its cache filename with the full version, including an escaped epoch.
 # The subsequent authenticated apt-cache record must confirm all three fields.
 # The print-uris checksum is optional; package identity uses the authenticated SHA256.
+# Each row keeps the URI apt printed, unchanged, as its fifth field.
 apt_uri_rows() {
   APT_URIS_FILE=$1 awk '
     function bad(message) { print ENVIRON["APT_URIS_FILE"] ":" NR ": " message > "/dev/stderr"; failed=1 }
@@ -177,7 +184,7 @@ apt_uri_rows() {
       gsub(/%3[aA]/,":",version); gsub(/%2[bB]/,"+",version); gsub(/%7[eE]/,"~",version)
       arch=a[3]; sub(/\.deb$/,"",arch)
       if (seen[file]++) { bad("duplicate download filename " file); next }
-      print a[1],version,arch,file
+      print a[1],version,arch,file,uri
     }
     END { if (failed) exit 1 }
   ' < "$1"

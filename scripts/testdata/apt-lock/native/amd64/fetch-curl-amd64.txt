@@ -1,0 +1,3 @@
+# command: '/usr/lib/apt/apt-helper' 'download-file' 'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/curl/curl_7.88.1-10%2bdeb12u15_amd64.deb' '/out/listener-runtime.amd64.capture/work.ENfdrLKr/debs/curl_7.88.1-10+deb12u15_amd64.deb' 'SHA256:0dd9b6bf7a0bd11af2d68a52ec44c2a223fa7c11f9104c36ce1047e1137d4a8f'
+Get:1 http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/curl/curl_7.88.1-10%2bdeb12u15_amd64.deb [316 kB]
+Fetched 316 kB in 0s (1426 kB/s)

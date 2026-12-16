@@ -23,7 +23,14 @@ WORKER_IMAGE_BASES = {
 # `@worker_<kind>_<name>//:context`.
 WORKER_IMAGE_CONTEXTS = {
     # -- apt (Part A Task 3)
-
+    "debs-plugin-deps": "@worker_debs_plugin_deps//:context",
+    "debs-tools": "@worker_debs_tools//:context",
+    "debs-toolchain": "@worker_debs_toolchain//:context",
+    "debs-textsearch-bootstrap": "@worker_debs_textsearch_bootstrap//:context",
+    "debs-textsearch": "@worker_debs_textsearch//:context",
+    "debs-runtime-bootstrap": "@worker_debs_runtime_bootstrap//:context",
+    "debs-runtime": "@worker_debs_runtime//:context",
+    "fetch-pgdg-key": "@worker_fetch_pgdg_key//:context",
     # -- go modules (Part A Task 4)
 
     # -- pinned downloads (Part A Task 6)

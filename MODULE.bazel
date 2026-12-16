@@ -175,11 +175,55 @@ deb_package(
 # The worker image's input repositories: the rules of bazel/oci/inputs.bzl, each checking the
 # bytes it downloads, which packages/daemon/docker/contexts.bzl names for the image's build.
 
+dockerfile_fetch = use_repo_rule("//bazel/oci:inputs.bzl", "dockerfile_fetch")
+
 # -- bases (Part A Task 5: oci_layout_pull of each FROM digest)
 
 
 # -- apt (Part A Task 3: apt_lock_debs of each lock, and the PGDG key)
+# The .debs of each apt lock of packages/daemon/docker/apt (scripts/apt-lock.sh writes them), and
+# the PostgreSQL apt repository's key, which the two PGDG stages check against PGDG_KEY_SHA256.
+apt_lock_debs = use_repo_rule("//bazel/oci:inputs.bzl", "apt_lock_debs")
 
+apt_lock_debs(
+    name = "worker_debs_plugin_deps",
+    lock = "//packages/daemon:docker/apt/plugin-deps.amd64.lock",
+)
+
+apt_lock_debs(
+    name = "worker_debs_tools",
+    lock = "//packages/daemon:docker/apt/tools.amd64.lock",
+)
+
+apt_lock_debs(
+    name = "worker_debs_toolchain",
+    lock = "//packages/daemon:docker/apt/toolchain.amd64.lock",
+)
+
+apt_lock_debs(
+    name = "worker_debs_textsearch_bootstrap",
+    lock = "//packages/daemon:docker/apt/textsearch-bootstrap.amd64.lock",
+)
+
+apt_lock_debs(
+    name = "worker_debs_textsearch",
+    lock = "//packages/daemon:docker/apt/textsearch.amd64.lock",
+)
+
+apt_lock_debs(
+    name = "worker_debs_runtime_bootstrap",
+    lock = "//packages/daemon:docker/apt/runtime-bootstrap.amd64.lock",
+)
+
+apt_lock_debs(
+    name = "worker_debs_runtime",
+    lock = "//packages/daemon:docker/apt/runtime.amd64.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_pgdg_key",
+    lock = "//packages/daemon:docker/pins/fetch-pgdg-key.lock",
+)
 
 # -- go modules (Part A Task 4: recorded_proxy of each Go module set)
 

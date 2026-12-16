@@ -1,4 +1,4 @@
-# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.arm64.capture/work.hoEZjquh/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'curl=7.88.1-10+deb12u15'
+# command: 'apt-cache' '-o' 'Dir::State::lists=/out/listener-runtime.arm64.capture/work.xVaD8CqE/lists' '-o' 'Dir::Cache::pkgcache=' '-o' 'Dir::Cache::srcpkgcache=' 'show' 'curl=7.88.1-10+deb12u15'
 Package: curl
 Version: 7.88.1-10+deb12u15
 Installed-Size: 537

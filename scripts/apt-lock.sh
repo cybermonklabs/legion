@@ -3,7 +3,9 @@
 # apt-lock.sh <request> <arch> <index digest> <platform digest> <out directory>
 # The caller resolves the platform manifest on the host, never with a foreign
 # APT::Architecture. Output is <stem>.<arch>.lock and <stem>.<arch>.capture/.
-# A final lock is published only after download/hash/install/version verification.
+# Each lock row records the https URL its .deb is fetched from. A final lock is
+# published only after every row was downloaded from that URL with its SHA-256 and
+# the offline installer accepted the files, installed them and checked versions.
 # The parser and installer stay beside this script; no Python, jq or yq is used.
 set -eu
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
@@ -72,6 +74,24 @@ apt_run os-release cat /etc/os-release
 . /etc/os-release
 [ "${ID:-}" = debian ] && [ "${VERSION_CODENAME:-}" = "$suite" ] || apt_die "base reports ${ID:-unknown}/${VERSION_CODENAME:-unknown}; request needs Debian/$suite"
 
+# fetch_lock_debs LOCK DIRECTORY LABEL downloads each row of LOCK into DIRECTORY by
+# its filename, from the row's url and held to the row's SHA-256, with apt's own
+# downloader. A slim base has no CA certificates, so a snapshot.debian.org row is
+# read over http, the scheme apt printed for it; its bytes are still held to the
+# row's SHA-256, and the image's repository rule fetches the same path over https.
+fetch_lock_debs() (
+  lock=$1 directory=$2 label=$3
+  mkdir "$directory" || return
+  apt_lock_rows "$lock" "$architecture" > "$directory.rows" || return
+  while read -r name version arch sha256 filename url; do
+    case $url in
+      https://snapshot.debian.org/*) fetch=http://snapshot.debian.org/${url#https://snapshot.debian.org/} ;;
+      *) fetch=$url ;;
+    esac
+    apt_run "$label-$name-$arch" /usr/lib/apt/apt-helper download-file "$fetch" "$directory/$filename" "SHA256:$sha256" || return
+  done < "$directory.rows"
+)
+
 # Earlier transactions execute first against this same base state. Never use a
 # checked-in lock of another architecture or silently omit a missing predecessor.
 after=$(apt_field "$work/request" after)
@@ -81,8 +101,9 @@ for earlier in $after; do
   apt_metadata lock "$earlier_lock" > "$work/after-metadata"
   [ "$(apt_field "$work/after-metadata" base)" = "$base" ] || apt_die "after lock has another base: $earlier_lock"
   [ "$(apt_field "$work/after-metadata" snapshot)" = "$snapshot" ] || apt_die "after lock has another Debian snapshot: $earlier_lock"
+  fetch_lock_debs "$earlier_lock" "$work/after-$earlier" "fetch-after-$earlier"
   APT_LOCK_CAPTURE_DIR=$evidence/after-$earlier \
-    apt_run "install-after-$earlier" sh "$script_dir/apt-install-locked.sh" "$out" "$earlier"
+    apt_run "install-after-$earlier" sh "$script_dir/apt-install-locked.sh" "$out" "$earlier" "$work/after-$earlier"
 done
 
 apt_field "$work/request" files > "$work/files"
@@ -134,7 +155,7 @@ packages=$(apt_field "$work/request" packages)
 apt_get print-uris "$work" install --print-uris --no-install-recommends -y $packages
 apt_uri_rows "$evidence/print-uris.stdout" > "$work/uris"
 : > "$work/rows.unsorted"
-while read -r name version arch filename; do
+while read -r name version arch filename uri; do
   # No --allow-unauthenticated, trusted=yes, or relaxed checksum operation occurs.
   # apt-cache reads only the signed indexes apt-get update just accepted.
   apt_run "package-$name-$arch" apt-cache \
@@ -142,7 +163,13 @@ while read -r name version arch filename; do
     -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
     show "$name=$version" > "$work/package-record"
   sha256=$(apt_package_sha256 "$work/package-record" "$name" "$version" "$arch")
-  printf '%s %s %s %s %s\n' "$name" "$version" "$arch" "$sha256" "$filename" >> "$work/rows.unsorted"
+  # The row's url is the URI apt printed, with snapshot.debian.org's http written as
+  # https; apt_lock_rows refuses any other URL that is not https.
+  case $uri in
+    http://snapshot.debian.org/*) url=https://snapshot.debian.org/${uri#http://snapshot.debian.org/} ;;
+    *) url=$uri ;;
+  esac
+  printf '%s %s %s %s %s %s\n' "$name" "$version" "$arch" "$sha256" "$filename" "$url" >> "$work/rows.unsorted"
 done < "$work/uris"
 sort "$work/rows.unsorted" > "$work/rows"
 # The candidate is private and removed on failure. The public output directory
@@ -150,7 +177,7 @@ sort "$work/rows.unsorted" > "$work/rows"
 mkdir "$work/candidate"
 candidate=$work/candidate/$stem.$architecture.lock
 {
-  printf '# apt-lock-v1\n'
+  printf '# apt-lock-v2\n'
   while IFS= read -r line; do printf '# %s\n' "$line"; done < "$work/request"
   printf '# architecture: %s\n# index_digest: %s\n# platform_digest: %s\n' "$actual_architecture" "$index_digest" "$platform_digest"
   if [ -n "$pgdg_suite" ]; then printf '# pgdg_key_sha256: %s\n' "$key_sha256"; fi
@@ -159,8 +186,9 @@ candidate=$work/candidate/$stem.$architecture.lock
 } > "$candidate"
 apt_metadata lock "$candidate" > "$work/candidate-metadata"
 apt_lock_rows "$candidate" "$architecture" > "$work/validated-rows"
+fetch_lock_debs "$candidate" "$work/debs" fetch
 APT_LOCK_CAPTURE_DIR=$evidence/install \
-  apt_run verify-install sh "$script_dir/apt-install-locked.sh" "$work/candidate" "$stem"
+  apt_run verify-install sh "$script_dir/apt-install-locked.sh" "$work/candidate" "$stem" "$work/debs"
 # Restore before publication too: restoration failure must not publish a lock.
 apt_restore_sources "$work"
 mv -- "$candidate" "$final"

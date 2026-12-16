@@ -145,4 +145,20 @@ check 'a context that is a path exits 2' "$(is "$status" 2)"
 relock pins
 check 'pins without a context exits 2' "$(is "$status" 2)"
 
+# -- apt (Part A Task 3): the verb's usage errors, which need neither docker nor the network.
+
+echo 'case: relock apt names its verb in the usage'
+relock
+check 'names the apt verb' "$(contains "$output" 'apt <stem>')"
+
+echo 'case: an unknown apt stem is a usage error naming the request it looked for'
+relock apt nope
+check 'exits 2' "$(is "$status" 2)"
+check 'names the request it looked for' "$(contains "$output" 'no apt request packages/daemon/docker/apt/nope.request')"
+relock apt ../apt/tools
+check 'a stem that is a path exits 2' "$(is "$status" 2)"
+check 'says it is no stem' "$(contains "$output" 'is no apt stem')"
+relock apt
+check 'apt without a stem exits 2' "$(is "$status" 2)"
+
 summary 'relock.sh: the pins verb, its rewrite and its usage errors'

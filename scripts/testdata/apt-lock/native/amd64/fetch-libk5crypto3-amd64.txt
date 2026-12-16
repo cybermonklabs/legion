@@ -1,0 +1,3 @@
+# command: '/usr/lib/apt/apt-helper' 'download-file' 'http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/krb5/libk5crypto3_1.20.1-2%2bdeb12u5_amd64.deb' '/out/listener-runtime.amd64.capture/work.ENfdrLKr/debs/libk5crypto3_1.20.1-2+deb12u5_amd64.deb' 'SHA256:7b6e47d15c5c9cdcd456137533d8308aeba608a54cec73b28bd59bfc4b54cf06'
+Get:1 http://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/k/krb5/libk5crypto3_1.20.1-2%2bdeb12u5_amd64.deb [79.7 kB]
+Fetched 79.7 kB in 0s (4867 kB/s)

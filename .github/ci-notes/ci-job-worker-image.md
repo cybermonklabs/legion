@@ -109,14 +109,20 @@ Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper p
 
 ## The APT fixtures
 
-`bash scripts/apt-lock.test.sh` keeps the native amd64 and arm64 URI parser cases, including escaped epochs and malformed-row refusals, and replays the real generator over captured package records.
+Each apt lock is version 2: its rows are `name version architecture sha256 filename url`, where `url` is the URI `apt-get --print-uris` printed, with `http://snapshot.debian.org/` written as `https://snapshot.debian.org/`.
+`apt_lock_debs` (bazel/oci/inputs.bzl) downloads each row by its sha256 into the context `debs-<stem>`, and the image's apt RUNs run `scripts/apt-install-locked.sh <lock directory> <stem> <debs directory>` with `--network=none`: no `apt-get update`, no download, and a source list and parts of `/dev/null`.
+`scripts/apt-lock-check.sh` (`//packages/daemon:worker_image_apt_locks_test`) fails a lock whose request fields, stage FROM or PGDG key pin moved without it, naming `packages/daemon/docker/relock.sh apt <stem>`, which recaptures the lock in the request's base image.
+
+`bash scripts/apt-lock.test.sh` keeps the native amd64 and arm64 URI parser cases, including escaped epochs and malformed-row refusals, checks the version 2 rows, and replays the real generator over captured package records and downloads.
 A `--print-uris` package row has a quoted URL, cache filename and byte count, with an optional checksum field.
 The resolver takes the required SHA256 from the authenticated index record for the exact package, version and architecture, never from that optional field.
+The generator downloads each row from its URL with `apt-helper download-file`, held to the row's SHA256, and verifies the lock with the offline installer before it publishes it.
 The generator replay compares its complete output with the native locks in `scripts/testdata/apt-lock`, refuses a captured package record after its SHA256 field is removed, and checks that parser or installer failures publish no final lock.
-`bash scripts/apt-install-locked.test.sh` replays the actual installer: a baseline succeeds; changed SHA256, extra or missing package, missing lock and wrong-architecture lock controls fail before the install transaction.
-The installed-version mismatch is a post-install check: it must stop the helper after the transaction, before later package checks, and restore sources.
+`bash scripts/apt-install-locked.test.sh` replays the actual installer over a debs directory: a baseline succeeds with no update or download; a changed .deb, a changed lock SHA256, an extra or missing .deb, a missing lock and a wrong-architecture lock fail before the install transaction, and no debs directory is a usage error (exit 2).
+The installed-version mismatch is a post-install check: it must stop the helper after the transaction, before later package checks, and leave the apt sources as they were.
 Both harnesses use closed command stand-ins inside disposable, CPU- and memory-limited instances of the pinned Debian CI image, with read-only source mounts, bounded tmpfs, no network and container and anonymous-volume cleanup, so they need the runner's Docker.
 Every stand-in refuses unrecorded arguments.
+The captures in `scripts/testdata/apt-lock/native` were recorded by `scripts/apt-lock.sh` on each architecture's own GitHub runner.
 These fixture replays do not prove signed-index resolution, native cross-execution or a built image.
 
 ## The worker image's notices lock

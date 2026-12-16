@@ -1,0 +1,11 @@
+# apt-lock-v2
+# base: ghcr.io/cybermonklabs/legion/ci@sha256:2222222222222222222222222222222222222222222222222222222222222222
+# suite: trixie
+# snapshot: 20261210T000000Z
+# architectures: amd64
+# packages: ca-certificates curl
+# architecture: amd64
+# index_digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+# platform_digest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+# packages
+curl 8.14.1-2+deb13u2 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa curl_8.14.1-2+deb13u2_amd64.deb https://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/curl/curl_8.14.1-2%2bdeb13u2_amd64.deb

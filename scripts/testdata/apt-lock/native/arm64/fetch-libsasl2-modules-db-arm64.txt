@@ -1,0 +1,3 @@
+# command: '/usr/lib/apt/apt-helper' 'download-file' 'http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28%2bdfsg-10%2bdeb12u1_arm64.deb' '/out/listener-runtime.arm64.capture/work.xVaD8CqE/debs/libsasl2-modules-db_2.1.28+dfsg-10+deb12u1_arm64.deb' 'SHA256:37d5834fa07d30275b75dc1ec2ccf43f9ce55d0885bb846db7cf04c98da30ae5'
+Get:1 http://snapshot.debian.org/archive/debian-security/20261210T000000Z/pool/updates/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28%2bdfsg-10%2bdeb12u1_arm64.deb [21.0 kB]
+Fetched 21.0 kB in 0s (121 kB/s)
