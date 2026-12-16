@@ -70,6 +70,12 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&cut); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
+	// The document comment's body changes after the cut, so a read at the cut shows whether it
+	// read the row as the cut holds it or as it stands today.
+	const bodyAtCut, bodyAfterCut = "Use Plan.", "Use Plan, edited after the cut."
+	if edit := rig.asPerson(t, http.MethodPatch, "/api/v1/comments/"+documentComment, map[string]any{"body": bodyAfterCut}); edit.Code != http.StatusOK {
+		t.Fatalf("edit the document comment after the cut: status=%d body=%s", edit.Code, edit.Body.String())
+	}
 
 	type focusedRead struct {
 		name, owner, focused, missing string
@@ -194,9 +200,13 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 			focused := who.send(pair.focused + atCut)
 			t.Logf("private, %s at the cut as %s: focused %d", pair.name, who.name, focused.Code)
 			if who.readsPrivate {
-				if focused.Code != http.StatusOK || !strings.Contains(focused.Body.String(), pair.holds) {
-					t.Errorf("private, %s at the cut as %s: answers %d (%s), want 200 with %s",
-						pair.name, who.name, focused.Code, focused.Body.String(), pair.holds)
+				body := focused.Body.String()
+				if focused.Code != http.StatusOK || !strings.Contains(body, pair.holds) || focused.Header().Get("Dispatch-As-Of") == "" {
+					t.Errorf("private, %s at the cut as %s: answers %d with Dispatch-As-Of %q (%s), want 200 at the cut with %s",
+						pair.name, who.name, focused.Code, focused.Header().Get("Dispatch-As-Of"), body, pair.holds)
+				}
+				if pair.holds == documentComment && (!strings.Contains(body, bodyAtCut) || strings.Contains(body, bodyAfterCut)) {
+					t.Errorf("private, %s at the cut as %s: answers %s, want the body %q the cut holds, not %q", pair.name, who.name, body, bodyAtCut, bodyAfterCut)
 				}
 				continue
 			}

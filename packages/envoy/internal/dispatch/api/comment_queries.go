@@ -463,8 +463,7 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 
 // readCommentThread is the comment id names with its mentions, its delivery attempts and its
 // anchor's block position, and every comment replying to it, as who may see them, as GET
-// /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
-// is pgx.ErrNoRows.
+// /api/v2/comments/{id} reads it; a comment that does not exist is pgx.ErrNoRows.
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
 	comment, replies, err := s.readCommentThreadRows(ctx, s.deps.Store.Pool, who, id)
 	if err != nil {
