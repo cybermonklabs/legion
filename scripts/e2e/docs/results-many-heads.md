@@ -74,10 +74,6 @@ Each item below names an input and its default, then what it means.
 
   where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
 
-- `RESULTS_MANY_HEADS_DISPATCH_PORT` (`19071`), `RESULTS_MANY_HEADS_PROXY_PORT` (`19072`), `RESULTS_MANY_HEADS_ENVOY_PORT` (`19073`) and `RESULTS_MANY_HEADS_GITHUB_PORT` (`19075`)
-
-  the ports of the server, the proxy, the fake Envoy and the fake GitHub, each refused when something already answers on it, and the four must differ
-
 ## The processes
 
 The servers are the real `envoy-dispatch`: the head, built from the checkout, and the baseline, built from an archive of the baseline commit's `packages/envoy`.
@@ -94,6 +90,10 @@ Each run of a client gets a home of its own, the run's session, the proxy's URL 
 The capturing proxy, `results-many-heads-proxy.ts`, sits between the client and the server.
 It records each exchange's status, its bytes and whether the answer ended, because the server logs `status=200` for an answer whose client gave up after part of it.
 It writes every credential header as `<redacted>`.
+
+Each cell's server, proxy, fake Envoy, fake GitHub and NATS listen on ports the kernel picks for that cell.
+The server serves on a socket [`lib/rig.sh`](./lib/rig.md)'s `start_held` holds for it; the proxy and the fakes log the port they bound, which the script reads back.
+A fixed port can be the local port of an outbound connection the run closed a moment before (a gVisor sandbox gives those ports 16000–65535), and no listener, Bun or Go, can bind it while that connection waits out TIME_WAIT.
 
 The fake GitHub (`packages/dispatch/e2e/fake-github.ts`) answers every route the results read calls, and counts each request by its route, its key, its page and its attempt, which `GET /__fixture/requests` answers beside the check-runs counts.
 A key is what the results read keys a dependency by: a repository and a commit for a commit's pull requests and a head's check runs, a repository and a number for a pull request and its commits, a repository and the two sides of a comparison, a repository for its installation and repository reads, and an installation id for its grant and token.

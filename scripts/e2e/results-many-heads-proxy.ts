@@ -11,19 +11,19 @@
 // Authorization, Cookie, Set-Cookie and DPoP headers are recorded as "<redacted>", so no credential
 // reaches a file. t0 is when the request reached the proxy, t_headers when the upstream's status
 // line arrived, t_end when the body ended or was cut, each in milliseconds since the epoch. A
-// record with no t_end is an exchange still open.
+// record with no t_end is an exchange still open. It listens on a port the kernel picks and logs
+// that port once it listens, which results-many-heads.sh reads back.
 //
-//   RESULTS_MANY_HEADS_PROXY_PORT=<port> RESULTS_MANY_HEADS_PROXY_UPSTREAM=<envoy-dispatch url> \
-//     RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts
+//   RESULTS_MANY_HEADS_PROXY_UPSTREAM=<envoy-dispatch url> RESULTS_MANY_HEADS_PROXY_DIR=<dir> \
+//     bun results-many-heads-proxy.ts
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const port = Number(process.env.RESULTS_MANY_HEADS_PROXY_PORT ?? "");
 const upstream = process.env.RESULTS_MANY_HEADS_PROXY_UPSTREAM ?? "";
 const dir = process.env.RESULTS_MANY_HEADS_PROXY_DIR ?? "";
-if (!Number.isInteger(port) || port <= 0 || upstream === "" || dir === "") {
+if (upstream === "" || dir === "") {
   process.stderr.write(
-    "usage: RESULTS_MANY_HEADS_PROXY_PORT=<port> RESULTS_MANY_HEADS_PROXY_UPSTREAM=<url> RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts\n"
+    "usage: RESULTS_MANY_HEADS_PROXY_UPSTREAM=<url> RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts\n"
   );
   process.exit(2);
 }
@@ -47,30 +47,10 @@ function recordedHeaders(headers: Headers): Record<string, string> {
 const now = () => performance.timeOrigin + performance.now();
 let seq = 0;
 
-/** Serves `options`, waiting for the port while the cell before this one still holds it: its
- *  proxy has exited by the time this one starts, but the kernel can hold its listening socket a
- *  moment longer, and every cell of a run uses the one port. */
-function serveWhenTheCellBeforeLetsGo(options: Bun.ServeOptions): Bun.Server {
-  const until = Date.now() + 30_000;
-  for (;;) {
-    try {
-      return Bun.serve(options);
-    } catch (error) {
-      const held =
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "EADDRINUSE";
-      if (!held || Date.now() >= until) throw error;
-      Bun.sleepSync(200);
-    }
-  }
-}
-
-const server = serveWhenTheCellBeforeLetsGo({
+const server = Bun.serve({
   hostname: "127.0.0.1",
   idleTimeout: 0,
-  port,
+  port: 0,
   async fetch(request) {
     server.timeout(request, 0);
     const n = ++seq;
