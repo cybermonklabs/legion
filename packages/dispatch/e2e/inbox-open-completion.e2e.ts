@@ -1481,10 +1481,10 @@ test("diagrams whose drawings land after the thread's opening has ended, one of 
     ["```mermaid", "graph TD", `  ${name}1[${name} starts] --> ${name}2[${name} ends]`, "```"].join(
       "\n"
     );
+  // Two replies, all read: the thread folds a read reply older than its two newest.
   const thread = await seedThread(issue, "The root above two diagrams.", [
     { body: `Words before diagram A.\n\n${diagram("A")}\n\nWords after diagram A.`, by: "other" },
     { body: "Bob's reply, which an edit gives a diagram.", by: "bob" },
-    { body: "The last reply, under both diagrams." },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   await readAll(thread.root);
@@ -1493,12 +1493,16 @@ test("diagrams whose drawings land after the thread's opening has ended, one of 
   await holdMermaidWorkers(page);
   const registry = await holdRegistry(page, OTHER_SESSION.session_id);
   await openInbox(page);
-  const [first, edited, last] = thread.replies;
+  const [first, edited] = thread.replies;
   const target = threadTarget(thread.root);
   await leaveRow(page, target.row);
   await selectRow(page, target.row);
   const pane = inboxPane(page);
   const scope = `[data-testid="inbox-pane"] ${target.scope}`;
+  await expect(
+    pane.locator(turnOf(first)),
+    "cannot decide: the thread did not draw diagram A's reply, as it folds a read reply older than its two newest"
+  ).toBeAttached();
   const pendingA = pane.locator(`${turnOf(first)} pre[data-mermaid-pending]`);
   await expect(pendingA, "cannot decide: diagram A never stood pending").toHaveCount(1);
   await expect(
@@ -1531,7 +1535,6 @@ test("diagrams whose drawings land after the thread's opening has ended, one of 
   const stop = await watchHold(page, scope, {
     afterA: `${turnOf(first)} [data-inbox-open-body] p:last-of-type`,
     afterB: `${turnOf(edited)} [data-inbox-open-body] p:last-of-type`,
-    last: `${turnOf(last)} [data-inbox-open-body] p`,
     underA: `${turnOf(edited)} [data-inbox-open-body] p`,
   });
   await editComment(
