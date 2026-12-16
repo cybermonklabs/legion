@@ -37,8 +37,8 @@ When the test command has a deadline (a nonzero `go test -timeout`), a watch's c
 The wait ends the create alone, not the watcher it built (`bus.KeyValue.WatchKeys`).
 In this bounded mode, no create a test needs answered ends at nats.go's own five seconds on the wall clock.
 Under `go test -timeout 0`, `GiveUpAt` has no bound, so `bustest.Answered` supplies no `WithRequestWait`.
-`bustest.HeldClient` adds none, and `bus.KeyValue.watchWithin` calls create unchanged when the request wait is nonpositive.
-In this unbounded mode, consumer create retains nats.go's five-second machine-clock fallback.
+`bustest.HeldClient` adds none, and `bus.KeyValue.watchWithin` then holds the create to the handle's own wait (`bus.OpenKeyValueWaiting`, the known-session store's serve wait), or calls create unchanged on a handle with none.
+In this unbounded mode, such a handle's consumer create retains nats.go's five-second machine-clock fallback.
 
 A client whose server the test stops and starts, or a cluster's client, keeps the wall clock.
 Its bucket reads wait until the give-up too (`bustest.AnsweredOnTheWallClock`).

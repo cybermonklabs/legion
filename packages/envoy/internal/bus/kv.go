@@ -75,14 +75,14 @@ import (
 // nats.ErrConnectionClosed. A call made inside BoundedOn or BoundedOnConnection takes that watch
 // too, and they read its loss as their own.
 //
-// EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open every bucket, and
-// WrapKeyValue pairs a legacy handle a caller already holds with its connection. A test that
-// injects faults builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream
-// one (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both
-// handles: a write under its caller's context (CreateWithin, UpdateWithin, PutWithin,
-// DeleteWithin) goes through the jetstream handle, so a test that wraps the legacy handle alone
-// misses every such write. A zero KeyValue has none of them and is a programming error: every call
-// on it panics.
+// EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open their buckets, except the
+// known-session store's, which OpenKeyValueWaiting opens with a wait of its own, and WrapKeyValue
+// pairs a legacy handle a caller already holds with its connection. A test that injects faults
+// builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream one
+// (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both handles:
+// a write under its caller's context (CreateWithin, UpdateWithin, PutWithin, DeleteWithin) goes
+// through the jetstream handle, so a test that wraps the legacy handle alone misses every such
+// write. A zero KeyValue has none of them and is a programming error: every call on it panics.
 type KeyValue struct {
 	// legacy is the bucket's legacy handle, which every checked read goes through, and every write
 	// a caller does not bound by its context. It is not embedded, so none of its watcher calls is
@@ -105,6 +105,19 @@ type KeyValue struct {
 	// noStreamWait is how long a write the server answers "no response from stream" is sent again
 	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
 	noStreamWait time.Duration
+	// defaultWait is the wait OpenKeyValueWaiting gave the handle: the default timeout of its
+	// jetstream handle, which a request through it with no deadline of its own waits, and the bound
+	// of a watcher's create where no client's request wait bounds it (watchWithin). Zero for every
+	// other constructor, whose handle waits nats.go's own five seconds. A reopen of the bucket reads
+	// it (DefaultWait).
+	defaultWait time.Duration
+}
+
+// DefaultWait is the wait OpenKeyValueWaiting gave kv's jetstream handle, and zero for a handle
+// another constructor made, so a reopen of the bucket on a new connection (kvwatch's Rewatch)
+// opens it with the same wait.
+func (kv KeyValue) DefaultWait() time.Duration {
+	return kv.defaultWait
 }
 
 // RequestTimeout bounds a JetStream request or call where its caller sets it: one send of a
@@ -157,12 +170,35 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
 // names the subject the grant is missing.
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
+	return openExisting(ctx, conn, js, bucket)
+}
+
+// OpenKeyValueWaiting is OpenKeyValue for a store whose bucket calls after the open each wait wait
+// for an answer where the call's own context names no deadline: the jetstream handle a write under
+// its caller's context goes through (CreateWithin, UpdateWithin, PutWithin, DeleteWithin, and
+// GetWithin's read) is made with wait as its default timeout (jetstream.WithDefaultTimeout), where
+// a request through it would otherwise wait nats.go's own five seconds; a watcher's create, which
+// goes through a push context of nats.go's own that the default does not reach, is held to wait
+// where no request wait of the owning client holds it (watchWithin); the legacy handle waits js's
+// MaxWait, which its caller sets. A write or a read whose context names a deadline keeps that
+// context's end, as with OpenKeyValue; a watcher's create ends at the earlier of its context's end
+// and wait. wait must be positive; DefaultWait reads it back.
+func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, wait time.Duration) (KeyValue, error) {
+	kv, err := openExisting(ctx, conn, js, bucket, jetstream.WithDefaultTimeout(wait))
+	if err != nil {
+		return KeyValue{}, err
+	}
+	kv.defaultWait = wait
+	return kv, nil
+}
+
+func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend)
+	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
 }
 
 // WrapKeyValue pairs kv, a legacy handle opened on conn, with the jetstream handle of the same
@@ -183,8 +219,9 @@ const (
 )
 
 // wrapKeyValue is WrapKeyValue, with two things its callers choose, under ctx, which bounds the
-// handle's open as well as RequestTimeout does. Its lines, the WARNs of a wait on the member and
-// of an open sent again, go where the client owning conn writes (loggerOwning).
+// handle's open as well as RequestTimeout does, and the options its jetstream handle is made with
+// (OpenKeyValueWaiting's wait). Its lines, the WARNs of a wait on the member and of an open sent
+// again, go where the client owning conn writes (loggerOwning).
 //
 // created says this start has just created the bucket, so the STREAM.INFO that opens the
 // jetstream handle is taken again until the member answering has applied that create
@@ -208,11 +245,11 @@ const (
 // roles.Buckets.bucket, for one, opens a bucket again for a read whose caller waits two seconds for
 // it, and an open that kept sending would leave that read and every one after it unanswered rather
 // than save a start.
-func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool) (KeyValue, error) {
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	// Its lines go where the client owning conn writes, and where slog.Default() points at each
 	// line when no client owns it: every caller of this function wants that one reading.
 	logger := loggerOwning(conn)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, opts...)
 	if err != nil {
 		return KeyValue{}, err
 	}
@@ -311,9 +348,10 @@ func (kv KeyValue) Bucket() string {
 // follows the bucket takes a ctx without one, and the caller cancels ctx once it has stopped the
 // watcher, or the goroutine nats.go parks on ctx.Done() outlives the watch. On a connection whose
 // owning client set a request wait (WithRequestWait), that wait bounds the create, on the client's
-// clock, and ends nothing once the create has returned (watchWithin). Otherwise a ctx without a
-// deadline bounds the create by the JetStream request wait of the handle's legacy push context,
-// 5 s (js.go:303, jsm.go:1844-1846).
+// clock, and ends nothing once the create has returned (watchWithin); on a handle opened with a wait
+// of its own (OpenKeyValueWaiting) and no such request wait, the handle's wait does, the same way.
+// Otherwise a ctx without a deadline bounds the create by the JetStream request wait of the handle's
+// legacy push context, 5 s (js.go:303, jsm.go:1844-1846).
 //
 // A nil entry ends only the watch's first delivery. If another client writes a key again during
 // that delivery, its new message can come after the nil entry even if the watch did not deliver
@@ -348,8 +386,10 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 }
 
 // watchWithin runs create under ctx, held to the request wait of the client that owns kv's
-// connection (WithRequestWait), on that client's clock (WithClock). nats.go sends the consumer
-// create under the context it is given and ends the subscription with it (WatchKeys), and no option
+// connection (WithRequestWait), or, where that client sets none or no client owns the connection,
+// to the default wait OpenKeyValueWaiting gave kv (DefaultWait), on that client's clock
+// (WithClock), the real one where no client owns the connection. nats.go sends the consumer create
+// under the context it is given and ends the subscription with it (WatchKeys), and no option
 // reaches the push context the create goes through (jetstream/kv.go:891-903). So the wait is a
 // timer that ends that context only while the create is in flight, and the context is shown a
 // deadline (clock.WithShownDeadline), so nats.go adds no five seconds of its own.
@@ -361,10 +401,13 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 // returned is this function's to retire (retireWatcher), on a goroutine of its own. Any other
 // error is the create's own, a context error it ends with under a live ctx before the wait passes
 // among them: only the wait's end makes a timeout of a cancellation. A create that fails releases
-// its context. A client with no request wait, as every deployed client is, and a connection no
-// client owns run create under ctx as it is.
+// its context. A handle with no default wait whose client has no request wait, as no deployed
+// client has one, and such a handle on a connection no client owns run create under ctx as it is.
 func (kv KeyValue) watchWithin(ctx context.Context, create func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
 	wait := kv.owner.RequestWait()
+	if wait <= 0 {
+		wait = kv.defaultWait
+	}
 	if wait <= 0 {
 		return create(ctx)
 	}
