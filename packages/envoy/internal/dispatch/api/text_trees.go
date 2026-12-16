@@ -327,11 +327,11 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *rea
 //     is neither asked for nor stored, which costs this read learning whether the table holds its
 //     row - a tree this process built and failed to store waits for the fill pass (texttreefill)
 //     or a restart - and saves it the only query it would otherwise make.
-//   - The rest are one query, however many texts or modes the answer carries: a comment list of
-//     two hundred bodies after a restart is one round trip, and a list of comments that reply to
-//     document blocks is one round trip too, bodies and excerpts together. What the table answers
-//     is put in the display cache as well as into the fields, so the next request for the same
-//     text asks nothing.
+//   - The rest are one read, however many modes the answer carries, in statements of at most a
+//     thousand texts each (texttrees.Table.ReadKeys): a comment list of two hundred bodies after a
+//     restart is one round trip, and a list of comments that reply to document blocks is one round
+//     trip too, bodies and excerpts together. What the table answers is put in the display cache as
+//     well as into the fields, so the next request for the same text asks nothing.
 //   - What the table did not hold is read for display in its own mode, on as many processors as
 //     the process may use, exactly as every read did before there was a table, and stored
 //     afterwards in that mode on a connection of its own and outside any transaction of the

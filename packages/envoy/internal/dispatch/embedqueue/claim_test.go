@@ -317,7 +317,8 @@ func TestClaimsRenewalsAndRetriesBoundTheirHNSWInserts(t *testing.T) {
 	if err := extendClaim(ctx, deps, claimed); err != nil {
 		t.Fatal(err)
 	}
-	requireBoundedQueueWrites(t, database, len(rows))
+	// Every claimed row holds its earlier vector, so the renewal writes none of them (extendClaim).
+	requireBoundedQueueWrites(t, database, 0)
 	if retryRows(ctx, deps, claimed, false) {
 		t.Fatal("retry is blocked")
 	}
@@ -569,6 +570,188 @@ func TestAClaimEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
 		t.Fatalf("after the claim ended at its bound the row is due %t (%v), want it due, its claim rolled back", due, err)
 	}
 	t.Logf("the claim's transaction ended after %s with %v", elapsed, err)
+}
+
+// A renewal renews each claimed row that holds no vector and writes no row that holds one: such a
+// row keeps the version its claim statement wrote, its ctid and xmin as they were, so PostgreSQL
+// inserts nothing into its HNSW indexes, and its next_attempt_at stays the claim's. The renewal
+// is one statement, its own transaction, that writes the five rows holding no vector and no row
+// holding one, and it ends within its client's deadline (writeDeadline).
+func TestARenewalWritesNoRowHoldingAVector(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	held := seedCommitRows(t, database, "held-", 5)
+	if _, _, err := commitEmbeddings(ctx, deps, held, fakeVectors(len(held)), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Like embeddings_enqueue, leave the old vector in place when the text changes.
+	mustExec(t, database.Pool, `update embeddings set content_hash = content_hash || '-new', next_attempt_at = now() where starts_with(id, 'held-')`)
+	seedCommitRows(t, database, "plain-", 5)
+	claimed, settled, err := scanPending(ctx, deps)
+	if err != nil || settled != 0 || len(claimed) != 10 {
+		t.Fatalf("claim = %d rows, %d settled, %v; want the ten", len(claimed), settled, err)
+	}
+	type version struct {
+		ctid, xmin string
+		next       time.Time
+	}
+	read := func() map[string]version {
+		rows, err := database.Pool.Query(ctx, `select id, ctid::text, xmin::text, next_attempt_at from embeddings
+			where starts_with(id, 'held-') or starts_with(id, 'plain-')`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		versions := map[string]version{}
+		for rows.Next() {
+			var id string
+			var v version
+			if err := rows.Scan(&id, &v.ctid, &v.xmin, &v.next); err != nil {
+				t.Fatal(err)
+			}
+			versions[id] = v
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return versions
+	}
+	before := read()
+	recordQueueWrites(t, database)
+	renewedFrom := databaseNow(t, database)
+	started := time.Now()
+	if err := extendClaim(ctx, deps, claimed); err != nil {
+		t.Fatalf("the renewal: %v", err)
+	}
+	elapsed := time.Since(started)
+	after := read()
+	for id, was := range before {
+		now := after[id]
+		switch {
+		case strings.HasPrefix(id, "held-") && (now.ctid != was.ctid || now.xmin != was.xmin || !now.next.Equal(was.next)):
+			t.Errorf("the renewal wrote %s, which holds a vector: %+v, want %+v, the version its claim wrote", id, now, was)
+		case strings.HasPrefix(id, "plain-") && now.next.Before(renewedFrom.Add(claimWindow)):
+			t.Errorf("the renewal left %s, which holds no vector, due at %v, want at least claimWindow past %v", id, now.next, renewedFrom)
+		}
+	}
+	var statements, rows, vectors int
+	if err := database.Pool.QueryRow(ctx, `select count(*), coalesce(sum(rows), 0), coalesce(sum(vectors), 0) from queue_writes`).Scan(&statements, &rows, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if statements != 1 || rows != 5 || vectors != 0 {
+		t.Errorf("the renewal wrote %d rows in %d statements, %d of them holding a vector; want the five holding none in one statement", rows, statements, vectors)
+	}
+	if elapsed >= writeDeadline {
+		t.Errorf("the renewal took %s, want under its client's %s deadline", elapsed, writeDeadline)
+	}
+}
+
+// A renewal's transaction ends at the server's own bound on it (transactionWriteBound), before
+// the client's deadline, as a claim statement's does, under a session default of
+// transaction_timeout of 5 s: a deferred trigger sleeps at the commit of the renewed row.
+// PostgreSQL ends the transaction with SQLSTATE 25P04, the renewal reports it as past its server
+// bound and writes the rollback warning of path renewal with that code, and the row keeps the claim
+// it had.
+func TestARenewalEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) {
+	// Not parallel: it reads the rollback's warning through the default logger (logtest.SetDefault).
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	staged := seedCommitRows(t, database, "slow-renewal-", 1)
+	due := func() time.Time {
+		var next time.Time
+		if err := database.Pool.QueryRow(ctx, `select next_attempt_at from embeddings where kind = $1 and id = $2`,
+			staged[0].kind, staged[0].id).Scan(&next); err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	before := due()
+	sleepAtCommit(t, database, "update of next_attempt_at")
+	timed := sessionDefaultStore(t, database)
+	started := time.Now()
+	err := extendClaim(ctx, Deps{Store: timed}, staged)
+	elapsed := time.Since(started)
+	if code := store.SQLState(err); !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= writeDeadline {
+		t.Fatalf("the renewal whose commit sleeps answered after %s with code %q: %v; want PostgreSQL to end its transaction at its own bound with 25P04, before the client's %s deadline",
+			elapsed, code, err, writeDeadline)
+	}
+	requireBoundWarning(t, records, "renewal")
+	if after := due(); !after.Equal(before) {
+		t.Fatalf("after the renewal ended at its bound the row is due at %v, want %v, the claim it had", after, before)
+	}
+	t.Logf("the renewal's transaction ended after %s with %v", elapsed, err)
+}
+
+// A row holding a vector keeps its claim statement's claim, which no renewal extends
+// (extendClaim). Once a batch outlives it, another process's scan can claim the row: both embed
+// it, and the later commit writes the same text's vector over the earlier one, matched by
+// content_hash, so the row is left embedded at its text with a committed row's retry state. That
+// commit writes one line of each count a run reads: a row holding a vector written after its claim
+// lapsed (lapsedClaimMessage), and a row another claim had already embedded (embeddedAgainMessage).
+// The row holding no vector, which the renewal kept claimed, is claimed by neither scan again and
+// writes neither line.
+func TestAVectorRowWhoseClaimLapsesIsEmbeddedTwiceAndLeftWhole(t *testing.T) {
+	// Not parallel: it reads the commits' lines through the default logger (logtest.SetDefault).
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	rows := seedCommitRows(t, database, "twice-", 2)
+	vectorRow := rows[0]
+	if _, _, err := commitEmbeddings(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, rows[:1], fakeVectors(1), nil); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, database.Pool, `update embeddings set content_hash = content_hash || '-new', next_attempt_at = now() where kind = $1 and id = $2`,
+		vectorRow.kind, vectorRow.id)
+	firstClock := clocktest.Held()
+	first := Deps{Store: database, Embedder: &fakeEmbedder{}, Clock: firstClock}
+	firstClaim, _, err := scanPending(ctx, first)
+	if err != nil || len(firstClaim) != 2 {
+		t.Fatalf("the first claim = %d rows, %v; want both", len(firstClaim), err)
+	}
+	renewal := newClaimRenewal(first, firstClaim, firstClock.Now())
+	firstClock.Advance(claimWindow + time.Second)
+	renewal.renew(ctx, 0)
+	// The database's clock is moved past the vector row's claim rather than waited out.
+	forceEligible(t, database, vectorRow.kind, vectorRow.id)
+	second := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	secondClaim, _, err := scanPending(ctx, second)
+	if err != nil || len(secondClaim) != 1 || secondClaim[0].id != vectorRow.id {
+		t.Fatalf("the second claim = %v, %v; want only %s, whose claim lapsed", secondClaim, err, vectorRow.id)
+	}
+	if written, _, err := commitEmbeddings(ctx, second, secondClaim, fakeVectors(1), nil); err != nil || written != 1 {
+		t.Fatalf("the second claim's commit = %d written, %v; want its row", written, err)
+	}
+	if lines := passRecords(records, slog.LevelInfo, embeddedAgainMessage); len(lines) != 0 {
+		t.Fatalf("the first commit of the row wrote %d lines of a row embedded again, want none", len(lines))
+	}
+	if written, _, err := commitEmbeddings(ctx, first, firstClaim, fakeVectors(2), renewal); err != nil || written != 2 {
+		t.Fatalf("the first claim's commit = %d written, %v; want both rows", written, err)
+	}
+	var embedded bool
+	var attempts int
+	var model string
+	if err := database.Pool.QueryRow(ctx, `select embedding is not null and coalesce(embedded_hash = content_hash, false), attempt_count, model
+		from embeddings where kind = $1 and id = $2`, vectorRow.kind, vectorRow.id).Scan(&embedded, &attempts, &model); err != nil {
+		t.Fatal(err)
+	}
+	if !embedded || attempts != 0 || model != embed.BedrockModel {
+		t.Errorf("after both commits %s is embedded at its text %t, at attempt %d, by %q; want embedded, at attempt 0, by %q",
+			vectorRow.id, embedded, attempts, model, embed.BedrockModel)
+	}
+	if pending := pendingCount(t, database); pending != 0 {
+		t.Errorf("%d rows are still pending after both commits, want none", pending)
+	}
+	for _, message := range []string{lapsedClaimMessage, embeddedAgainMessage} {
+		lines := passRecords(records, slog.LevelInfo, message)
+		if len(lines) != 1 || attrsOf(lines[0])["id"].String() != vectorRow.id {
+			t.Errorf("%d lines %q, want one naming %s", len(lines), message, vectorRow.id)
+		}
+	}
 }
 
 // An owed write's transaction ends at the server's own bound on it, as a claim statement's does:

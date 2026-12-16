@@ -259,9 +259,11 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
-	counted := counter.take()
+	// The read sends its statement in a batch behind its statement_timeout (texttrees.Table.ReadKeys),
+	// so the statements of the batches count beside the round trips.
+	counted, batched := counter.takeBatched()
 	var reads, writes int
-	for _, statement := range counted {
+	for _, statement := range append(append([]string(nil), counted...), batched...) {
 		switch {
 		case strings.Contains(statement, "from text_trees"):
 			reads++
@@ -270,8 +272,8 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		}
 	}
 	if reads != 1 || writes != 0 {
-		t.Fatalf("the list of %d comments made %d reads and %d writes of text_trees, want 1 and 0:\n%s",
-			len(bodies), reads, writes, strings.Join(roundTripLines(counted), "\n"))
+		t.Fatalf("the list of %d comments made %d reads and %d writes of text_trees, want 1 and 0:\n%s\nbatched:\n%s",
+			len(bodies), reads, writes, strings.Join(roundTripLines(counted), "\n"), strings.Join(batched, "\n"))
 	}
 	for index, body := range bodies {
 		requireAnsweredTree(t, response, strconv.Itoa(index)+".body_tree", body)

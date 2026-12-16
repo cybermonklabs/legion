@@ -97,11 +97,13 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+	// A read of stored display trees sends its statement_timeout and its statement in one batch, one
+	// round trip of two statements (texttrees.Table.ReadKeys).
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             12,
+		"cookie-get-ask":             13,
 		"bearer-get-ask":             10,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
 		"cookie-post-answer":         41,
 		"cookie-post-comment":        38,
 		expertPressSendName:          36,
