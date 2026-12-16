@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for rules 12 to 14, 18 and 19 of check-workflow-files.sh: push conditions, the
-# merge-group private-names job, cache save and restore pairs, and the CI-results rules.
+# Tests for rules 12 to 14 and 18 of check-workflow-files.sh: push conditions, the merge-group
+# private-names job, cache save and restore pairs, and the go test lines of results jobs.
 # Each case builds a miniature repository and runs the real check-workflow-files.sh in it.
 #
 # It needs python3 with PyYAML.
@@ -120,7 +120,7 @@ echo "case: the fixture passes every rule"
 root=$(fixture plain)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "and says what rules 12 to 14, 18 and 19 held" \
+check "and says what rules 12 to 14 and 18 held" \
   "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
 
 # router <root>: the fixture's ci.yaml with the router job `targets` and the private-names job a

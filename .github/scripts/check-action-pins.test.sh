@@ -55,7 +55,7 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" "$(contains "$out" 'every remote action across 2 files is pinned')"
 check "and that no step uses setup-go" "$(contains "$out" 'and no step uses actions/setup-go$')"
-check "and names no admitted call, with no such call in the tree" \
+check "and names nothing more: no call is admitted unpinned" \
   "$(contains "$out" '^every remote action across 2 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
 
 echo "case: a floating tag fails"

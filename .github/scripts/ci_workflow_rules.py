@@ -213,9 +213,8 @@ def _read_directory_workflows() -> dict:
 
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The four rules that walk the directory - the push-condition rule (through
-    ci_only_documents), the cache rule, the report rule (check_report_steps) and the
-    results-workflow rule (check_ci_results_workflow) - read this
+    in path order. The three rules that walk the directory - the push-condition rule (through
+    ci_only_documents), the cache rule and the report rule (check_report_steps) - read this
     one answer: parsing each file for each of them is a second read of every workflow in the
     repository. When check() is given pre-parsed documents from check-workflow-files.sh, those are
     reused directly without re-parsing from disk."""
@@ -1100,12 +1099,6 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
                                          f"that fills this one would be skipped, leaving the key empty"))
 
 
-def spelt(value) -> str:
-    """A value as the workflow spells it: YAML reads an unquoted true or false as a boolean, which
-    str() would name True or False."""
-    return str(value).lower() if isinstance(value, bool) else str(value).strip()
-
-
 # ------------------------------------------------- the jobs that run the results action
 # Rule 18: a job of any workflow that runs the results action runs go test only as one of the
 # lines of REPORT_FORMS.
@@ -1125,18 +1118,11 @@ def runs_results_action(steps) -> bool:
 # -json runs the test binary with -test.v=test2json, whose frame lines carry a mark. A -v or
 # -test.v of any other value replaces it, so a test could print a line that reads as its own pass.
 # No line here passes one, and each value bash fills in stands in double quotes after the flag
-# that takes it (-C "$dir", -run "^($names)\$"), so it is never a flag. The second line runs the
-# models command (tools/models/cmd/models), which writes the report's go test -json events itself:
-# a package models:<id> with a test per property, whose frame lines it marks, and the events of the
-# go test it runs for a model's Go comparison, which it starts with -json and no -v. Its `--` ends
-# its flags, so a model id a spec file names, each word of "${models[@]}", is never a flag. A job
-# that needs another command adds its line here, with a row of its own in
-# ci-workflow-rules.test.sh.
+# that takes it (-C "$dir", -run "^($names)\$"), so it is never a flag. A job that needs another
+# command adds its line here, with a row of its own in ci-workflow-rules.test.sh.
 REPORT_FORMS = (
     'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
     '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
-    '"$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" '
-    '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?',
 )
 # REPORT_FORMS as the refusals of rule 18 show it: each line in backticks, joined by "; ".
 REPORT_FORMS_SHOWN = "; ".join(f"`{form}`" for form in REPORT_FORMS)
@@ -1247,19 +1233,6 @@ def local_action_steps(step: dict, seen: frozenset = frozenset()):
         yield ((action, document, step),), inner
         for chain, reached in local_action_steps(inner, seen | {action}):
             yield ((action, document, step),) + chain, reached
-
-
-def same(value, wanted) -> bool:
-    """Whether a parsed value is exactly `wanted`, its types
-    included: a mapping with the same keys, each holding the same value; a list with the same
-    values in the same order; and anything else of wanted's own type and equal to it, so a
-    boolean is compared as a boolean, and a 1 is no true and no "1"."""
-    if isinstance(wanted, dict):
-        return (isinstance(value, dict) and set(value) == set(wanted)
-                and all(same(value[key], wanted[key]) for key in wanted))
-    if isinstance(wanted, list):
-        return isinstance(value, list) and len(value) == len(wanted) and all(map(same, value, wanted))
-    return type(value) is type(wanted) and value == wanted
 
 
 # ------------------------------------------------- what check-workflow-files.sh runs

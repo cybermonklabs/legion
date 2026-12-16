@@ -208,8 +208,8 @@ def escape_message(value: str) -> str:
     """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
     the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
     `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 19's refusals are printed through it
-    too."""
+    a key holding a newline would start one. Rules 12 to 14 and 18's refusals are printed through
+    it too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
     )
