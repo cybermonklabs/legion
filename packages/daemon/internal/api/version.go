@@ -1574,7 +1574,7 @@ func PluginFloor() int { return entryNumber(claimRegistrationViewContract) }
 // `legion claims retry --fresh-session` alike, reaches such a claim: it is suspended where the
 // request arrives, it leaves the session it recorded behind, and it is started again with the
 // task its dead turn held. The machine lands that suspension where it arrives rather than
-// holding it for a turn that will never end (`supervise`'s holdSuspension). The compaction still
+// holding it for a turn that will never end. The compaction still
 // refuses the claim, since it has no agent to ask, with `CLAIM_NOT_RUNNING` naming
 // `fresh_session` as the operation that reaches it, or, for the project's own controller claim,
 // which the fresh session refuses and its keeper leaves alone while it is stored working, the

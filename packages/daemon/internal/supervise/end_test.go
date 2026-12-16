@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -44,6 +45,44 @@ func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantState(StateLaunching)
 	h.wantCalls("Resume", resumes+1)
+}
+
+// The phase task an end finds the claim holding is retired with the end, so the next start hands
+// over the task its own start brings. A restart between the two does not lose that retirement: the
+// machine built from the stored claim — queued, launched before, with no process — finds the task
+// still there (endRetiresOf) and retires it at its next decision. The control is the same claim
+// stored launching, a launch under way whose task is nobody's to retire.
+func TestARestartRetiresThePhaseTaskTheEndLeftOwed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		state   ClaimState
+		retired bool
+	}{
+		{name: "a claim an end left queued", state: StateQueued, retired: true},
+		{name: "control: a launch under way", state: StateLaunching},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			stored := queuedClaim()
+			stored.State, stored.Generation, stored.Session = tc.state, 1, session
+			if err := h.store.PutClaim(h.ctx, stored); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.store.PutDelivery(h.ctx, stored.Token, Delivery{ID: "outbox:30", Task: "carry the work on",
+				Phase: phase.Implementing, Generation: 1, Entry: 1, QueuedAt: h.clock.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			h.start(h.store.load(stored.Token))
+
+			h.must(MessageMarked{Claim: stored.Token, At: h.clock.Now()})
+
+			if held := h.claim().Pending; (held == nil) != tc.retired {
+				t.Fatalf("after the restart the claim holds %+v, want retired %t", held, tc.retired)
+			}
+		})
+	}
 }
 
 // The daemon's end cuts off no turn: an end that meets a claim in a turn answers ErrInTurn and

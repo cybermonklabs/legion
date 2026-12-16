@@ -20,7 +20,7 @@ import (
 // carry, since no plugin below this contract calls them (the state still names no suspender,
 // StrandedClaim); a suspension held for the agent's turn, and a retry whose start the issue's phase
 // queued, answer 202. The actions are the controller's alone. The controller's suspension is
-// recorded as its own, `controller`, a new supervise.SuspendSource that `claims.suspended_by`
+// recorded as its own, `controller`, a new suspension source that `claims.suspended_by`
 // admits from migration 20261115060739: it holds against the daemon's rules as the operator's does,
 // its own resume lifts it, and the operator's suspension outranks it. So the operator claim routes'
 // `suspendedBy` and `suspensionHeldBy` gain the value `controller`, which only the operator's
