@@ -488,12 +488,29 @@ func TestEachInsertPassesTheSearchCount(t *testing.T) {
 const parallelIndexSettings = "set local debug_parallel_query = on; set local enable_seqscan = off; " +
 	"set local enable_bitmapscan = off; set local enable_indexonlyscan = off"
 
+// workerPool is held by each test whose statements PostgreSQL runs with parallel workers, from its
+// first statement to its end: those tests take turns. Every client of the server draws its workers
+// from one pool of max_worker_processes, 8 on the test servers, less the slot the logical
+// replication launcher holds: 7. The six tests and subtests that hold it plan 1, 2, 2, 2, 1 and 1
+// workers for their statements, 9 when all of them run at once, and PostgreSQL launches no worker
+// for a statement that asks while no background worker slot is free, so that test's assertion of a
+// launched worker would fail though nothing it tests is wrong. One at a time, they ask for at most 2.
+var workerPool sync.Mutex
+
+// holdTheWorkerPool holds workerPool until t ends.
+func holdTheWorkerPool(t *testing.T) {
+	t.Helper()
+	workerPool.Lock()
+	t.Cleanup(workerPool.Unlock)
+}
+
 // A parallel index scan whose one worker runs the whole plan passes the search count with the
 // worker's search taken from the shared statistics, where the leader's own counter does not move.
 func TestAWorkersSearchIsCountedFromTheSharedStatistics(t *testing.T) {
 	t.Parallel()
 	meter := New(t, "claims")
 	pool := onePool(t, Copy(t, pointTemplate(t)), nil)
+	holdTheWorkerPool(t)
 	inTx(t, pool, meter, func(tx pgx.Tx) {
 		exec(t, tx, parallelIndexSettings)
 		query(t, tx, "select count(state) from claims where project = $1", "p")
@@ -571,6 +588,7 @@ func TestAParallelStatementCountsItsWorkersRows(t *testing.T) {
 			t.Parallel()
 			meter := New(t, "claims")
 			pool := onePool(t, Copy(t, template), nil)
+			holdTheWorkerPool(t)
 			inTx(t, pool, meter, func(tx pgx.Tx) {
 				exec(t, tx, parallelSettings)
 				exec(t, tx, workersAloneSettings)
@@ -596,6 +614,7 @@ func TestMeasureWithKeepsPlannerSettingsInItsTransaction(t *testing.T) {
 	ctx := context.Background()
 	meter := New(t, "claims")
 	pool := onePool(t, Copy(t, pointTemplate(t)), meter)
+	holdTheWorkerPool(t)
 	// These session settings make the ordinary measurements parallel. MeasureWith must override
 	// the worker limit only for its own transaction, not for the next use of this connection.
 	if _, err := pool.Exec(ctx, `set parallel_setup_cost = 0; set parallel_tuple_cost = 0;
@@ -717,6 +736,7 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 			})
 		}
 		pool := onePool(t, dsn, nil)
+		holdTheWorkerPool(t)
 		inTx(t, pool, meter, func(tx pgx.Tx) {
 			exec(t, tx, parallelSettings)
 			query(t, tx, "select count(*) from claims where project = $1", "p")
@@ -745,6 +765,7 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 		recorded := &recording{TB: t}
 		meter := New(recorded, "claims")
 		pool := onePool(t, dsn, nil)
+		holdTheWorkerPool(t)
 		inTx(t, pool, meter, func(tx pgx.Tx) {
 			exec(t, tx, parallelSettings)
 			query(t, tx, "select count(*) from claims where project = $1", "p")
