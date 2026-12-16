@@ -380,7 +380,7 @@ The migration also marks every partition that exists when it runs dirty, under i
 The search arm also checks each graph hit against its live rows inside its walk, before the walk's limit counts it: the owner's current project must be the walked partition's key, the owner must not be deleted (a document must not be marked deleted), the source `embeddings` row must exist with `embedded_hash = content_hash` under the query embedder's model, and the arm's existing access and visibility rules must admit it.
 The walk is an iterative index scan (`hnsw.iterative_scan = relaxed_order`), so a hit the checks drop takes none of the walk's 3,000 places, and the walk reads on past it, within pgvector's `hnsw.max_scan_tuples` of 20,000 visited entries.
 That check is the defence for a write the dirty rows miss, such as one made with the triggers disabled, and for a text change, which hides no owner: its copy stays walked, and left out, until its new vector replaces it.
-A re-embed's replacement of an older vector also leaves the old entry dead in the graph until the next VACUUM; it hides no owner, and recall@100 after 182,000 replacements on the production-shaped copy was 0.9849 mean and 0.9395 at the fifth percentile.
+A re-embed's replacement of an older vector also leaves the old entry dead in the graph until the next VACUUM; it hides no owner, and recall@100 after 182,000 replacements on the production-shaped seeded corpus of 2026-12-09 was 0.9849 mean and 0.9395 at the fifth percentile.
 INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an autovacuum then leaves every dead entry until the next rebuild of its graph; the pass's VACUUM sets `index_cleanup on` itself, which overrides that.
 `TestAStaleGraphEntryTakesNoPlaceInTheWalk` holds this with 3,100 copies of a hidden owner nearer the query than any readable window: right after the write the search answers what a server with no residency answers, every field but its time and its record's id; a search whose snapshot predates the write answers as before it; after the repair the copies' dead entries still keep the walk from the exact answer; with another login's snapshot open from before the write through the repair and the pass, the pass leaves the partition dirty and the search keeps that answer; and after the pass that runs once no such snapshot is open, the walk answers exactly what a scan that reads no graph answers.
 The document walk of the production-shaped INFRA partition already ends at the 20,000 visits, with about 2,300 documents kept.
@@ -502,7 +502,7 @@ The walk keeps fewer documents as the other kinds grow, but the nearest 100 come
 The instrument can read a fall: with `hnsw.max_scan_tuples` cut to 1,500, the walk kept about 340 documents and document recall fell to a p5 of 0.97 on INFRA as it is and 0.96 at 4x.
 These vectors are synthetic and nearly orthogonal to each other (cosine about 0.016 between two windows); real windows that share a document's topic would crowd its walk more, so the curve is to be measured again on real embeddings before the other kinds grow past 4x.
 
-A fully cold walk of the largest partition took 59 seconds on a production-shaped copy, four times the statement's 15-second bound.
+A fully cold walk of the largest partition took 59 seconds on the production-shaped seeded corpus of 2026-12-09, four times the statement's 15-second bound.
 So the arms walk a project's graph only where the serving process holds it warm:
 
 - At start, and every minute after, each process with an embedder reads every named partition whose `<partition>_hnsw` index is valid, ready and live into shared buffers with `pg_prewarm`: the partition's heap, its TOAST table and that table's index, then the graph, smallest partition first.
@@ -540,12 +540,12 @@ So the arms walk a project's graph only where the serving process holds it warm:
   A search none of whose projects is walkable runs the statement of before the arms unchanged, with no degraded mark, as that statement answered before.
 
 The precondition is that shared buffers hold every named partition, heap, TOAST and graph, and the rows the prewarm reads beside them, with the rest of the working set.
-On the production-shaped copy (350,809 windows, 22 named partitions) the partitions took 2,963 MB of shared buffers and the rows another 2,725 MB (`search_items` 748, `embeddings` and its key 755, `comments` 686, `graph_nodes` and its key 428, the rest 108).
-After a restart with the copy's files evicted from the page cache, a pass read both in 1 min 59 s to 2 min 5 s over 7 restarts on 16 guaranteed vCPU, and in 3 to 4 minutes on a loaded host.
+On the production-shaped seeded corpus of 2026-12-09 (350,809 windows, 22 named partitions) the partitions took 2,963 MB of shared buffers and the rows another 2,725 MB (`search_items` 748, `embeddings` and its key 755, `comments` 686, `graph_nodes` and its key 428, the rest 108).
+After a restart with the corpus's files evicted from the page cache, a pass read both in 1 min 59 s to 2 min 5 s over 7 restarts on 16 guaranteed vCPU, and in 3 to 4 minutes on a loaded host.
 The partitions are read in sequence and the rows by index probes, one random page a probe, so a pass's time grows with the rows' pages as much as with the partitions' bytes.
 Production's estimated 4.25 million windows extrapolate to about 12 times as much, about 68 GB and about 30 minutes, so there the startup pass reads about a third within its bound and the next two passes the rest, cold partitions first.
 Read an upper bound of both before the fill is resumed, and compare it with shared buffers: `select pg_size_pretty((select sum(pg_total_relation_size(inhrelid)) from pg_inherits where inhparent = 'meaning_vectors'::regclass) + (select sum(pg_relation_size(t) + pg_relation_size(i.indexrelid)) from unnest(array['embeddings', 'search_items', 'comments', 'artifacts', 'issues', 'document_search', 'graph_nodes']::regclass[]) t join pg_index i on i.indrelid = t and i.indisprimary)), current_setting('shared_buffers');`
-The second term counts those tables' whole heaps and primary keys, where the prewarm reads only the pages of the document and comment windows' rows: on the production-shaped copy it read 8,189 MB for the 2,725 MB the prewarm held.
+The second term counts those tables' whole heaps and primary keys, where the prewarm reads only the pages of the document and comment windows' rows: on the production-shaped seeded corpus of 2026-12-09 it read 8,189 MB for the 2,725 MB the prewarm held.
 Where shared buffers are too small, a prewarm evicts the pages it read before, and a walk can read from disk within the bound.
 
 So a write that hides an owner takes its project's arms off from its commit until the owner's repair has swept its copies (the next minute's maintenance pass once older transactions of the dispatch login end), the next prewarm pass has started (within a minute), and that pass's VACUUM of the partition reports a removable cutoff past the write and the repair, then reads the partition and records it; writes that land in one such window share its VACUUM, and a snapshot of any login left open from before the repair holds the window open until it ends.
@@ -553,11 +553,11 @@ The VACUUM's time grows with the deleted copies it removes from the graph, measu
 
 | Windows | Graph | 0 deleted | 1 deleted | 100 deleted | 1,000 deleted |
 |---|---|---:|---:|---:|---:|
-| 149,057 (INFRA on the production copy of 2026-12-09) | 399 MB | under 0.01 s | 0.74 to 0.97 s | 49.3 to 60.8 s | 271.3 to 283.6 s |
+| 149,057 (INFRA on the production-shaped seeded corpus of 2026-12-09) | 399 MB | under 0.01 s | 0.74 to 0.97 s | 49.3 to 60.8 s | 271.3 to 283.6 s |
 | 298,114 (each window again, plus noise) | 798 MB | under 0.01 s | 1.57 s | 68.2 s | 563.3 s |
 
 The first row is 3 runs each, the second one run each.
-INFRA is the copy's largest partition; production has grown since 2026-12-09, and the copy, whose vectors are synthetic, holds one window per owner, so it cannot say how many copies one production write deletes.
+INFRA is the corpus's largest partition; production has grown since 2026-12-09, and the corpus, whose vectors are synthetic, holds one window per owner, so it cannot say how many copies one production write deletes.
 With the cadences above and about 5 s to read and record the partition, one off window of INFRA is at most about 2.1 minutes where the write deletes 1 copy, 3.0 where it deletes 100 and 6.8 where it deletes 1,000; at twice INFRA's windows, 2.1, 3.2 and 11.5.
 A VACUUM that the pass's 10-minute bound cuts off is not lost: on a 20,000-window graph (the final review's probe, on a loaded host), a full run took 138.1 s, and one cut off at 69.1 s left 70.2 s for the next run to finish.
 Production's hiding writes over the 7 days to 2026-12-15 20:28:30Z, read through `legion-dispatch-read@` on release v37.0.0, which writes no document mark: INFRA 18 (17 comments and a message) in 13 of its hours, LINUX 13 in 11, BET 14 in 4, OSSV, SMOKE and SANDBOX 3 each, and VLX 1.
@@ -569,7 +569,7 @@ Where the login may not, the pass logs `dispatch: meaning vector partitions cann
 
 Before the prewarm read the rows, the first search after a restart read them from disk: 20 INFRA queries took 9.4 s on average and up to 17.7 s, past the 15-second bound.
 With them read, the walks of the first search after a restart read 2 blocks from disk.
-On 16 guaranteed vCPU (CPU request equal to its limit, on an AMD EPYC 9B45 node at load average 1.0 to 1.7, a `select 1` round trip of 0.008 to 0.010 ms at the median), with the copy's files evicted from the page cache before each restart, 20 INFRA queries' first runs with the arms had a p95 of 1.22 to 1.25 s and a maximum of 4.1 to 4.3 s over 5 restarts.
+On 16 guaranteed vCPU (CPU request equal to its limit, on an AMD EPYC 9B45 node at load average 1.0 to 1.7, a `select 1` round trip of 0.008 to 0.010 ms at the median), with the corpus's files evicted from the page cache before each restart, 20 INFRA queries' first runs with the arms had a p95 of 1.22 to 1.25 s and a maximum of 4.1 to 4.3 s over 5 restarts.
 The maximum is each pass's first query, which pays the statement's own cold reads: the statement without the arms took 3.8 s on its first query and had a p95 of 0.78 to 0.79 s over 2 restarts.
 Warm, the arms took 729 ms against 381 ms for INFRA and 1,131 ms against 604 ms for every project.
 On the loaded dev box the same first runs had reached 15.1 s; that excess was the host's CPU contention, not cold pages: it does not appear on guaranteed CPU.

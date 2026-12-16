@@ -35,22 +35,23 @@ import (
 // searchWindowCandidates of them nearest by the full vector, the window's whole halfvec(1536) in
 // meaning_vectors, which the partition's prewarm reads with its TOAST: no vector the arm reads
 // leaves the partition, and its only other reads are its owner's and its source's rows.
-// Its cosine distance is the full vector's at half precision: on the production-shaped copy it
-// differed from the vector(1536) distance every other arm reads off embeddings by at most 1.7e-5
-// over the windows the two re-ranks shared, so it sits on the scale the fusion's meaning list and
-// the floor read (searchBM25FusedSQL, searchMeaningFloor).
+// Its cosine distance is the full vector's at half precision: on the production-shaped seeded
+// corpus of 2026-12-09 it differed from the vector(1536) distance every other arm reads off
+// embeddings by at most 1.7e-5 over the windows the two re-ranks shared, so it sits on the scale
+// the fusion's meaning list and the floor read (searchBM25FusedSQL, searchMeaningFloor).
 //
 // The walk runs under the meaning scan's own settings (searchMeaningScan): hnsw.ef_search 400,
 // hnsw.iterative_scan relaxed_order, and pgvector's default hnsw.max_scan_tuples, 20,000. On the
-// production-shaped copy's INFRA partition (synthetic vectors), 20,000 tuples left the document
-// walk at 2,354 windows on average (documents are 11.6% of the partition) and 100,000 at 2,781;
-// recall@100 against an exact search was 1.0 either way, and 0.999 for comments, so the walk
-// keeps the default.
+// INFRA partition of the production-shaped seeded corpus of 2026-12-09 (synthetic vectors), 20,000
+// tuples left the document walk at 2,354 windows on average (documents are 11.6% of the partition)
+// and 100,000 at 2,781; recall@100 against an exact search was 1.0 either way, and 0.999 for
+// comments, so the walk keeps the default.
 
 // meaningVectorWalkDepth is how many windows a vector arm walks before it re-ranks them by the
-// full vector. On the production-count INFRA partition (149,057 windows, m 48, ef_construction
-// 400) re-ranking 3,000 walked candidates by the full halfvec gave recall@100 of 0.986 mean and
-// 0.939 at the fifth percentile against an exact search, and 2,000 gave 0.976 and 0.91.
+// full vector. On the INFRA partition of the production-shaped seeded corpus of 2026-12-09 (149,057
+// windows, m 48, ef_construction 400) re-ranking 3,000 walked candidates by the full halfvec gave
+// recall@100 of 0.986 mean and 0.939 at the fifth percentile against an exact search, and 2,000
+// gave 0.976 and 0.91.
 const meaningVectorWalkDepth = 3000
 
 // meaningVectorPrefixDistance is the walk's order: the cosine distance between a window's stored
@@ -103,8 +104,8 @@ func searchMeaningVectorArms(window searchWindow, seen, projects int, kinds sear
 // test at Postgres's default equality selectivity, 0.5%, so it believes the walk must read 200
 // times its limit to fill it, more windows than the partition holds; it then prices the ordered
 // walk of the graph above a read of every window of the kind joined to its owner and sorted. On the
-// production-shaped copy that plan joined all 114,474 INFRA comment windows and took 37.8 s. The
-// tests pass nearly every window, as the neutral form says.
+// production-shaped seeded corpus of 2026-12-09 that plan joined all 114,474 INFRA comment windows
+// and took 37.8 s. The tests pass nearly every window, as the neutral form says.
 func searchMeaningVectorWalk(name, kind, selection, joins, where string, projects int) string {
 	return name + `_walk as materialized (
   select ` + selection + `,
@@ -160,8 +161,8 @@ var meaningVectorCommentReads = `
 // anti join, and over an artifact_deletions without statistics (empty, as production's is) the
 // planner took it to pass 80 of 17,490 INFRA document windows, gave up the graph walk for a read
 // of every window sorted by distance, and ran every test of the walk on all of them: 798 ms of
-// the arm's 1,328 on the production-shaped copy. Inside the expression it stays one probe of
-// artifact_deletions' key for each window the walk reaches.
+// the arm's 1,328 on the production-shaped seeded corpus of 2026-12-09. Inside the expression it
+// stays one probe of artifact_deletions' key for each window the walk reaches.
 func meaningVectorDocumentLive(seen string) string {
 	return `a.kind = 'doc' and ` + meaningVectorTestNeutral("a.project_key = v.project_key") + `
      and ` + meaningVectorTestNeutral("not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)") + `
@@ -262,7 +263,7 @@ select (select count(*) from v), (select max(v.id) from v), `
 // every project, each warm one. None for a search at a cut, for a set that ranks neither documents
 // nor comments, and on a server with no residency (Deps.MeaningVectors).
 func meaningVectorCandidates(warm *meaningVectorsWarm, parameters searchParameters) []string {
-	if warm == nil || len(warm.graphs) == 0 || parameters.versions != nil || !parameters.kinds.hasVectorArm() {
+	if warm == nil || len(warm.projects) == 0 || parameters.versions != nil || !parameters.kinds.hasVectorArm() {
 		return nil
 	}
 	searched := parameters.projects
@@ -271,11 +272,11 @@ func meaningVectorCandidates(warm *meaningVectorsWarm, parameters searchParamete
 	case parameters.project != "":
 		searched = []string{parameters.project}
 	default:
-		searched = slices.Sorted(maps.Keys(warm.graphs))
+		searched = slices.Collect(maps.Keys(warm.projects))
 	}
 	var projects []string
 	for _, project := range searched {
-		if _, ok := warm.graphs[project]; ok && (parameters.viewer.All || slices.Contains(parameters.viewer.Sees, project)) {
+		if _, ok := warm.projects[project]; ok && (parameters.viewer.All || slices.Contains(parameters.viewer.Sees, project)) {
 			projects = append(projects, project)
 		}
 	}
@@ -337,7 +338,4 @@ func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameter
 	return projects
 }
 
-// meaningVectorReadFailedLine is the line a search writes where it could not read whether its
-// projects' graphs are still the ones this process prewarmed: it then runs its statement without
-// the vector arms.
 const meaningVectorReadFailedLine = "dispatch search: reading the meaning vector graphs failed, so the search ranks documents and comments without them"

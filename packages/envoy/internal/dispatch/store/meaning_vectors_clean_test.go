@@ -484,15 +484,15 @@ func heldWhileThenCleaned(t *testing.T, db *Store, inFlight pgx.Tx, xids string)
 	}
 }
 
-// TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld is the second final review's
-// probe: xids are not taken in commit order. A soft delete H takes its xid first; another login's
+// TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld holds the clean where xids are
+// not taken in commit order. A soft delete H takes its xid first; another login's
 // write transaction T takes the next one and stays open; the embed worker's write W replaces the
 // comment's copy while H is uncommitted, so the comment is still readable to it and its replacement
 // delete writes no dirty row, and commits; H then deletes the windows, marks LABL dirty under its
 // own, older xid, and commits. The cutoff T holds is past H, the newest dirty xid, but not past W,
 // so W's dead copy stays. The clean must answer held, by the xmax of the snapshot the dirty rows
-// were read in, which is past W; at a23c668c it answered cleaned with the dead copy left. The
-// control: once T ends, a fresh read cleans LABL and no dead row is left.
+// were read in, which is past W. The control: once T ends, a fresh read cleans LABL and no dead
+// row is left.
 func TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -536,7 +536,7 @@ func TestAnOlderHideCommittedAfterANewerReEmbedKeepsItsPartitionHeld(t *testing.
 	heldWhileThenCleaned(t, db, inFlight, fmt.Sprintf("hide %s, in flight %s, embed write %s", hideXID, inFlightXID, embedXID))
 }
 
-// TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld builds the red team's N2
+// TestAHideCommittedBetweenTheSyncsCheckAndItsDeleteKeepsItsPartitionHeld builds a race
 // deterministically: meaning_vectors_sync reads the owner's project in one statement and deletes
 // the replaced copy in a later one. The embed worker's write W reads the comment as readable (the
 // soft delete H, xid older, is uncommitted), then waits for its replacement delete on a row lock a

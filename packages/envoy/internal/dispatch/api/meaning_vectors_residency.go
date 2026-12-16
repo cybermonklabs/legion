@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -29,10 +28,10 @@ import (
 // (Prewarm). This process's state is the pass's last reading of it, which a search reads before it
 // takes a meaning slot or a transaction (meaningVectorCandidates).
 //
-// A fully cold walk of the largest partition took 59 s on a production-shaped copy, four times the
-// statement's bound, so a partition no pass has read keeps the meaning half it had before the arm:
-// its documents and comments are ranked by their keyword arms and by the meaning of their own
-// windows (searchOwnWindowLegs).
+// A fully cold walk of the largest partition took 59 s on the production-shaped seeded corpus of
+// 2026-12-09, four times the statement's bound, so a partition no pass has read keeps the meaning
+// half it had before the arm: its documents and comments are ranked by their keyword arms and by
+// the meaning of their own windows (searchOwnWindowLegs).
 //
 // The zero value holds nothing warm. A nil residency is a server with no arm (Deps.MeaningVectors).
 type MeaningVectorResidency struct {
@@ -44,26 +43,14 @@ type MeaningVectorResidency struct {
 	unavailable bool
 }
 
-// meaningVectorsWarm is one published state: the files of each project's partition and graph that
-// the database last recorded as read (store.MeaningVectorIndex.Resident).
+// meaningVectorsWarm is one published state: the projects whose partitions the database last
+// recorded as read (store.MeaningVectorIndex.Resident).
 type meaningVectorsWarm struct {
-	graphs map[string]store.MeaningVectorGraph
+	projects map[string]struct{}
 }
 
 // NewMeaningVectorResidency is a residency that holds no partition warm.
 func NewMeaningVectorResidency() *MeaningVectorResidency { return &MeaningVectorResidency{} }
-
-// Warm is the projects whose partitions this process holds warm, sorted.
-func (r *MeaningVectorResidency) Warm() []string {
-	if r == nil {
-		return nil
-	}
-	warm := r.warm.Load()
-	if warm == nil {
-		return nil
-	}
-	return slices.Sorted(maps.Keys(warm.graphs))
-}
 
 const (
 	// meaningVectorPrewarmEvery is how often RunMeaningVectorPrewarm reads the catalog for a graph
@@ -80,9 +67,10 @@ const (
 	// has not read by then stays cold, and the next pass reads the cold partitions before it reads
 	// any warm one again. A pass reads each partition in sequence and the rows a walk reads beside
 	// it by index probes, one page a probe. On 16 vCPU with the files out of the page cache, a pass
-	// over a production-shaped copy's 2,963 MB of partitions and 2,725 MB of rows took 2 min 26 s
-	// to 2 min 36 s; production's estimated 4.25 million windows are about 12 times as many, about
-	// 30 minutes, so the startup pass there reads about a third and the next two passes the rest.
+	// over the 2,963 MB of partitions and 2,725 MB of rows of the production-shaped seeded corpus of
+	// 2026-12-09 took 2 min 26 s to 2 min 36 s; production's estimated 4.25 million windows are about
+	// 12 times as many, about 30 minutes, so the startup pass there reads about a third and the next
+	// two passes the rest.
 	meaningVectorPrewarmBound = 10 * time.Minute
 	// meaningVectorRowsBatch is how many windows one statement of the rows prewarm reads the rows of
 	// (prewarmMeaningVectorRows), each in a transaction of its own, so that no pass holds a snapshot
@@ -154,7 +142,7 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		}
 		return
 	}
-	warm := map[string]store.MeaningVectorGraph{}
+	warm := map[string]struct{}{}
 	var cold, again []store.MeaningVectorIndex
 	var repairing []string
 	refresh := time.Since(r.refreshed) >= meaningVectorRefreshEvery
@@ -165,10 +153,10 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		case !index.Resident:
 			cold = append(cold, index)
 		case refresh:
-			warm[index.Project] = index.Graph
+			warm[index.Project] = struct{}{}
 			again = append(again, index)
 		default:
-			warm[index.Project] = index.Graph
+			warm[index.Project] = struct{}{}
 		}
 	}
 	r.publish(warm)
@@ -248,7 +236,7 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		blocks += n
 		windows += rows
 		warmed = append(warmed, index.Project)
-		warm[index.Project] = index.Graph
+		warm[index.Project] = struct{}{}
 		r.publish(warm)
 	}
 	slog.Info(meaningVectorPrewarmDoneLine, "warmed", warmed, "vacuumed", cleaned, "cold", left, "blocks", blocks, "windows", windows,
@@ -260,10 +248,10 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 // answers the windows it read them for. A walk reads one owner, its issue and document, the
 // owner's graph_nodes row, the graph_nodes row of each block the window covers and the window's
 // source embeddings row for each window it visits; a graph prewarmed without them left the first
-// search after a restart reading them from disk, up to 17.7 s on a production-shaped copy, past
-// the statement's bound. The read runs with hash and merge joins off, so each row is reached by the
-// index probe a walk makes, and with no credential, so a node reserved for its author is read and
-// not admitted, as a walk reads it.
+// search after a restart reading them from disk, up to 17.7 s on the production-shaped seeded
+// corpus of 2026-12-09, past the statement's bound. The read runs with hash and merge joins off, so
+// each row is reached by the index probe a walk makes, and with no credential, so a node reserved
+// for its author is read and not admitted, as a walk reads it.
 func prewarmMeaningVectorRows(ctx context.Context, database *store.Store, project string) (int64, error) {
 	var windows int64
 	for _, kind := range []string{refs.DocumentWindowKind, refs.ItemComment.WindowKind()} {
@@ -307,7 +295,6 @@ func prewarmMeaningVectorRowsBatch(ctx context.Context, database *store.Store, s
 	return read, *next, nil
 }
 
-// publish stores a copy of graphs as the warm state searches read.
-func (r *MeaningVectorResidency) publish(graphs map[string]store.MeaningVectorGraph) {
-	r.warm.Store(&meaningVectorsWarm{graphs: maps.Clone(graphs)})
+func (r *MeaningVectorResidency) publish(projects map[string]struct{}) {
+	r.warm.Store(&meaningVectorsWarm{projects: maps.Clone(projects)})
 }

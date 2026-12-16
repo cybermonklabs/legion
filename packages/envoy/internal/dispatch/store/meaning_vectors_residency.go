@@ -51,11 +51,6 @@ type MeaningVectorIndex struct {
 	RepairsPending bool
 }
 
-// MeaningVectorQuerier is a pool or a transaction a catalog read of the graphs runs on.
-type MeaningVectorQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // meaningVectorResidentSQL is true of the partition c and its graph x where a prewarm pass recorded
 // both, by their current files, in the epoch of the server's current start
 // (RecordMeaningVectorResidency). Crash recovery truncates both unlogged tables, and a clean
@@ -98,7 +93,7 @@ const meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
 // search reads it in its own snapshot, so it walks a partition only where no write that snapshot
 // sees has hidden an owner since a pass cleaned the partition, and a write it does not see hid
 // nothing from it.
-func ReadMeaningVectorIndexes(ctx context.Context, q MeaningVectorQuerier, projects []string) ([]MeaningVectorIndex, error) {
+func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string) ([]MeaningVectorIndex, error) {
 	rows, err := q.Query(ctx, meaningVectorIndexesSQL, projects)
 	if err != nil {
 		return nil, fmt.Errorf("read the meaning vector graphs: %w", err)

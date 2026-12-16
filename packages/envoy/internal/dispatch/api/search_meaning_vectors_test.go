@@ -71,6 +71,18 @@ func graphs(t *testing.T, database *store.Store) {
 	}
 }
 
+// Warm is the projects whose partitions this process holds warm, sorted.
+func (r *MeaningVectorResidency) Warm() []string {
+	if r == nil {
+		return nil
+	}
+	warm := r.warm.Load()
+	if warm == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(warm.projects))
+}
+
 // prewarm runs one prewarm pass of the world's residency and fails t unless want is what it then
 // holds warm.
 func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
@@ -770,9 +782,9 @@ func TestTheVectorArmsWalkTheirProjectsGraph(t *testing.T) {
 // TestNoVectorWalkPlansAnAntiJoin holds each vector arm's walk, planned under the statement's own
 // settings, to no anti join: an anti join in the walk, over a table without statistics, is the
 // estimate that made the planner give up the document arm's graph walk for a read of every window
-// of the partition, sorted, on the production-shaped copy (meaningVectorDocumentLive). The control
-// writes the document arm's deleted test as a bare not exists, as it stood before, and its walk
-// plans an anti join.
+// of the partition, sorted, on the production-shaped seeded corpus of 2026-12-09
+// (meaningVectorDocumentLive). The control writes the document arm's deleted test as a bare not
+// exists, as it stood before, and its walk plans an anti join.
 func TestNoVectorWalkPlansAnAntiJoin(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VANT")

@@ -15,8 +15,8 @@ import (
 // still holds the comment's copies, and no longer once the repair's first call has swept them
 // (swept_at), though the repair stays queued for the batches that copy the comment into MVTO; then
 // MVTO holds all 3,100 copies and LABL none, and LABL waits on no repair. The control takes the batch's limit out of the
-// function: its first call copies all 3,100 windows in one statement, as the repair before this
-// one did, which a graph large enough takes past the bound on every pass.
+// function: its first call copies all 3,100 windows in one statement, which a graph large enough
+// takes past the bound on every pass.
 func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 	t.Parallel()
 	const (
@@ -152,7 +152,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 // queued first and fails on every call (a trigger refuses A's copy, P0001), comment B's behind it
 // succeeds. One pass repairs B, keeps A queued, and logs A's failure; once A was queued more than
 // 10 minutes ago, its failure is logged as a warning. The control drops the trigger: the next pass
-// repairs A too. Before the change the worker returned A's error and B stayed queued.
+// repairs A too.
 func TestARepairThatKeepsFailingHoldsNoRepairBehindIt(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the lines
 	// the worker logs for A.
