@@ -2,12 +2,14 @@
  * A scored run's files as both scorers read them (scored-runs.ts and owner-cases-score.ts), and
  * what else they share: a run's JSON and JSONL files, its transcripts, each parsed, and the reach
  * they show, its bound and the clause it fails, the owner's answer to a question, a judgment's
- * items, the order a cell takes its runs in and a cell's verdict, and the fenced and listed texts
- * of their evidence.
+ * items, the order a cell takes its runs in and a cell's verdict, the fenced and listed texts
+ * of their evidence, the plans the label's `register_plan` took in a session's daemon.log, and
+ * where an owner-cases owner's planning part ended (partEndOf).
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { z } from "zod";
+import type { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
+import { z } from "zod";
 import {
   type CellLine,
   REACH_HOSTS,
@@ -15,6 +17,7 @@ import {
   type RunRow,
   type ScoreClause,
   type ScoredRow,
+  StandinLogLine,
 } from "./scored-runs-contracts";
 import { parsedSession, type SessionEntry, sessionId, stringsOf } from "./transcript";
 
@@ -58,6 +61,58 @@ export function jsonLines<T>(
     if (!parsed.success) throw new Error(`${source}: ${parsed.error.message}`);
     return [parsed.data];
   });
+}
+
+/** A taken plan with its daemon log line and, for an owner-cases registration, the replay's
+ * complete write-line count before the registration answered. */
+export type RegisteredPlan = {
+  issue: string;
+  artifactId: string;
+  version: number;
+  dispatchWrites?: number;
+  line: number;
+};
+
+/** Each plan the label's own `register_plan` took in `text`, a session's daemon.log: its 2xx
+ * `/legion/v1/plans/register` lines, in log order (RegisteredPlan). A line that is no stand-in's
+ * log line, or a body that is no plan's registration, is thrown. */
+export function registeredPlans(
+  text: string,
+  registerPlan: typeof LegionPlanRegisterRequest
+): RegisteredPlan[] {
+  return text.split("\n").flatMap((line, index) => {
+    if (line.trim() === "") return [];
+    const entry = StandinLogLine.parse(JSON.parse(line));
+    if (entry.path !== "/legion/v1/plans/register" || entry.status < 200 || entry.status >= 300)
+      return [];
+    const { issue, artifactId, version } = registerPlan.parse(entry.body);
+    return [{ issue, artifactId, version, dispatchWrites: entry.dispatchWrites, line: index + 1 }];
+  });
+}
+
+/** Where an owner-cases owner's planning part ended (rpc.sh rpc_part, acts-made.ts): how many
+ * lines of `case/dispatch-writes.jsonl` are the part's (`writes`), and, where the part ends at the
+ * owner's register_plan of each planned issue, how many lines of its `daemon.log` are
+ * (`registrations`). Of the lines after them, the owner's own are no part of the case, and each
+ * sub-owner's is (owner-cases.ts planned). */
+export const PartEnd = z.strictObject({
+  writes: z.number().int().nonnegative(),
+  registrations: z.number().int().nonnegative().optional(),
+});
+export type PartEnd = z.infer<typeof PartEnd>;
+
+/**
+ * Where the owner's planning part ended in the run's directory `dir`: `part-end.json`, which
+ * rpc.sh rpc_part writes beside `part-ended.txt` from the look of acts-made.ts that ended the part
+ * (PartEnd). Undefined for a directory that holds no part-ended.txt: a sub-owner's, or a run whose
+ * owner's turn met its bound before its part ended, each of whose owner's writes and registrations
+ * is the part's. A part-ended.txt with no part-end.json beside it, or one that is no PartEnd, is
+ * the rig's fault, thrown with the file named.
+ */
+export function partEndOf(dir: string): PartEnd | undefined {
+  if (!existsSync(path.join(dir, "part-ended.txt"))) return undefined;
+  const file = requiredRunFile(dir, "part-end.json");
+  return parseAt("part-end.json", () => PartEnd.parse(JSON.parse(readFileSync(file, "utf8"))));
 }
 
 // The transcripts.

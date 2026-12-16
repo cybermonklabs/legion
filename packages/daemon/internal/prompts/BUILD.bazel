@@ -50,6 +50,7 @@ go_test(
         "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":prompts"],
     tags = ["x86_64"],
     deps = [

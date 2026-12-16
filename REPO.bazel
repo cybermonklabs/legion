@@ -6,7 +6,7 @@
 # testdata/citations/repo) are therefore read: their files are source files of the package that
 # holds them, and the gazelle:exclude directives of //:BUILD.bazel keep Gazelle from writing Go
 # rules for them.
-# .github/scripts/ci-bazel-jobs.test.sh's ignored-directories-untracked case holds this.
+# bazel/test-inventory.sh holds this (its check that git tracks no file under these directories).
 ignore_directories([
     # Version control: no package lives there, and a walk of //... would read every object.
     ".git",
@@ -14,8 +14,8 @@ ignore_directories([
     # bun install's output, on a developer's machine; the Bun targets read the install that
     # bazel/bun/repositories.bzl makes.
     "**/node_modules",
-    # What the airlock model's lake build writes beside its sources (formal-models' `models run
-    # airlock`, and //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
+    # What the airlock model's lake build writes beside its sources (`models run airlock`, and
+    # //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
     # leaves the package's files as they were.
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
 ])

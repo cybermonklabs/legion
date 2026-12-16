@@ -776,4 +776,9 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	if core, _ := counter.Own(strconv.Itoa(cancelTestInstallation)); !maps.Equal(core, map[string]int{"merge_group_cancel": 5}) {
 		t.Errorf("the rate counter counted %v on installation %d's core budget, want 5 under merge_group_cancel", core, cancelTestInstallation)
 	}
+	// The installation lookup and the two token mints use the cancel App's JWT, not an
+	// installation token, even though their rate-limit scope is AppIDScope rather than AppScope.
+	if got := counter.AppJWT(); !maps.Equal(got, map[string]int{"merge_group_cancel": 3}) {
+		t.Errorf("the App-JWT counter recorded %v, want the lookup and both mints under merge_group_cancel", got)
+	}
 }

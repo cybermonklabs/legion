@@ -90,11 +90,12 @@
  * 6.5 minutes, and a run of the edge check after 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
- * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
- * whose limit is 15 minutes. That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
+ * The lane ran in the `dispatch-ui-harness` job of `ci-job-dispatch-ui.yaml`, a workflow the
+ * graph-only CI deleted, whose limit was 15 minutes; a test leg of `.github/workflows/ci.yaml`
+ * runs it now. That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
  * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
- * in. A stuck listing therefore fails about 8 minutes into the job, and a stuck run of the edge
- * check about 11: longer than any green run of the job, and inside its limit, so the job reports
+ * in. A stuck listing therefore failed about 8 minutes into the job, and a stuck run of the edge
+ * check about 11: longer than any green run of the job, and inside its limit, so the job reported
  * the failure rather than losing it to a kill from outside. The edge check's host-name row, which
  * runs the check twice, states 1 110 000 ms; a hung run of it fails at its own 540 s bound, and
  * the row's limit fires only when the row itself stalls outside its children. Each row that runs

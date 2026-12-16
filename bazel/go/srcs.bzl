@@ -8,14 +8,46 @@ package of this repository they import (each package's srcs and embedsrcs, as ru
 them), which the test's copy of its declared files must hold for the host go to build them. It
 compiles nothing: only the source files are its outputs. The test also holds //:go_work, the
 workspace and module files the host go reads.
+
+A wrapped go_test is named by its public label, whose data directly holds the inner Go test.
+The aspect takes that test's GoArchive, as for a direct Go test dependency.
 """
 
 load("@rules_go//go:def.bzl", "GoArchive")
 
+_InnerArchive = provider(
+    doc = "The GoArchive of the inner test of a wrapped go_test, read from its public test.",
+    fields = {"archive": "the inner test's GoArchive"},
+)
+
+def _inner_archive_impl(target, ctx):
+    if GoArchive in target:
+        return []
+    inner = (target.label.workspace_name, target.label.package, target.label.name + "_inner")
+    for dep in getattr(ctx.rule.attr, "data", None) or []:
+        if (dep.label.workspace_name, dep.label.package, dep.label.name) == inner and GoArchive in dep:
+            return [_InnerArchive(archive = dep[GoArchive])]
+    return []
+
+# Applied to each dep alone (it follows no attribute further): of a wrapped go_test's public test,
+# the GoArchive of its inner test.
+_inner_archive = aspect(
+    implementation = _inner_archive_impl,
+    doc = "Of a wrapped go_test's public test, the GoArchive of its inner test <name>_inner.",
+)
+
+def _archive(dep):
+    if GoArchive in dep:
+        return dep[GoArchive]
+    if _InnerArchive in dep:
+        return dep[_InnerArchive].archive
+    fail(("go_srcs: %s is no go_binary, go_library or go_test, and no wrapped go_test whose data " +
+          "holds its inner test %s_inner (bazel/go/defs.bzl)") % (dep.label, dep.label.name))
+
 def _go_srcs_impl(ctx):
     files = []
     for dep in ctx.attr.deps:
-        for package in dep[GoArchive].transitive.to_list():
+        for package in _archive(dep).transitive.to_list():
             if package.label.workspace_name:
                 # A module the host go fetches from its proxy or its module cache.
                 continue
@@ -30,9 +62,9 @@ go_srcs = rule(
     implementation = _go_srcs_impl,
     attrs = {
         "deps": attr.label_list(
-            providers = [GoArchive],
+            aspects = [_inner_archive],
             mandatory = True,
-            doc = "The go_binary, go_library or go_test targets of the packages the test builds.",
+            doc = "The Go targets whose sources are read, including wrapped go_test public labels.",
         ),
     },
     doc = "The repository's Go sources a host go build of deps reads, compiling nothing.",

@@ -141,7 +141,7 @@ interface ModHost extends WriterHost {
   readonly runtimeDirectory: () => Promise<string | undefined>
   /** `CLAUDE_CONFIG_DIR`, Claude Code's own configuration directory, the second base. */
   readonly configDirectory: () => Promise<string | undefined>
-  /** `HOME`, whose `.claude` is that configuration directory when the variable names none. */
+  /** `HOME`, whose `.claude` is the third base. */
   readonly homeDirectory: () => Promise<string | undefined>
   readonly readPrompt: () => Promise<PromptBox>
   readonly fillPrompt: (box: PromptBox) => Promise<PromptFilled>

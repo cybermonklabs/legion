@@ -841,7 +841,7 @@ func farSideQuoted(text string) string {
 // claim the check names (checkedClaim). Its pod is the one the runtime holds for the issue now, so
 // a later pass can tell a decline taken in a pod a relaunch since replaced
 // (pods.IdleDecline.Stands). That claim is told that the release waits for its push
-// (declineMessage): two claims of one issue can hold one role (record.WorkerClaim: a numbered agent
+// (declineMessage): two claims of one issue can hold one role (record.Run.Claim: a numbered agent
 // `<role>-<n>` of it beside the role's own claim) — so the role alone could tell the other one. The
 // decline itself stays keyed by its role. The store queues that message only where the decline
 // names other work than the decline on record (store's recordDecline). A read that failed tells
@@ -867,6 +867,7 @@ func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, r
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}
+	decline.Claim = token
 	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 	return decline, hold, why, nil
 }

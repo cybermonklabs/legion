@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -99,6 +99,7 @@ go_test(
         "edge_server_test.go",
         "edge_test.go",
         "google_api_caller_test.go",
+        "grant_protocol_test.go",
         "groups_test.go",
         "hold_compiled_test.go",
         "judge_boot_test.go",
@@ -155,6 +156,7 @@ go_test(
         "session_reread_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
+        "successor_progress_test.go",
         "test_time_unit_refusal_test.go",
         "testmain_test.go",
         "token_exchange_test.go",
@@ -185,6 +187,7 @@ go_test(
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -323,6 +326,19 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The tests of cipherd_test's //go:build multiprocess files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "cipherd_multiprocess_test",
+    of = "cipherd_test",
+    deadline = 1200,
+    tag = "multiprocess",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as

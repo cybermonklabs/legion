@@ -11,4 +11,5 @@ go_test(
     name = "routing_test",
     srcs = ["match_test.go"],
     embed = [":routing"],
+    tags = ["native-envoy-go"],
 )

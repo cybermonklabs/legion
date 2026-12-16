@@ -909,6 +909,10 @@ func resultsGitHubOptions(
 		}
 		fmt.Fprintf(w, `{"status":%q}`, comparison)
 	})
+	// A commit no pull request carries answers [], and a refused read of this route is a failed discovery (comparisonReader.readThroughHead).
+	if commitPulls := "GET /repos/{owner}/{repo}/commits/{sha}/pulls"; !slices.ContainsFunc(routes, func(route gitHubRoute) bool { return route.pattern == commitPulls }) {
+		mux.HandleFunc(commitPulls, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `[]`) })
+	}
 	if checkRuns != nil {
 		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checkRuns)
 	}
@@ -2116,11 +2120,11 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	resolved := stamps.Now()
 	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets", resolved)
 	delete(repos, "acme/widgets")
-	branch, readable := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
+	branch, access := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
 		resolved.Add(delivery.BranchCommitStaleAfter))
-	if branch != "main" || readable {
-		t.Fatalf("the default branch after the App lost the repository = %q, readable=%v; want main and false",
-			branch, readable)
+	if branch != "main" || access != delivery.RepositoryUnseen {
+		t.Fatalf("the default branch after the App lost the repository = %q, read=%v; want main and %v",
+			branch, access, delivery.RepositoryUnseen)
 	}
 	stamps.Set(resolved.Add(delivery.BranchCommitStaleAfter))
 
@@ -3692,10 +3696,18 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 // resultsGitHubCheckRuns is resultsGitHub over acme/widgets whose check runs fake lists.
 func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
 	t.Helper()
-	fake := newCheckRunsFake()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
+	handler, database, fake, _ := resultsGitHubCheckRunsServed(t)
 	return handler, database, fake
+}
+
+// resultsGitHubCheckRunsServed is resultsGitHubCheckRuns answering also the server its handler
+// mounts, for a test that holds that server's reads of GitHub (holdCIReadBounds).
+func resultsGitHubCheckRunsServed(t *testing.T) (http.Handler, *store.Store, *checkRunsFake, *server) {
+	t.Helper()
+	fake := newCheckRunsFake()
+	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
+	return handler, database, fake, served
 }
 
 // ciRunCompletedAt is when every concluded run of these tests concluded.
@@ -3885,8 +3897,8 @@ func assertUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) 
 // bound is what ends it, and the detail names that deadline. The GitHub client's own bound on a
 // call (githubapp.RequestTimeout) is left as production sets it.
 func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
-	// Not parallel: it swaps the package variable ciReadBound through holdCIReadBounds.
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	t.Parallel()
+	handler, database, fake, served := resultsGitHubCheckRunsServed(t)
 	issue := issueInRepository(t, handler, "RESCU", "acme/widgets", "Unread")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
@@ -3899,7 +3911,7 @@ func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
 	fake.failWith(0)
 	// A read held until its caller gives up: the test ends the read's bound as ciReadDeadline would,
 	// once the read has reached GitHub, so no clock decides whether the read ended in time.
-	bounds := holdCIReadBounds(t)
+	bounds := holdCIReadBounds(t, served)
 	held := fake.holdEveryRead(t)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

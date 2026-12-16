@@ -29,11 +29,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
 # fixture <name>: a tree that passes — the pin, the wrapper action, one workflow using it, and
 # a Dockerfile whose Bun tag comes from the ARG. Echoes the fixture root. Each case names its
 # own tree: two cases sharing a name would share a tree, so a repeated name is refused here
@@ -349,7 +344,7 @@ printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:9f8e7d6c5b4a30219f8e7d6c5b4a
 run_check "$root"
 check "a digest no row holds fails" "$(is "$status" 1)"
 check "names the file it must come from" "$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')"
-check "and the line to edit" "$(contains "$out" "worker.Dockerfile${colon}1:")"
+check "and the line to edit" "$(contains "$out" "worker.Dockerfile:1:")"
 
 root=$(fixture mirror-bun-tag-and-digest)
 mirror_row "$root" docker.io/oven/bun:1.3.14@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
@@ -364,6 +359,68 @@ printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f
   > "$root/worker.Dockerfile"
 run_check "$root"
 check "a row whose upstream host carries a port passes" "$(is "$status" 0)"
+
+# A job's services: and container: images name the package as ghcr.io:443, so that the runner
+# pulls them with no login (rule 4 of check-ci-images.sh), and a Dockerfile may name it that way
+# too: one package under either spelling of its host (ci_images.canonical_host), so a base on it
+# is read against the rows either way. Another port is another registry, and no row of this file.
+root=$(fixture mirror-bun-443-drift)
+mirror_row "$root" docker.io/oven/bun:1.4.2-slim
+printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a ghcr.io:443 base on a row copying another Bun release fails" "$(is "$status" 1)"
+check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
+
+root=$(fixture mirror-bun-443-unknown-digest)
+mirror_row "$root" docker.io/oven/bun:1.3.14-slim
+printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a ghcr.io:443 base naming a digest no row holds fails" "$(is "$status" 1)"
+
+root=$(fixture mirror-bun-443-pinned)
+mirror_row "$root" docker.io/oven/bun:1.3.14-slim
+printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a ghcr.io:443 base on the pinned row passes" "$(is "$status" 0)"
+
+root=$(fixture mirror-bun-other-port)
+mirror_row "$root" docker.io/oven/bun:1.4.2-slim
+printf 'FROM ghcr.io:5000/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "another port is another registry, and no row of this file, so the base is no Bun of ours" "$(is "$status" 0)"
+
+# A FROM's flags (`--platform=…`) come before its image, and are no image: each rule reads the
+# image the FROM names after them, under either spelling of the package's host.
+for host in ghcr.io ghcr.io:443; do
+  root=$(fixture "mirror-bun-platform-drift-$host")
+  mirror_row "$root" docker.io/oven/bun:1.4.2-slim
+  printf 'FROM --platform=$BUILDPLATFORM %s/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' "$host" \
+    > "$root/worker.Dockerfile"
+  run_check "$root"
+  check "a $host base after --platform on a row copying another Bun release fails" "$(is "$status" 1)"
+  check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
+  root=$(fixture "mirror-bun-platform-pinned-$host")
+  mirror_row "$root" docker.io/oven/bun:1.3.14-slim
+  printf 'FROM --platform=$BUILDPLATFORM %s/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' "$host" \
+    > "$root/worker.Dockerfile"
+  run_check "$root"
+  check "a $host base after --platform on the pinned row passes" "$(is "$status" 0)"
+done
+
+root=$(fixture oven-bun-platform-hardcoded)
+printf 'FROM --platform=linux/amd64 oven/bun:1.4.2-slim AS cli\n' > "$root/worker.Dockerfile"
+run_check "$root"
+check "an oven/bun base after --platform with a hardcoded tag fails" "$(is "$status" 1)"
+check "names the image, not the flag" "$(contains "$out" 'oven/bun:1.4.2-slim hardcodes its Bun tag')"
+
+root=$(fixture oven-bun-platform-arg)
+printf 'ARG BUN_VERSION=1.3.14\nFROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-slim AS cli\n' > "$root/worker.Dockerfile"
+run_check "$root"
+check "an oven/bun base after --platform on the ARG tag passes" "$(is "$status" 0)"
 
 echo "case: rule 7 — a tool manager that installs bun"
 for manifest in mise.toml .mise.toml mise.local.toml .mise.local.toml .config/mise.toml \
@@ -572,7 +629,7 @@ RUN apt-get update \
 YAML
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "reports the line the RUN starts on" "$(contains "$out" "Dockerfile${colon}4: this RUN installs Bun itself")"
+check "reports the line the RUN starts on" "$(contains "$out" "Dockerfile:4: this RUN installs Bun itself")"
 
 root=$(fixture continuation-comment)
 cat >> "$root/Dockerfile" <<'YAML'
@@ -727,7 +784,7 @@ cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
 YAML
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the container line, not the job's" "$(contains "$out" "ci.yaml${colon}12: oven/bun:latest runs an unpinned Bun")"
+check "names the container line, not the job's" "$(contains "$out" "ci.yaml:12: oven/bun:latest runs an unpinned Bun")"
 
 echo "case: a file git has never seen still counts"
 root=$(fixture untracked)
@@ -769,7 +826,7 @@ root=$(fixture bazel-other-file)
 module_bazel "$root" "//:bun-version.txt"
 run_check "$root"
 check "a bun_toolchain that reads another file fails" "$(is "$status" 1)"
-check "names the call's line" "$(contains "$out" "MODULE.bazel${colon}5: bun_toolchain reads its release from //:bun-version.txt")"
+check "names the call's line" "$(contains "$out" "MODULE.bazel:5: bun_toolchain reads its release from //:bun-version.txt")"
 
 root=$(fixture bazel-no-call)
 printf 'module(name = "fixture")\n' > "$root/MODULE.bazel"
@@ -782,6 +839,6 @@ module_bazel "$root" "//:.bun-version" \
   'http_archive(name = "bun_x64", urls = ["https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip"])'
 run_check "$root"
 check "a Bun archive beside the rule fails" "$(is "$status" 1)"
-check "names its line" "$(contains "$out" "MODULE.bazel${colon}10: names a Bun archive of its own")"
+check "names its line" "$(contains "$out" "MODULE.bazel:10: names a Bun archive of its own")"
 
 summary "check-bun-version.sh"

@@ -6,11 +6,12 @@
 # manifest is the one place a row's version, its pinned digest and both of its addresses are
 # written.
 #
-# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint job runs it beside
-# `.github/scripts/check-ci-images.sh tree`, and lint runs on every non-draft run.
+# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so it is a Bazel test,
+# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`, whose data is
+# the whole tree, so a test leg of ci.yaml runs it on every change.
 # It has no mode that reads the package.
-# .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job,
-# and it is the only judge of a copy's state.
+# .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job of
+# .github/workflows/image-publish.yaml, and it is the only judge of a copy's state.
 # A second reader with a rule of its own is how one row could be allowed and refused inside one
 # job: a cold row — one whose asset did not answer and whose blob is absent — is green to the
 # filler, and nothing else may redden it during the outage the copy exists to survive.
@@ -43,11 +44,11 @@
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
 #      breaks the install that reads the primary, which for the one row that names one, uv, is
-#      .github/actions/install-uv in the `daemon-go` job (.github/workflows/ci-job-daemon-go.yaml),
-#      on every pull request that selects it; a stale member on the second side is read only
-#      where that source is, which is the `tool-fallback` job
-#      (.github/workflows/ci-job-tool-fallback.yaml), a job of about five minutes (129885098900
-#      ran 14:15:38Z to 14:20:22Z, 284 s). This gate says it in lint, in a second.
+#      .github/actions/install-uv in the test-x86_64 legs of ci.yaml, on every pull request; a
+#      stale member on the second side is read only where that source is, which is the
+#      `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of about five minutes
+#      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it
+#      at once, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member
 #      that holds none is left alone, which is what keeps `./jj`, `package/bin/bun` and
 #      `uv-x86_64-unknown-linux-gnu/uv` right, and an empty member is left alone too.
@@ -66,7 +67,10 @@
 #      The `mise` row's `version` is `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` without its leading `v`, and its `digest` is that
 #      file's `ARG MISE_SHA256`, so the copy this repository fills and the mise the worker image
 #      builds with are one set of bytes.
-#      The `jj` row's `version` is the part of that file's `ARG JJ_TOOL` after the `@`.
+#      The `jj` row's `version` is the part of that file's `ARG JJ_TOOL` after the `@`, and its
+#      `primary_digest` is that file's `ARG JJ_SHA256`: the image's tools stage holds the release
+#      tarball to that ARG, and bazel/ci_tools.bzl holds the same tarball to this row's
+#      `primary_digest` before it takes `mirror_member` out of it.
 #      The `uv` row's `version` is that file's `ARG UV_VERSION` and its `primary_digest` is that
 #      file's `ARG UV_SHA256`, the same pair the mise row answers to and for the same reason:
 #      the image's own toolchain stage builds uv from those two ARGs, so the row and the image
@@ -93,8 +97,11 @@
 #      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
 #      installs these rows on a runner, so the row and the image install one tool and check one
 #      binary.
-#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff and nats-server
-#      rows are their own pins.
+#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, nats-server
+#      (each version's rows), shellcheck, actionlint, squawk and docker-compose-2.12.2 rows are
+#      their own pins. The lean rows answer to
+#      packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, which bazel/ci_tools.bzl's
+#      ci_tools_archive, their one reader, holds them to when it fetches them, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
@@ -204,8 +211,8 @@
 #      are images and not tools. It is the same pass rule 3 makes.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
-# CI runs it in ci.yaml's lint job, beside the tree mode of .github/scripts/check-ci-images.sh.
-# Its tests run in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:check_ci_tools, beside the tree mode of
+# .github/scripts/check-ci-images.sh; its tests are //.github/scripts:check_ci_tools_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -422,6 +429,7 @@ class Found(NamedTuple):
 ARG_MISE_VERSION = re.compile(r"^ARG\s+MISE_VERSION=(\S+)\s*$")
 ARG_MISE_SHA256 = re.compile(r"^ARG\s+MISE_SHA256=(\S+)\s*$")
 ARG_JJ_TOOL = re.compile(r"^ARG\s+JJ_TOOL=(\S+)\s*$")
+ARG_JJ_SHA256 = re.compile(r"^ARG\s+JJ_SHA256=(\S+)\s*$")
 ARG_UV_VERSION = re.compile(r"^ARG\s+UV_VERSION=(\S+)\s*$")
 ARG_UV_SHA256 = re.compile(r"^ARG\s+UV_SHA256=(\S+)\s*$")
 ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
@@ -838,12 +846,13 @@ def is_dockerfile(path: Path) -> bool:
     return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
 
 
-mise_version = mise_sha256 = jj_tool = uv_version = uv_sha256 = ""
+mise_version = mise_sha256 = jj_tool = jj_sha256 = uv_version = uv_sha256 = ""
 bazelisk_version = bazelisk_sha256 = bazel_version = bazel_sha256 = ""
 if worker_text is not None:
     mise_version = last_arg(ARG_MISE_VERSION, worker_text)
     mise_sha256 = last_arg(ARG_MISE_SHA256, worker_text)
     jj_tool = last_arg(ARG_JJ_TOOL, worker_text)
+    jj_sha256 = last_arg(ARG_JJ_SHA256, worker_text)
     uv_version = last_arg(ARG_UV_VERSION, worker_text)
     uv_sha256 = last_arg(ARG_UV_SHA256, worker_text)
     bazelisk_version = last_arg(ARG_BAZELISK_VERSION, worker_text)
@@ -981,6 +990,16 @@ for row in readable:
                 f"{WORKER_DOCKERFILE} pins ARG JJ_TOOL={jj_tool}, whose version is {wanted}. "
                 f".github/actions/install-jj installs the tool spec that ARG names and checks it "
                 f"against this row."
+            )
+    if name == "jj" and jj_sha256:
+        primary_digest = str(row.get("primary_digest") or "").strip()
+        if primary_digest != jj_sha256:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'primary_digest')}: the jj row's primary_digest is "
+                f"{one_line(primary_digest) or 'empty'} and {WORKER_DOCKERFILE} pins "
+                f"ARG JJ_SHA256={jj_sha256}. Both are the digest of the release tarball the jj "
+                f"binary is taken out of, so one of the two admits bytes the other refuses: move "
+                f"this row's primary_digest to the ARG's value, or the ARG to the row's."
             )
     if name == "uv" and uv_version and version != uv_version:
         problems.append(

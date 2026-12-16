@@ -176,6 +176,30 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return comparison.Status == "behind" || comparison.Status == "identical", nil
 }
 
+// MergeBase reads the comparison base of main and head without requesting the first page's files.
+func (c *Client) MergeBase(ctx context.Context, token, owner, repo, head string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/compare/main..." + url.PathEscape(head) + "?per_page=1&page=2"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var comparison struct {
+		MergeBase struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode merge base: %w", ShownErr(err))
+	}
+	if !commitSHA.MatchString(comparison.MergeBase.SHA) {
+		return "", fmt.Errorf("GitHub answered no whole merge base for %s", head)
+	}
+	return comparison.MergeBase.SHA, nil
+}
+
 // compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's
 // diff: a JSON object whose `errors` hold one with resource `Comparison` and code `not_available`.
 // GitHub sends it with a 422 and the message "Server Error: Sorry, this diff is taking too long to

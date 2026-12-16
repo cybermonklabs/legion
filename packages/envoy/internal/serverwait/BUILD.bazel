@@ -11,4 +11,5 @@ go_test(
     name = "serverwait_test",
     srcs = ["serverwait_test.go"],
     embed = [":serverwait"],
+    tags = ["native-envoy-go"],
 )

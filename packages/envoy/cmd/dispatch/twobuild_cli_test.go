@@ -183,7 +183,10 @@ var (
 // build. Each command of a list valid for both CLIs exits 0, and its effect reads back through the
 // server of the CLI's own build. A read command reads what the other server wrote just before it.
 func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// Finish the shared lane template before taking the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	for _, direction := range []struct {
@@ -327,9 +330,12 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 // release too. It reads nothing of the day from the previous build's own answers, which carry no
 // due_date before due dates and the day after.
 func TestThePreviousBuildKeepsADueDateItDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	// day is the due date as the API writes it, a JSON string.
 	const day = `"2026-12-03"`
 	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "DUE")
@@ -371,6 +377,7 @@ const retryRollbackCommit = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
 const retryRecipientPreference = `return=representation; include="dispatch-recipients"`
 
 func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
+	t.Parallel()
 	build := openBuild(t, "DISPATCH_RETRY_ROLLBACK_BUILD", "--commit "+retryRollbackCommit)
 	if build.commit != retryRollbackCommit {
 		t.Fatalf("rollback build is %s, want %s", build.commit, retryRollbackCommit)
@@ -378,6 +385,9 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	database := soloDatabase(t, "keyed rollback "+build.dir, build.executable())
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
 	requireEarlierBuildFirst(t, builds)
+	// The rollback build's template and database are resolved; reserve the two slots the
+	// previous and current processes run on at once.
+	dispatchSlots.reserve(t, 2)
 	const commit = "1111111111111111111111111111111111111111"
 	const component = "---\ntitle: API\n---\nThe API.\n"
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

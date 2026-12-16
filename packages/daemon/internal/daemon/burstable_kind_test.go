@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -354,12 +355,23 @@ func burstableLiveSpec(project, issue string, token claim.Token, bootToken, prom
 
 // liveRootSpec is the root architect's launch of issue on repo, whose default branch is
 // defaultBranch, with prompt as its role prompt: burstableLiveSpec on another public repository.
+// It carries the answer the architect's machine gives its launch of whether it commits in its
+// phase (builtinCommits).
 func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt string, repo ghrepo.Repository, defaultBranch string) runtime.SpawnSpec {
 	return runtime.SpawnSpec{
 		Claim: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleArchitect, Generation: 1, BootToken: bootToken,
 		Secrets: map[string]string{"ENVOY_TOKEN": "placeholder-envoy-token"},
 		Prompt:  runtime.PromptParts{RolePromptPaths: []string{prompt}}, Repository: repo, DefaultBranch: defaultBranch,
+		PhaseCommits: builtinCommits(claim.RoleArchitect),
 	}
+}
+
+// builtinCommits is the answer of whether role commits in its phase that a claim's machine writes
+// into the spec of its launch (supervise.Machine.spawnSpec) where neither the deployment nor the
+// issue's plan defines a role of its own: that of Legion's built-in roles
+// (stepplan.Deployment.CommitsInPhase).
+func builtinCommits(role claim.Role) runtime.PhaseCommits {
+	return runtime.PhaseCommits{Known: true, Commits: stepplan.Deployment{Roles: stepplan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
 
 // kindProofOptions builds a one-repository kind proof's Sandbox runtime as the proof's driver does

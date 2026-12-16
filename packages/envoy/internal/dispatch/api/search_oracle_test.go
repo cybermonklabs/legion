@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
@@ -36,11 +37,15 @@ import (
 // that main builds at 588af9ce is byte for byte the text it built at 497581c7, so the mainAt4975
 // texts are main's at 588af9ce as well and keep their names. A search at a past time runs
 // statements of its own: searchAsOfQuery, searchAsOfMeaningQuery and searchAsOfMeaningScopedQuery.
-// They are frozen here at main's commit 5b6049e0, with the prefix mainAt5b60 (mainAt5b60AsOfText,
-// mainAt5b60AsOfStatement), after main made their document keyword arms leave out a document its
-// delete marked at the cut. A search at a past time now leaves the document and comment meaning
-// arms out: its meaning statements are held to main's less exactly those two arms
-// (mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms), and a search whose kinds are documents,
+// They were frozen at main's commit 5b6049e0, after main made their document keyword arms leave
+// out a document its delete marked at the cut, and frozen again at main's commit 88530c67, with the
+// prefix mainAt8853 (mainAt8853AsOfText, mainAt8853AsOfStatement): main's #8471 changed the page
+// those three statements share, which now selects the headline window's start and, from a lateral
+// of its own, the whole text behind a snippet and an ask's authored pieces, under two parameters
+// after the caller's viewer (whether the search reads display trees, and its cut). Every other
+// piece is the text main built at 5b6049e0. A search at a past time now leaves the document and
+// comment meaning arms out: its meaning statements are held to main's less exactly those two arms
+// (mainAt8853AsOfMeaningWithoutDocumentAndCommentArms), and a search whose kinds are documents,
 // comments or both runs the keyword statement, which is held to main's keyword statement.
 //
 // Every piece is written out, including the ones the package builds in Go: refs' visibility
@@ -51,14 +56,14 @@ import (
 // is the oracle of. A piece several statements share is one constant, written once. Each
 // statement of the present is the concatenation of its pieces in the order the package's builders
 // join them, and each statement at a cut is composed from its pieces for a set of kinds and a
-// project scope as main's builders compose it (mainAt5b60AsOfText), so every byte of every
+// project scope as main's builders compose it (mainAt8853AsOfText), so every byte of every
 // statement is in this file.
 //
 // The one piece that is not main's text is the headline's columns (mainHeadlineColumns), since
 // the columns a hit carries grew and headlineOptions ($5) no longer holds the sentinels.
 //
 // These are not the main* oracles of document_search_oracle_test.go, which are the release
-// before document_search and keep their names; the mainAt4975 and mainAt5b60 prefixes say whose
+// before document_search and keep their names; the mainAt4975 and mainAt8853 prefixes say whose
 // these are. They are frozen: they never follow an edit to the package's statements, since that
 // edit is what they exist to be compared with.
 //
@@ -69,7 +74,7 @@ import (
 // statement does not keep, whose meaning this build's statements of the present read from their own
 // windows alone (searchOwnWindowLegs).
 // TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's three statements at a cut
-// to main's at 5b6049e0, less their document and comment meaning arms, over a corpus written
+// to main's at 88530c67, less their document and comment meaning arms, over a corpus written
 // through the routes, so a cut has events to read.
 
 // mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
@@ -78,9 +83,22 @@ import (
 // is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
 // holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
 // wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
+// The final three columns match the source-context scanner shape. These oracle reads request
+// no trees, so the full source and authored pieces are null; the start is the frozen window's
+// own PostgreSQL expression, not a current-state lookup.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
-       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null`
+       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
+       case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+            then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
+       null::text, null::text[]`
+
+// searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
+// statements that predate those inputs. The ranking, filters, credential and viewer stay
+// unchanged; withoutViewer then removes the viewer for a statement that predates it too.
+func searchArgumentsWithoutOrigins[T any](arguments []T) []T {
+	return arguments[:len(arguments)-2]
+}
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the
@@ -1222,15 +1240,15 @@ func mainAt4975RelatedMeaningExcluding(arms string) string {
 }
 
 // These literals are main's searchAsOfQuery, searchAsOfMeaningQuery and
-// searchAsOfMeaningScopedQuery at 5b6049e02aef45a6a51c4aaeb1081e69270e9868, rendered by main's
+// searchAsOfMeaningScopedQuery at 88530c672247c4c8f16e4ad6f61508fe1e028f1e, rendered by main's
 // builders and written out here so that no builder of this package can move the answers this
 // file expects. They hold main's artifact_deletions tests in the document keyword arms, its
-// keyword relation over narrowed versions, its visibility and project access tests and both of
-// its meaning walks. Each marker stands for what main writes per statement: the cut, the acting
-// credential's parameter, the kinds a set leaves out of text_matched, and a meaning walk's
-// project scope.
+// keyword relation over narrowed versions, its visibility and project access tests, both of its
+// meaning walks and its page's snippet-origin lateral. Each marker stands for what main writes per
+// statement: the cut, the acting credential's parameter, the snippet origin's two parameters, the
+// kinds a set leaves out of text_matched, and a meaning walk's project scope.
 const (
-	mainAt5b60AsOfVisibilityAuthor = `coalesce(case
+	mainAt8853AsOfVisibilityAuthor = `coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
@@ -1241,7 +1259,7 @@ const (
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
 	end = jsonb_build_object('kind', ({seen}::jsonb -> 'author')->>'kind', 'id', case when ({seen}::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(({seen}::jsonb -> 'author')->>'id') else ({seen}::jsonb -> 'author')->>'id' end), false)`
-	mainAt5b60AsOfHiddenAuthor = `coalesce(case
+	mainAt8853AsOfHiddenAuthor = `coalesce(case
 		when coalesce(item_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
 		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
@@ -1252,19 +1270,19 @@ const (
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
 	end = jsonb_build_object('kind', ({seen}::jsonb -> 'author')->>'kind', 'id', case when ({seen}::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(({seen}::jsonb -> 'author')->>'id') else ({seen}::jsonb -> 'author')->>'id' end), false)`
-	mainAt5b60AsOfOpenerKeyword = `
+	mainAt8853AsOfOpenerKeyword = `
 with q as (select websearch_to_tsquery('english', $1) as tsq,
          $4::text as term, $9::text[] as own_keys,
          $10::text as status_filter, $11::text as author_filter, $12::timestamptz as updated_since,
          $14::jsonb as viewer),
 `
-	mainAt5b60AsOfOpenerMeaning = `
+	mainAt8853AsOfOpenerMeaning = `
 with q as not materialized (select websearch_to_tsquery('english', $1) as tsq,
          $4::text as term, $12::text[] as own_keys,
          $13::text as status_filter, $14::text as author_filter, $15::timestamptz as updated_since,
          $17::jsonb as viewer),
 `
-	mainAt5b60AsOfTextVersions = `text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
+	mainAt8853AsOfTextVersions = `text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'
                   and (select s.spec_vector from public.search_text_versions_spec s
@@ -1287,7 +1305,7 @@ with q as not materialized (select websearch_to_tsquery('english', $1) as tsq,
                      where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= '{cut}'::timestamptz)),
 `
-	mainAt5b60AsOfTextMatchedRanksFirst = `text_matched as materialized (
+	mainAt8853AsOfTextMatchedRanksFirst = `text_matched as materialized (
   select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r
     from (select v.kind, v.id, v.project_key, v.search from text_versions v, q
            where (select querytree(q.tsq) from q) <> 'T' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery{kinds}
@@ -1301,7 +1319,7 @@ with q as not materialized (select websearch_to_tsquery('english', $1) as tsq,
    where v.search @@ q.tsq
 ),
 `
-	mainAt5b60AsOfTextMatchedReadWhole = `text_matched as materialized (
+	mainAt8853AsOfTextMatchedReadWhole = `text_matched as materialized (
   select v.kind, v.id, ts_rank_cd(v.search, q.tsq, 32) as r
     from (select v.kind, v.id, v.search from text_versions v, q
            where (select querytree(q.tsq) from q) <> 'T' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery{kinds}
@@ -1315,7 +1333,7 @@ with q as not materialized (select websearch_to_tsquery('english', $1) as tsq,
    where v.search @@ q.tsq
 ),
 `
-	mainAt5b60AsOfPostsRanksFirst = `text_standing as materialized (
+	mainAt8853AsOfPostsRanksFirst = `text_standing as materialized (
   select v.kind, v.id, v.r
     from text_matched v
    where v.kind = 'comment' and ($2 = '' or v.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null)
@@ -1337,21 +1355,21 @@ text_bounds as materialized (
   select 'comment' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'comment' order by w.r desc offset 0) s
-              where /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt5b60AsOfVisibilityAuthor + `
+              where /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt8853AsOfVisibilityAuthor + `
 		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
   select 'ask' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'ask' order by w.r desc offset 0) s
-              where /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt5b60AsOfVisibilityAuthor + `
+              where /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt8853AsOfVisibilityAuthor + `
 		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
   select 'message' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'message' order by w.r desc offset 0) s
-              where /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt5b60AsOfVisibilityAuthor + `
+              where /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt8853AsOfVisibilityAuthor + `
 		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
 ),
@@ -1376,7 +1394,7 @@ text_posts as materialized (
    where w.kind = 'message'
 ),
 `
-	mainAt5b60AsOfPostsReadWhole = `text_posts as materialized (
+	mainAt8853AsOfPostsReadWhole = `text_posts as materialized (
   select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
     from text_matched v join public.comments c on c.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
    where v.kind = 'comment' and c.deleted_at is null
@@ -1390,13 +1408,13 @@ text_posts as materialized (
    where v.kind = 'message' and m.deleted_at is null
 ),
 `
-	mainAt5b60AsOfTextIssues = `text_issues as materialized (
+	mainAt8853AsOfTextIssues = `text_issues as materialized (
   select i.key, i.project_key, i.title, i.status, i.updated_at
     from issues i
    where i.key in (select p.issue_key from text_posts p)
 ),
 `
-	mainAt5b60AsOfKeywordIssue = `
+	mainAt8853AsOfKeywordIssue = `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
@@ -1417,7 +1435,7 @@ text_posts as materialized (
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)`
-	mainAt5b60AsOfKeywordDocument = `
+	mainAt8853AsOfKeywordDocument = `
   select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
@@ -1450,7 +1468,7 @@ text_posts as materialized (
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or v.created_at >= q.updated_since)`
-	mainAt5b60AsOfKeywordCommentRanksFirst = `
+	mainAt8853AsOfKeywordCommentRanksFirst = `
   select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, null::uuid, c.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
@@ -1460,20 +1478,20 @@ text_posts as materialized (
     left join text_issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key where c.kind = 'comment'`
-	mainAt5b60AsOfKeywordAskRanksFirst = `
+	mainAt8853AsOfKeywordAskRanksFirst = `
   select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
          false, k.r
     from text_posts k
     left join text_issues i on i.key = k.issue_key where k.kind = 'ask'`
-	mainAt5b60AsOfKeywordMessageRanksFirst = `
+	mainAt8853AsOfKeywordMessageRanksFirst = `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, m.r
     from text_posts m join text_issues i on i.key = m.issue_key where m.kind = 'message'`
-	mainAt5b60AsOfKeywordCommentReadWhole = `
+	mainAt8853AsOfKeywordCommentReadWhole = `
   select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, null::uuid, c.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
@@ -1508,7 +1526,7 @@ text_posts as materialized (
      and (q.author_filter = '' or c.author->>'id' = q.author_filter)
      and (case when q.updated_since is null or c.created_at >= q.updated_since then true
                else coalesce((select x.edited_at from comments x where x.id = c.id), c.created_at) >= q.updated_since end)`
-	mainAt5b60AsOfKeywordAskReadWhole = `
+	mainAt8853AsOfKeywordAskReadWhole = `
   select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
@@ -1570,7 +1588,7 @@ text_posts as materialized (
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
      and (case when q.updated_since is null or k.created_at >= q.updated_since then true
                else coalesce((select x.edited_at from asks x where x.id = k.id), k.created_at) >= q.updated_since end)`
-	mainAt5b60AsOfKeywordMessageReadWhole = `
+	mainAt8853AsOfKeywordMessageReadWhole = `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
@@ -1581,18 +1599,18 @@ text_posts as materialized (
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (case when q.updated_since is null or m.created_at >= q.updated_since then true
                else coalesce((select x.edited_at from messages x where x.id = m.id), m.created_at) >= q.updated_since end)`
-	mainAt5b60AsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
+	mainAt8853AsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
          null::text, null::text[],
          null::text, null::text, null::text, null::text, null::text, null::timestamptz,
          false, w.r
     from text_standing w join text_bounds b on b.kind = w.kind
    where w.r < b.r`
-	mainAt5b60AsOfMeaningProjects = `meaning_projects as materialized (select p.key from projects p),
+	mainAt8853AsOfMeaningProjects = `meaning_projects as materialized (select p.key from projects p),
 `
-	mainAt5b60AsOfKeywordColumns = `
+	mainAt8853AsOfKeywordColumns = `
 ) keyword_arms(kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,
                 issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r)`
-	mainAt5b60AsOfMeaningIssue = `meaning_issue_candidates as (
+	mainAt8853AsOfMeaningIssue = `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
     from (
@@ -1602,7 +1620,7 @@ text_posts as materialized (
                  case when e.id not in (
                    select item_node.id from graph_nodes item_node
                     where item_node.kind = 'issue' and /* visibility predicate: issue */item_node.visibility <> 'project'
-                      and not /* visibility predicate: issue */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)
+                      and not /* visibility predicate: issue */((item_node.visibility <> 'author' or ` + mainAt8853AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)
                 from (
                   with issue_row as materialized (
                     select i.key, i.title, i.status, i.updated_at, present_issue.title as present_title
@@ -1650,7 +1668,7 @@ meaning_issue as (
     from meaning_issue_candidates where 1 - distance >= $10
 ),
 `
-	mainAt5b60AsOfMeaningDocument = `meaning_document_candidates as (
+	mainAt8853AsOfMeaningDocument = `meaning_document_candidates as (
   with meaning_document_walk as materialized (
     select w.window_id, w.covers, w.item, w.distance, w.kept
       from (
@@ -1661,7 +1679,7 @@ meaning_issue as (
                    select hidden_document.id from public.artifacts hidden_document
                      join graph_nodes item_node on item_node.id = hidden_document.ref_key
                     where item_node.kind = 'artifact' and /* visibility predicate: artifact */item_node.visibility <> 'project'
-                      and not /* visibility predicate: artifact */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('issue_key', a.issue_key, 'owner_project', a.owner_project, 'owner_slug', a.slug, 'owner_name', a.name,
+                      and not /* visibility predicate: artifact */((item_node.visibility <> 'author' or ` + mainAt8853AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('issue_key', a.issue_key, 'owner_project', a.owner_project, 'owner_slug', a.slug, 'owner_name', a.name,
                    'created_at', v.created_at)
                 from (
                   with document_row as materialized (
@@ -1673,7 +1691,7 @@ meaning_issue as (
                        and a.ref_key not in (
                    select item_node.id from graph_nodes item_node
                     where item_node.kind = 'artifact' and /* visibility predicate: artifact */item_node.visibility <> 'project'
-                      and not /* visibility predicate: artifact */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
+                      and not /* visibility predicate: artifact */((item_node.visibility <> 'author' or ` + mainAt8853AsOfHiddenAuthor + `) and true)) and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
      and (q.status_filter = '' or (select (case when (present_issue.updated_at <= '{cut}'::timestamptz) then present_issue.status
                    else (select x.status from issues x where x.key = present_issue.key) end) from public.issues present_issue where present_issue.key = a.issue_key) = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
@@ -1727,7 +1745,7 @@ meaning_document as (
    order by meaning_document_candidates.id, r desc, window_id
 ),
 `
-	mainAt5b60AsOfMeaningComment = `meaning_comment_candidates as (
+	mainAt8853AsOfMeaningComment = `meaning_comment_candidates as (
   with meaning_comment_walk as materialized (
     select w.window_id, w.covers, w.item, w.distance, w.kept
       from (
@@ -1737,7 +1755,7 @@ meaning_document as (
                  case when (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)::text not in (
                    select item_node.id from graph_nodes item_node
                     where item_node.kind = 'comment' and /* visibility predicate: comment */item_node.visibility <> 'project'
-                      and not /* visibility predicate: comment */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
+                      and not /* visibility predicate: comment */((item_node.visibility <> 'author' or ` + mainAt8853AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
                    'owner_slug', c.owner_slug, 'owner_name', c.owner_name, 'created_at', c.created_at)
                 from (
                   with comment_row as materialized (
@@ -1841,7 +1859,7 @@ meaning_comment as (
    order by meaning_comment_candidates.id, r desc, window_id
 ),
 `
-	mainAt5b60AsOfMeaningAsk = `meaning_ask_candidates as (
+	mainAt8853AsOfMeaningAsk = `meaning_ask_candidates as (
   with meaning_ask_walk as materialized (
     select w.window_id, w.covers, w.item, w.distance, w.kept
       from (
@@ -1857,7 +1875,7 @@ meaning_comment as (
                where k.id::text not in (
                    select item_node.id from graph_nodes item_node
                     where item_node.kind = 'ask' and /* visibility predicate: ask */item_node.visibility <> 'project'
-                      and not /* visibility predicate: ask */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) and {ask project} and /* access test */ (nullif((case when (v.project_key is not null) then /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null) else /* project access: OwnedRowClause */ coalesce((case when (null::text) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (null::text)), false)
+                      and not /* visibility predicate: ask */((item_node.visibility <> 'author' or ` + mainAt8853AsOfHiddenAuthor + `) and true)) and {ask project} and /* access test */ (nullif((case when (v.project_key is not null) then /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null) else /* project access: OwnedRowClause */ coalesce((case when (null::text) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (null::text)), false)
 		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
 		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when ((select owned_document.session_id from public.artifacts owned_document
                    where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))) is not null then array['session:' || ((select owned_document.session_id from public.artifacts owned_document
@@ -1919,7 +1937,7 @@ meaning_comment as (
                where x.kind = 'ask_part' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk} and (case when split_part(split_part(x.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(x.id, '#', 1), '/', 2))::uuid end)::text not in (
                    select item_node.id from graph_nodes item_node
                     where item_node.kind = 'ask' and /* visibility predicate: ask */item_node.visibility <> 'project'
-                      and not /* visibility predicate: ask */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true))
+                      and not /* visibility predicate: ask */((item_node.visibility <> 'author' or ` + mainAt8853AsOfHiddenAuthor + `) and true))
                order by x.embedding <=> $9::vector
               offset 0
             ) e
@@ -1962,7 +1980,7 @@ meaning_ask as (
    order by meaning_ask_candidates.id, r desc, window_id
 ),
 `
-	mainAt5b60AsOfMeaningMessage = `meaning_message_candidates as (
+	mainAt8853AsOfMeaningMessage = `meaning_message_candidates as (
   with meaning_message_walk as materialized (
     select w.window_id, w.covers, w.item, w.distance, w.kept
       from (
@@ -1978,7 +1996,7 @@ meaning_ask as (
                  and m.id::text not in (
                    select item_node.id from graph_nodes item_node
                     where item_node.kind = 'message' and /* visibility predicate: message */item_node.visibility <> 'project'
-                      and not /* visibility predicate: message */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) and {message project} and /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null)
+                      and not /* visibility predicate: message */((item_node.visibility <> 'author' or ` + mainAt8853AsOfHiddenAuthor + `) and true)) and {message project} and /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null)
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
       )
       select w.window_id, w.covers, w.item, w.distance, w.kept
@@ -2003,7 +2021,7 @@ meaning_ask as (
                where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk} and (case when split_part(split_part(x.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(x.id, '#', 1), '/', 2))::uuid end)::text not in (
                    select item_node.id from graph_nodes item_node
                     where item_node.kind = 'message' and /* visibility predicate: message */item_node.visibility <> 'project'
-                      and not /* visibility predicate: message */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true))
+                      and not /* visibility predicate: message */((item_node.visibility <> 'author' or ` + mainAt8853AsOfHiddenAuthor + `) and true))
                order by x.embedding <=> $9::vector
               offset 0
             ) e
@@ -2043,34 +2061,34 @@ meaning_message as (
    order by meaning_message_candidates.id, r desc, window_id
 ),
 `
-	mainAt5b60AsOfAskEveryProject = `($2 = '' or coalesce((select present_issue.project_key from public.issues present_issue where present_issue.key = k.issue_key), (
+	mainAt8853AsOfAskEveryProject = `($2 = '' or coalesce((select present_issue.project_key from public.issues present_issue where present_issue.key = k.issue_key), (
            select p.key from artifacts a join projects p on p.key = a.project_key
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) = $2
                    or case when k.issue_key is not null then (select present_block.project_key from public.artifacts present_block where present_block.id = k.block_artifact_id) = $2 end)`
-	mainAt5b60AsOfAskOneProject = `($2 = '' or k.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2)
+	mainAt8853AsOfAskOneProject = `($2 = '' or k.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2)
                    or case when k.issue_key is null then (
            select p.key from artifacts a join projects p on p.key = a.project_key
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))) = $2 end)`
-	mainAt5b60AsOfAskIssueEveryProject = `(select present_issue.project_key from public.issues present_issue where present_issue.key = (entry.kept->>'issue_key')) = $2`
-	mainAt5b60AsOfMessageEveryProject  = `($2 = '' or (select present_issue.project_key from public.issues present_issue where present_issue.key = m.issue_key) = $2)`
-	mainAt5b60AsOfMessageOneProject    = `($2 = '' or m.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2))`
-	mainAt5b60AsOfKindsTail            = `
-) arms where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ({seen}::jsonb - 'author'::text), false) else ` + mainAt5b60AsOfVisibilityAuthor + ` end)
+	mainAt8853AsOfAskIssueEveryProject = `(select present_issue.project_key from public.issues present_issue where present_issue.key = (entry.kept->>'issue_key')) = $2`
+	mainAt8853AsOfMessageEveryProject  = `($2 = '' or (select present_issue.project_key from public.issues present_issue where present_issue.key = m.issue_key) = $2)`
+	mainAt8853AsOfMessageOneProject    = `($2 = '' or m.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2))`
+	mainAt8853AsOfKindsTail            = `
+) arms where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ({seen}::jsonb - 'author'::text), false) else ` + mainAt8853AsOfVisibilityAuthor + ` end)
 		from graph_nodes visible_node where visible_node.kind = (case case arms.kind when 'document' then 'artifact' else arms.kind end when 'lens_block' then 'block' else case arms.kind when 'document' then 'artifact' else arms.kind end end) and visible_node.id = case case arms.kind when 'document' then 'artifact' else arms.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = arms.id::text) else arms.id::text end), true))
 ),
 `
-	mainAt5b60AsOfRankedKeyword = `ranked as (
+	mainAt8853AsOfRankedKeyword = `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
     from kinds
 ),
 `
-	mainAt5b60AsOfRankedMeaning = `ranked as (
+	mainAt8853AsOfRankedMeaning = `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
 `
-	mainAt5b60AsOfLegsAndFused = `legs as (
+	mainAt8853AsOfLegsAndFused = `legs as (
   select * from ranked where pos <= $7
 ),
 fused as (
@@ -2080,13 +2098,13 @@ fused as (
     from legs group by kind, id
 ),
 `
-	mainAt5b60AsOfTotalsKeyword = `totals as (
+	mainAt8853AsOfTotalsKeyword = `totals as (
   select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind) as total,
          (select count(*) from fused) as reachable,
          false as capped
 ),
 `
-	mainAt5b60AsOfTotalsMeaning = `legs_unique as (
+	mainAt8853AsOfTotalsMeaning = `legs_unique as (
   select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
     from legs
@@ -2098,7 +2116,7 @@ totals as (
          false as capped
 ),
 `
-	mainAt5b60AsOfPage = `ranked_page as (
+	mainAt8853AsOfPage = `ranked_page as (
   select l.*, f.score, f.own_lead
     from {page legs} l join fused f using (kind, id)
    order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
@@ -2139,7 +2157,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
        ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel, sel.is_free, t.capped
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free,
+       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
@@ -2176,10 +2195,93 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   -- scan has the very text ts_headline read and can set the headline back into it
   -- (pmdoc.SearchSnippet).
   left join lateral (
-    select search_text(case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
-             then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
-             else left(txt.text, 4000) end) as text
+    select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
+             else 1 end as window_start
+  ) source_start on true
+  left join lateral (
+    select search_text(substr(txt.text, source_start.window_start, 4000)) as text,
+           source_start.window_start
   ) src on true
+  left join lateral (select r.id as id) origin_hit on true
+  left join lateral (
+    select txt.text as text,
+           case when r.kind = 'ask' then (select (with answer as (select case when origin_ask.node_kind is null then origin_ask.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object(
+			'user', (select f.to_id from (select distinct on (t.to_kind, t.to_id) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'answered_by' and t.to_kind <> 'value'
+			order by t.to_kind, t.to_id, t.seq desc) f where f.asserted limit 1 offset 0),
+			'selected', coalesce(((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'selected' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb, '[]'::jsonb),
+			'text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'answer' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0),
+			'at', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'answered_at' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0)) end as value),
+	options as (
+	  select value, ord from jsonb_array_elements(case when jsonb_typeof(origin_ask.options) = 'array' then origin_ask.options else '[]'::jsonb end) with ordinality as o(value, ord)
+	), selected as (
+	  select s.value, row_number() over (order by s.ord) as ord
+	  from answer, jsonb_array_elements_text(case when jsonb_typeof(answer.value->'selected') = 'array' then answer.value->'selected' else '[]'::jsonb end) with ordinality as s(value, ord)
+	  where s.value is not null
+	), pieces as (
+	  select 0 as section, 0::bigint as n, 0 as part, origin_ask.question as value
+	  union all select 1, 0, 0, ' '
+	  union all select 2, ord, 0, case when ord > 1 then ' ' else '' end from options
+	  union all select 2, ord, 1, value->>'label' from options
+	  union all select 2, ord, 2, case when value->>'label' is not null and value->>'description' is not null then ' ' else '' end from options
+	  union all select 2, ord, 3, value->>'description' from options
+	  union all select 3, 0, 0, ' '
+	  union all select 4, 0, 0, coalesce(value->>'text', '') from answer
+	  union all select 5, 0, 0, ' '
+	  union all select 6, ord, 0, case when ord > 1 then ' ' else '' end from selected
+	  union all select 6, ord, 1, value from selected
+	)
+	select array_agg(value order by section, n, part) from pieces where value is not null) from asks origin_ask where origin_ask.id = (case when r.kind = 'ask' then r.id::uuid end)) end as pieces
+     where {origin trees}::boolean
+       and r.kind not in ('comment', 'message')
+       and strpos(src.text, '<!-- -->') > 0
+       and case when r.kind <> 'ask' or {origin cut}::timestamptz is null then true
+                else not exists (select a.id
+	from unnest(array[origin_hit.id]::text[]) as a(id)
+	left join lateral (
+		select ev.payload from (select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
+			where e.payload->>'id' = a.id::text and e.type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed') and e.created_at > '-infinity'
+			offset 0) ev
+		where ev.created_at <= {origin cut}::timestamptz
+		order by ev.id desc limit 1
+	) s on true
+	left join lateral (
+		select ev.type, ev.payload from (select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
+			where e.payload->>'id' = a.id::text and e.type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed') and e.created_at > '-infinity'
+			offset 0) ev
+		where ev.created_at > {origin cut}::timestamptz
+		order by ev.id limit 1
+	) n on true
+	left join public.asks r on n.type is null and s.payload is not null
+		and r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
+	where case
+		when s.payload is null then false
+		when n.type is null then r.id is not null and ((coalesce(s.payload->>'question', ''), (select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
+		from jsonb_array_elements((case jsonb_typeof(s.payload->'options') when 'array' then s.payload->'options' else '[]'::jsonb end)) with ordinality o), coalesce((s.payload->>'multiple')::boolean, false), coalesce(s.payload->>'urgency', 'med')) is distinct from (r.question, (select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
+		from jsonb_array_elements(r.options) with ordinality o), r.multiple, r.urgency))
+		when n.type = 'ask.edited' and n.payload->'previous' ? 'question' then ((coalesce(s.payload->>'question', ''), (select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
+		from jsonb_array_elements((case jsonb_typeof(s.payload->'options') when 'array' then s.payload->'options' else '[]'::jsonb end)) with ordinality o), coalesce((s.payload->>'multiple')::boolean, false), coalesce(s.payload->>'urgency', 'med')) is distinct from ((n.payload->'previous'->>'question'), (select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
+		from jsonb_array_elements((case when jsonb_typeof(n.payload->'previous'->'options') = 'array' then n.payload->'previous'->'options' else (case jsonb_typeof(s.payload->'options') when 'array' then s.payload->'options' else '[]'::jsonb end) end)) with ordinality o), coalesce((n.payload->'previous'->>'multiple')::boolean, coalesce((s.payload->>'multiple')::boolean, false)), coalesce(n.payload->'previous'->>'urgency', coalesce(s.payload->>'urgency', 'med'))))
+		else ((coalesce(s.payload->>'question', ''), (select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
+		from jsonb_array_elements((case jsonb_typeof(s.payload->'options') when 'array' then s.payload->'options' else '[]'::jsonb end)) with ordinality o), coalesce((s.payload->>'multiple')::boolean, false), coalesce(s.payload->>'urgency', 'med')) is distinct from (coalesce(n.payload->>'question', ''), (select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
+		from jsonb_array_elements((case jsonb_typeof(n.payload->'options') when 'array' then n.payload->'options' else '[]'::jsonb end)) with ordinality o), coalesce((n.payload->>'multiple')::boolean, false), coalesce(n.payload->>'urgency', 'med')))
+	end) end
+  ) origin on true
+
   -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
   left join lateral (
     select p.start_sel, p.stop_sel,
@@ -2214,7 +2316,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
-     where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ({seen}::jsonb - 'author'::text), false) else ` + mainAt5b60AsOfVisibilityAuthor + ` end)
+     where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ({seen}::jsonb - 'author'::text), false) else ` + mainAt8853AsOfVisibilityAuthor + ` end)
 		from graph_nodes visible_node where visible_node.kind = (case case r.kind when 'document' then 'block' else r.kind || '_block' end when 'lens_block' then 'block' else case r.kind when 'document' then 'block' else r.kind || '_block' end end) and visible_node.id = case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id), true))
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
@@ -2224,25 +2326,27 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 )
 
 const (
-	mainAt5b60CutMarker     = "'{cut}'"
-	mainAt5b60SeenMarker    = "{seen}"
-	mainAt5b60AsOfEveryKind = 1<<len(mainAt4975KindNames) - 1
-	mainAt5b60AsOfPostKinds = 1<<2 | 1<<3 | 1<<4
+	mainAt8853CutMarker         = "'{cut}'"
+	mainAt8853SeenMarker        = "{seen}"
+	mainAt8853OriginTreesMarker = "{origin trees}"
+	mainAt8853OriginCutMarker   = "{origin cut}"
+	mainAt8853AsOfEveryKind     = 1<<len(mainAt4975KindNames) - 1
+	mainAt8853AsOfPostKinds     = 1<<2 | 1<<3 | 1<<4
 )
 
-func mainAt5b60AsOfScope(arm string, scoped bool) string {
-	walk, ask, askIssue, message := "", mainAt5b60AsOfAskEveryProject, mainAt5b60AsOfAskIssueEveryProject, mainAt5b60AsOfMessageEveryProject
+func mainAt8853AsOfScope(arm string, scoped bool) string {
+	walk, ask, askIssue, message := "", mainAt8853AsOfAskEveryProject, mainAt8853AsOfAskIssueEveryProject, mainAt8853AsOfMessageEveryProject
 	if scoped {
-		walk, ask, askIssue, message = " and x.project_key = $2", mainAt5b60AsOfAskOneProject, "true", mainAt5b60AsOfMessageOneProject
+		walk, ask, askIssue, message = " and x.project_key = $2", mainAt8853AsOfAskOneProject, "true", mainAt8853AsOfMessageOneProject
 	}
 	return strings.NewReplacer("{walk}", walk, "{ask project}", ask, "{ask issue project}", askIssue, "{message project}", message).Replace(arm)
 }
 
-func mainAt5b60AsOfKeywordLegs(ranksFirst bool, set uint8) string {
-	arms := [...]string{mainAt5b60AsOfKeywordIssue, mainAt5b60AsOfKeywordDocument,
-		mainAt5b60AsOfKeywordCommentReadWhole, mainAt5b60AsOfKeywordAskReadWhole, mainAt5b60AsOfKeywordMessageReadWhole}
+func mainAt8853AsOfKeywordLegs(ranksFirst bool, set uint8) string {
+	arms := [...]string{mainAt8853AsOfKeywordIssue, mainAt8853AsOfKeywordDocument,
+		mainAt8853AsOfKeywordCommentReadWhole, mainAt8853AsOfKeywordAskReadWhole, mainAt8853AsOfKeywordMessageReadWhole}
 	if ranksFirst {
-		arms[2], arms[3], arms[4] = mainAt5b60AsOfKeywordCommentRanksFirst, mainAt5b60AsOfKeywordAskRanksFirst, mainAt5b60AsOfKeywordMessageRanksFirst
+		arms[2], arms[3], arms[4] = mainAt8853AsOfKeywordCommentRanksFirst, mainAt8853AsOfKeywordAskRanksFirst, mainAt8853AsOfKeywordMessageRanksFirst
 	}
 	var selected []string
 	for bit, arm := range arms {
@@ -2252,22 +2356,22 @@ func mainAt5b60AsOfKeywordLegs(ranksFirst bool, set uint8) string {
 	}
 	text := strings.Join(selected, "\n  union all")
 	if set&1 != 0 {
-		text = "select * from (" + text + mainAt5b60AsOfKeywordColumns
+		text = "select * from (" + text + mainAt8853AsOfKeywordColumns
 	}
-	if ranksFirst && set&mainAt5b60AsOfPostKinds != mainAt5b60AsOfPostKinds {
-		text = "select * from (" + text + ") kept\n  union all\n" + mainAt5b60AsOfBoundedTail
+	if ranksFirst && set&mainAt8853AsOfPostKinds != mainAt8853AsOfPostKinds {
+		text = "select * from (" + text + ") kept\n  union all\n" + mainAt8853AsOfBoundedTail
 	}
 	return text
 }
 
-// mainAt5b60AsOfText is main's text of one statement at a cut for the kinds set leaves out, with
+// mainAt8853AsOfText is main's text of one statement at a cut for the kinds set leaves out, with
 // the cut and the credential still markers. Main builds a set's statement from the arms the set
 // ranks and narrows text_matched by kind, so the set is composed here rather than filtered after
 // the union: an outer filter would still run the arms the set leaves out and would not give
 // main's bounded keyword tail.
-func mainAt5b60AsOfText(meaning, ranksFirst, scoped bool, set uint8) string {
-	if set > mainAt5b60AsOfEveryKind {
-		panic(fmt.Sprintf("mainAt5b60AsOfText: set %d has a bit past the five kinds", set))
+func mainAt8853AsOfText(meaning, ranksFirst, scoped bool, set uint8) string {
+	if set > mainAt8853AsOfEveryKind {
+		panic(fmt.Sprintf("mainAt8853AsOfText: set %d has a bit past the five kinds", set))
 	}
 	var left []string
 	for bit, kind := range mainAt4975KindNames {
@@ -2279,57 +2383,66 @@ func mainAt5b60AsOfText(meaning, ranksFirst, scoped bool, set uint8) string {
 	if len(left) > 0 {
 		only = " and not (v.kind in (" + strings.Join(left, ", ") + "))"
 	}
-	matched, posts := mainAt5b60AsOfTextMatchedReadWhole, mainAt5b60AsOfPostsReadWhole
+	matched, posts := mainAt8853AsOfTextMatchedReadWhole, mainAt8853AsOfPostsReadWhole
 	if ranksFirst {
-		matched, posts = mainAt5b60AsOfTextMatchedRanksFirst, mainAt5b60AsOfPostsRanksFirst
+		matched, posts = mainAt8853AsOfTextMatchedRanksFirst, mainAt8853AsOfPostsRanksFirst
 	}
-	versions := mainAt5b60AsOfTextVersions + strings.ReplaceAll(matched, "{kinds}", only) + posts + mainAt5b60AsOfTextIssues
+	versions := mainAt8853AsOfTextVersions + strings.ReplaceAll(matched, "{kinds}", only) + posts + mainAt8853AsOfTextIssues
 	candidates := set
-	if candidates == mainAt5b60AsOfEveryKind {
+	if candidates == mainAt8853AsOfEveryKind {
 		candidates = 0
 	}
-	keyword := mainAt5b60AsOfKeywordLegs(ranksFirst, candidates)
+	keyword := mainAt8853AsOfKeywordLegs(ranksFirst, candidates)
 	if !meaning {
-		return mainAt5b60AsOfOpenerKeyword + versions + "kinds as (select * from (" + keyword + mainAt5b60AsOfKindsTail +
-			mainAt5b60AsOfRankedKeyword + mainAt5b60AsOfLegsAndFused + mainAt5b60AsOfTotalsKeyword +
-			strings.Replace(mainAt5b60AsOfPage, "{page legs}", "legs", 1)
+		return mainAt8853AsOfOpenerKeyword + versions + "kinds as (select * from (" + keyword + mainAt8853AsOfKindsTail +
+			mainAt8853AsOfRankedKeyword + mainAt8853AsOfLegsAndFused + mainAt8853AsOfTotalsKeyword +
+			strings.Replace(mainAt8853AsOfPage, "{page legs}", "legs", 1)
 	}
-	arms := [...]string{mainAt5b60AsOfMeaningIssue, mainAt5b60AsOfMeaningDocument, mainAt5b60AsOfMeaningComment, mainAt5b60AsOfMeaningAsk, mainAt5b60AsOfMeaningMessage}
+	arms := [...]string{mainAt8853AsOfMeaningIssue, mainAt8853AsOfMeaningDocument, mainAt8853AsOfMeaningComment, mainAt8853AsOfMeaningAsk, mainAt8853AsOfMeaningMessage}
 	var body, union strings.Builder
 	for bit, arm := range arms {
 		if candidates&(1<<bit) == 0 {
-			body.WriteString(mainAt5b60AsOfScope(arm, scoped))
+			body.WriteString(mainAt8853AsOfScope(arm, scoped))
 			union.WriteString("\n  union all select * from meaning_" + mainAt4975KindNames[bit])
 		}
 	}
-	return mainAt5b60AsOfOpenerMeaning + versions + mainAt5b60AsOfMeaningProjects + body.String() +
-		"kinds as (select * from (" + keyword + union.String() + mainAt5b60AsOfKindsTail +
-		mainAt5b60AsOfRankedMeaning + mainAt5b60AsOfLegsAndFused + mainAt5b60AsOfTotalsMeaning +
-		strings.Replace(mainAt5b60AsOfPage, "{page legs}", "legs_unique", 1)
+	return mainAt8853AsOfOpenerMeaning + versions + mainAt8853AsOfMeaningProjects + body.String() +
+		"kinds as (select * from (" + keyword + union.String() + mainAt8853AsOfKindsTail +
+		mainAt8853AsOfRankedMeaning + mainAt8853AsOfLegsAndFused + mainAt8853AsOfTotalsMeaning +
+		strings.Replace(mainAt8853AsOfPage, "{page legs}", "legs_unique", 1)
 }
 
-// mainAt5b60AsOfStatement is base, a text of mainAt5b60AsOfText, as main writes it for cut and
+// mainAt8853AsOfStatement is base, a text of mainAt8853AsOfText, as main writes it for cut and
 // set: the cut in UTC to the microsecond, the credential at $13 in the keyword statement and at
-// $16 in a meaning one, and the kinds set leaves out between mainAt4975KindsFilter and the
-// visibility predicate, where main's searchKindsCTE writes them at 5b6049e0 as at 497581c7.
-func mainAt5b60AsOfStatement(base string, meaning bool, cut time.Time, set uint8) string {
-	if !strings.Contains(base, mainAt5b60CutMarker) || !strings.Contains(base, mainAt5b60SeenMarker) {
-		panic("mainAt5b60AsOfStatement: the statement holds no cut or no credential to write")
+// $16 in a meaning one, the snippet origin's two parameters two and three past the credential
+// (whether the search reads display trees, and its cut), and the kinds set leaves out between
+// mainAt4975KindsFilter and the visibility predicate, where main's searchKindsCTE writes them at
+// 88530c67 as at 497581c7.
+func mainAt8853AsOfStatement(base string, meaning bool, cut time.Time, set uint8) string {
+	for _, marker := range []string{mainAt8853CutMarker, mainAt8853SeenMarker, mainAt8853OriginTreesMarker, mainAt8853OriginCutMarker} {
+		if !strings.Contains(base, marker) {
+			panic("mainAt8853AsOfStatement: the statement holds no " + marker + " to write")
+		}
 	}
-	seen := "$13"
+	seen := 13
 	if meaning {
-		seen = "$16"
+		seen = 16
 	}
-	written := strings.ReplaceAll(base, mainAt5b60CutMarker, "'"+cut.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z07:00")+"'")
-	return mainAt4975Statement(strings.ReplaceAll(written, mainAt5b60SeenMarker, seen), set)
+	written := strings.NewReplacer(
+		mainAt8853CutMarker, "'"+cut.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z07:00")+"'",
+		mainAt8853SeenMarker, fmt.Sprintf("$%d", seen),
+		mainAt8853OriginTreesMarker, fmt.Sprintf("$%d", seen+2),
+		mainAt8853OriginCutMarker, fmt.Sprintf("$%d", seen+3),
+	).Replace(base)
+	return mainAt4975Statement(written, set)
 }
 
 // Leaving a kind out of the outer union would also leave out its keyword hits, so only the two
 // frozen meaning CTEs and their union entries are removed, before ranking and fusion. Each must
 // be present exactly where main's text for set ranks its kind.
-func mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms(base string, scoped bool, set uint8) string {
+func mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(base string, scoped bool, set uint8) string {
 	candidates := set
-	if candidates == mainAt5b60AsOfEveryKind {
+	if candidates == mainAt8853AsOfEveryKind {
 		candidates = 0
 	}
 	for _, removed := range []struct {
@@ -2337,16 +2450,16 @@ func mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms(base string, scoped bool
 		kind string
 		arm  string
 	}{
-		{1 << 1, "document", mainAt5b60AsOfMeaningDocument},
-		{1 << 2, "comment", mainAt5b60AsOfMeaningComment},
+		{1 << 1, "document", mainAt8853AsOfMeaningDocument},
+		{1 << 2, "comment", mainAt8853AsOfMeaningComment},
 	} {
 		want := 1
 		if candidates&removed.mask != 0 {
 			want = 0
 		}
-		for _, text := range []string{mainAt5b60AsOfScope(removed.arm, scoped), "\n  union all select * from meaning_" + removed.kind} {
+		for _, text := range []string{mainAt8853AsOfScope(removed.arm, scoped), "\n  union all select * from meaning_" + removed.kind} {
 			if count := strings.Count(base, text); count != want {
-				panic(fmt.Sprintf("mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms: the %s arm's %q occurs %d times; want %d", removed.kind, text[:min(len(text), 40)], count, want))
+				panic(fmt.Sprintf("mainAt8853AsOfMeaningWithoutDocumentAndCommentArms: the %s arm's %q occurs %d times; want %d", removed.kind, text[:min(len(text), 40)], count, want))
 			}
 			base = strings.Replace(base, text, "", want)
 		}
@@ -2406,13 +2519,53 @@ func searchResultsVectorSQL(dimension, n string) string {
 		"0.9 - 0.0002 * ("+n+")")
 }
 
-// newSearchResultsFixture writes R3's corpus as SQL. Each of the five kinds has
-// searchResultsItems items holding the kind's word, item n written as searchResultsItem says.
-// The issues carry the status the others are filtered by: issue n is done for every third n and
-// todo for the rest. Item n of each of the other four kinds sits on issue n, except that a
-// document n whose n%4 is 3 or 0 is its project's own, and the comment and the ask n whose n%4
-// is 3 sit on that document. So the status filter leaves out every project document and every
-// item on one, and each kind's first item sits on the first issue, in the first project, by
+// searchResultsTemplate is the key of the template R3's corpus is written in
+// (writeSearchResultsCorpus).
+const searchResultsTemplate = "R3's corpus (writeSearchResultsCorpus)"
+
+// searchResultsProjects are the two projects of R3's corpus (searchResultsFixture.projects).
+var searchResultsProjects = [2]string{"ANSA", "BETA"}
+
+// newSearchResultsFixture answers a database of its own that holds R3's corpus, cloned from a
+// template of it (storetest.OpenFilled, searchResultsTemplate) that the first test to ask writes
+// (writeSearchResultsCorpus), so the tests that read the corpus share one write.
+func newSearchResultsFixture(t *testing.T) searchResultsFixture {
+	t.Helper()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	for dimension, kind := range searchResultsKinds {
+		vector := make([]float32, embed.Dimension)
+		vector[dimension] = 1
+		embedder.vectors[kind.word] = vector
+	}
+	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		writeSearchResultsCorpus(t, database, embedder)
+		return nil
+	}})
+	fixture := searchResultsFixture{
+		database: database, embedder: embedder, projects: searchResultsProjects,
+		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
+	}
+	var issue, document, comment, ask, message string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select key from issues where number = 1),
+		       (select id::text from artifacts where slug = 'ibex-notes-1'),
+		       (select id::text from comments where body = 'Okapi okapi okapi.'),
+		       (select id::text from asks where question = 'Quokka quokka quokka?'),
+		       (select id::text from messages where body = 'Tapir tapir tapir.')`).Scan(&issue, &document, &comment, &ask, &message); err != nil {
+		t.Fatalf("read each kind's oldest item: %v", err)
+	}
+	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
+	return fixture
+}
+
+// writeSearchResultsCorpus writes R3's corpus into database: its projects through a server of its
+// own, which stops before it returns (newStoppableTestServer), and the rest as SQL. Each of the
+// five kinds has searchResultsItems items holding the kind's word, item n written as
+// searchResultsItem says. The issues carry the status the others are filtered by: issue n is done
+// for every third n and todo for the rest. Item n of each of the other four kinds sits on issue n,
+// except that a document n whose n%4 is 3 or 0 is its project's own, and the comment and the ask n
+// whose n%4 is 3 sit on that document. So the status filter leaves out every project document and
+// every item on one, and each kind's first item sits on the first issue, in the first project, by
 // alice.
 //
 // The first item of each kind holds its word three times or more and every other item holds it
@@ -2423,23 +2576,13 @@ func searchResultsVectorSQL(dimension, n string) string {
 // searchMeaningFloor. The issues' windows are the rows the issues' own trigger enqueued. The other
 // kinds' inserted windows have matching content_hash and embedded_hash, so the queue cannot
 // overwrite their controlled vectors.
-func newSearchResultsFixture(t *testing.T) searchResultsFixture {
+func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
-	for dimension, kind := range searchResultsKinds {
-		vector := make([]float32, embed.Dimension)
-		vector[dimension] = 1
-		embedder.vectors[kind.word] = vector
-	}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	fixture := searchResultsFixture{
-		database: database, embedder: embedder, projects: [2]string{"ANSA", "BETA"},
-		since:  searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
-		oldest: map[string]string{},
-	}
-	createTestProject(t, handler, fixture.projects[:]...)
+	handler, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
+	defer stop()
+	createTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()
-	items := []any{fixture.projects[0], fixture.projects[1], searchResultsBase, searchResultsItems}
+	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	for _, step := range []struct {
 		what, statement string
 		arguments       []any
@@ -2513,20 +2656,7 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 			t.Fatalf("writing %s wrote %d rows, want %d", step.what, written.RowsAffected(), step.rows)
 		}
 	}
-	var issue, document, comment, ask, message string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select key from issues where number = 1),
-		       (select id::text from artifacts where slug = 'ibex-notes-1'),
-		       (select id::text from comments where body = 'Okapi okapi okapi.'),
-		       (select id::text from asks where question = 'Quokka quokka quokka?'),
-		       (select id::text from messages where body = 'Tapir tapir tapir.')`).Scan(&issue, &document, &comment, &ask, &message); err != nil {
-		t.Fatalf("read each kind's oldest item: %v", err)
-	}
-	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
-		t.Fatalf("analyze the fixture: %v", err)
-	}
-	return fixture
+	drainThenAnalyze(t, ctx, database, "analyze")
 }
 
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
@@ -2570,6 +2700,16 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		a.items = append(a.items, *kind+"/"+*id)
 	}
 	return nil
+}
+
+// page is the statement's answer at offset for limit rows, cut from a, its answer from offset 0
+// at a limit of at least offset + limit: the same total and reachable, and the items from offset
+// on, as many as the page holds. A read that answers fewer items than its limit answers every item
+// the statement pages, so a page past them holds none, as the statement's own page past its last
+// row holds none. The rows are not cut: requirePresentAnswer reads no row of main's answer.
+func (a statementAnswer) page(offset, limit int) statementAnswer {
+	return statementAnswer{total: a.total, reachable: a.reachable,
+		items: a.items[min(offset, len(a.items)):min(offset+limit, len(a.items))]}
 }
 
 // searchFilterTotal is what a filter row of R3 requires of the total its answer counts.
@@ -2635,6 +2775,27 @@ func searchKindFilters(index int) []searchFilter {
 // costs no more than their average (plan_cache_mode = auto).
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
+// searchWithoutApproximateIndexes is the statement that drops, inside the transaction a reference
+// read runs in, every index whose access method can answer approximately (hnsw and ivfflat), so
+// that no read of the statement walks one and the nearest candidates are found exactly; every
+// other index, each of which answers exactly, stays usable. runSearchStatement rolls the
+// transaction back, so the next read finds every index again.
+//
+// Each caller sends it only where nothing else reads that database while the transaction lasts:
+// DROP INDEX holds the table's ACCESS EXCLUSIVE lock until the rollback, so a read of another
+// test or another goroutine on the same database would wait for it. Each caller here holds a
+// clone of its own and runs its subtests one after another.
+const searchWithoutApproximateIndexes = `do $$
+	declare approximate record;
+	begin
+		for approximate in
+			select c.oid::regclass as index from pg_class c join pg_am a on a.oid = c.relam
+			where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')
+		loop
+			execute 'drop index ' || approximate.index;
+		end loop;
+	end $$`
+
 // searchWithoutUnkeptWindows is the statement that deletes, inside the transaction R3 reads main's
 // meaning statement in, every document and comment window but the windows of the items keep names
 // ("kind/id", as statementAnswer writes them): the documents and comments whose meaning this
@@ -2676,7 +2837,7 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
 	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
-		mainAt4975Arguments(searchQueryArguments(parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
+		mainAt4975Arguments(searchQueryArguments(ctx, parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {
 		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
 	}
@@ -2706,8 +2867,9 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 // to its own arguments: this build's with the bm25 read's answer (presentSearchArguments), main's
 // with main's own (mainAt4975Arguments). The live statement uses the route's settings
 // (searchScanSettings over searchKeywordScan or searchMeaningScan), including its 15-second bound
-// (D3). The meaning reference disables index scans and its SQL timeout to find candidates exactly;
-// the test harness still bounds the whole test.
+// (D3). The meaning reference drops the approximate indexes in its own transaction
+// (searchWithoutApproximateIndexes) and lifts its SQL timeout, so it finds candidates exactly; the
+// test harness still bounds the whole test.
 // The kinds are no kind named, each of the five kinds alone, and two
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
@@ -2737,16 +2899,25 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 // windows, and at a cut it leaves both arms out and finds documents and comments by their words
 // alone (TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable). A set that ranks documents,
 // comments or both and no other kind is held so too.
+//
+// Main's answer to a search read at both offsets is read once, from offset 0 through the page at
+// offset 50, and each page's answer is cut from it (statementAnswer.page): main's texts read the
+// limit ($3) and the offset ($6) only in the page's `limit $3 offset $6`, its totals never read
+// the page, and the page's order ends in the id, so main's page at either offset is that slice
+// of its answer. A second read would run main's exact candidate scans again for the same answer.
+//
+// Each kind's searches run beside the other kinds', each kind on a clone of the corpus of its own
+// (newSearchResultsFixture): main's meaning reads delete the unkept windows in their transactions,
+// and on one database those deletions would wait on each other's row locks.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
-	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchIndexedKinds[bit] {
 			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[bit])
 		}
 	}
-	every, one := "", fixture.projects[0]
+	every, one := "", searchResultsProjects[0]
 	statements := []struct {
 		name     string
 		meaning  bool
@@ -2756,7 +2927,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		// text takes for its first five runs, runs for about 16 seconds on this corpus - main's
 		// text and this build's alike, with no kind named too - past the 15-second bound, and
 		// its generic plan for about a quarter of a second. The live statement keeps that
-		// generic plan; the reference still disables index scans for an exact candidate sort.
+		// generic plan; the reference reads without the approximate indexes, for an exact
+		// candidate sort.
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
@@ -2771,6 +2943,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
+			t.Parallel()
+			fixture := newSearchResultsFixture(t)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
@@ -2784,33 +2958,43 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}, searchKindFilters(index)...)
 			for _, statement := range statements {
 				for _, project := range statement.projects {
+					scope := "every project"
+					if project != every {
+						scope = project
+					}
+					settings := searchScanSettings(searchKeywordScan, searchStatementBound)
+					if statement.meaning {
+						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+					}
+					if statement.generic && project != every {
+						settings = append(settings, searchGenericPlanSetting)
+					}
+					bind := func(parameters searchParameters) []any {
+						if statement.meaning {
+							return searchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
+						}
+						return searchQueryArguments(ctx, parameters)
+					}
 					for _, filter := range filters {
+						parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+						if filter.narrow != nil {
+							filter.narrow(&parameters)
+						}
+						live := statement.selectText(parameters.kinds.statements())
+						main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
 						offsets := []int{0, 50}
 						if filter.total == totalNone {
 							offsets = offsets[:1]
 						}
-						for _, offset := range offsets {
-							scope := "every project"
-							if project != every {
-								scope = project
-							}
-							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset, viewer: everyProjectViewer}
-								if filter.narrow != nil {
-									filter.narrow(&parameters)
-								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
-									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-								}
-								mainArguments := mainAt4975Arguments(arguments, statement.meaning)
-								arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
-								if statement.generic && project != every {
-									settings = append(settings, searchGenericPlanSetting)
-								}
-								live := statement.selectText(parameters.kinds.statements())
-								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
+						// whole is main's answer from offset 0 through the last offset's page. The first of
+						// the filter's subtests that runs reads it, with its own t, so a run that selects one
+						// subtest still reads it and a failed read fails that subtest.
+						var whole *statementAnswer
+						reference := func(t *testing.T) statementAnswer {
+							t.Helper()
+							if whole == nil {
+								through := parameters
+								through.limit = offsets[len(offsets)-1] + parameters.limit
 								referenceSettings := settings
 								if statement.meaning {
 									// Exact reference work is not a production latency check.
@@ -2819,13 +3003,22 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 									// windows of the items its keyword statement does not keep.
 									referenceSettings = append(slices.Clone(settings),
 										"set local statement_timeout = 0",
-										"set local enable_indexscan = off",
-										"set local enable_bitmapscan = off",
+										searchWithoutApproximateIndexes,
 										searchWithoutUnkeptWindows(searchKeptByKeywords(t, ctx, fixture.database, parameters)))
 								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, mainArguments, referenceSettings)
+								answer := readStatementAnswer(t, ctx, fixture.database, main, mainAt4975Arguments(bind(through), statement.meaning), referenceSettings)
+								whole = &answer
+							}
+							return *whole
+						}
+						for _, offset := range offsets {
+							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
+								page := parameters
+								page.offset = offset
+								arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
+								want := reference(t).page(offset, page.limit)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								requirePresentAnswer(t, ctx, fixture.database, parameters, got, want)
+								requirePresentAnswer(t, ctx, fixture.database, page, got, want)
 								switch filter.total {
 								case totalEvery:
 									matches := int64(searchResultsItems)
@@ -2858,12 +3051,12 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // three statements at a cut, searchAsOfQuery, searchAsOfMeaningQuery and
 // searchAsOfMeaningScopedQuery, built for a search that ranks each post kind first and for one
 // that reads them whole, answers the rows, the order, the total and the reachable of main's
-// statement of the same shape at 5b6049e0 (mainAt5b60AsOfText, mainAt5b60AsOfStatement), for each
+// statement of the same shape at 88530c67 (mainAt8853AsOfText, mainAt8853AsOfStatement), for each
 // set of kinds a filter row names, over the same arguments, at the same cut and under the settings
 // the route runs them under (searchScanSettings over searchKeywordScan or searchMeaningScan), the
 // 15-second bound among them, each sent in an Exec of its own as beginSearchScan sends them at a
 // cut. Each meaning statement answers as main's of the same project scope does less exactly its
-// document and comment meaning arms (mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms), which a
+// document and comment meaning arms (mainAt8853AsOfMeaningWithoutDocumentAndCommentArms), which a
 // search at a past time leaves out, with every keyword leg kept; the scoped one runs only for the
 // filter rows that name the project, since with $2 empty its walks keep no window and no search
 // naming no project runs it (meaningStatementAtACut). A search whose kinds are documents, comments
@@ -2993,10 +3186,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.scoped && parameters.project == "" {
 					continue
 				}
-				arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 				live := searchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.kinds, statement.inline)
 				if statement.meaning {
-					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
+					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
 					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
@@ -3004,17 +3197,17 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
 				set := uint8(parameters.kinds)
-				text := mainAt5b60AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
+				text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
 				base := text
 				if statement.meaning {
-					base = mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
+					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
 				}
-				// main's statements at 5b6049e0 number their parameters as this build's do, so both
+				// main's statements at 88530c67 number their parameters as this build's do, so both
 				// sides bind the same arguments.
-				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt5b60AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
+				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
 				if statement.meaning && unfiltered {
-					both := readStatementAnswer(t, ctx, w.database, mainAt5b60AsOfStatement(text, true, cut.Time(), set), arguments, settings)
+					both := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
 					if slices.Equal(both.rows, mainAnswer.rows) {
 						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
 							statement.name, strings.Join(mainAnswer.rows, "\n"))

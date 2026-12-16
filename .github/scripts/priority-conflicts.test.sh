@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `priority-conflicts.sh`: the check `.github/workflows/ci.yaml#priority-conflicts` job
-# runs on every pull request and merge group, which fails a change that would land a conflict
-# with an approved or queued pull request labelled priority.
+# Tests for priority-conflicts.sh, run by targets' step "Check this change against every approved
+# or queued priority pull request". A failure fails targets, then ci-ok; the step's log names the
+# conflicts with approved or queued priority pull requests.
 #
 # Each case runs the script with a stand-in `gh` first on PATH, which answers its GraphQL read of
 # the priority pull requests with a fixture page in GraphQL's own shape (the page its `after`
@@ -20,7 +20,8 @@
 # answer back to the standard one after every run, so a case reads no other case's fixture.
 #
 # Run from anywhere: .github/scripts/priority-conflicts.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs //.github/scripts:priority_conflicts_test; find its label in ordinary/bep.json across
+# bazel-bep-* artifacts, then its retained test.log and test.xml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -300,6 +301,12 @@ run_group() {
   run_check merge_group "$3"
 }
 
+run_staging() {
+  echo '{}' > "$work/event.json"
+  BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
+    run_check workflow_dispatch "$1"
+}
+
 gh_calls() { cat "$work/gh-calls" 2> /dev/null || true; }
 read_once='graphql PriorityPulls {"owner":"o","repo":"r","after":null}'
 fetched() { compgen -G "$work/temp/priority-conflicts.*/repo.git" > /dev/null && echo yes || echo no; }
@@ -320,6 +327,27 @@ echo '{}' > "$work/event.json"
 run_check workflow_dispatch "$main"
 check "it passes" "$(is "$status" 0)"
 check "it says why" "$(has_line "$out" "A workflow_dispatch run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check.")"
+check "it reads no route" "$(is "$(gh_calls)" "")"
+
+echo "case: staging checks every commit from its named base"
+run_staging "$g32"
+check "the earlier conflicting entry fails" "$(is "$status" 1)"
+check "it names the conflicting pull request and file" \
+  "$(contains "$err" 'priority pull request #11 .* in s.txt, through the commit of #20')"
+BOT_STAGING=true MIGRATION_BASE="$g20" GITHUB_REF=refs/heads/staging \
+  run_check workflow_dispatch "$g32"
+check "a later named base excludes the earlier conflict" "$(is "$status" 0)"
+
+echo "case: staging without a conflict passes"
+run_staging "$g31"
+check "the conflicting control still fails" "$(is "$status" 1)"
+run_staging "$g30"
+check "the clean staging passes" "$(is "$status" 0)"
+check "the priority pull request was checked" "$(contains "$out" '^#11: no conflict with the merge bot staging ')"
+
+echo "case: an ordinary dispatch of the conflicting tree still reads nothing"
+BOT_STAGING=false MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging run_check workflow_dispatch "$g32"
+check "it passes" "$(is "$status" 0)"
 check "it reads no route" "$(is "$(gh_calls)" "")"
 
 echo "case: a pull request that edits the lines an approved priority pull request edits fails"

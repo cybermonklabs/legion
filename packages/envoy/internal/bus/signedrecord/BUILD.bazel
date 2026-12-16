@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "signedrecord_test",
     srcs = ["signedrecord_test.go"],
+    tags = ["native-envoy-go"],
     deps = [":signedrecord"],
 )

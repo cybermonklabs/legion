@@ -108,13 +108,13 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 					if !explicit {
 						set := uint8(kind.set)
 						oldKeyword = explaintest.Statement{
-							SQL:  bind(mainAt5b60AsOfStatement(mainAt5b60AsOfText(false, true, false, set), false, cut.Time(), set)),
+							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(false, true, false, set), false, cut.Time(), set)),
 							Args: slices.Clone(live.Args),
 						}
 						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(queryVector()), searchMeaningFloor, fixture.embedder.Identity())
 						meaningArgs = append(meaningArgs, live.Args[8:]...)
 						mainMeaning := explaintest.Statement{
-							SQL:  bind(mainAt5b60AsOfStatement(mainAt5b60AsOfText(true, true, project != "", set), true, cut.Time(), set)),
+							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(true, true, project != "", set), true, cut.Time(), set)),
 							Args: meaningArgs,
 						}
 						mainArtifacts, mainTotal = artifactReads(mainMeaning, searchMeaningScan, target+" frozen main full")

@@ -64,8 +64,8 @@ export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
 
 /** The variables the socket's base is taken from, each spelled as a literal of its own since the
  *  mod reads them with `$.env.get`, which takes no computed name. The base is the user's run
- *  directory, and failing that Claude Code's own configuration directory: `CLAUDE_CONFIG_DIR`,
- *  else `<HOME>/.claude`. Nothing else is a base, `TMPDIR` and `/tmp` included: in a directory
+ *  directory, then Claude Code's own configuration directory (`CLAUDE_CONFIG_DIR`), then the
+ *  home's `<HOME>/.claude`. Nothing else is a base, `TMPDIR` and `/tmp` included: in a directory
  *  other local users can write, another of them binds the path first - a session id is not
  *  secret - and then reads the conversation and submits prompts as the person, or parks a plain
  *  file there and silences the session for good (INFRA-1026 review). A session none of the three
@@ -100,9 +100,11 @@ const MOD_SOCKET_DIRECTORY = MOD_PLUGIN_NAME
 const MOD_HASH_PRIME_HIGH = 0x0100
 const MOD_HASH_PRIME_LOW = 0x0193
 
+/** Where the socket is, with each path an earlier base would have given that was passed over for
+ *  passing `MOD_SOCKET_PATH_MAX_BYTES`, or why the session has no socket at all. */
 export type ModSocketResolution =
-  | { readonly path: string; readonly refusal?: undefined }
-  | { readonly path?: undefined; readonly refusal: string }
+  | { readonly path: string; readonly passedOver: readonly string[]; readonly refusal?: undefined }
+  | { readonly path?: undefined; readonly passedOver?: undefined; readonly refusal: string }
 
 /** `value`'s length in bytes once encoded as UTF-8, counted here rather than through a
  *  `TextEncoder` so this module keeps to plain arithmetic over its argument. Iterating a string
@@ -171,37 +173,45 @@ function absoluteBase(value: string | undefined): string | undefined {
 }
 
 /** The bases this session's socket may sit in, in the order they are tried: the run directory,
- *  then Claude Code's configuration directory, which is `CLAUDE_CONFIG_DIR` when that names one
- *  and `<HOME>/.claude` otherwise. A home is read only for the configuration directory inside
- *  it, never as a base of its own. */
+ *  then `CLAUDE_CONFIG_DIR`, then `<HOME>/.claude`. The home's `.claude` is Claude Code's
+ *  configuration directory where `CLAUDE_CONFIG_DIR` names none, and the shorter base of the same
+ *  user's own where the directory it names is too deep for the socket: a Legion pane under tmux
+ *  names `<state_dir>/claude/<claim token>`, which passes the bound once that directory is longer
+ *  than 62 bytes: a state directory and claim token of more than 54 bytes together. A home is read
+ *  only for the `.claude` inside it, never as a base of its own. */
 function socketBases(env: Readonly<Record<string, string | undefined>>): readonly string[] {
   const bases: string[] = []
   const runtime = absoluteBase(env[MOD_SOCKET_RUNTIME_VARIABLE])
   if (runtime !== undefined) bases.push(runtime)
   const configured = absoluteBase(env[MOD_SOCKET_CONFIG_VARIABLE])
-  const home = absoluteBase(env[MOD_SOCKET_HOME_VARIABLE])
   if (configured !== undefined) bases.push(configured)
-  else if (home !== undefined) bases.push(`${home}${MOD_SOCKET_HOME_CONFIG}`)
+  const home = absoluteBase(env[MOD_SOCKET_HOME_VARIABLE])
+  const homeConfig = home === undefined ? undefined : `${home}${MOD_SOCKET_HOME_CONFIG}`
+  if (homeConfig !== undefined && !bases.includes(homeConfig)) bases.push(homeConfig)
   return bases
 }
 
 /**
  * Where the mod and the server meet for `sessionId`, or why they cannot.
  *
- * The path is `<base>/claude-envoy/ce-<hash of sessionId>.sock`, and `<base>` is
- * `XDG_RUNTIME_DIR`, else Claude Code's configuration directory (`CLAUDE_CONFIG_DIR`, else
- * `<HOME>/.claude`). Both are directories only their own user can create anything in, the way
- * ssh's `ControlPath` and gpg-agent place theirs, so no co-user can get to the path first.
+ * The path is `<base>/claude-envoy/ce-<hash of sessionId>.sock`, and `<base>` is the first of
+ * `XDG_RUNTIME_DIR`, `CLAUDE_CONFIG_DIR` and `<HOME>/.claude` whose whole path fits. Each is a
+ * directory only its own user can create anything in, the way ssh's `ControlPath` and gpg-agent
+ * place theirs, so no co-user can get to the path first.
  *
  * A base whose whole path would pass `MOD_SOCKET_PATH_MAX_BYTES` is passed over rather than
- * truncated, since a truncated path is another session's socket; a session left with no base is
- * refused with that reason, never served out of a shared one.
+ * truncated, since a truncated path is another session's socket, and the resolution names each
+ * path it passed over, so the server can say where the socket went instead. A session left with
+ * no base is refused with that reason, never served out of a shared one.
  *
  * The name is the id's hash rather than the id itself because a uuid spelled out costs 36 bytes
  * more and passed the bound on a macOS temp directory (INFRA-1026 review). With the 38 bytes the
  * hashed name costs (`/claude-envoy/ce-` + 16 hex + `.sock`), the two real bases measured for
  * this rule are far inside the 100: a macOS `/Users/alexandra/.claude` (24) makes 62, and a
- * Legion pane's `CLAUDE_CONFIG_DIR` of `/legion/scratch/state/implementer/claude` (40) makes 78.
+ * Legion pod's `CLAUDE_CONFIG_DIR` of `/legion/scratch/state/implementer/claude` (40) makes 78.
+ * A Legion pane under tmux names `<state_dir>/claude/<claim token>`: the claim
+ * `legion-acme-acme-208-implementer` (32) under a state directory of 31 bytes makes 109, so that
+ * pane's socket goes under its home.
  */
 export function resolveModSocketPath(
   sessionId: string,
@@ -213,17 +223,17 @@ export function resolveModSocketPath(
     }
   }
   const file = `/${MOD_SOCKET_DIRECTORY}/ce-${hashedSessionId(sessionId)}.sock`
-  const tried: string[] = []
+  const passedOver: string[] = []
   for (const base of socketBases(env)) {
     const path = `${base}${file}`
-    if (utf8Length(path) <= MOD_SOCKET_PATH_MAX_BYTES) return { path }
-    tried.push(path)
+    if (utf8Length(path) <= MOD_SOCKET_PATH_MAX_BYTES) return { path, passedOver }
+    passedOver.push(path)
   }
   return {
     refusal:
-      tried.length === 0
+      passedOver.length === 0
         ? `none of ${MOD_SOCKET_RUNTIME_VARIABLE}, ${MOD_SOCKET_CONFIG_VARIABLE} and ${MOD_SOCKET_HOME_VARIABLE} names an absolute directory only this user can create in, and a session's socket never goes in a base other users share`
-        : `every private base makes a socket path longer than ${MOD_SOCKET_PATH_MAX_BYTES} bytes (${tried.join(", ")})`,
+        : `every private base makes a socket path longer than ${MOD_SOCKET_PATH_MAX_BYTES} bytes (${passedOver.join(", ")}); name a shorter directory only this user can write in ${MOD_SOCKET_RUNTIME_VARIABLE}`,
   }
 }
 

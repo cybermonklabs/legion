@@ -382,6 +382,7 @@ interface ChannelDeliveryFrame {
   readonly raw: string
   readonly late?: boolean
   readonly frame?: ConsumerFrame
+  readonly deliveryKey?: string | undefined
 }
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
@@ -509,6 +510,8 @@ export interface ChannelSessionOptions {
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
   ) => UserTurnRouter
+  /** Reports a relayed card before its write can start a turn. Local notices are not news. */
+  readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -762,6 +765,7 @@ export function createChannelDelivery(input: {
   readonly reply: ChannelReply
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
   readonly routing?: () => UserTurnRouting | undefined
+  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly taken?: (take: TakenMessage) => void
   /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
   readonly bridgeQueue?: boolean
@@ -1008,7 +1012,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late, frame }, lifetime) {
+    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
@@ -1189,6 +1193,7 @@ export function createChannelDelivery(input: {
           write === undefined
             ? await guardWrite(async () => {
                 startHandoff()
+                input.deliveryWritten?.(deliveryKey)
                 return input.notifier.notification(notification(rendered, rendered.content))
               })
             : await write.handoff()
@@ -1470,6 +1475,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         recipient,
       ),
     routing: () => routing,
+    deliveryWritten: options.deliveryWritten,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
       ? {}
@@ -1751,7 +1757,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
       const queued = delivery.enqueue(
-        { subject: frame.subject, raw: frame.data, late: frame.late, frame },
+        {
+          subject: frame.subject,
+          raw: frame.data,
+          late: frame.late,
+          frame,
+          deliveryKey: identityOf?.dedupe_key,
+        },
         {
           isOpen: () => relayOpen(owner),
           started: () => {
@@ -3514,6 +3526,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
+          reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
@@ -3540,6 +3553,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         claim: () => claim?.capability(),
         // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
         // names, which the pane's `dispatch handoff-write` wrote the record to.
+        env: process.env,
         handoffReport: paneHandoffReport(
           configFile,
           process.env,
@@ -3547,7 +3561,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           identity.id,
           CLAUDE_ENVOY_USER_AGENT,
         ),
-        branchHead: () => findPushedBranchHead({ env: process.env }),
+        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
       // for a restarting daemon.
@@ -3560,6 +3574,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         request.params.arguments ?? {},
         {
           updateAnswered: () => phaseHook?.updateAnswered(),
+          waitDeclared: (id) => phaseHook?.waitDeclared(id),
           sessionStateDirectory,
           warn: logLegionLine,
         },
@@ -3716,7 +3731,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
       taken,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inbox === undefined ? {} : { inbox: inbox.notification }),
+      ...(inbox === undefined
+        ? {}
+        : {
+            inbox: (input) => {
+              void phaseHook?.news()
+              return inbox.notification(input)
+            },
+          }),
     }
     return createUserTurnRouter(options)
   }
@@ -3813,6 +3835,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
         },
         capabilities,
         router,
+        ...(phaseHook === undefined
+          ? {}
+          : {
+              deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+            }),
         client,
         heartbeatMs: envoy.heartbeatMs,
         configFile,

@@ -151,6 +151,8 @@ go_test(
         "route_bound_stall_test.go",
         "route_bounds_test.go",
         "routes_table_test.go",
+        "self_listing_export_test.go",
+        "self_listing_test.go",
         "session_binding_test.go",
         "session_held_test.go",
         "session_hidden_ids_test.go",
@@ -177,8 +179,11 @@ go_test(
     embed = [":api"],
     # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    # api_backend_count_test takes these tags.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "native-envoy-go",
+        "requires-network",
+    ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -244,6 +249,8 @@ go_test(
     ],
 )
 
+# After its tests pass, envoy-go skips's store-form count over this run's log: the test must pass
+# on every store of the registry (check).
 # keep
 go_test_part(
     name = "api_backend_count_test",
@@ -252,6 +259,11 @@ go_test_part(
         "-test.run",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
+    check = "//packages/envoy/scripts:backend_count_check",  # keep
+    deadline = 900,
+    # Its own tags, none: its tests read no server, so it may be reused, and it does not take
+    # native-envoy-go from api_test, since the native envoy-go legs skip its tests.
+    tags = [],
 )
 
 # Files the tests of other packages read, each named in the data of that test, or of the

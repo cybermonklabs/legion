@@ -20,6 +20,7 @@ go_test(
         "oauthrefusal_test.go",
         "record_test.go",
     ],
+    tags = ["native-envoy-go"],
     deps = [
         ":oauthrefusal",
         "@org_golang_x_oauth2//:oauth2",

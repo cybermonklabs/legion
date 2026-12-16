@@ -45,6 +45,7 @@ go_test(
     data = [
         "//:docs/deployment.md",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":appauth"],
     tags = ["x86_64"],
     deps = [

@@ -94,7 +94,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 
 	parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	main := readStatementAnswer(t, t.Context(), w.database, mainAt4975Statements(0).meaningEvery,
-		mainAt4975Arguments(searchMeaningQueryArguments(parameters, queryVector(), w.embedder.Identity()), true),
+		mainAt4975Arguments(searchMeaningQueryArguments(t.Context(), parameters, queryVector(), w.embedder.Identity()), true),
 		searchScanSettings(searchMeaningScan, searchStatementBound))
 	for _, item := range []string{"comment/" + comment, "document/" + notes.ID} {
 		if !slices.Contains(main.items, item) {
@@ -818,7 +818,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
 		return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
 	}
-	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(
+	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(ctx,
 		searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), fixture.embedder.Identity()), true)
 
 	argumentsFor := func(binding presentMeaningBinding, set searchKinds) []any {

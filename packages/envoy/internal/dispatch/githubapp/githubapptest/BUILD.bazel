@@ -21,4 +21,5 @@ go_test(
     name = "githubapptest_test",
     srcs = ["webhook_test.go"],
     embed = [":githubapptest"],
+    tags = ["native-envoy-go"],
 )
